@@ -137,6 +137,31 @@ function Get-RelFiles([string]$Dir) {
   return $out
 }
 
+function Test-ChromeSandboxAce([string]$Exe) {
+  # Get-Acl renders this capability ACE as an NTAccount named
+  # 'APPLICATION PACKAGE AUTHORITY\ALL APPLICATION PACKAGES', and SDDL renders
+  # it as either the 'AC' alias or the literal SID S-1-15-2-1. Translate()
+  # throws on that NTAccount, so compare the SDDL account field instead.
+  $sddl = (Get-Acl -LiteralPath $Exe).Sddl
+  $idx = $sddl.IndexOf('D:')
+  if ($idx -lt 0) { return $false }
+  $dacl = [regex]::Replace($sddl.Substring($idx + 2), '(O:|G:|S:).*$', '')
+  $need = [int64][System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+  foreach ($m in [regex]::Matches($dacl, '\(([^)]*)\)')) {
+    $f = $m.Groups[1].Value -split ';'
+    if ($f.Count -lt 6 -or $f[0] -ne 'A') { continue }
+    if ($f[5] -ne 'AC' -and $f[5] -ne 'S-1-15-2-1') { continue }
+    $rights = $f[2]
+    if ($rights -match '^0x[0-9a-fA-F]+$') {
+      $mask = [Convert]::ToInt64($rights.Substring(2), 16)
+      if (($mask -band $need) -eq $need) { return $true }
+    } elseif ($rights -match '(RX|FA|GA)') {
+      return $true
+    }
+  }
+  return $false
+}
+
 function Grant-ChromeSandboxRead([string]$Dir, [string]$Exe) {
   $icacls = Join-Path $env:WINDIR 'System32\icacls.exe'
   if (-not (Test-Path -LiteralPath $icacls -PathType Leaf)) {
@@ -148,19 +173,11 @@ function Grant-ChromeSandboxRead([string]$Dir, [string]$Exe) {
     Write-Host ('scripts\fetch-chromium.ps1: sandbox ACL grant FAILED on {0} (icacls exit {1}); refusing to hand out an unverified browser.' -f $Dir, $LASTEXITCODE)
     exit 1
   }
-  $read = [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
-  $allow = [System.Security.AccessControl.AccessControlType]::Allow
-  $ace = @((Get-Acl -LiteralPath $Exe).Access | Where-Object {
-    $id = $_.IdentityReference.Value
-    ($id -eq 'S-1-15-2-1' -or $id -eq 'ALL APPLICATION PACKAGES') -and
-    $_.AccessControlType -eq $allow -and
-    (($_.FileSystemRights -band $read) -eq $read)
-  })
-  if ($ace.Count -eq 0) {
-    Write-Host ('scripts\fetch-chromium.ps1: sandbox read ACE missing on {0} after grant; refusing to hand out an unverified browser.' -f $Exe)
+  if (-not (Test-ChromeSandboxAce $Exe)) {
+    Write-Host ('scripts\fetch-chromium.ps1: sandbox read ACE for S-1-15-2-1 (AC) missing on {0} after grant; refusing to hand out an unverified browser.' -f $Exe)
     exit 1
   }
-  Write-Host ('sandbox read granted: {0} -> ALL APPLICATION PACKAGES (RX).' -f $Dir)
+  Write-Host ('sandbox read granted: {0} -> S-1-15-2-1 (RX, verified in SDDL).' -f $Dir)
 }
 
 function Test-PinnedBrowserPresent {
