@@ -472,6 +472,47 @@ mod tests {
         (format!("http://127.0.0.1:{port}/fixture"), srv)
     }
 
+    /// Diagnostic-branch repro, not a normal suite assertion: eight fresh
+    /// engines, ONE navigate each. The first abort panics with the full ring,
+    /// fixture counts, targets, process types and Chrome stderr instead of
+    /// retrying into a pass. This test fails by design while the bug exists
+    /// and must never land on main.
+    #[tokio::test]
+    async fn nav_abort_repro_records_ring_across_fresh_engines() {
+        let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
+        let (url, srv) = serve_fixture().await;
+        for iteration in 0..8usize {
+            let browser = Browser::new();
+            let _ = browser
+                .command(
+                    "Target.setDiscoverTargets",
+                    json!({"discover": true}),
+                    false,
+                )
+                .await;
+            let resp = call("navigate", &json!({"url": url}), &browser).await;
+            if resp.get("isError").is_some() {
+                let detail = browser.nav_diagnostics(&url).await;
+                let targets = browser
+                    .command("Target.getTargets", json!({}), false)
+                    .await
+                    .map(super::compact_targets)
+                    .unwrap_or_else(|e| json!({"error": e}));
+                let processes = browser
+                    .command("SystemInfo.getProcessInfo", json!({}), false)
+                    .await
+                    .map(super::compact_processes)
+                    .unwrap_or_else(|e| json!({"error": e}));
+                let counts = super::fixture_counts(&url);
+                let _ = browser.close().await;
+                srv.abort();
+                panic!("nav abort repro iteration {iteration}: response={resp}; detail={detail}; fixture counts before probe={counts}; targets={targets}; processes={processes}");
+            }
+            let _ = browser.close().await;
+        }
+        srv.abort();
+    }
+
     /// A speculative/preconnect socket that sends no headers must not stall
     /// the next navigation. Chrome opens such sockets; a serial accept loop
     /// that reads until `\r\n\r\n` would block forever behind one, and the

@@ -42,6 +42,15 @@ const CDP_MAX_PAYLOAD: usize = 512 << 20;
 /// actually happened, instead of guessing from an error string.
 const NAV_EVENT_CAP: usize = 64;
 
+/// Owned Chrome's stderr in test builds: last CHROME_STDERR_CAP lines,
+/// ring-buffered and never streamed. Surfaced only in a failure panic, where
+/// a renderer that died or never started would otherwise be invisible.
+#[cfg(test)]
+const CHROME_STDERR_CAP: usize = 40;
+#[cfg(test)]
+static CHROME_STDERR: std::sync::LazyLock<tokio::sync::Mutex<std::collections::VecDeque<String>>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(std::collections::VecDeque::new()));
+
 /// The one WebSocket configuration every CDP connection uses (owned engine
 /// and `GLADIUS_CDP_URL` attach alike): the defaults are too small for CDP.
 fn cdp_ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
@@ -2581,9 +2590,16 @@ impl Browser {
             .unwrap_or(Value::Null);
         let target_id = shared.target.lock().await.clone();
         let events: Vec<Value> = shared.nav_events.lock().await.iter().cloned().collect();
-        json!({"requestId": request_id, "blockedReason": blocked_reason,
-               "canceled": canceled, "lastNetworkEntry": last,
-               "targetId": target_id, "navEvents": events})
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut detail = json!({"requestId": request_id, "blockedReason": blocked_reason,
+                                "canceled": canceled, "lastNetworkEntry": last,
+                                "targetId": target_id, "navEvents": events});
+        #[cfg(test)]
+        {
+            let q = CHROME_STDERR.lock().await;
+            detail["chromeStderr"] = json!(q.iter().cloned().collect::<Vec<_>>());
+        }
+        detail
     }
 
     /// Forget download events from earlier calls. Call immediately before
@@ -4359,6 +4375,8 @@ async fn record_nav_event(shared: &Shared, v: &Value) {
             | "Target.targetInfoChanged"
             | "Target.attachedToTarget"
             | "Target.detachedFromTarget"
+            | "Target.targetCrashed"
+            | "Inspector.targetCrashed"
             | "Page.frameNavigated"
             | "Page.frameStartedLoading"
             | "Page.frameSwapped"
@@ -4398,6 +4416,11 @@ async fn record_nav_event(shared: &Shared, v: &Value) {
         "name": get(&["name"]),
         "requestId": get(&["requestId"]),
         "errorText": get(&["errorText"]),
+        "status": get(&["status"]),
+        "errorCode": params
+            .and_then(|p| p.get("errorCode"))
+            .cloned()
+            .unwrap_or(Value::Null),
         "url": url,
     });
     let mut q = shared.nav_events.lock().await;
@@ -5076,22 +5099,45 @@ async fn launch_owned_chromium_once(
     // Port 0: the browser binds its own free port and records it in
     // DevToolsActivePort, so no squatter can claim a probe port we freed.
     std_cmd.args(chromium_argv(0, profile.path()));
-    std_cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    std_cmd.stdin(Stdio::null()).stdout(Stdio::null());
+    #[cfg(not(test))]
+    std_cmd.stderr(Stdio::null());
+    #[cfg(test)]
+    std_cmd.stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         std_cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
+    #[cfg(test)]
+    let mut spawned = Command::from(std_cmd)
+        .spawn()
+        .map_err(|e| format!("spawn chromium: {e}"))?;
+    #[cfg(not(test))]
     let spawned = Command::from(std_cmd)
         .spawn()
         .map_err(|e| format!("spawn chromium: {e}"))?;
+    #[cfg(test)]
+    let chrome_stderr = spawned.stderr.take();
     let mut guard = ChildGuard {
         pid: spawned.id().unwrap_or(u32::MAX),
         child: Some(spawned),
     };
+    #[cfg(test)]
+    if let Some(stderr) = chrome_stderr {
+        let pid = guard.pid;
+        tokio::spawn(async move {
+            use tokio::io::AsyncBufReadExt;
+            let mut lines = tokio::io::BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let mut q = CHROME_STDERR.lock().await;
+                if q.len() >= CHROME_STDERR_CAP {
+                    q.pop_front();
+                }
+                q.push_back(format!("[{pid}] {line}"));
+            }
+        });
+    }
     if guard.pid == u32::MAX {
         return Err("chromium child has no pid".to_string());
     }
