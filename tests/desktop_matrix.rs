@@ -1578,8 +1578,9 @@ fn copy_reads_the_selection() {
         serde_json::Value::Null,
     );
     // Read the fixture's own ground truth before the clipboard assertion so
-    // an environment with no session clipboard fails with a typed diagnostic
-    // instead of a bare "text mismatch". Empty is never accepted as a pass.
+    // an empty clipboard_get read is diagnosed against the fixture's copy and
+    // selection instead of a bare "text mismatch". Empty is never a pass; a
+    // non-empty mismatch stays a plain assertion failure.
     let copy = app.last(|l| l.starts_with("copy_hex="), "the fixture's copy");
     let sel = app.last(|l| l.starts_with("selection="), "the selection");
     let row = r["results"][4].clone();
@@ -1588,11 +1589,10 @@ fn copy_reads_the_selection() {
         let fixture_copied = conf_hex(&copy["copy_hex=".len()..]).as_bytes() == text.as_bytes();
         let whole_selected = sel.starts_with("selection=0,");
         assert!(
-            !(fixture_copied && whole_selected),
-            "ENVIRONMENT PRECONDITION: the hidden-desktop fixture copied the whole \
-             selection ({copy}, {sel}), but clipboard_get returned no text ({row}). \
-             A non-interactive runner has no session clipboard visible to the engine; \
-             this is not a clipboard_get fault. The empty read is not a pass."
+            !(fixture_copied && whole_selected && got.is_empty()),
+            "clipboard_get returned no text after the fixture copied the whole \
+             selection ({copy}, {sel}); observed clipboard_get row: {row}. \
+             The empty read is not a pass."
         );
         assert_eq!(
             got.as_bytes(),
@@ -1935,9 +1935,10 @@ fn clipboard_contention_does_not_fail() {
             "attempt count: {f}"
         );
     } else {
-        assert!(
-            sc["results"][0]["text"].is_string(),
-            "a real read, not a claim: {f}"
+        assert_eq!(
+            sc["results"][0]["text"].as_str().unwrap_or(""),
+            SEED,
+            "contended read must return the seeded text, not an empty read: {f}"
         );
         assert!(
             sc["results"][0]["attempts"].as_u64().unwrap_or(0) >= 1,
