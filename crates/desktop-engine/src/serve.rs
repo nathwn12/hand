@@ -1204,6 +1204,38 @@ pub fn monitor_count() -> i64 {
     display_monitors().len() as i64
 }
 
+/// hand integration: the tool catalog body, unchanged from Puppet's own
+/// `tools/list` result.
+pub fn hand_tools_list() -> Value {
+    serde_json::from_str(&tools_list_result()).unwrap_or_else(|_| serde_json::json!({"tools": []}))
+}
+
+/// hand integration: run one `tools/call` through Puppet's production job
+/// wrapper. This is the wrapper path, not a bypass: admission, the mutating
+/// input lock, the cancellation token, and panic containment all apply.
+///
+/// Returns the JSON-RPC frame the wrapper emitted, or `None` when the call was
+/// cancelled (Puppet's contract is silence, never a late response).
+pub fn hand_call(id: Value, id_key: &str, params: Value) -> Option<Value> {
+    crate::cancel::ensure(id_key);
+    let sink: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let client_dead = AtomicBool::new(false);
+    let job = ToolJob {
+        id,
+        id_key: id_key.to_string(),
+        params,
+        modern: false,
+    };
+    run_tool_job(job, &sink, in_flight, &client_dead, production_execute);
+    let bytes = sink
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if bytes.is_empty() {
+        return None;
+    }
+    serde_json::from_slice::<Value>(&bytes).ok()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2069,37 +2101,4 @@ mod tests {
         );
         println!("ELEMENTS_DETAIL_FIXTURE_JSON={payload}");
     }
-}
-
-/// hand integration: the tool catalog body, unchanged from Puppet's own
-/// `tools/list` result.
-pub fn hand_tools_list() -> Value {
-    serde_json::from_str(&tools_list_result()).unwrap_or_else(|_| serde_json::json!({"tools": []}))
-}
-
-/// hand integration: run one `tools/call` through Puppet's production job
-/// wrapper. This is the wrapper path, not a bypass: admission, the mutating
-/// input lock, the cancellation token, and panic containment all apply.
-///
-/// Returns the JSON-RPC frame the wrapper emitted, or `None` when the call was
-/// cancelled (Puppet's contract is silence, never a late response).
-pub fn hand_call(id: Value, id_key: &str, params: Value) -> Option<Value> {
-    crate::cancel::ensure(id_key);
-    let sink: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-    let in_flight = Arc::new(AtomicUsize::new(0));
-    let client_dead = AtomicBool::new(false);
-    let job = ToolJob {
-        id,
-        id_key: id_key.to_string(),
-        params,
-        modern: false,
-    };
-    run_tool_job(job, &sink, in_flight, &client_dead, production_execute);
-    let bytes = sink
-        .into_inner()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if bytes.is_empty() {
-        return None;
-    }
-    serde_json::from_slice::<Value>(&bytes).ok()
 }

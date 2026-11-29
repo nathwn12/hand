@@ -20,7 +20,8 @@ setInterval(() => { n += 1; const b = document.getElementById('box');
   b.textContent = 'frame ' + n; b.style.transform = 'translateX(' + (n % 240) + 'px)'; }, 60);
 </script></body></html>"##;
 
-static ONE_BROWSER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static ONE_BROWSER: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 struct Fixture {
     base: String,
@@ -141,7 +142,7 @@ fn movi_frames(avi: &[u8]) -> usize {
 
 #[tokio::test]
 async fn video_trace_writes_playable_avi_and_cancel_deletes_it() {
-    let _serial = ONE_BROWSER.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = ONE_BROWSER.lock().await;
     std::env::remove_var("GLADIUS_CDP_URL");
     let fixture = Fixture::start();
     let dir = tempfile::tempdir().expect("temp trace dir");
@@ -156,7 +157,7 @@ async fn video_trace_writes_playable_avi_and_cancel_deletes_it() {
 
     let avi_path = dir.path().join("trace.avi");
     let avi = std::fs::read(&avi_path).expect("AVI artifact exists");
-    assert!(avi.len() > 0, "AVI must not be empty");
+    assert!(!avi.is_empty(), "AVI must not be empty");
     assert_eq!(&avi[0..4], b"RIFF", "AVI header");
     assert_eq!(&avi[8..12], b"AVI ", "AVI form type");
     let frames = movi_frames(&avi);
@@ -186,7 +187,7 @@ async fn video_trace_writes_playable_avi_and_cancel_deletes_it() {
 
 #[tokio::test]
 async fn video_duration_above_cap_is_clamped_and_reported() {
-    let _serial = ONE_BROWSER.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = ONE_BROWSER.lock().await;
     std::env::remove_var("GLADIUS_CDP_URL");
     let fixture = Fixture::start();
     let dir = tempfile::tempdir().expect("temp trace dir");
@@ -225,7 +226,7 @@ async fn video_duration_above_cap_is_clamped_and_reported() {
 
 #[tokio::test]
 async fn video_avi_is_listed_in_manifest_and_reply() {
-    let _serial = ONE_BROWSER.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = ONE_BROWSER.lock().await;
     std::env::remove_var("GLADIUS_CDP_URL");
     let fixture = Fixture::start();
     let dir = tempfile::tempdir().expect("temp trace dir");
@@ -290,7 +291,7 @@ async fn video_avi_is_listed_in_manifest_and_reply() {
 
 #[tokio::test]
 async fn trace_refuses_to_overwrite_a_preexisting_target() {
-    let _serial = ONE_BROWSER.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = ONE_BROWSER.lock().await;
     std::env::remove_var("GLADIUS_CDP_URL");
     let browser = Browser::new();
 
@@ -350,7 +351,7 @@ async fn ffprobe_reads_one_mjpeg_stream() {
         eprintln!("ffprobe not on PATH; skipping");
         return;
     }
-    let _serial = ONE_BROWSER.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = ONE_BROWSER.lock().await;
     std::env::remove_var("GLADIUS_CDP_URL");
     let fixture = Fixture::start();
     let dir = tempfile::tempdir().expect("temp trace dir");

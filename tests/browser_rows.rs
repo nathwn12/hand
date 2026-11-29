@@ -246,7 +246,7 @@ fn b11_browser_form_runs_ordered_steps_with_partial_failure() {
         "partial failure: {sc:?}"
     );
     assert!(
-        steps[1]["error"].as_str().unwrap_or("").len() > 0,
+        !steps[1]["error"].as_str().unwrap_or("").is_empty(),
         "error detail: {sc:?}"
     );
     assert_eq!(steps[2]["status"].as_str().unwrap_or(""), "ok");

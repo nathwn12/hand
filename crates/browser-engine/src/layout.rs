@@ -266,10 +266,8 @@ async fn resolve(
             .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
             .unwrap_or_default();
         let many = ids.len() > 1;
-        if ids.is_empty() {
-            if crate::tools::closed_shadow_hit(browser, &selector).await {
-                return Err(crate::tools::shadow_closed(tool, &spec.label()));
-            }
+        if ids.is_empty() && crate::tools::closed_shadow_hit(browser, &selector).await {
+            return Err(crate::tools::shadow_closed(tool, &spec.label()));
         }
         for (i, id) in ids.into_iter().enumerate() {
             out.push(Node {
@@ -1030,7 +1028,7 @@ pub async fn layout(
             let g = |i: usize| a.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0);
             json!({"width": g(0), "height": g(1)})
         }
-        Err(e) => return Err(ToolErr::from(e)),
+        Err(e) => return Err(e),
     };
     for node in &nodes {
         let info = element_info(browser, node, &[], frame).await?;
@@ -1045,7 +1043,7 @@ pub async fn layout(
                         a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0),
                     )
                 }
-                Err(e) => return Err(ToolErr::from(e)),
+                Err(e) => return Err(e),
             };
         let js_rect = info.get("rect").and_then(rect_of).unwrap_or(Rect {
             x: 0.0,

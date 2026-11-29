@@ -489,7 +489,7 @@ fn occluded_live_window_captures_with_foreground_unchanged() {
 
     // An opaque cover, larger than the fixture, on top with no activation.
     let cover_class = "HandOcclusionCover\0".encode_utf16().collect::<Vec<_>>();
-    let brush = unsafe { CreateSolidBrush(0x0028_28_28) };
+    let brush = unsafe { CreateSolidBrush(0x0028_2828) };
     let mut wc: CoverClass = unsafe { std::mem::zeroed() };
     wc.wnd_proc = Some(cover_proc);
     wc.background = brush;

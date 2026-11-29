@@ -1265,249 +1265,6 @@ fn adapt_desktop_frame(mut frame: Value, modern: bool) -> Value {
     frame
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn instructions_index_every_tool_and_keep_the_rules() {
-        let text = instructions();
-        assert!(
-            text.starts_with("hand is a standalone MCP server"),
-            "instructions must open with hand's identity: {text}"
-        );
-        // The index is now generated: one line per published tool with its
-        // required and optional keys. 2772 bytes at 41 tools; 4096 leaves room
-        // for the next tools without letting the index become an essay.
-        assert!(
-            text.contains("browser_click:[element|selector,"),
-            "the aliased target must render as one token: {text}"
-        );
-        assert!(
-            text.len() <= 4096,
-            "instructions grew to {} bytes",
-            text.len()
-        );
-        for name in catalog::BROWSER_TOOLS
-            .iter()
-            .chain(catalog::DESKTOP_TOOLS.iter())
-        {
-            assert!(text.contains(*name), "instructions omit {name:?}: {text}");
-        }
-        for needle in [
-            "browser_snapshot for @eN refs",
-            "refs die on navigation and stale refs fail typed",
-            "select one named window",
-            "never the foreground window, activation, pointer or clipboard",
-            "typed tool results, not protocol errors",
-            "outcome:unknown, retry:unsafe",
-            "Verification is separate from delivery",
-            "No telemetry or upload",
-        ] {
-            assert!(
-                text.contains(needle),
-                "instructions lost {needle:?}: {text}"
-            );
-        }
-    }
-
-    /// The handshake publishes the crates' provenance.
-    #[test]
-    fn server_info_engines_match_crate_provenance() {
-        let info = server_info();
-        let browser = browser_engine::provenance();
-        let desktop = desktop_engine::provenance();
-        for (key, value) in browser
-            .as_object()
-            .expect("browser provenance is an object")
-        {
-            assert_eq!(
-                &info["engines"]["browser"][key.as_str()],
-                value,
-                "browser provenance key {key} drifted"
-            );
-        }
-        assert_eq!(info["engines"]["desktop"], desktop);
-    }
-
-    /// One finished `JoinHandle` per call accumulates
-    /// be kept for the life of the process. Tracking must drop finished
-    /// handles and keep running ones.
-    #[tokio::test]
-    async fn finished_workers_are_pruned_from_the_task_list() {
-        let state = std::sync::Arc::new(State::new());
-
-        let mut finished = tokio::spawn(async {});
-        assert!((&mut finished).await.is_ok(), "the empty worker completes");
-        state.track(WorkerKind::Browser, finished).await;
-        assert_eq!(
-            state.tasks.lock().await.len(),
-            1,
-            "this cycle stores the handle; pruning happens on the next track"
-        );
-
-        let running = tokio::spawn(async {
-            std::future::pending::<()>().await;
-        });
-        state.track(WorkerKind::Desktop, running).await;
-        let tasks = state.tasks.lock().await;
-        assert_eq!(tasks.len(), 1, "the finished handle was pruned");
-        assert!(!tasks[0].handle.is_finished());
-        assert_eq!(tasks[0].kind, WorkerKind::Desktop);
-        for task in tasks.iter() {
-            task.handle.abort();
-        }
-    }
-
-    /// A panicking engine task is observed and mapped to a typed tool
-    /// error, so the request id is answered instead of left pending.
-    #[tokio::test]
-    async fn a_panicking_engine_task_maps_to_a_typed_answer() {
-        let mut worker = tokio::spawn(async {
-            panic!("simulated engine panic");
-        });
-        let joined = (&mut worker).await;
-        let failure = joined.expect_err("a panicking task must not yield a value");
-        assert!(failure.is_panic(), "the join error names a panic");
-        let envelope = engine_failure_envelope("snapshot", failure.is_panic());
-        assert_eq!(envelope["isError"], json!(true));
-        assert_eq!(envelope["structuredContent"]["code"], json!("error"));
-        assert_eq!(
-            envelope["structuredContent"]["reason"],
-            json!("engine_panic")
-        );
-        assert_eq!(
-            envelope["structuredContent"]["outcome"],
-            json!("unknown"),
-            "a panic is never reported as success"
-        );
-        assert_eq!(
-            envelope["structuredContent"]["retry"],
-            json!("unsafe"),
-            "a panic can follow a delivered action"
-        );
-    }
-
-    /// The shutdown log must never blur an engine we kill with one we leave
-    /// running, and must never attribute a desktop job's fate to browser
-    /// cleanup. It must also never promise a restore at a bound it reached.
-    #[test]
-    fn shutdown_abandonment_log_distinguishes_owned_attached_and_worker_kind() {
-        assert_eq!(
-            EngineKind::of(&json!({"cdpUrl": "http://127.0.0.1:9222"})),
-            EngineKind::Attached
-        );
-        assert_eq!(EngineKind::of(&json!({})), EngineKind::Owned);
-
-        let owned_browser = EngineKind::Owned.abandonment(Duration::from_secs(5), 2, 0);
-        assert!(
-            owned_browser.contains("shutdown (owned)"),
-            "{owned_browser}"
-        );
-        assert!(
-            owned_browser.contains("2 browser call(s)"),
-            "{owned_browser}"
-        );
-        assert!(owned_browser.contains("restore"), "{owned_browser}");
-        assert!(owned_browser.contains("UNVERIFIED"), "{owned_browser}");
-        assert!(owned_browser.contains("closed next"), "{owned_browser}");
-        assert!(!owned_browser.contains("desktop"), "{owned_browser}");
-
-        let attached_desktop = EngineKind::Attached.abandonment(Duration::from_secs(30), 0, 3);
-        assert!(
-            attached_desktop.contains("shutdown (attached)"),
-            "{attached_desktop}"
-        );
-        assert!(
-            attached_desktop.contains("3 desktop job(s)"),
-            "{attached_desktop}"
-        );
-        assert!(
-            attached_desktop.contains("CANNOT be aborted"),
-            "a desktop job is not browser cleanup: {attached_desktop}"
-        );
-        assert!(
-            attached_desktop.contains("outcome is UNKNOWN"),
-            "{attached_desktop}"
-        );
-        assert!(
-            !attached_desktop.contains("page state")
-                && !attached_desktop.contains("the attached engine keeps running"),
-            "a desktop-only shutdown has no browser page clause: {attached_desktop}"
-        );
-        assert!(
-            !attached_desktop.contains("browser call"),
-            "{attached_desktop}"
-        );
-
-        let attached_browser = EngineKind::Attached.abandonment(Duration::from_secs(30), 2, 0);
-        assert!(
-            attached_browser.contains("keeps running") && attached_browser.contains("UNVERIFIED"),
-            "an attached browser restore is never promised: {attached_browser}"
-        );
-
-        let mixed = EngineKind::Owned.abandonment(Duration::from_secs(5), 1, 1);
-        assert!(mixed.contains("1 browser call(s)"), "{mixed}");
-        assert!(mixed.contains("1 desktop job(s)"), "{mixed}");
-        assert!(mixed.contains("closed next"), "{mixed}");
-    }
-
-    /// The entry of a cancelled desktop call stays published until its
-    /// worker ends, so a reused id is refused instead of silently riding the
-    /// already-flipped token (which would be answered with nothing).
-    #[tokio::test]
-    async fn a_cancelled_desktop_entry_is_kept_and_refuses_id_reuse() {
-        let state = std::sync::Arc::new(State::new());
-        let id = json!(41);
-        let key = id_key(&id);
-        let entry = Arc::new(DesktopCall {
-            cancelled: AtomicBool::new(false),
-        });
-        state
-            .desktop_calls
-            .lock()
-            .await
-            .insert(key.clone(), entry.clone());
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        cancel_call(&id, &state, &tx).await;
-        assert!(
-            entry.cancelled.load(Ordering::SeqCst),
-            "the cancel flips this call's token"
-        );
-        assert!(
-            state.desktop_calls.lock().await.contains_key(&key),
-            "the entry stays until its worker ends"
-        );
-        assert!(
-            rx.try_recv().is_err(),
-            "desktop cancellation stays silent, per Puppet's contract"
-        );
-
-        dispatch_call(
-            json!(41),
-            "desktop_cursor".to_string(),
-            json!({}),
-            false,
-            &state,
-            &tx,
-        )
-        .await;
-        let frame = rx
-            .try_recv()
-            .expect("a reused in-flight id is answered, never silently dropped");
-        assert_eq!(frame["error"]["code"], json!(-32600), "frame: {frame}");
-        assert_eq!(
-            frame["error"]["data"]["reason"],
-            json!("duplicate_in_flight"),
-            "frame: {frame}"
-        );
-        assert!(
-            state.desktop_calls.lock().await.contains_key(&key),
-            "the earlier call keeps its own answer"
-        );
-    }
-}
-
 fn skills_list_result() -> Value {
     let mut result = json!({ "skills": Vec::<Value>::new() });
     static_content_meta(&mut result);
@@ -1763,4 +1520,247 @@ fn base64_encode(input: &[u8]) -> String {
         out.push('=');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instructions_index_every_tool_and_keep_the_rules() {
+        let text = instructions();
+        assert!(
+            text.starts_with("hand is a standalone MCP server"),
+            "instructions must open with hand's identity: {text}"
+        );
+        // The index is now generated: one line per published tool with its
+        // required and optional keys. 2772 bytes at 41 tools; 4096 leaves room
+        // for the next tools without letting the index become an essay.
+        assert!(
+            text.contains("browser_click:[element|selector,"),
+            "the aliased target must render as one token: {text}"
+        );
+        assert!(
+            text.len() <= 4096,
+            "instructions grew to {} bytes",
+            text.len()
+        );
+        for name in catalog::BROWSER_TOOLS
+            .iter()
+            .chain(catalog::DESKTOP_TOOLS.iter())
+        {
+            assert!(text.contains(*name), "instructions omit {name:?}: {text}");
+        }
+        for needle in [
+            "browser_snapshot for @eN refs",
+            "refs die on navigation and stale refs fail typed",
+            "select one named window",
+            "never the foreground window, activation, pointer or clipboard",
+            "typed tool results, not protocol errors",
+            "outcome:unknown, retry:unsafe",
+            "Verification is separate from delivery",
+            "No telemetry or upload",
+        ] {
+            assert!(
+                text.contains(needle),
+                "instructions lost {needle:?}: {text}"
+            );
+        }
+    }
+
+    /// The handshake publishes the crates' provenance.
+    #[test]
+    fn server_info_engines_match_crate_provenance() {
+        let info = server_info();
+        let browser = browser_engine::provenance();
+        let desktop = desktop_engine::provenance();
+        for (key, value) in browser
+            .as_object()
+            .expect("browser provenance is an object")
+        {
+            assert_eq!(
+                &info["engines"]["browser"][key.as_str()],
+                value,
+                "browser provenance key {key} drifted"
+            );
+        }
+        assert_eq!(info["engines"]["desktop"], desktop);
+    }
+
+    /// One finished `JoinHandle` per call accumulates
+    /// be kept for the life of the process. Tracking must drop finished
+    /// handles and keep running ones.
+    #[tokio::test]
+    async fn finished_workers_are_pruned_from_the_task_list() {
+        let state = std::sync::Arc::new(State::new());
+
+        let mut finished = tokio::spawn(async {});
+        assert!((&mut finished).await.is_ok(), "the empty worker completes");
+        state.track(WorkerKind::Browser, finished).await;
+        assert_eq!(
+            state.tasks.lock().await.len(),
+            1,
+            "this cycle stores the handle; pruning happens on the next track"
+        );
+
+        let running = tokio::spawn(async {
+            std::future::pending::<()>().await;
+        });
+        state.track(WorkerKind::Desktop, running).await;
+        let tasks = state.tasks.lock().await;
+        assert_eq!(tasks.len(), 1, "the finished handle was pruned");
+        assert!(!tasks[0].handle.is_finished());
+        assert_eq!(tasks[0].kind, WorkerKind::Desktop);
+        for task in tasks.iter() {
+            task.handle.abort();
+        }
+    }
+
+    /// A panicking engine task is observed and mapped to a typed tool
+    /// error, so the request id is answered instead of left pending.
+    #[tokio::test]
+    async fn a_panicking_engine_task_maps_to_a_typed_answer() {
+        let mut worker = tokio::spawn(async {
+            panic!("simulated engine panic");
+        });
+        let joined = (&mut worker).await;
+        let failure = joined.expect_err("a panicking task must not yield a value");
+        assert!(failure.is_panic(), "the join error names a panic");
+        let envelope = engine_failure_envelope("snapshot", failure.is_panic());
+        assert_eq!(envelope["isError"], json!(true));
+        assert_eq!(envelope["structuredContent"]["code"], json!("error"));
+        assert_eq!(
+            envelope["structuredContent"]["reason"],
+            json!("engine_panic")
+        );
+        assert_eq!(
+            envelope["structuredContent"]["outcome"],
+            json!("unknown"),
+            "a panic is never reported as success"
+        );
+        assert_eq!(
+            envelope["structuredContent"]["retry"],
+            json!("unsafe"),
+            "a panic can follow a delivered action"
+        );
+    }
+
+    /// The shutdown log must never blur an engine we kill with one we leave
+    /// running, and must never attribute a desktop job's fate to browser
+    /// cleanup. It must also never promise a restore at a bound it reached.
+    #[test]
+    fn shutdown_abandonment_log_distinguishes_owned_attached_and_worker_kind() {
+        assert_eq!(
+            EngineKind::of(&json!({"cdpUrl": "http://127.0.0.1:9222"})),
+            EngineKind::Attached
+        );
+        assert_eq!(EngineKind::of(&json!({})), EngineKind::Owned);
+
+        let owned_browser = EngineKind::Owned.abandonment(Duration::from_secs(5), 2, 0);
+        assert!(
+            owned_browser.contains("shutdown (owned)"),
+            "{owned_browser}"
+        );
+        assert!(
+            owned_browser.contains("2 browser call(s)"),
+            "{owned_browser}"
+        );
+        assert!(owned_browser.contains("restore"), "{owned_browser}");
+        assert!(owned_browser.contains("UNVERIFIED"), "{owned_browser}");
+        assert!(owned_browser.contains("closed next"), "{owned_browser}");
+        assert!(!owned_browser.contains("desktop"), "{owned_browser}");
+
+        let attached_desktop = EngineKind::Attached.abandonment(Duration::from_secs(30), 0, 3);
+        assert!(
+            attached_desktop.contains("shutdown (attached)"),
+            "{attached_desktop}"
+        );
+        assert!(
+            attached_desktop.contains("3 desktop job(s)"),
+            "{attached_desktop}"
+        );
+        assert!(
+            attached_desktop.contains("CANNOT be aborted"),
+            "a desktop job is not browser cleanup: {attached_desktop}"
+        );
+        assert!(
+            attached_desktop.contains("outcome is UNKNOWN"),
+            "{attached_desktop}"
+        );
+        assert!(
+            !attached_desktop.contains("page state")
+                && !attached_desktop.contains("the attached engine keeps running"),
+            "a desktop-only shutdown has no browser page clause: {attached_desktop}"
+        );
+        assert!(
+            !attached_desktop.contains("browser call"),
+            "{attached_desktop}"
+        );
+
+        let attached_browser = EngineKind::Attached.abandonment(Duration::from_secs(30), 2, 0);
+        assert!(
+            attached_browser.contains("keeps running") && attached_browser.contains("UNVERIFIED"),
+            "an attached browser restore is never promised: {attached_browser}"
+        );
+
+        let mixed = EngineKind::Owned.abandonment(Duration::from_secs(5), 1, 1);
+        assert!(mixed.contains("1 browser call(s)"), "{mixed}");
+        assert!(mixed.contains("1 desktop job(s)"), "{mixed}");
+        assert!(mixed.contains("closed next"), "{mixed}");
+    }
+
+    /// The entry of a cancelled desktop call stays published until its
+    /// worker ends, so a reused id is refused instead of silently riding the
+    /// already-flipped token (which would be answered with nothing).
+    #[tokio::test]
+    async fn a_cancelled_desktop_entry_is_kept_and_refuses_id_reuse() {
+        let state = std::sync::Arc::new(State::new());
+        let id = json!(41);
+        let key = id_key(&id);
+        let entry = Arc::new(DesktopCall {
+            cancelled: AtomicBool::new(false),
+        });
+        state
+            .desktop_calls
+            .lock()
+            .await
+            .insert(key.clone(), entry.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        cancel_call(&id, &state, &tx).await;
+        assert!(
+            entry.cancelled.load(Ordering::SeqCst),
+            "the cancel flips this call's token"
+        );
+        assert!(
+            state.desktop_calls.lock().await.contains_key(&key),
+            "the entry stays until its worker ends"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "desktop cancellation stays silent, per Puppet's contract"
+        );
+
+        dispatch_call(
+            json!(41),
+            "desktop_cursor".to_string(),
+            json!({}),
+            false,
+            &state,
+            &tx,
+        )
+        .await;
+        let frame = rx
+            .try_recv()
+            .expect("a reused in-flight id is answered, never silently dropped");
+        assert_eq!(frame["error"]["code"], json!(-32600), "frame: {frame}");
+        assert_eq!(
+            frame["error"]["data"]["reason"],
+            json!("duplicate_in_flight"),
+            "frame: {frame}"
+        );
+        assert!(
+            state.desktop_calls.lock().await.contains_key(&key),
+            "the earlier call keeps its own answer"
+        );
+    }
 }

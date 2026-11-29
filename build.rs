@@ -50,7 +50,7 @@ fn generate_skills() {
     if skills_root.exists() {
         collect_dir(&skills_root, &skills_root, &mut files);
     }
-    files.sort_by(|a, b| (a.0.clone(), a.1.clone()).cmp(&(b.0.clone(), b.1.clone())));
+    files.sort_by_key(|a| (a.0.clone(), a.1.clone()));
 
     let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR");
     let out_path = Path::new(&out_dir).join("skills.rs");

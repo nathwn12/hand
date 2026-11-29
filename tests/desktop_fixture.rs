@@ -710,21 +710,23 @@ fn hidden_desktop_uia_text_entry_reports_verified_effect() {
         text_of(&response)
     );
     let sc = structured(&response);
+    let input_after = input_tick();
     assert_eq!(
         sc["sendinput_calls"],
         Value::from(0),
         "a hidden-desktop burst never injects: {sc}"
     );
-    assert_eq!(
-        sc["foregroundUnchanged"],
-        Value::from(true),
-        "the owner's foreground must not move: {sc}"
+    // Both no-steal fields are raw before/after samples, not verdicts: the
+    // owner can click or move the mouse during the 4-second hidden-desktop
+    // launch. Attribute any delta with GetLastInputInfo, the same rule
+    // no_steal.rs uses. A delta with a fresh input tick is the owner's; a
+    // delta with no input is a no-steal defect.
+    assert!(
+        sc["foregroundUnchanged"].as_bool() == Some(true)
+            || matches!((input_before, input_after), (Some(a), Some(b)) if a != b),
+        "foreground moved with no owner input: before={input_before:?} after={input_after:?} delta={}",
+        sc["owner_foreground_delta"]
     );
-    // `cursorUnchanged` is a raw before/after sample, not a verdict: the owner
-    // can move the mouse during the 4-second hidden-desktop launch. Attribute
-    // any delta with GetLastInputInfo, the same rule no_steal.rs uses. A move
-    // with a fresh input tick is the owner's; a move with no input is a defect.
-    let input_after = input_tick();
     assert!(
         sc["cursorUnchanged"].as_bool() == Some(true)
             || matches!((input_before, input_after), (Some(a), Some(b)) if a != b),
@@ -743,7 +745,7 @@ fn hidden_desktop_uia_text_entry_reports_verified_effect() {
         );
     }
 
-    let lines: Vec<String> = std::fs::read_to_string(&app.dir.join("journal-text.txt"))
+    let lines: Vec<String> = std::fs::read_to_string(app.dir.join("journal-text.txt"))
         .unwrap_or_default()
         .lines()
         .map(|l| l.trim().to_string())

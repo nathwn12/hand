@@ -184,7 +184,7 @@ fn age_out_diffs() {
     if (diffs.len() as i64) < cap {
         return;
     }
-    diffs.sort_by(|a, b| a.0.cmp(&b.0));
+    diffs.sort_by_key(|a| a.0);
     let excess = diffs.len() as i64 - cap + 1;
     for (_, path) in diffs.into_iter().take(excess.max(0) as usize) {
         debug_eprintln!(

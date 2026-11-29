@@ -839,9 +839,9 @@ fn webp_size(bytes: &[u8]) -> Option<(i64, i64)> {
         }
         b"VP8L" if bytes.len() >= 25 => {
             let bits = bytes[21] as i64
-                | (bytes[22] as i64) * 256
-                | (bytes[23] as i64) * 65536
-                | (bytes[24] as i64) * 16_777_216;
+                | ((bytes[22] as i64) * 256)
+                | ((bytes[23] as i64) * 65536)
+                | ((bytes[24] as i64) * 16_777_216);
             Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
         }
         _ => None,

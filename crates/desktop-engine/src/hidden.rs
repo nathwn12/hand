@@ -575,6 +575,10 @@ fn kill_target(pi: &PROCESS_INFORMATION, hdesk: HDESK, original: HDESK, set_desk
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "fixture channel endpoints are explicit so ownership of each one is visible at the call site"
+)]
 fn owner(
     program: String,
     args: Vec<String>,

@@ -1439,6 +1439,10 @@ struct ExternalEngine {
 }
 
 impl ExternalEngine {
+    #[expect(
+        clippy::zombie_processes,
+        reason = "the engine child is owned by ExternalEngine and reaped by its Drop; the only path that does not return it kills and waits here"
+    )]
     fn start() -> Self {
         let chromium = require_pinned_chromium();
         let profile =

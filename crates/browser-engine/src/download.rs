@@ -16,10 +16,6 @@ use serde_json::{json, Value};
 use crate::browser::Browser;
 use crate::tools::{check_unknown, ok_text, ToolCode, ToolErr, ToolReason};
 
-/// Row id this module owns. The stub test reads it; lib code does not.
-#[cfg_attr(not(test), allow(dead_code))]
-pub const ROW: &str = "B5";
-
 /// Frozen input/output contract for row B5 (`browser_download`).
 pub fn schema() -> Value {
     json!({
@@ -73,7 +69,7 @@ fn sha256(data: &[u8]) -> String {
         msg.push(0);
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for (i, word) in w[..16].iter_mut().enumerate() {
             *word = u32::from_be_bytes([
@@ -210,13 +206,11 @@ fn cancelled(prose: String, code: ToolCode, reason: ToolReason, record: &Value) 
 /// Dispatcher entry point for the B5 fill lane.
 pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     let started = Instant::now();
-    if let Err(e) = check_unknown(
+    check_unknown(
         "browser_download",
         args,
         &["dir", "accept", "timeoutMs", "maxBytes", "filename"],
-    ) {
-        return Err(e);
-    }
+    )?;
 
     let dir_str = args.get("dir").and_then(|v| v.as_str()).ok_or_else(|| {
         invalid(
@@ -367,7 +361,9 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     if state != "completed" {
         cleanup_partials(&dir, &names);
         let prose = match state {
-            "aborted" => format!("browser_download: download exceeded maxBytes and was cancelled"),
+            "aborted" => {
+                "browser_download: download exceeded maxBytes and was cancelled".to_string()
+            }
             "canceled" | "interrupted" => {
                 format!("browser_download: download was cancelled ({state})")
             }

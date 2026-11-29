@@ -373,7 +373,7 @@ async fn page_url(rig: &Rig, name: &str) -> String {
 /// matches, normally in well under a second.
 async fn wait_legacy_page(rig: &Rig, want: &str, cap: Duration) -> Result<(), String> {
     let deadline = Instant::now() + cap;
-    let mut last = String::from("no evaluate completed");
+    let mut last;
     loop {
         let r = browser_engine::call(
             "evaluate",

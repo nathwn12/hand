@@ -32,10 +32,6 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::browser::{Browser, CdpSender};
 use crate::tools::{check_unknown, ok_text, ToolCode, ToolErr, ToolReason};
 
-/// Row id this module owns. Kept for the scaffold's contract test.
-#[cfg_attr(not(test), allow(dead_code))]
-pub const ROW: &str = "B3";
-
 const TOOL: &str = "network";
 
 /// All arguments the interception contract accepts. The five actions route
@@ -51,39 +47,6 @@ const ALLOWED: &[&str] = &[
     "offline",
     "blockedUrls",
 ];
-
-/// Frozen input/output contract for row B3. `blockedUrls` is the one optional
-/// parameter added by the reconciliation: a context-scoped
-/// `Network.setBlockedURLs` so fixture loads can skip image/font classes.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn schema() -> Value {
-    json!({
-        "name": "network",
-        "title": "Browser network interception",
-        "description": "Route, mock, abort, offline and restore, scoped to one browser context. \
-            A route lives on its context and is removed when that context is torn down.",
-        "inputSchema": {"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["route", "mock", "abort", "offline", "restore"]},
-            "pattern": {"type": "string"},
-            "url": {"type": "string"},
-            "body": {},
-            "status": {"type": "integer", "minimum": 100},
-            "headers": {"type": "object", "additionalProperties": {"type": "string"}},
-            "context": {"type": "string"},
-            "offline": {"type": "boolean"},
-            "blockedUrls": {"type": "array", "items": {"type": "string"}}
-        }, "required": ["action"], "additionalProperties": false},
-        "outputSchema": {"type": "object", "properties": {
-            "ok": {"type": "boolean"},
-            "action": {"type": "string"},
-            "routeId": {"type": "string"},
-            "context": {"type": "string"},
-            "removed": {"type": "integer", "minimum": 0},
-            "offline": {"type": "boolean"}
-        }, "required": ["ok"], "additionalProperties": false},
-        "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
-    })
-}
 
 #[derive(Clone)]
 enum RuleKind {
@@ -234,9 +197,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
                 }
             }
             '?' => {
-                for i in 1..=t.len() {
-                    cur[i] = prev[i - 1];
-                }
+                cur[1..=t.len()].copy_from_slice(&prev[..t.len()]);
             }
             c => {
                 for i in 1..=t.len() {
@@ -769,12 +730,9 @@ mod tests {
         let removed = futures_lite_block(on_context_gone(&browser, "id-a"));
         assert_eq!(removed, 1, "only jar-a's route is removed");
         let st = state.try_lock().expect("uncontended in test");
+        assert!(st.armed.contains_key("id-b"), "another context stays armed");
         assert!(
-            st.armed.get("id-b").is_some(),
-            "another context stays armed"
-        );
-        assert!(
-            st.offline.get("id-a").is_none(),
+            !st.offline.contains_key("id-a"),
             "jar-a's offline is lifted"
         );
         assert_eq!(
