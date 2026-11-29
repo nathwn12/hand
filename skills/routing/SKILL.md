@@ -1,6 +1,6 @@
 ---
 name: routing
-description: Route work between hand's browser and desktop domains and avoid damaging the host: sessions, scoping, and cleanup rules.
+description: Route work between hand's browser and desktop domains and avoid damaging the host; sessions, scoping, and cleanup rules.
 ---
 
 # routing
