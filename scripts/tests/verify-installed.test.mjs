@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const CLI = resolve(dirname(fileURLToPath(import.meta.url)), "..", "verify-installed.mjs");
 const VERSION = "0.5.1";
@@ -19,13 +19,17 @@ const FILES = {
   "bin/hand-mcp.js": "#!/usr/bin/env node\nconsole.log(\"hi\");\n",
 };
 
-function tarball(files) {
+const asBytes = (value) => (Buffer.isBuffer(value) ? value : Buffer.from(value, "utf8"));
+
+// Entries carry their raw archive name so a fixture can be hostile (duplicate,
+// traversal-shaped). Normal fixtures use tarball(), which adds the npm prefix.
+function tarEntries(entries) {
   const parts = [];
-  for (const [name, text] of Object.entries(files)) {
-    const bytes = Buffer.from(text, "utf8");
+  for (const [name, value] of entries) {
+    const bytes = asBytes(value);
     const header = Buffer.alloc(512);
     const write = (field, offset, length) => Buffer.from(field, "utf8").copy(header, offset, 0, length);
-    write("package/" + name, 0, 100);
+    write(name, 0, 100);
     write("0000644\0", 100, 8);
     write("0000000\0", 108, 8);
     write("0000000\0", 116, 8);
@@ -43,15 +47,20 @@ function tarball(files) {
   return gzipSync(Buffer.concat([...parts, Buffer.alloc(1024)]));
 }
 
-function fixture(t, installedFiles, publishedFiles = FILES, latest = VERSION) {
+function tarball(files) {
+  return tarEntries(Object.entries(files).map(([name, value]) => ["package/" + name, value]));
+}
+
+// registryOptions: integrity (string | null to omit), shasum (optional).
+function fixture(t, installedFiles, publishedFiles = FILES, latest = VERSION, registryOptions = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hand-verify-installed-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const [name, text] of Object.entries(installedFiles)) {
+  for (const [name, value] of Object.entries(installedFiles)) {
     const path = join(dir, name);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, text);
+    writeFileSync(path, asBytes(value));
   }
-  return { dir, bytes: tarball(publishedFiles), latest };
+  return { dir, bytes: tarball(publishedFiles), latest, ...registryOptions };
 }
 
 function localRegistry(t, fixtureData) {
@@ -64,11 +73,13 @@ function localRegistry(t, fixtureData) {
     if (url === "/hand-mcp/latest") return send(JSON.stringify({ version: fixtureData.latest }), "application/json");
     if (url === "/hand-mcp/" + VERSION) {
       const base = "http://127.0.0.1:" + server.address().port;
-      const record = {
-        version: VERSION,
-        dist: { tarball: base + "/hand-mcp/-/hand-mcp-" + VERSION + ".tgz" },
-      };
-      return send(JSON.stringify(record), "application/json");
+      const dist = { tarball: base + "/hand-mcp/-/hand-mcp-" + VERSION + ".tgz" };
+      const integrity = fixtureData.integrity === undefined
+        ? "sha512-" + createHash("sha512").update(fixtureData.bytes).digest("base64")
+        : fixtureData.integrity;
+      if (integrity !== null) dist.integrity = integrity;
+      if (fixtureData.shasum) dist.shasum = fixtureData.shasum;
+      return send(JSON.stringify({ version: VERSION, dist }), "application/json");
     }
     if (url === "/hand-mcp/-/hand-mcp-" + VERSION + ".tgz") return send(fixtureData.bytes, "application/octet-stream");
     res.writeHead(404);
@@ -87,8 +98,8 @@ function run(path, registry) {
     let out = "";
     let err = "";
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => { out += chunk; });
     child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => { out += chunk; });
     child.stderr.on("data", (chunk) => { err += chunk; });
     child.on("error", fail);
     child.on("close", (status) => done({ status, out, err }));
@@ -153,4 +164,76 @@ test("verification never writes to the installed tree", async (t) => {
   const result = await run(data.dir, await localRegistry(t, data));
   assert.equal(result.status, 0, result.out + result.err);
   assert.deepEqual(treeHashes(data.dir), before);
+});
+
+test("missing registry digest: exit 2, no silent pass", async (t) => {
+  const data = fixture(t, FILES, FILES, VERSION, { integrity: null });
+  const result = await run(data.dir, await localRegistry(t, data));
+  assert.equal(result.status, 2, result.out + result.err);
+  assert.match(result.err, /has no usable integrity metadata/, result.err);
+});
+
+test("unusable registry integrity: exit 2 with a named cause", async (t) => {
+  const data = fixture(t, FILES, FILES, VERSION, { integrity: "sha512-!!!" });
+  const result = await run(data.dir, await localRegistry(t, data));
+  assert.equal(result.status, 2, result.out + result.err);
+  assert.match(result.err, /unusable registry integrity for 0\.5\.1/, result.err);
+});
+
+test("shasum-only registry record still verifies", async (t) => {
+  const shasum = createHash("sha1").update(tarball(FILES)).digest("hex");
+  const data = fixture(t, FILES, FILES, VERSION, { integrity: null, shasum });
+  const result = await run(data.dir, await localRegistry(t, data));
+  assert.equal(result.status, 0, result.out + result.err);
+  assert.match(result.out, /^VERDICT PASS: identical/m);
+});
+
+test("duplicate archive path: exit 2, rejected before comparison", async (t) => {
+  const data = fixture(t, FILES);
+  data.bytes = tarEntries([
+    ["package/bin/hand-mcp.js", FILES["bin/hand-mcp.js"]],
+    ["package/bin/hand-mcp.js", "#!/usr/bin/env node\nconsole.log(\"evil\");\n"],
+  ]);
+  const result = await run(data.dir, await localRegistry(t, data));
+  assert.equal(result.status, 2, result.out + result.err);
+  assert.match(result.err, /duplicate archive path "bin\/hand-mcp\.js"/, result.err);
+});
+
+test("traversal-shaped archive record: exit 2, rejected before comparison", async (t) => {
+  const data = fixture(t, FILES);
+  data.bytes = tarEntries([["package/../../escape.js", "escape\n"]]);
+  const result = await run(data.dir, await localRegistry(t, data));
+  assert.equal(result.status, 2, result.out + result.err);
+  assert.match(result.err, /unsafe archive path .*escape\.js/, result.err);
+});
+
+test("binary CRLF-shaped change stays divergent (no text normalisation)", async (t) => {
+  const published = Buffer.from([0x4d, 0x5a, 0x0a, 0x00, 0x90, 0x01, 0x02]);
+  const installed = Buffer.from([0x4d, 0x5a, 0x0d, 0x0a, 0x00, 0x90, 0x01, 0x02]);
+  const data = fixture(t, { ...FILES, "bin/hand-mcp.exe": installed }, { ...FILES, "bin/hand-mcp.exe": published });
+  const result = await run(data.dir, await localRegistry(t, data));
+  assert.equal(result.status, 1, result.out + result.err);
+  assert.match(result.out, /^divergent bin\/hand-mcp\.exe @2 \(/m, result.out);
+  assert.match(result.out, /^VERDICT FAIL: bin\/hand-mcp\.exe @2: /m, result.out);
+});
+
+test("known text file without an extension still normalises CRLF", async (t) => {
+  const installed = { ...FILES, LICENSE: FILES.LICENSE.replace("\n", "\r\n") };
+  const data = fixture(t, installed);
+  const result = await run(data.dir, await localRegistry(t, data));
+  assert.equal(result.status, 0, result.out + result.err);
+  assert.match(result.out, /^cosmetic LICENSE @\d+ \(line endings only/m, result.out);
+});
+
+test("ambiguous default install requires explicit --path", async (t) => {
+  const share = mkdtempSync(join(tmpdir(), "hand-verify-share-"));
+  t.after(() => rmSync(share, { recursive: true, force: true }));
+  for (const version of ["0.5.1", "0.5.2"]) {
+    const pkg = join(share, "hand-mcp-" + version, "node_modules", "hand-mcp");
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "hand-mcp", version }));
+  }
+  const mod = await import(pathToFileURL(CLI).href);
+  assert.equal(typeof mod.defaultInstalled, "function", "selection must be testable without touching the real home dir");
+  assert.throws(() => mod.defaultInstalled(share), /pass --path/);
 });

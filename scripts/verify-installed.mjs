@@ -2,13 +2,14 @@
 // Read-only proof that the installed hand-mcp package matches the registry.
 // Usage: node scripts/verify-installed.mjs [--path <installed-dir>] [--registry <url>]
 //   --path      package root or the hand-mcp-<version> directory that contains it
-//               (default: the hand-mcp-<version> directory under ~/.local/share)
+//               (default: the single hand-mcp-<version> install under ~/.local/share;
+//               more than one install requires an explicit --path)
 //   --registry  registry base URL (default: https://registry.npmjs.org)
 // No npm install, no publish, no writes to the installed tree. Node 22+, no deps.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 
@@ -66,15 +67,16 @@ function packageRoot(candidate) {
   die(candidate + " has no package.json and no node_modules/" + NAME + "/package.json");
 }
 
-function defaultInstalled() {
-  const share = join(homedir(), ".local", "share");
+// A directory name is not evidence of what is in use: never guess between
+// several installs. The caller pins the one that matters with --path.
+export function defaultInstalled(share = join(homedir(), ".local", "share")) {
   if (!existsSync(share)) die("no " + share + ": pass --path to the installed package");
   const dirs = readdirSync(share)
     .filter((entry) => new RegExp("^" + NAME + "-\\d").test(entry) && existsSync(join(share, entry, "node_modules", NAME, "package.json")))
     .sort((a, b) => compareVersions(a.slice(NAME.length + 1), b.slice(NAME.length + 1)));
   if (!dirs.length) die("no " + NAME + "-<version> install under " + share + ": pass --path");
-  if (dirs.length > 1) console.log("note: " + dirs.length + " versioned installs; using " + dirs.at(-1) + " (pass --path to pin)");
-  return join(share, dirs.at(-1), "node_modules", NAME);
+  if (dirs.length > 1) die("multiple " + NAME + "-<version> installs under " + share + ": " + dirs.join(", ") + "; pass --path to select");
+  return join(share, dirs[0], "node_modules", NAME);
 }
 
 function installedVersion(packageDir) {
@@ -108,6 +110,27 @@ async function getJson(url) {
   catch (error) { die("unreadable registry JSON at " + url + ": " + error.message); }
 }
 
+// A digest is a precondition, not an optional extra: without one the byte
+// comparison would prove nothing about the registry artefact. Normal npm
+// records carry sha512 integrity; a well-formed shasum is the only fallback.
+function registryDigest(record, version) {
+  const dist = record.dist ?? {};
+  if (dist.integrity !== undefined) {
+    const match = typeof dist.integrity === "string"
+      ? /^(sha512|sha256|sha1)-([A-Za-z0-9+/]+={0,2})$/.exec(dist.integrity)
+      : null;
+    if (!match) die("unusable registry integrity for " + version + ": " + JSON.stringify(dist.integrity));
+    return { algorithm: match[1], expected: match[2], encoding: "base64", kind: "integrity", label: dist.integrity };
+  }
+  if (dist.shasum !== undefined) {
+    if (typeof dist.shasum !== "string" || !/^[0-9a-f]{40}$/i.test(dist.shasum)) {
+      die("unusable registry shasum for " + version + ": " + JSON.stringify(dist.shasum));
+    }
+    return { algorithm: "sha1", expected: dist.shasum.toLowerCase(), encoding: "hex", kind: "shasum", label: dist.shasum };
+  }
+  die("registry record for " + version + " has no usable integrity metadata (integrity or shasum)");
+}
+
 async function registryArtifacts(base, version) {
   const encoded = encodeURIComponent(NAME);
   const latest = (await getJson(base + "/" + encoded + "/latest")).version;
@@ -116,18 +139,10 @@ async function registryArtifacts(base, version) {
   if (record.version !== version) die("registry has no record for " + NAME + "@" + version);
   const url = record.dist?.tarball;
   if (typeof url !== "string" || !/^https?:\/\//i.test(url)) die("registry record for " + version + " has no tarball URL");
+  const digest = registryDigest(record, version);
   const bytes = Buffer.from(await (await get(url, "application/octet-stream")).arrayBuffer());
-  if (record.dist.integrity) {
-    const [algorithm, expected] = record.dist.integrity.split("-", 2);
-    if (algorithm !== "sha512" && algorithm !== "sha256" && algorithm !== "sha1") {
-      die("unsupported registry integrity algorithm " + algorithm);
-    }
-    const actual = createHash(algorithm).update(bytes).digest("base64");
-    if (actual !== expected) die("tarball integrity mismatch for " + version + ": expected " + record.dist.integrity);
-  } else if (record.dist.shasum) {
-    const actual = createHash("sha1").update(bytes).digest("hex");
-    if (actual !== record.dist.shasum) die("tarball shasum mismatch for " + version + ": expected " + record.dist.shasum);
-  }
+  const actual = createHash(digest.algorithm).update(bytes).digest(digest.encoding);
+  if (actual !== digest.expected) die("tarball " + digest.kind + " mismatch for " + version + ": expected " + digest.label);
   return { latest, bytes };
 }
 
@@ -154,6 +169,17 @@ function paxPath(body) {
   return null;
 }
 
+// Comparison keys are not filesystem paths, but a hostile record can still
+// smuggle a traversal, an absolute path or a second meaning for one key.
+function archiveKey(name, raw) {
+  const parts = name.split("/");
+  if (!name || name.startsWith("/") || name.includes("\\") || /[\x00-\x1f\x7f]/.test(name)
+      || parts.some((part) => part === "" || part === "." || part === "..")) {
+    die("unsafe archive path " + JSON.stringify(raw ?? name));
+  }
+  return name;
+}
+
 // Minimal ustar/GNU/PAX reader: npm tarballs are gzip + tar with regular files.
 export function readTarball(bytes) {
   const tar = gunzipSync(bytes);
@@ -170,12 +196,14 @@ export function readTarball(bytes) {
     const type = String.fromCharCode(header[156]);
     if (type === "L") { longPath = body.toString("utf8").replace(/\0.*$/s, "").trim(); continue; }
     if (type === "x") { longPath = paxPath(body); continue; }
-    if (type !== "0" && type !== "\0" && type !== "7") continue;
-    let name = longPath ?? (header[345] ? tarString(header, 345, 155) + "/" + tarString(header, 0, 100) : tarString(header, 0, 100));
+    if (type !== "0" && type !== "\0" && type !== "7") { longPath = null; continue; }
+    const raw = longPath ?? (header[345] ? tarString(header, 345, 155) + "/" + tarString(header, 0, 100) : tarString(header, 0, 100));
     longPath = null;
+    let name = raw;
     if (name.startsWith("./")) name = name.slice(2);
     if (name.startsWith("package/")) name = name.slice("package/".length);
-    if (!name || name.endsWith("/")) continue;
+    name = archiveKey(name, raw);
+    if (files.has(name)) die("duplicate archive path " + JSON.stringify(name));
     files.set(name, Buffer.from(body));
   }
   return files;
@@ -201,8 +229,14 @@ function firstDifference(left, right) {
   return left.length === right.length ? -1 : common;
 }
 
-// CRLF-only differences are cosmetic; every other byte difference is not.
-// Implemented on buffers so a 20 MB executable is never decoded as text.
+// Normalisation is a text convention, not a byte equivalence. Only known text
+// files are compared modulo CRLF; native executables are compared raw.
+const TEXT_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".json", ".md", ".txt", ".ts", ".tsx", ".jsx", ".yml", ".yaml", ".css", ".html", ".xml", ".sh", ".ps1", ".map"]);
+const TEXT_NAMES = new Set(["LICENSE", "LICENCE", "README", "NOTICE", "COPYING", "CHANGELOG", "AUTHORS"]);
+function isTextFile(path) {
+  return TEXT_EXTENSIONS.has(extname(path).toLowerCase()) || TEXT_NAMES.has(basename(path).toUpperCase());
+}
+
 export function normaliseEol(bytes) {
   let count = 0;
   for (let i = 0; i + 1 < bytes.length; i += 1) if (bytes[i] === 13 && bytes[i + 1] === 10) count += 1;
@@ -216,10 +250,10 @@ export function normaliseEol(bytes) {
   return out;
 }
 
-export function classify(installedBytes, publishedBytes) {
+export function classify(installedBytes, publishedBytes, path = "") {
   const offset = firstDifference(installedBytes, publishedBytes);
   if (offset === -1) return { status: "identical", offset: null };
-  if (Buffer.compare(normaliseEol(installedBytes), normaliseEol(publishedBytes)) === 0) {
+  if (isTextFile(path) && Buffer.compare(normaliseEol(installedBytes), normaliseEol(publishedBytes)) === 0) {
     return { status: "cosmetic", offset, reason: "line endings only (CRLF normalised to LF)" };
   }
   return { status: "divergent", offset };
@@ -237,7 +271,7 @@ export function compareTrees(installed, published) {
     } else if (!remote) {
       rows.push({ path, status: "divergent", offset: 0, detail: "absent from published tarball" });
     } else {
-      const result = classify(local, remote);
+      const result = classify(local, remote, path);
       rows.push({
         path,
         ...result,
@@ -255,7 +289,9 @@ function formatRows(rows) {
 }
 
 export async function verify({ path, registry: base = DEFAULT_REGISTRY }) {
+  const inferred = !path;
   const packageDir = packageRoot(path ? resolve(path) : defaultInstalled());
+  if (inferred) console.log("checked " + packageDir + " (inferred; pass --path to pin)");
   const version = installedVersion(packageDir);
   const { latest, bytes } = await registryArtifacts(base, version);
   const rows = compareTrees(readInstalled(packageDir), readTarball(bytes));
