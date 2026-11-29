@@ -18,6 +18,9 @@
 //! `fixture source must exist`, which is the red line this slice starts from.
 
 #[path = "desktop_fixture/anchor_layout.rs"]
+// Shared vocabulary: each matrix test uses a subset, and the fixture app
+// includes the same file, so unused items here are not dead in the product.
+#[allow(dead_code)]
 mod anchor_layout;
 
 use serde_json::{json, Value};
@@ -991,7 +994,7 @@ unsafe extern "system" fn cover_proc(hwnd: *mut c_void, msg: u32, w: usize, l: i
 impl Cover {
     fn over(rect: [i64; 4]) -> Self {
         let class = "HandAnchorCover\0".encode_utf16().collect::<Vec<_>>();
-        let brush = unsafe { CreateSolidBrush(0x0028_28_28) };
+        let brush = unsafe { CreateSolidBrush(0x0028_2828) };
         let mut wc: WndClass = unsafe { std::mem::zeroed() };
         wc.wnd_proc = Some(cover_proc);
         wc.background = brush;
@@ -1885,7 +1888,7 @@ fn clipboard_contention_does_not_fail() {
     let _ = holder.join();
     let text = common::text_of(&f);
     let sc = f["result"]["structuredContent"].clone();
-    if common::is_error(&f) || sc["results"][0]["ok"] == serde_json::Value::from(false) {
+    if common::is_error(&f) || sc["results"][0]["ok"] == false {
         let row = sc["results"][0].clone();
         assert_eq!(
             row["code"].as_str().unwrap_or(""),

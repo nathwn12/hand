@@ -2781,6 +2781,10 @@ impl Burst {
 /// `allow_cursor:true` opt-in and a locked HWND. Every screen point is
 /// guarded against the target BEFORE anything is queued; a refusal names the
 /// window actually found. Never calls `SetForegroundWindow`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "burst args are passed as explicit validated fields so the gate's refusal path stays readable"
+)]
 fn real_pointer_step(
     i: usize,
     typ_v: &Value,
@@ -4012,13 +4016,8 @@ pub fn do_burst(args: &DoArgs) -> String {
                         delivered = "uia";
                         let pre = element_state(tgt, &path);
                         effect = match pre {
-                            Some(pre) => {
-                                if wait_state_change(tgt, &path, &pre) {
-                                    "verified"
-                                } else {
-                                    "pattern-returned"
-                                }
-                            }
+                            Some(pre) if wait_state_change(tgt, &path, &pre) => "verified",
+                            Some(_) => "pattern-returned",
                             None => "pattern-returned",
                         };
                     } else {
@@ -6888,10 +6887,9 @@ mod tests {
     fn do_burst_clip_retry(args: &DoArgs) -> Value {
         for _ in 0..10 {
             let payload = sc(&do_burst(args));
-            let unavailable = payload["results"].as_array().is_some_and(|rs| {
-                rs.iter()
-                    .any(|r| r["code"] == Value::from("clipboard_unavailable"))
-            });
+            let unavailable = payload["results"]
+                .as_array()
+                .is_some_and(|rs| rs.iter().any(|r| r["code"] == "clipboard_unavailable"));
             if !unavailable {
                 return payload;
             }
@@ -8694,7 +8692,7 @@ mod tests {
         for action in bad {
             let out = do_burst(&DoArgs {
                 target: target.clone(),
-                ..DoArgs::new(&[action.clone()])
+                ..DoArgs::new(std::slice::from_ref(&action))
             });
             let payload = sc(&out);
             let r = &payload["results"][0];
@@ -8715,7 +8713,7 @@ mod tests {
         let action = serde_json::json!({"type": "click", "x": 32767, "y": -32768});
         let out = do_burst(&DoArgs {
             target: target.clone(),
-            ..DoArgs::new(&[action.clone()])
+            ..DoArgs::new(std::slice::from_ref(&action))
         });
         let payload = sc(&out);
         assert_eq!(
@@ -8797,7 +8795,7 @@ mod tests {
                 .ok()
                 .and_then(|p| p.file_name().map(|f| f.to_string_lossy().to_string()))
                 .unwrap_or_else(|| "puppet.exe".to_string()),
-            "className": format!("PuppetFixture"),
+            "className": "PuppetFixture".to_string(),
         }))
         .unwrap();
         let _ = (&a, &b);

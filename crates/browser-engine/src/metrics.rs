@@ -350,7 +350,7 @@ mod tests {
         let (url, srv) = serve_fixture().await;
         let port = url
             .split(':')
-            .last()
+            .next_back()
             .and_then(|s| s.split('/').next())
             .and_then(|s| s.parse::<u16>().ok())
             .expect("fixture port");

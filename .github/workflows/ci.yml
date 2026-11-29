@@ -79,10 +79,11 @@ jobs:
       - name: fmt
         if: steps.scope.outputs.code == 'true'
         run: cargo fmt --all --check
-      # Warnings are printed, not fatal, until the tracked lint debt is zero; a compile error still fails here. Flip on `-- -D warnings` in the commit that clears the list.
+      # The tracked lint debt is zero: the same workspace-wide, all-targets,
+      # deny-warnings gate as the rust profile runs here.
       - name: clippy
         if: steps.scope.outputs.code == 'true'
-        run: cargo clippy --all-targets --locked
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: docs-check
         if: steps.scope.outputs.code == 'true'
         run: node docs-check.mjs --strict

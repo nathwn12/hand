@@ -808,7 +808,7 @@ mod tests {
         );
         assert_eq!(
             out["restored_rect"],
-            Value::from(want_placement.iter().copied().collect::<Vec<i32>>()),
+            Value::from(want_placement.to_vec()),
             "restore reports the original geometry: {out}"
         );
         assert_eq!(
@@ -1002,7 +1002,8 @@ mod tests {
         let _g = crate::fixture::desktop();
         let f = crate::fixture::Fixture::new();
         let h = f.hwnd();
-        for flag in [false] {
+        {
+            let flag = false;
             let out = do_window(&WinArgs {
                 action: "maximize".to_string(),
                 title: None,

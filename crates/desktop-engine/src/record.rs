@@ -500,7 +500,6 @@ fn record_fields(
 /// closed TOOL_RECORD.outputSchema. Keeping assembly here, rather than inline
 /// in the dispatch loop, lets the schema-containment test build every real
 /// path with the same code production uses.
-
 /// A complete recording: base fields and measured invariants, no error
 /// fields at all.
 fn success_reply(mut payload: Map<String, Value>, witness: Witness, target: i64) -> Value {

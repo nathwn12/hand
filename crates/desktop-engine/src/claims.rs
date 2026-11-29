@@ -392,10 +392,10 @@ mod tests {
                 scan_code_consts(&text, &mut found);
             }
             if let Some(body) = fn_body(&text, "fn win_code_of") {
-                scan_quoted(&body, &mut found);
+                scan_quoted(body, &mut found);
             }
             if let Some(body) = fn_body(&text, "fn wire(&self)") {
-                scan_quoted(&body, &mut found);
+                scan_quoted(body, &mut found);
             }
         }
 

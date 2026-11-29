@@ -325,7 +325,7 @@ pub fn dispatch_diff(a: &DiffArgs) -> String {
                 px: {
                     let n = base.w as usize * base.h as usize;
                     let mut px = vec![0u8; n * 3];
-                    for (i, chunk) in px.chunks_exact_mut(3).enumerate() {
+                    for (i, chunk) in px.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                         let dim = (crate::cap::gray_of(
                             base.px[3 * i],
                             base.px[3 * i + 1],

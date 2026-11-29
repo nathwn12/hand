@@ -2504,7 +2504,7 @@ impl Browser {
         match guard.as_ref() {
             Some(inner) => {
                 let mut o = inner.shared.nav_obs.lock().await;
-                std::mem::replace(&mut *o, NavObs::default()).observed()
+                std::mem::take(&mut *o).observed()
             }
             None => NavObs::default().observed(),
         }
@@ -3441,6 +3441,12 @@ impl Browser {
             p.prompt_text = t;
         }
         Ok(p.clone())
+    }
+}
+
+impl Default for Browser {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

@@ -1054,7 +1054,7 @@ pub(crate) fn optional_string_arg(
 /// arm: errors return as `Err` and `call` turns them into the same envelope.
 #[inline(never)]
 async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
-    if let Err(e) = check_unknown(
+    check_unknown(
         "click",
         args,
         &[
@@ -1065,9 +1065,7 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
             "button",
             "clickCount",
         ],
-    ) {
-        return Err(e);
-    }
+    )?;
     let el = match alias_target("click", args) {
         Ok(Some(target)) => target,
         Ok(None) => {
@@ -3910,13 +3908,14 @@ mod tests {
     #[test]
     fn form_submit_click_survives_debug_stack() {
         // A bounded worker stack makes the debug-build overflow deterministic
-        // in-process. 1.8 MB is below tokio's 2 MB default: the old nested
-        // dispatcher poll dies here, the extracted one fits. The stdio server
-        // needs the full 2 MB because its engine task adds a few more frames,
-        // which is why the shipped debug binary dies at the exact same call.
+        // in-process. Use tokio's real 2 MB default: the old nested dispatcher
+        // poll died at that size in the shipped debug binary, while the
+        // extracted one fits. A tighter 1.85 MB threshold failed the
+        // workspace-wide build (which adds workspace-unified codegen frames)
+        // even though production has the full 2 MB.
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
-            .thread_stack_size(1850 * 1024)
+            .thread_stack_size(2 * 1024 * 1024)
             .enable_all()
             .build()
             .unwrap();
@@ -4085,7 +4084,7 @@ async fn tool_snapshot_ax(
     let mut items: Vec<Value> = Vec::new();
     let mut object_ids: Vec<String> = Vec::new();
     let mut n_ok: usize = 0;
-    for (cand, got) in cands.iter().zip(resolved.into_iter()) {
+    for (cand, got) in cands.iter().zip(resolved) {
         let oid = got.ok().and_then(|v| {
             v.get("object")
                 .and_then(|o| o.get("objectId"))
@@ -4105,7 +4104,7 @@ async fn tool_snapshot_ax(
         enrich_objects_in(browser, frame_session.as_deref(), &object_ids).await;
     let enrich_map: serde_json::Map<String, Value> = items
         .iter()
-        .zip(enrich_vals.into_iter())
+        .zip(enrich_vals)
         .filter_map(|(it, v)| {
             let r = it.get("ref").and_then(|x| x.as_str())?.to_string();
             Some((r, v))
@@ -4592,6 +4591,10 @@ async fn capture_stable(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "screenshot options mirror the published tool inputSchema one for one"
+)]
 pub(crate) async fn tool_screenshot(
     browser: &Browser,
     full_page: bool,
@@ -5310,6 +5313,10 @@ fn select_preflight_fn(val_lit: &str, txt_lit: &str) -> String {
 /// same shape the old in-page click reported (h0 from preflight, h1/rs read
 /// live after dispatch). A CDP dispatch failure is a typed error at the call
 /// site (never a silent no-op); the settle/dialog/`click_ok` path is unchanged.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "click dispatch fields are the validated wire arguments; a params struct would hide that contract"
+)]
 async fn click_dispatch(
     browser: &Browser,
     x: f64,
@@ -6423,6 +6430,10 @@ async fn tool_form(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
 /// every event is `Input.dispatchMouseEvent` and no `DataTransfer` is touched.
 /// With one, CDP drag interception carries the mime items into a trusted
 /// `drop`; interception is restored on success, error and cancellation.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "drag fields are the validated wire arguments; a params struct would hide that contract"
+)]
 async fn tool_drag(
     browser: &Browser,
     from: Option<&str>,

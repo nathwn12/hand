@@ -8,7 +8,6 @@
 /// with the product's `source` rect; the matrix finds the green cross centroid
 /// in the decoded PNG and asserts it lands within 1 px of the client origin
 /// (journaled by the fixture) plus `CROSS`.
-
 pub const WINDOW_CLASS: &str = "HandAnchorFixture";
 pub const WINDOW_TITLE_PREFIX: &str = "hand-anchor-fixture";
 

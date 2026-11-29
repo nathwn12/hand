@@ -28,7 +28,7 @@ Most agent tooling makes you choose: a browser MCP *or* a desktop MCP. hand is b
 - **Evidence, not vibes.** Every capture reports the backend, the window it matched, whether the frame was blank or stale, and whether the foreground window and cursor stayed put.
 - **Refusals that say why.** Typed error codes beside the prose. Cancellation and budget answer `outcome: unknown, retry: unsafe` instead of implying the work stopped.
 - **Code-mode ready.** Every tool carries an output schema, so a code-mode host builds a typed API. A healthy run writes nothing to the terminal; diagnostics open only with `HAND_DEBUG=1`.
-- **One binary.** No browser download step at runtime, no Python sidecar. `npx hand-mcp` and go.
+- **One server binary.** It ships in the npm tarball; on a fresh machine the first `mcp` start downloads the pinned Chrome for Testing from Google, verifies it and caches it for later runs. No Python sidecar.
 
 ## Install
 

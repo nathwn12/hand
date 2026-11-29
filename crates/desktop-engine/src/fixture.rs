@@ -235,7 +235,7 @@ unsafe extern "system" fn guarded_edit_wndproc(hwnd: HWND, msg: u32, w: usize, l
 /// Install the typing guard on a fixture EDIT (called on the fixture thread
 /// right after the control is created).
 unsafe fn guard_edit(hwnd: HWND) {
-    let new_proc = guarded_edit_wndproc as usize as isize;
+    let new_proc = (guarded_edit_wndproc as *const () as usize) as isize;
     let old = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, new_proc);
     if old != 0 {
         OLD_EDIT_PROC.store(old as usize, Ordering::SeqCst);

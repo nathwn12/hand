@@ -622,7 +622,7 @@ async fn observe_network(browser: &Browser, expected: &Value) -> Result<Value, S
     }
     let matched_count = matched.len();
     let matched_sample: Vec<Value> = matched.into_iter().take(5).collect();
-    near.sort_by(|a, b| b.0.cmp(&a.0));
+    near.sort_by_key(|a| std::cmp::Reverse(a.0));
     let closest: Vec<Value> = near
         .into_iter()
         .take(5)
@@ -944,7 +944,7 @@ fn compare_ax(expected: &Value, observed: &Value) -> Vec<Value> {
 /// Dispatcher entry point for the B2 fill lane.
 pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     let started = Instant::now();
-    if let Err(e) = check_unknown(
+    check_unknown(
         "browser_assert",
         args,
         &[
@@ -956,9 +956,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             "context",
             "page",
         ],
-    ) {
-        return Err(e);
-    }
+    )?;
     let kind = args.get("kind").and_then(|v| v.as_str()).ok_or_else(|| {
         invalid(
             "browser_assert: missing required arg 'kind'".to_string(),
