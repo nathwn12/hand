@@ -1577,22 +1577,35 @@ fn copy_reads_the_selection() {
         ]),
         serde_json::Value::Null,
     );
-    assert_eq!(r["ok"], serde_json::Value::from(true), "{r}");
-    let got = r["results"][4]["text"]
-        .as_str()
-        .expect("clipboard_get text");
-    assert_eq!(
-        got.as_bytes(),
-        text.as_bytes(),
-        "clipboard_get must read the selection: {r}"
-    );
+    // Read the fixture's own ground truth before the clipboard assertion so
+    // an environment with no session clipboard fails with a typed diagnostic
+    // instead of a bare "text mismatch". Empty is never accepted as a pass.
     let copy = app.last(|l| l.starts_with("copy_hex="), "the fixture's copy");
+    let sel = app.last(|l| l.starts_with("selection="), "the selection");
+    let row = r["results"][4].clone();
+    let got = row["text"].as_str().unwrap_or("");
+    if got.as_bytes() != text.as_bytes() {
+        let fixture_copied = conf_hex(&copy["copy_hex=".len()..]).as_bytes() == text.as_bytes();
+        let whole_selected = sel.starts_with("selection=0,");
+        assert!(
+            !(fixture_copied && whole_selected),
+            "ENVIRONMENT PRECONDITION: the hidden-desktop fixture copied the whole \
+             selection ({copy}, {sel}), but clipboard_get returned no text ({row}). \
+             A non-interactive runner has no session clipboard visible to the engine; \
+             this is not a clipboard_get fault. The empty read is not a pass."
+        );
+        assert_eq!(
+            got.as_bytes(),
+            text.as_bytes(),
+            "clipboard_get must read the selection: {r}"
+        );
+    }
+    assert_eq!(r["ok"], serde_json::Value::from(true), "{r}");
     assert_eq!(
         conf_hex(&copy["copy_hex=".len()..]).as_bytes(),
         text.as_bytes(),
         "{copy}"
     );
-    let sel = app.last(|l| l.starts_with("selection="), "the selection");
     assert!(
         sel.starts_with("selection=0,"),
         "the whole text was selected: {sel}"
@@ -1875,12 +1888,34 @@ fn clipboard_contention_does_not_fail() {
     let _g = conf_serial();
     let _clip = ConfClipboard::save();
     let mut s = common::Session::spawn();
-    let holder = std::thread::spawn(|| unsafe {
-        if OpenClipboard(std::ptr::null_mut()) != 0 {
-            std::thread::sleep(std::time::Duration::from_millis(12));
-            CloseClipboard();
+    // Deterministic precondition: seed a known CF_UNICODETEXT and prove it is
+    // readable before contending. Without the seed, clipboard_get returns the
+    // normal `no_text_format` state, which the typed-refusal branch below would
+    // misread as a contention failure.
+    const SEED: &str = "contention-seed";
+    _clip.write(SEED);
+    assert_eq!(
+        _clip.read(),
+        SEED,
+        "clipboard must hold CF_UNICODETEXT before contention"
+    );
+    // Do not read until the holder really owns the clipboard; otherwise the
+    // reader can win the race and no contention is ever exercised.
+    let (opened_tx, opened_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || unsafe {
+        for _ in 0..30 {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                let _ = opened_tx.send(());
+                std::thread::sleep(std::time::Duration::from_millis(12));
+                CloseClipboard();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
     });
+    opened_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("contention thread never opened the clipboard");
     let f = s.call(
         "desktop_do",
         serde_json::json!({"actions": [{"type": "clipboard_get"}]}),
