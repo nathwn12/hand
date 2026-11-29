@@ -79,6 +79,20 @@ fn skills_list_and_read() {
         contents[0]["text"].as_str().unwrap().as_bytes(),
         bytes.as_slice()
     );
+    // The raw scalar is what a strict YAML consumer parses. An unquoted
+    // colon-space is the known hazard; a quoted value may carry it legally.
+    let raw = contents[0]["text"].as_str().unwrap();
+    let value = raw
+        .lines()
+        .find_map(|line| line.strip_prefix("description:"))
+        .expect("raw description line")
+        .trim();
+    let quoted = (value.starts_with('"') && value.ends_with('"'))
+        || (value.starts_with('\'') && value.ends_with('\''));
+    assert!(
+        quoted || !value.contains(": "),
+        "unquoted description carries a colon-space: {value}"
+    );
 
     // skills/get
     let get_resp = s.request("skills/get", json!({"uri": "skill://routing/SKILL.md"}));
