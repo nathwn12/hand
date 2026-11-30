@@ -63,19 +63,19 @@ fn restored_schema_facts_stay_published() {
 
     // A missing mask coordinate is coerced to zero by the visual engine; without
     // this required[] the mask is silently dropped and compare still succeeds.
-    let visual = tool(&tools, "browser_visual");
+    let visual = tool(tools, "browser_visual");
     contains_all(
         &visual["inputSchema"]["properties"]["maskRects"]["items"]["required"],
         &["x", "y", "w", "h"],
     );
 
     // Without minProperties, {} runs no condition and returns ok:true.
-    let wait = tool(&tools, "browser_wait_for");
+    let wait = tool(tools, "browser_wait_for");
     assert_eq!(wait["inputSchema"]["minProperties"], json!(1));
 
     // A cookie needs a value and an origin; two empty anyOf branches would make
     // the published origin rule vacuously true.
-    let cookies = &tool(&tools, "browser_context")["inputSchema"]["properties"]["cookies"]["items"];
+    let cookies = &tool(tools, "browser_context")["inputSchema"]["properties"]["cookies"]["items"];
     contains_all(&cookies["required"], &["name", "value"]);
     let branches = cookies["anyOf"].as_array().expect("cookie origin anyOf");
     assert_eq!(
@@ -115,7 +115,7 @@ fn restored_schema_facts_stay_published() {
             &["field", "action"][..],
         ),
     ] {
-        let mut node = &tool(&tools, name)["inputSchema"];
+        let mut node = &tool(tools, name)["inputSchema"];
         for segment in path {
             node = &node[*segment];
         }
