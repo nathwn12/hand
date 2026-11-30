@@ -600,6 +600,17 @@ impl ToolErr {
         json!({"content": [{"type": "text", "text": self.prose}], "isError": true, "structuredContent": self.sc})
     }
 
+    /// Attach a named fact to an existing typed failure without changing its
+    /// code, reason or prose. Used when a rollback itself fails: the primary
+    /// failure stays the one the caller must fix, and the rollback problem is
+    /// named alongside it.
+    pub(crate) fn with_extra(mut self, key: &str, value: Value) -> Self {
+        if let Some(obj) = self.sc.as_object_mut() {
+            obj.insert(key.to_string(), value);
+        }
+        self
+    }
+
     /// The human-readable half (used by tests and by multi-step receipts that
     /// must name a failed step in prose).
     #[cfg(test)]
@@ -3675,6 +3686,41 @@ mod tests {
         }
     }
 
+    /// A per-step budget of u64::MAX is an unbounded hang. The tool must
+    /// refuse it with a typed error naming the hard bound, before any step
+    /// is dispatched.
+    #[tokio::test]
+    async fn run_rejects_an_unbounded_step_budget() {
+        let browser = crate::Browser::new();
+        let reply = super::call(
+            "run",
+            &json!({
+                "steps": [{"tool": "navigate", "args": {"url": "about:blank"}}],
+                "timeoutMs": u64::MAX
+            }),
+            &browser,
+        )
+        .await;
+        let out = &reply["structuredContent"];
+        assert_eq!(out["code"], "invalid_args", "{reply}");
+        assert_eq!(out["reason"], "bad_value", "{reply}");
+        assert!(out["maxMs"].is_u64(), "name the bound: {reply}");
+    }
+
+    #[test]
+    fn run_timeout_step_names_what_was_waited() {
+        let timed_out = super::RunStep {
+            tool: "navigate".to_string(),
+            ms: 1234,
+            reply: serde_json::Value::Null,
+            timed_out: true,
+        };
+        let reply = super::run_account(&[timed_out], 1, 1234);
+        assert_eq!(reply["steps"][0]["status"], "error", "{reply}");
+        assert_eq!(reply["steps"][0]["error"]["waitedMs"], 1234, "{reply}");
+        assert_eq!(reply["steps"][0]["error"]["tool"], "navigate", "{reply}");
+    }
+
     #[test]
     fn run_assert_false_verdict_is_a_failed_batch() {
         let ran = super::collect_steps(&[assert_step(json!(false))], false);
@@ -6180,7 +6226,8 @@ fn run_account(ran: &[RunStep], requested: usize, total_ms: i64) -> Value {
             failed += 1;
             json!({"index": i + 1, "tool": s.tool, "status": "error", "ms": s.ms,
                    "error": {"code": ToolCode::Timeout.as_str(),
-                             "reason": ToolReason::BudgetExceeded.as_str(), "tool": s.tool}})
+                             "reason": ToolReason::BudgetExceeded.as_str(),
+                             "tool": s.tool, "waitedMs": s.ms}})
         } else {
             let is_error = s
                 .reply
@@ -6250,14 +6297,17 @@ async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         .get("continueOnError")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    // A caller-supplied u64 budget is effectively unbounded: one stalled
+    // step would hold the call and burn the caller's budget. Hard-bound it.
+    const MAX_STEP_TIMEOUT_MS: u64 = 120_000;
     let timeout_ms = match args.get("timeoutMs") {
         None => 30_000u64,
         Some(v) => match v.as_u64() {
-            Some(n) if n >= 1 => n,
+            Some(n) if (1..=MAX_STEP_TIMEOUT_MS).contains(&n) => n,
             _ => {
                 return Err(ToolErr::typed(
-                    "run: 'timeoutMs' must be an integer >= 1".to_string(),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "run", "arg": "timeoutMs"}),
+                    format!("run: 'timeoutMs' must be an integer in 1..={MAX_STEP_TIMEOUT_MS}ms (a larger budget leaves a stalled step unbounded and burns the caller's time)"),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "run", "arg": "timeoutMs", "maxMs": MAX_STEP_TIMEOUT_MS}),
                 ))
             }
         },

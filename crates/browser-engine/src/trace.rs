@@ -100,10 +100,29 @@ fn traces() -> &'static Mutex<HashMap<u64, TraceState>> {
     TRACES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn cleanup(dir: &Path, files: &[String]) {
+/// Remove only the files this tool wrote. Every deletion that fails is
+/// returned as `(name, reason)` so a caller can name what survived and what
+/// to do about it; a swallowed error would let cancel claim a clean removal
+/// while a caller-owned path still holds the artifact.
+fn cleanup(dir: &Path, files: &[String]) -> Vec<(String, String)> {
+    let mut failed = Vec::new();
     for name in files {
-        let _ = std::fs::remove_file(dir.join(name));
+        if let Err(e) = std::fs::remove_file(dir.join(name)) {
+            failed.push((name.clone(), e.to_string()));
+        }
     }
+    failed
+}
+
+fn cleanup_failed(failed: &[(String, String)]) -> Option<serde_json::Value> {
+    if failed.is_empty() {
+        return None;
+    }
+    let items = failed
+        .iter()
+        .map(|(name, reason)| json!({"file": name, "reason": reason}))
+        .collect::<Vec<_>>();
+    Some(json!(items))
 }
 
 fn now_ms() -> u64 {
@@ -633,11 +652,23 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
                 None => (PathBuf::new(), Vec::new()),
             }
         };
-        cleanup(&dir, &files);
+        let failed = cleanup(&dir, &files);
+        let note = if files.is_empty() {
+            "no active trace".to_string()
+        } else if failed.is_empty() {
+            "trace artifacts removed".to_string()
+        } else {
+            let names = failed
+                .iter()
+                .map(|(name, reason)| format!("{name} ({reason})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("could not remove {names}; delete those files yourself, then retry cancel")
+        };
         return ok(json!({
             "ok": true, "dir": dir.to_string_lossy(), "files": [],
             "bytes": 0, "redactions": [],
-            "note": if files.is_empty() { "no active trace" } else { "trace artifacts removed" }
+            "note": note
         }));
     }
     if action != "start" {
@@ -676,8 +707,11 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
                 video_info = info;
             }
             Err(e) => {
-                cleanup(&dir, &created);
-                return Err(e);
+                let failed = cleanup(&dir, &created);
+                return Err(match cleanup_failed(&failed) {
+                    Some(report) => e.with_extra("cleanupFailed", report),
+                    None => e,
+                });
             }
         }
     }
@@ -694,8 +728,11 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     let (files, bytes, redactions) = match outcome {
         Ok(v) => v,
         Err(e) => {
-            cleanup(&dir, &created);
-            return Err(e);
+            let failed = cleanup(&dir, &created);
+            return Err(match cleanup_failed(&failed) {
+                Some(report) => e.with_extra("cleanupFailed", report),
+                None => e,
+            });
         }
     };
     traces().lock().unwrap_or_else(|e| e.into_inner()).insert(
@@ -729,13 +766,49 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_redactions, avi_mjpeg, clamp_note, iso_utc, pad_slots, video_duration_arg,
-        video_slots, DEFAULT_VIDEO_MS, MARKER, MAX_VIDEO_MS, MIN_VIDEO_MS, ROW,
+        apply_redactions, avi_mjpeg, clamp_note, handle, iso_utc, pad_slots, traces, TraceState,
+        video_duration_arg, video_slots, DEFAULT_VIDEO_MS, MARKER, MAX_VIDEO_MS, MIN_VIDEO_MS, ROW,
     };
+    use serde_json::json;
 
     #[test]
     fn row_is_b6() {
         assert_eq!(ROW, "B6");
+    }
+
+    /// Cancel must not claim a clean removal when a file it wrote cannot be
+    /// deleted. A directory named like the artifact makes `remove_file`
+    /// fail deterministically on Windows; a plain file would hide it.
+    #[tokio::test]
+    async fn cancel_names_a_failed_deletion_instead_of_silent_success() {
+        let dir = tempfile::tempdir().expect("trace dir");
+        std::fs::create_dir(dir.path().join("trace.avi")).expect("seed");
+        let browser = crate::Browser::new();
+        traces()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                browser.id(),
+                TraceState {
+                    dir: dir.path().to_path_buf(),
+                    files: vec!["trace.avi".to_string()],
+                },
+            );
+        let reply = handle(&browser, &json!({"action": "cancel"}))
+            .await
+            .expect("cancel never errors for an absent bundle");
+        let out = &reply["structuredContent"];
+        assert_eq!(out["ok"], true, "{reply}");
+        let note = out["note"].as_str().unwrap_or("");
+        assert!(note.contains("trace.avi"), "name the file: {out}");
+        assert!(
+            note.to_ascii_lowercase().contains("retry"),
+            "name the recovery: {out}"
+        );
+        assert!(
+            !note.contains("trace artifacts removed"),
+            "never claim a clean removal: {out}"
+        );
     }
 
     #[test]
