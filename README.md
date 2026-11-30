@@ -32,9 +32,15 @@ Most agent tooling makes you choose: a browser MCP *or* a desktop MCP. hand is b
 
 ## Install
 
-```powershell
-npx -y hand-mcp --version
+Add hand to OpenCode with its official MCP command:
+
+```sh
+opencode mcp add hand -- npx -y hand-mcp
 ```
+
+The same command works on Windows, macOS and Linux: OpenCode spawns `npx` directly, so no `cmd /c` wrapper is needed. It writes the project config; pass `--global` to write the global config instead, or `--env key=value` to give the server an environment variable.
+
+Or edit the config yourself. The global config file is `%USERPROFILE%\.config\opencode\opencode.jsonc` on Windows and `~/.config/opencode/opencode.jsonc` on macOS and Linux. Path values also accept `{env:USERPROFILE}` / `{env:HOME}` — config syntax, not shell expansion.
 
 ```jsonc
 {
@@ -42,7 +48,7 @@ npx -y hand-mcp --version
     "servers": {
       "hand": {
         "type": "local",
-        "command": ["cmd", "/c", "npx", "-y", "hand-mcp"]
+        "command": ["npx", "-y", "hand-mcp"]
       }
     }
   }
@@ -50,6 +56,8 @@ npx -y hand-mcp --version
 ```
 
 The client spawns npx, which runs the bundled binary and speaks newline-delimited JSON-RPC 2.0 on stdio. stdout carries protocol frames only; diagnostics go to stderr. A global install is not supported on purpose; the server belongs in the client's process tree.
+
+Verify the launcher with `npx -y hand-mcp --version`.
 
 From source: `cargo build --release`, then `hand doctor` proves the build, the pinned engines and the browser path.
 

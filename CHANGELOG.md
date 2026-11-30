@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.3] - 2026-11-30
+
+### Fixed
+
+- The README installed hand with `cmd /c npx` and led with `npx --version` instead of OpenCode's own MCP command. Install now starts with `opencode mcp add hand -- npx -y hand-mcp`, keeps the raw `mcp.servers` block as a portable `["npx", "-y", "hand-mcp"]` alternative, and names the global config path on Windows and macOS/Linux. The command form is identical on every platform; no runtime or tool behaviour changed.
+
 ## [0.5.2] - 2026-11-29
 
 ### Fixed
