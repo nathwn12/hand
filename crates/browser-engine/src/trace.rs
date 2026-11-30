@@ -792,8 +792,8 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_redactions, avi_mjpeg, clamp_note, handle, iso_utc, pad_slots, rollback_error, traces,
-        ToolErr, TraceState, video_duration_arg, video_slots, DEFAULT_VIDEO_MS, MARKER,
+        apply_redactions, avi_mjpeg, clamp_note, handle, iso_utc, pad_slots, rollback_error,
+        traces, video_duration_arg, video_slots, ToolErr, TraceState, DEFAULT_VIDEO_MS, MARKER,
         MAX_VIDEO_MS, MIN_VIDEO_MS, ROW,
     };
     use serde_json::json;
@@ -815,16 +815,13 @@ mod tests {
             .expect_err("remove_file on a directory fails")
             .to_string();
         let browser = crate::Browser::new();
-        traces()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                browser.id(),
-                TraceState {
-                    dir: dir.path().to_path_buf(),
-                    files: vec!["trace.avi".to_string()],
-                },
-            );
+        traces().lock().unwrap_or_else(|e| e.into_inner()).insert(
+            browser.id(),
+            TraceState {
+                dir: dir.path().to_path_buf(),
+                files: vec!["trace.avi".to_string()],
+            },
+        );
 
         let first = handle(&browser, &json!({"action": "cancel"}))
             .await
@@ -845,8 +842,7 @@ mod tests {
             .await
             .expect("the retained trace makes retry work");
         assert_eq!(
-            second["structuredContent"]["note"],
-            "trace artifacts removed",
+            second["structuredContent"]["note"], "trace artifacts removed",
             "{second}"
         );
     }
@@ -867,8 +863,7 @@ mod tests {
         assert!(prose.contains("trace.har"), "{env}");
         assert!(prose.contains(&os_reason), "{env}");
         assert_eq!(
-            env["structuredContent"]["cleanupFailed"][0]["file"],
-            "trace.har",
+            env["structuredContent"]["cleanupFailed"][0]["file"], "trace.har",
             "{env}"
         );
         assert!(

@@ -3706,13 +3706,9 @@ mod tests {
     fn run_schema_publishes_the_step_budget_maximum() {
         let listed = list();
         let tools = listed["tools"].as_array().expect("tools array");
-        let run = tools
-            .iter()
-            .find(|t| t["name"] == "run")
-            .expect("run tool");
+        let run = tools.iter().find(|t| t["name"] == "run").expect("run tool");
         assert_eq!(
-            run["inputSchema"]["properties"]["timeoutMs"]["maximum"],
-            120_000,
+            run["inputSchema"]["properties"]["timeoutMs"]["maximum"], 120_000,
             "{run}"
         );
     }
@@ -3728,8 +3724,7 @@ mod tests {
         at_bound["timeoutMs"] = json!(120_000);
         let accepted = super::call("run", &at_bound, &browser).await;
         assert_eq!(
-            accepted["structuredContent"]["steps"][0]["error"]["tool"],
-            "evaluate",
+            accepted["structuredContent"]["steps"][0]["error"]["tool"], "evaluate",
             "the step was dispatched: {accepted}"
         );
 
@@ -3781,8 +3776,7 @@ mod tests {
         let reply = super::run_account(&[timed_out], 1, 1234);
         assert_eq!(reply["steps"][0]["ms"], 1234, "{reply}");
         assert_eq!(
-            reply["steps"][0]["error"]["reason"],
-            "step_budget_exceeded",
+            reply["steps"][0]["error"]["reason"], "step_budget_exceeded",
             "{reply}"
         );
         assert!(
@@ -6437,9 +6431,7 @@ async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         let begun = std::time::Instant::now();
         let reply = tokio::time::timeout(
             std::time::Duration::from_millis(effective_step_budget_ms(
-                timeout_ms,
-                tool,
-                &step_args,
+                timeout_ms, tool, &step_args,
             )),
             Box::pin(call(tool, &step_args, browser)),
         )
