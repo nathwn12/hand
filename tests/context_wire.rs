@@ -310,7 +310,10 @@ fn catalog_publishes_browser_context_with_its_closed_action_set() {
     // No runtime consumer reads outputSchema; result bodies are asserted by
     // the dispatch tests in tests/browser_contexts.rs. Annotations are contract:
     // an absent destructiveHint makes create/destroy look harmless to a client.
-    assert!(entry.get("outputSchema").is_none(), "outputSchema is not published");
+    assert!(
+        entry.get("outputSchema").is_none(),
+        "outputSchema is not published"
+    );
     assert_eq!(
         entry["annotations"]["destructiveHint"].as_bool(),
         Some(true),

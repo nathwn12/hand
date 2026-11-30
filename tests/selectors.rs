@@ -939,7 +939,10 @@ fn resolved_is_declared_in_every_element_tools_schema() {
             .as_object()
             .unwrap_or_else(|| panic!("{name} must declare its input properties: {input}"));
         for key in ["selector", "element"] {
-            assert!(props.contains_key(key), "{name}.{key} must stay a parameter");
+            assert!(
+                props.contains_key(key),
+                "{name}.{key} must stay a parameter"
+            );
         }
     }
 }

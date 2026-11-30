@@ -402,9 +402,12 @@ fn tool_bodies_are_engine_bodies_under_the_prefix() {
                     continue;
                 }
                 let path = &rewrite.path;
-                let floor_value = value_at(want.get(key).unwrap_or(&Value::Null), path).unwrap_or_else(|| {
-                    panic!("{name} {key} {path}: declared rewrite path is absent from the floor")
-                });
+                let floor_value = value_at(want.get(key).unwrap_or(&Value::Null), path)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{name} {key} {path}: declared rewrite path is absent from the floor"
+                        )
+                    });
                 let published_value = value_at(got.get(key).unwrap_or(&Value::Null), path).unwrap_or_else(|| {
                     panic!("{name} {key} {path}: declared rewrite path is absent from the published body")
                 });

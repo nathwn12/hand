@@ -41,7 +41,11 @@ fn tools_list_stays_within_the_measured_budget_with_all_44_tools() {
         .as_array()
         .expect("tools/list returned a tools array");
 
-    assert_eq!(tools.len(), 44, "the published catalog must keep all 44 tools");
+    assert_eq!(
+        tools.len(),
+        44,
+        "the published catalog must keep all 44 tools"
+    );
 
     let payload = serde_json::to_string(tools).expect("tools serialize");
     assert!(
@@ -74,20 +78,42 @@ fn restored_schema_facts_stay_published() {
     let cookies = &tool(&tools, "browser_context")["inputSchema"]["properties"]["cookies"]["items"];
     contains_all(&cookies["required"], &["name", "value"]);
     let branches = cookies["anyOf"].as_array().expect("cookie origin anyOf");
-    assert_eq!(branches.len(), 2, "cookie origin has url and domain branches");
+    assert_eq!(
+        branches.len(),
+        2,
+        "cookie origin has url and domain branches"
+    );
     for branch in branches {
         assert!(
-            branch["required"].as_array().is_some_and(|keys| !keys.is_empty()),
+            branch["required"]
+                .as_array()
+                .is_some_and(|keys| !keys.is_empty()),
             "every cookie origin branch must require a key: {branch}"
         );
     }
 
     // Batch items and pointer endpoints must still name their mandatory fields.
     for (name, path, keys) in [
-        ("browser_drag", &["properties", "fromPoint", "required"][..], &["x", "y"][..]),
-        ("browser_drag", &["properties", "toPoint", "required"][..], &["x", "y"][..]),
-        ("browser_run", &["properties", "steps", "items", "required"][..], &["tool"][..]),
-        ("browser_form", &["properties", "fields", "items", "required"][..], &["field", "action"][..]),
+        (
+            "browser_drag",
+            &["properties", "fromPoint", "required"][..],
+            &["x", "y"][..],
+        ),
+        (
+            "browser_drag",
+            &["properties", "toPoint", "required"][..],
+            &["x", "y"][..],
+        ),
+        (
+            "browser_run",
+            &["properties", "steps", "items", "required"][..],
+            &["tool"][..],
+        ),
+        (
+            "browser_form",
+            &["properties", "fields", "items", "required"][..],
+            &["field", "action"][..],
+        ),
     ] {
         let mut node = &tool(&tools, name)["inputSchema"];
         for segment in path {
@@ -105,7 +131,12 @@ fn every_tool_keeps_its_safety_annotations() {
     for entry in tools {
         let name = entry["name"].as_str().unwrap_or("<unnamed>");
         let hints = &entry["annotations"];
-        for key in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] {
+        for key in [
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
+        ] {
             assert!(
                 hints[key].is_boolean(),
                 "{name} must publish the {key} hint (the MCP default would mislabel it)"

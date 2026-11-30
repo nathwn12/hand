@@ -404,8 +404,16 @@ fn every_acting_tool_declares_target_and_the_gate_flags() {
     );
     // Defaults and per-property prose are compacted out of tools/list; the
     // tool description carries the opt-in contract and the typed refusals.
-    for flag in ["allow_clipboard", "allow_foreground", "allow_cursor", "restore_clipboard", "cursor_restore"] {
-        let value = props.get(flag).unwrap_or_else(|| panic!("do must declare {flag}"));
+    for flag in [
+        "allow_clipboard",
+        "allow_foreground",
+        "allow_cursor",
+        "restore_clipboard",
+        "cursor_restore",
+    ] {
+        let value = props
+            .get(flag)
+            .unwrap_or_else(|| panic!("do must declare {flag}"));
         assert_eq!(
             value.get("type").and_then(|t| t.as_str()),
             Some("boolean"),
@@ -415,7 +423,13 @@ fn every_acting_tool_declares_target_and_the_gate_flags() {
     let description = tool(&tools, "desktop_do")["description"]
         .as_str()
         .unwrap_or("");
-    for phrase in ["allow_foreground", "cursor", "global clipboard", "point_not_target", "expect_fp"] {
+    for phrase in [
+        "allow_foreground",
+        "cursor",
+        "global clipboard",
+        "point_not_target",
+        "expect_fp",
+    ] {
         assert!(
             description.contains(phrase),
             "desktop_do description must name {phrase}: {description}"
