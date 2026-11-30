@@ -192,6 +192,14 @@ context module beside that list, so the wire carries 36 `browser_*` bodies and
   tests pass, 255 desktop tests pass with `--skip live_` (29 live tests
   filtered out, 1 ignored).
 
+The 0.6.1 additions are contracts in [ADR-0002](../adr/0002-real-keyboard-input-is-opt-in.yaml),
+[ADR-0003](../adr/0003-canvas-windows-are-typed-and-read-by-ocr.yaml), [ADR-0004](../adr/0004-capture-frame-and-dpi-are-stated.yaml) and
+[ADR-0005](../adr/0005-perception-is-measured-framed-and-background-safe.yaml), not changes to the pinned floor: every new desktop
+argument or reply field must enter `baseline/declared-additions.json` through
+the catalog seam before publication. The four perception numbers are
+unmeasured targets in [PERFORMANCE.md](PERFORMANCE.md), not compatibility
+claims.
+
 ## Intentional differences
 
 1. **Cancellation is domain-specific.**
@@ -530,3 +538,6 @@ this route is an option, not a replacement. The artifact's signature was not ver
   `docs/CAPABILITIES.md`.
 - Crash isolation between the domains: both engines share one process. Failure
   routing is by prefix; process failure is shared.
+- 0.6.1 perception and input contracts as proved compatibility: they are
+  decisions on in-flight code, not receipts. See the records above and the
+  unmeasured targets in [PERFORMANCE.md](PERFORMANCE.md).

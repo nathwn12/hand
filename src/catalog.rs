@@ -59,8 +59,8 @@ pub const BROWSER_TOOLS: [&str; 36] = [
     "clipboard",
 ];
 
-/// The 7 Puppet tools plus hand's recording tool, in catalog order.
-pub const DESKTOP_TOOLS: [&str; 8] = [
+/// The 7 Puppet tools plus hand's recording and canvas-perception tools, in catalog order.
+pub const DESKTOP_TOOLS: [&str; 9] = [
     "screenshot",
     "diff",
     "list_windows",
@@ -69,6 +69,7 @@ pub const DESKTOP_TOOLS: [&str; 8] = [
     "cursor",
     "elements",
     "record",
+    "text",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +142,7 @@ fn description_for(name: &str) -> Option<&'static str> {
         "desktop_cursor" => "Use instead of PowerShell/Cursor.Position: cursor discovery.\nReturns {x,y,screens}; read-only.",
         "desktop_elements" => "Use instead of PowerShell/UIA: element discovery.\nWindow UI Automation elements as JSON, no pixels/input; pass target or hwnd.",
         "desktop_record" => "Use instead of ffmpeg/PowerShell: desktop recording.\nOne targeted window to MJPEG AVI, no focus/pointer/clipboard; target and absolute .avi out required. Returns path, bytes, frames.",
+        "desktop_text" => "Use instead of guessing pixels on a canvas window: local OCR and perception.\nProbes UIA first; a window with native controls is refused (use desktop_elements). Refuses minimized, missing OCR language pack and failed capture with one cause + next_action. Returns words/blocks with box, centre and a named pixel heuristic confidence, layout classes with evidence, client and screen rects with dpi, z (null when paint order is unobservable), pixel grid and measured ms.",
         _ => return None,
     })
 }

@@ -2,6 +2,38 @@
 
 All notable changes to this project will be documented in this file.
 
+
+## [0.6.1] - 2026-12-01
+
+Desktop gains perception and real input, and both say what they did. Every number below was printed by the gate or the seam that produced it; the rows that could not be measured are listed as limits, not filled in.
+
+### Added
+
+- `desktop_text`: local OCR for windows that have no native controls, through the Windows OCR engine with no network and no second service. Each word carries client and screen rects, a centre, a confidence with its basis, its line and block, and a z index; lines, blocks and layout classes (heading, body line, button, button background, field, list row, image) carry the evidence rule that produced them, and the reply carries its own capture, OCR and perception timings beside the pixel grid, DPI and clamp state. It refuses with one cause and one next_action — no language pack, no capture, minimized window — instead of an empty result dressed as success.
+- An element walk that finds no controls is now typed: `elements:{empty:true, reason:"no_native_controls", depth, count}`, so an agent switches strategy instead of concluding the window is empty.
+- Real keyboard input, opt-in: `delivery` names what every action used (`posted`, `sendinput`, `cursor`, `uia`, `foreground`, `none`). `type` sends `KEYEVENTF_UNICODE` and `key`/`hotkey` send real virtual-key events only behind `allow_foreground`, a locked target and one bounded focus re-acquire; the default stays posted and never takes focus.
+- `verify` on `type`, scroll and drag, the same opt-in pixel diff `key` had: `changed` plus the changed bounding box, so a mutation is proven rather than assumed.
+- Geometry in every click reply: `point` in client pixels with `coordSpace:"client"`, and `relocked`/`relock_attempts`/`relocks` beside it, so a caller reads what it hit and whether the target had to be re-resolved.
+- Capture states its frame and its scale: `capture.frame` (`window`/`client`), `frame_rect`, `window.dpi`, `window.created`, `capture.scale_kind:"clamp"` with `max_px`, `scale_notice`, `capture.z_index`, and an `origin` block carrying the frame-to-client mapping. `list_windows` rows now carry `z_index` (0 frontmost) from the same enumeration the capture reply uses.
+- Four decision records (0002–0005) for opt-in input, canvas perception, the capture frame and the measured-perception contract.
+
+### Changed
+
+- `desktop_screenshot` returns the same frame for the same target twice in a row. The measured defect behind it was one hwnd captured as 746x593 and later as 762x632 at `scale:1`.
+- A second capture of an unchanged window costs 64.6 ms through the reuse probe against 243.5 ms for the stale-retry path, and `capture.reused` is true only when the probe and the full-pixel signature agree within the 2000 ms window; any doubt takes the slow path.
+- `desktop_do`'s schema now declares the delivery selection, the required key name, `verify`, the click echo and the re-lock contract.
+
+### Fixed
+
+- A key with no name no longer reports `unknown key name ""`. `bad_key_name` names the argument used (`name` or `keys`) and the valid set.
+- A canvas-drawn window no longer answers with an empty element list that reads as "nothing here".
+
+### Known limits
+
+- OCR is unproven on a host without a Windows OCR language pack, which is this machine. The tool refuses with the action that fixes it; the speed and recall targets in `docs/PERFORMANCE.md` stay marked unmeasured until a host with the pack reports them.
+- Text actually landing in a third-party app is unproven: the fixture swallows characters, so only `changed:0`/`bbox:null` was exercised.
+- The focus-change half of the ten-second lock test could not run here; `SetForegroundWindow` returned 0 in this session, so identity and dimension stability are proven across ten seconds and across a foreground switch are not.
+- `desktop_screenshot`'s public arguments still default to the window frame; the frame request is reachable at the engine entry point and is not yet exposed on the tool.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 

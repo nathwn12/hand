@@ -637,6 +637,10 @@ struct Walk {
     win: i64,
     walker: Iface,
     max_depth: i64,
+    /// Raw child nodes actually visited, including ones with no accepted
+    /// control. Reported with an empty result so "no controls" carries the
+    /// depth and count the walk really tried instead of a bare empty list.
+    visited: usize,
 }
 
 /// Page policy for the element walk: skip the first `offset` accepted
@@ -718,6 +722,7 @@ impl Walk {
             if self.pager.finished {
                 return;
             }
+            self.visited += 1;
             let p = if path.is_empty() {
                 i.to_string()
             } else {
@@ -792,6 +797,9 @@ impl Walk {
 /// remain past the returned page).
 type UiaPage = (Vec<Map<String, Value>>, bool, bool, Option<usize>);
 
+/// Full walk result including the raw nodes visited (for empty-result proof).
+type WalkPage = (Vec<Map<String, Value>>, usize, bool, bool, Option<usize>);
+
 /// Depth-first UIA walk of hwnd's subtree (puppet.py:1097-1201).
 /// Returns (entries, truncated, depth_capped, next_offset); raises (Err)
 /// when UIA is unusable, with the `UIA ControlFromHandle failed:` prefix.
@@ -804,11 +812,27 @@ pub fn uia_element_list(hwnd: HWND, max_depth: i64, offset: usize) -> Result<Uia
     crate::deadline::bound(
         crate::deadline::Family::Uia,
         "uia_element_list",
-        move || uia_element_list_inner(h as HWND, max_depth, offset),
+        move || {
+            let (entries, _, truncated, depth_capped, next_offset) =
+                walk_page(h as HWND, max_depth, offset)?;
+            Ok((entries, truncated, depth_capped, next_offset))
+        },
     )?
 }
 
-fn uia_element_list_inner(hwnd: HWND, max_depth: i64, offset: usize) -> Result<UiaPage, String> {
+/// Bounded structural probe: the number of raw child nodes actually visited
+/// and the depth limit applied, with no accepted-control filter. Used to
+/// report depth/count behind an empty UIA result honestly instead of guessing.
+/// Same COM, same depth bound and same deadline family as the element walk.
+pub fn uia_walk_probe(hwnd: HWND, max_depth: i64) -> Result<(usize, i64), String> {
+    let h = hwnd as i64;
+    crate::deadline::bound(crate::deadline::Family::Uia, "uia_walk_probe", move || {
+        let (_, visited, _, _, _) = walk_page(h as HWND, max_depth, 0)?;
+        Ok((visited, max_depth))
+    })?
+}
+
+fn walk_page(hwnd: HWND, max_depth: i64, offset: usize) -> Result<WalkPage, String> {
     let auto = automation()?;
     let root = element_from_handle(&auto, hwnd)
         .map_err(|hr| format!("UIA ControlFromHandle failed: {}", crate::hr_text(hr)))?;
@@ -822,10 +846,12 @@ fn uia_element_list_inner(hwnd: HWND, max_depth: i64, offset: usize) -> Result<U
         win,
         walker,
         max_depth,
+        visited: 0,
     };
     w.walk(&root, "", 0);
     Ok((
         w.entries,
+        w.visited,
         w.pager.truncated,
         w.depth_capped,
         w.pager.next_offset(),

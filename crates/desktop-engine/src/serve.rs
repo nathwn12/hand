@@ -21,6 +21,10 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+/// Local perception schema, defined here rather than in the pinned
+/// schemas.rs because it is a hand addition, not a Puppet tool body.
+pub const TOOL_TEXT: &str = r#"{"name":"text","title":"Text","annotations":{"title":"Text","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"description":"Local OCR and perception for a canvas-drawn window with no native controls.\nProbes the UIA tree first; a window exposing native controls is refused with one cause and one next_action (use desktop_elements). Refuses a minimized window, a failed capture, or a missing OCR language pack the same way.\nReturns text words with box/centre/confidence, lines and blocks, layout classes each with the evidence rule that earned them, client x/y/w/h plus the same rect in screen px and the window dpi, z (null with a reason when paint order is unobservable), the pixel grid and measured capture/OCR/total ms. Confidence is a named pixel heuristic: Windows.Media.Ocr exposes no per-word score. Read-only: no focus, no input, no network.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"title":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},"hwnd":{"anyOf":[{"type":"integer"},{"type":"null"}],"default":null},"max_depth":{"type":"integer","minimum":1,"maximum":32,"default":8},"target":{"anyOf":[{"type":"object","additionalProperties":false,"properties":{"hwnd":{"type":"integer"},"pid":{"type":"integer"},"exe":{"type":"string"},"appId":{"type":"string"},"titleContains":{"type":"string"},"className":{"type":"string"}}},{"type":"string"},{"type":"null"}],"default":null}}}}"#;
+
 /// Worker pool: four workers drain `tools/call` jobs so one long call
 /// (a 60s `wait`, a 300s `wait_for`, a 60s settle) never blocks `ping`,
 /// `initialize`, `tools/list`, or a `notifications/cancelled`.
@@ -121,7 +125,7 @@ fn init_result(params: &Value) -> String {
 }
 
 fn tools_list_result() -> String {
-    format!("{{\"tools\":[{TOOL_SCREENSHOT},{TOOL_DIFF},{TOOL_LIST_WINDOWS},{TOOL_WINDOW},{TOOL_DO},{TOOL_CURSOR},{TOOL_ELEMENTS},{TOOL_RECORD}]}}")
+    format!("{{\"tools\":[{TOOL_SCREENSHOT},{TOOL_DIFF},{TOOL_LIST_WINDOWS},{TOOL_WINDOW},{TOOL_DO},{TOOL_CURSOR},{TOOL_ELEMENTS},{TOOL_RECORD},{TOOL_TEXT}]}}")
 }
 
 /// `server/discover` (2026-07-28 discovery path): the full known-version
@@ -360,6 +364,44 @@ fn call_elements(args: &Map<String, Value>) -> String {
         model.next_offset,
     );
     let mut o = o;
+    // A canvas-drawn window yields an empty list that reads like "no elements".
+    // Make it typed: the agent must see why, and the depth/count actually tried.
+    if o.get("elements")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.is_empty())
+        && !model
+            .detail
+            .get("empty_reason")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.starts_with("win32 fallback failed"))
+    {
+        let probe = crate::uia::uia_walk_probe(hwnd_r.unwrap(), md);
+        let mut e = Map::new();
+        e.insert("empty".to_string(), Value::from(true));
+        e.insert("reason".to_string(), Value::from("no_native_controls"));
+        e.insert(
+            "depth".to_string(),
+            probe
+                .as_ref()
+                .map(|(_, d)| Value::from(*d))
+                .unwrap_or(Value::Null),
+        );
+        e.insert(
+            "count".to_string(),
+            probe
+                .as_ref()
+                .map(|(v, _)| Value::from(*v as i64))
+                .unwrap_or(Value::Null),
+        );
+        if probe.is_err() {
+            e.insert("count_reason".to_string(), Value::from("uia_probe_failed"));
+        }
+        o.insert("elements".to_string(), Value::Object(e));
+        o.insert(
+            "empty_reason".to_string(),
+            Value::from("no_native_controls"),
+        );
+    }
     if let Some(l) = &locked {
         o.insert("targetLocked".to_string(), Value::from(l.hwnd));
         if let Some(id) = &l.app_id {
@@ -374,6 +416,211 @@ fn call_elements(args: &Map<String, Value>) -> String {
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as i64 },
         cur_after,
         hwnd_r.unwrap() as i64,
+        &mut o,
+    );
+    wrapped_text(&py_dumps(&Value::Object(o)))
+}
+
+fn text_refusal(code: &str, error: String, next_action: &str) -> String {
+    let mut p = Map::new();
+    p.insert("ok".to_string(), Value::from(false));
+    p.insert("code".to_string(), Value::from(code));
+    p.insert("error".to_string(), Value::from(error));
+    p.insert("next_action".to_string(), Value::from(next_action));
+    wrapped_text(&py_dumps(&Value::Object(p)))
+}
+
+/// Local perception for a canvas-drawn window. Target locked and revalidated
+/// per call, UIA probed first so a window that answered UIA is never OCR'd,
+/// capture through the existing PrintWindow/BitBlt path, OCR in-process.
+/// Read-only: no focus, no pointer, no foreground fallback.
+fn call_text(args: &Map<String, Value>) -> String {
+    let mut errs = Vec::new();
+    let fg_before =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as i64 };
+    let mut cur_before = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    let cursor_before =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cur_before) != 0 }
+            .then_some((cur_before.x as i64, cur_before.y as i64));
+    let evidence = crate::no_steal::Evidence::begin(fg_before, cursor_before);
+    check_no_extra(args, &mut errs, &["title", "hwnd", "max_depth", "target"]);
+    let title = opt_str(args, &mut errs, "title");
+    let hwnd = opt_int(args, &mut errs, "hwnd");
+    let target = opt_target(args, &mut errs);
+    let max_depth = req_int(args, &mut errs, "max_depth", 8);
+    if !errs.is_empty() {
+        return err_result_text(&verr_text("text", &errs));
+    }
+    let (t, h, tg, md) = (
+        title.unwrap(),
+        hwnd.unwrap(),
+        target.unwrap(),
+        max_depth.unwrap(),
+    );
+    if !(1..=32).contains(&md) {
+        return text_refusal(
+            "invalid_args",
+            format!("max_depth must be an integer 1..32 (got {md})"),
+            "Retry with max_depth between 1 and 32.",
+        );
+    }
+    let mut locked: Option<crate::target::TargetLock> = None;
+    let (hwnd_r, err, cands) = match tg {
+        Some(v) => match crate::target::TargetSpec::parse(&v) {
+            Err(e) => (None, Some(e.text()), e.candidates.clone()),
+            Ok(spec) => match crate::target::lock(&spec) {
+                Err(e) => (None, Some(e.text()), e.candidates.clone()),
+                Ok(l) => {
+                    let hw = l.hwnd as windows_sys::Win32::Foundation::HWND;
+                    locked = Some(l);
+                    (Some(hw), None, None)
+                }
+            },
+        },
+        None => match crate::cap::lock_legacy(h, t.as_deref()) {
+            Ok(l) => {
+                let hw = l.hwnd as windows_sys::Win32::Foundation::HWND;
+                locked = Some(l);
+                (Some(hw), None, None)
+            }
+            Err(e) => (None, Some(e.text()), e.candidates.clone()),
+        },
+    };
+    if hwnd_r.is_none() {
+        let mut p = Map::new();
+        p.insert("ok".to_string(), Value::from(false));
+        p.insert("code".to_string(), Value::from("bad_target"));
+        p.insert("error".to_string(), Value::from(err.unwrap()));
+        p.insert(
+            "next_action".to_string(),
+            Value::from("List windows again and pass a fresh target to desktop_text."),
+        );
+        if let Some(c) = cands {
+            p.insert(
+                "candidates".to_string(),
+                Value::from(c.into_iter().map(Value::Object).collect::<Vec<_>>()),
+            );
+        }
+        return wrapped_text(&py_dumps(&Value::Object(p)));
+    }
+    if let Err(e) = crate::screen::revalidate_locked(&locked) {
+        return text_refusal(
+            "target_gone",
+            e,
+            "List windows again and pass a fresh target to desktop_text.",
+        );
+    }
+    let hwnd = hwnd_r.unwrap();
+    if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) } != 0 {
+        return text_refusal(
+            "window_minimized",
+            "The target window is minimized, so no frame exists to inspect.".to_string(),
+            "Restore it with desktop_window restore, then retry desktop_text.",
+        );
+    }
+    let model = crate::shot::element_model(hwnd, md, 0);
+    if !model.entries.is_empty() {
+        return text_refusal(
+            "native_controls_present",
+            format!(
+                "This window exposes {} native controls, so OCR is reserved for canvas-drawn windows with no native controls.",
+                model.entries.len()
+            ),
+            "Use desktop_elements to inspect this window's native controls.",
+        );
+    }
+
+    let mut rc = windows_sys::Win32::Foundation::RECT::default();
+    let mut p0 = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    let mut p1 = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    let mapped = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rc) != 0
+            && {
+                p1.x = rc.right;
+                p1.y = rc.bottom;
+                true
+            }
+            && windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut p0) != 0
+            && windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut p1) != 0
+    };
+    if !mapped || p1.x <= p0.x || p1.y <= p0.y {
+        return text_refusal(
+            "capture_failed",
+            "The target client rectangle could not be resolved, so no frame can be captured."
+                .to_string(),
+            "Retry desktop_text; if the window moved, list windows and pass a fresh target.",
+        );
+    }
+    let source = [p0.x, p0.y, p1.x - p0.x, p1.y - p0.y];
+    let capture_started = Instant::now();
+    let img = unsafe { crate::cap::printwindow_grab(hwnd, source[2], source[3], 0x3) }
+        .or_else(|_| crate::cap::bitblt_grab(source[0], source[1], source[2], source[3]));
+    let img = match img {
+        Ok(v) => v,
+        Err(e) => {
+            return text_refusal(
+                "capture_failed",
+                format!("The target frame could not be captured: {e}."),
+                "Retry desktop_text; if the window is elevated, check it with desktop_screenshot first.",
+            )
+        }
+    };
+    if crate::cap::max_channel_of(&img) < crate::cap::BLANK_THRESHOLD {
+        return text_refusal(
+            "blank_frame",
+            "The captured frame is blank, so it carries no text to recognise.".to_string(),
+            "Retry desktop_text; if it stays blank, use desktop_screenshot to check the capture path.",
+        );
+    }
+    let capture_ms = capture_started.elapsed().as_millis();
+    let png = match crate::cap::encode_png(&img) {
+        Ok(v) => v,
+        Err(e) => {
+            return text_refusal(
+                "capture_failed",
+                format!("The captured frame could not be encoded for OCR: {e}."),
+                "Retry desktop_text; the same frame is available through desktop_screenshot.",
+            )
+        }
+    };
+    let ocr_started = Instant::now();
+    let words = match crate::vision::ocr_png(&png) {
+        Ok(v) => v,
+        Err(u) => {
+            let (code, cause, next) = u.cause_and_next();
+            return text_refusal(code, cause, next);
+        }
+    };
+    let ocr_ms = ocr_started.elapsed().as_millis();
+    let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd) } as u32;
+    let mut o = crate::vision::perceive(&crate::vision::PerceptionInput {
+        img: &img,
+        source,
+        dpi,
+        scale: 1.0,
+        words: &words,
+        capture_ms,
+        ocr_ms,
+    });
+    o.insert(
+        "source".to_string(),
+        Value::from(source.iter().map(|v| Value::from(*v)).collect::<Vec<_>>()),
+    );
+    if let Some(l) = &locked {
+        o.insert("targetLocked".to_string(), Value::from(l.hwnd));
+        if let Some(id) = &l.app_id {
+            o.insert("appId".to_string(), Value::from(id.clone()));
+        }
+    }
+    o.insert(
+        "total_ms".to_string(),
+        Value::from(capture_started.elapsed().as_millis() as u64),
+    );
+    let cur_after = crate::no_steal::Evidence::cursor_now();
+    evidence.finish(
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as i64 },
+        cur_after,
+        hwnd as i64,
         &mut o,
     );
     wrapped_text(&py_dumps(&Value::Object(o)))
@@ -836,6 +1083,7 @@ fn tools_call(params: &Value) -> String {
             None => do_cursor(),
         },
         "elements" => call_elements(&args),
+        "text" => call_text(&args),
         "record" => crate::record::dispatch_record(&args),
         _ => err_result_text(&format!("Unknown tool: '{name}'")),
     }
@@ -1246,6 +1494,25 @@ mod tests {
         let code = pump(std::io::Cursor::new(input.to_vec()), sink.clone());
         let s = String::from_utf8(sink.lock().unwrap().clone()).expect("utf8");
         (code, s)
+    }
+
+    #[test]
+    fn text_tool_is_published_with_a_target_schema() {
+        let t: Value = serde_json::from_str(TOOL_TEXT).expect("TOOL_TEXT must be JSON");
+        assert_eq!(t["name"].as_str(), Some("text"));
+        let list = hand_tools_list();
+        assert!(
+            list["tools"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x["name"] == "text")),
+            "text must be published in tools/list"
+        );
+        let props = t["inputSchema"]["properties"]
+            .as_object()
+            .expect("properties");
+        for key in ["title", "hwnd", "max_depth", "target"] {
+            assert!(props.contains_key(key), "text schema needs {key}");
+        }
     }
 
     #[test]

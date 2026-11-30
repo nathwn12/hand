@@ -10,12 +10,72 @@ use crate::{
 };
 use serde_json::{Map, Value};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::time::Instant;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+/// The pixel frame one capture samples. Window is the DWM frame bounds
+/// (title bar + borders, what PrintWindow and DXGI already produce); Client
+/// is the client area only. A capture picks exactly one and names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureFrame {
+    Window,
+    Client,
+}
+
+impl CaptureFrame {
+    pub fn label(self) -> &'static str {
+        match self {
+            CaptureFrame::Window => "window",
+            CaptureFrame::Client => "client",
+        }
+    }
+
+    /// One typed cause and one next_action for an unknown frame request.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.to_ascii_lowercase().as_str() {
+            "window" => Ok(CaptureFrame::Window),
+            "client" => Ok(CaptureFrame::Client),
+            _ => Err(format!(
+                "error: bad_frame: unknown frame {value:?}; expected window or client. next_action: pass frame=window (default) or frame=client."
+            )),
+        }
+    }
+}
+
+/// The screen-pixel rect for one frame: window is the DWM frame, client is the
+/// client rect in screen pixels. Both reads are non-mutating.
+fn frame_rect_of(hwnd: HWND, frame: CaptureFrame, dwm: &[i32; 4]) -> Result<[i32; 4], String> {
+    match frame {
+        CaptureFrame::Window => Ok(*dwm),
+        CaptureFrame::Client => {
+            let c = crate::target::client_rect_screen(hwnd as i64).ok_or_else(|| {
+                format!(
+                    "error: bad_frame: cannot read the client rect of hwnd={}; next_action: capture frame=window instead.",
+                    hwnd as i64
+                )
+            })?;
+            if c[2] <= c[0] || c[3] <= c[1] {
+                return Err(format!(
+                    "error: bad_frame: empty client rect [{},{},{},{}] of hwnd={}; next_action: capture frame=window instead.",
+                    c[0], c[1], c[2], c[3], hwnd as i64
+                ));
+            }
+            Ok([c[0] as i32, c[1] as i32, c[2] as i32, c[3] as i32])
+        }
+    }
+}
+
 pub struct CapOk {
+    /// The frame this capture actually sampled, never inferred from the size.
+    pub frame: CaptureFrame,
+    /// The exact screen-pixel rect sampled for frame.
+    pub frame_rect: [i32; 4],
+    /// Client rect in screen pixels at capture time, for the origin mapping.
+    pub client_rect: [i32; 4],
     pub img: Img,
     pub backend: String,
     pub ms: f64,
@@ -27,6 +87,12 @@ pub struct CapOk {
     /// success so a partial-black frame is visibly measured, never assumed.
     pub blank_check: Map<String, Value>,
     pub stale: bool,
+    /// True when this capture reused the previous frame of the same hwnd at
+    /// the same rect, verified by the cheap scanline probe. Never set on a
+    /// frame that went through the full stale retry.
+    pub reused: bool,
+    /// Wall time of the cheap change probe itself, in milliseconds.
+    pub probe_ms: f64,
     /// True when the DWM frame rect changed between the pre-capture read and
     /// the final read: `dwm` is then the POST-capture rect, so the mapping
     /// always names a current origin. A pure translation is recaptured once.
@@ -50,6 +116,50 @@ fn frame_sig(img: &Img, title: &str, dwm: &[i32; 4]) -> (String, (i32, i32, i32,
         (dwm[0], dwm[1], dwm[2], dwm[3]),
         h.finish(),
     )
+}
+
+/// A probe-verified frame may be reused for this long. Two seconds covers a
+/// burst of consecutive captures (the measured target is the SECOND one) and
+/// is short enough that any content drift inside it is caught by the sparse
+/// probe plus the full-pixel signature. Later than this, the full retry is
+/// mandatory: no freshness claim is made on an old frame.
+pub const REUSE_WINDOW_MS: u64 = 2000;
+const PROBE_ROWS: usize = 8;
+const PROBE_COLS: usize = 24;
+
+#[derive(Clone, Copy)]
+struct ReuseMemo {
+    probe: u64,
+    rect: [i32; 4],
+    at: Instant,
+}
+
+/// Per-hwnd probe memo. Kept separate from STALE (which lib.rs owns) so the
+/// existing stale retry and its test-only reset stay byte-for-byte unchanged.
+static REUSE: LazyLock<Mutex<HashMap<i64, ReuseMemo>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Cheap change probe: 8 evenly spaced scanlines times 24 evenly spaced
+/// pixels, 192 samples instead of w*h. It is a doubt check, not a replacement
+/// for the full signature: reuse also requires the full-pixel signature and
+/// the sampled rect to match the previous capture of this hwnd.
+fn probe_of(img: &Img) -> u64 {
+    let mut h = DefaultHasher::new();
+    let w = img.w.max(1) as usize;
+    let ht = img.h.max(1) as usize;
+    for r in 0..PROBE_ROWS {
+        let y = (r * ht / PROBE_ROWS).min(ht - 1);
+        for c in 0..PROBE_COLS {
+            let x = (c * w / PROBE_COLS).min(w - 1);
+            let p = (y * w + x) * 3;
+            if p + 2 < img.px.len() {
+                img.px[p].hash(&mut h);
+                img.px[p + 1].hash(&mut h);
+                img.px[p + 2].hash(&mut h);
+            }
+        }
+    }
+    h.finish()
 }
 
 /// How a post-render DWM rect read relates to the pre-render rect.
@@ -137,17 +247,35 @@ pub(crate) fn capture_failure_code(occlusion: crate::cap::Occlusion) -> &'static
 /// # Safety
 /// `hwnd` must be a live window handle; it is passed to the Win32 window APIs as a raw pointer.
 pub unsafe fn capture_window(hwnd: HWND, allow_crop_fallback: bool) -> Result<CapOk, String> {
+    capture_window_with_frame(hwnd, allow_crop_fallback, CaptureFrame::Window)
+}
+
+/// Capture one explicit frame. The window frame is the default entry point's
+/// frame; a caller that needs client pixels asks for them by name and never
+/// gets a silently mixed rect.
+///
+/// # Safety
+/// hwnd must be a live window handle; it is passed to the Win32 window APIs as a raw pointer.
+pub unsafe fn capture_window_with_frame(
+    hwnd: HWND,
+    allow_crop_fallback: bool,
+    frame: CaptureFrame,
+) -> Result<CapOk, String> {
     let h = hwnd as i64;
     crate::deadline::bound(
         crate::deadline::Family::Capture,
         "capture_window",
-        move || unsafe { capture_window_inner(h as HWND, allow_crop_fallback) },
+        move || unsafe { capture_window_inner(h as HWND, allow_crop_fallback, frame) },
     )?
 }
 
 /// # Safety
 /// `hwnd` must be a live window handle; it is passed to the Win32 window APIs as a raw pointer.
-unsafe fn capture_window_inner(hwnd: HWND, allow_crop_fallback: bool) -> Result<CapOk, String> {
+unsafe fn capture_window_inner(
+    hwnd: HWND,
+    allow_crop_fallback: bool,
+    frame: CaptureFrame,
+) -> Result<CapOk, String> {
     let t0 = Instant::now();
     let h = hwnd as i64;
     unsafe {
@@ -180,7 +308,11 @@ unsafe fn capture_window_inner(hwnd: HWND, allow_crop_fallback: bool) -> Result<
     };
     let mut dwm = [dwm_v[0], dwm_v[1], dwm_v[2], dwm_v[3]];
     let occlusion = crate::cap::occlusion_of(hwnd, dwm);
-    let (ww, wh) = (dwm[2] - dwm[0], dwm[3] - dwm[1]);
+    let client_rect = crate::target::client_rect_screen(h)
+        .map(|c| [c[0] as i32, c[1] as i32, c[2] as i32, c[3] as i32])
+        .unwrap_or([0, 0, 0, 0]);
+    let mut frame_rect = frame_rect_of(hwnd, frame, &dwm)?;
+    let (ww, wh) = (frame_rect[2] - frame_rect[0], frame_rect[3] - frame_rect[1]);
     if ww <= 0 || wh <= 0 {
         return Err("error: bad_window: zero-size".to_string());
     }
@@ -208,7 +340,7 @@ unsafe fn capture_window_inner(hwnd: HWND, allow_crop_fallback: bool) -> Result<
     if let Some(im) = img {
         if im.w != ww || im.h != wh {
             return Err(format!(
-                "error: capture_unavailable: PrintWindow returned {}x{} for a {ww}x{wh} window",
+                "error: capture_unavailable: PrintWindow returned {}x{} for a {ww}x{wh} {frame:?} frame; one cause: this backend cannot produce that frame at native size. next_action: request frame=window (the PrintWindow/DXGI frame) or capture a different target.",
                 im.w, im.h
             ));
         }
@@ -222,30 +354,48 @@ unsafe fn capture_window_inner(hwnd: HWND, allow_crop_fallback: bool) -> Result<
         }
         let mut stale = false;
         let mut sig = frame_sig(&im, &title, &dwm);
+        // Cheap probe FIRST: 192 samples, timed. Only a matching full-pixel
+        // signature, matching rect and a fresh memo allow the fast path.
+        let t_probe = Instant::now();
+        let first_probe = probe_of(&im);
+        let probe_ms = t_probe.elapsed().as_secs_f64() * 1000.0;
+        let memo_ok = REUSE.lock().unwrap().get(&h).is_some_and(|m| {
+            m.probe == first_probe
+                && m.rect == frame_rect
+                && m.at.elapsed() <= Duration::from_millis(REUSE_WINDOW_MS)
+        });
         let mut img = im;
         let prev = STALE.lock().unwrap().get(&h).cloned();
+        let mut reused = false;
         if let Some(p) = prev {
             if p == sig {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                let pf = print_flags.unwrap();
-                match printwindow_grab(hwnd, ww, wh, pf) {
-                    Ok(im2) => {
-                        let v2 = detector_verdict(&im2);
-                        if v2.rejected {
+                if memo_ok {
+                    // The probe verified this render is identical to the
+                    // previous capture of this hwnd at this rect. No 100 ms
+                    // sleep, no second render, and no stale claim.
+                    reused = true;
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let pf = print_flags.unwrap();
+                    match printwindow_grab(hwnd, ww, wh, pf) {
+                        Ok(im2) => {
+                            let v2 = detector_verdict(&im2);
+                            if v2.rejected {
+                                return Err(format!(
+                                    "error: blank_frame: {}: {} frame rejected (blank/black frame)",
+                                    detector_tag(&v2),
+                                    v2.reason.clone().unwrap()
+                                ));
+                            }
+                            img = im2;
+                            sig = frame_sig(&img, &title, &dwm);
+                            stale = sig == p;
+                        }
+                        Err(e) => {
                             return Err(format!(
-                                "error: blank_frame: {}: {} frame rejected (blank/black frame)",
-                                detector_tag(&v2),
-                                v2.reason.clone().unwrap()
+                                "error: capture_unavailable: stale retry failed: {e}"
                             ));
                         }
-                        img = im2;
-                        sig = frame_sig(&img, &title, &dwm);
-                        stale = sig == p;
-                    }
-                    Err(e) => {
-                        return Err(format!(
-                            "error: capture_unavailable: stale retry failed: {e}"
-                        ));
                     }
                 }
             }
@@ -258,7 +408,8 @@ unsafe fn capture_window_inner(hwnd: HWND, allow_crop_fallback: bool) -> Result<
             RectChange::Unchanged => {}
             RectChange::Translated => {
                 moved = true;
-                let (pww, pwh) = (post[2] - post[0], post[3] - post[1]);
+                let post_frame = frame_rect_of(hwnd, frame, &post)?;
+                let (pww, pwh) = (post_frame[2] - post_frame[0], post_frame[3] - post_frame[1]);
                 let mut recaptured: Option<([i32; 4], String)> = None;
                 if pww > 0 && pwh > 0 {
                     if let Ok((im2, pf2)) = unsafe { render_frame(hwnd, pww, pwh) } {
@@ -297,6 +448,7 @@ unsafe fn capture_window_inner(hwnd: HWND, allow_crop_fallback: bool) -> Result<
             }
         }
         let rect_delta = [dwm[0] - gl, dwm[1] - gt, dwm[2] - gr, dwm[3] - gb];
+        frame_rect = frame_rect_of(hwnd, frame, &dwm).unwrap_or(frame_rect);
         sig = frame_sig(&img, &title, &dwm);
         {
             let mut st = STALE.lock().unwrap();
@@ -305,10 +457,27 @@ unsafe fn capture_window_inner(hwnd: HWND, allow_crop_fallback: bool) -> Result<
             }
             st.insert(h, sig);
         }
+        {
+            let mut m = REUSE.lock().unwrap();
+            if m.len() > 64 {
+                m.clear();
+            }
+            m.insert(
+                h,
+                ReuseMemo {
+                    probe: probe_of(&img),
+                    rect: frame_rect,
+                    at: Instant::now(),
+                },
+            );
+        }
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let pid = pid_of(hwnd);
         let _fg = unsafe { GetForegroundWindow() == hwnd };
         return Ok(CapOk {
+            frame,
+            frame_rect,
+            client_rect,
             img,
             backend: "printwindow".to_string(),
             ms,
@@ -318,6 +487,8 @@ unsafe fn capture_window_inner(hwnd: HWND, allow_crop_fallback: bool) -> Result<
             detector: detector_json(&verdict),
             blank_check: blank_check_json(verdict.max_channel),
             stale,
+            reused,
+            probe_ms,
             moved_during_capture: moved,
             dwm,
             hwnd: h,
@@ -334,7 +505,7 @@ unsafe fn capture_window_inner(hwnd: HWND, allow_crop_fallback: bool) -> Result<
     }
     let fg = unsafe { GetForegroundWindow() == hwnd };
     if allow_crop_fallback && fg {
-        match bitblt_grab(dwm[0], dwm[1], ww, wh) {
+        match bitblt_grab(frame_rect[0], frame_rect[1], ww, wh) {
             Ok(crop) => {
                 let verdict = detector_verdict(&crop);
                 if verdict.rejected {
@@ -348,6 +519,7 @@ unsafe fn capture_window_inner(hwnd: HWND, allow_crop_fallback: bool) -> Result<
                 let crop_post = [crop_v[0], crop_v[1], crop_v[2], crop_v[3]];
                 let crop_moved = crop_post != dwm;
                 let crop_dwm = reported_rect(dwm, crop_post);
+                let crop_frame = frame_rect_of(hwnd, frame, &crop_dwm).unwrap_or(frame_rect);
                 let crop_delta = [
                     crop_dwm[0] - gl,
                     crop_dwm[1] - gt,
@@ -358,6 +530,9 @@ unsafe fn capture_window_inner(hwnd: HWND, allow_crop_fallback: bool) -> Result<
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
                 let pid = pid_of(hwnd);
                 return Ok(CapOk {
+                    frame,
+                    frame_rect: crop_frame,
+                    client_rect,
                     img: crop,
                     backend: "desktop-crop:gdi".to_string(),
                     ms,
@@ -367,6 +542,8 @@ unsafe fn capture_window_inner(hwnd: HWND, allow_crop_fallback: bool) -> Result<
                     detector: detector_json(&verdict),
                     blank_check: blank_check_json(verdict.max_channel),
                     stale: false,
+                    reused: false,
+                    probe_ms: 0.0,
                     moved_during_capture: crop_moved,
                     dwm: crop_dwm,
                     hwnd: h,

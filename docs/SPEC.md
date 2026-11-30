@@ -22,8 +22,12 @@ from a proven effect. Latency should be low enough not to slow that loop.
   screenshots and test assertions. An attached browser remains an explicitly
   selected external target, not an implicit route into a personal browser.
 - Desktop: Windows windows, screenshots, UI Automation, and background-safe
-  actions. It must not steal focus, move the physical pointer, inject input into
-  the user's foreground session, or silently target another window.
+  actions. On the default path it must not steal focus, move the physical
+  pointer, inject input into the user's foreground session, or silently target
+  another window. Real keyboard input is an explicit per-call opt-in with a
+  revalidated target, never an implicit foreground fallback
+  ([ADR-0002](../adr/0002-real-keyboard-input-is-opt-in.yaml)). Perception of a background window is the other explicit
+  boundary ([ADR-0005](../adr/0005-perception-is-measured-framed-and-background-safe.yaml)).
 - One product, installation, MCP connection, version and release. Internal
   browser and desktop engines may retain separate modules, state and failure
   isolation where that makes the contract safer.
@@ -102,8 +106,9 @@ enrolled in that job or swept.
    fail rather than being guessed.
 3. **Act narrowly.** Name the requested operation, target and arguments. Browser
    input uses CDP against the selected browser; the owned browser is headless.
-   Desktop operations use
-   supported UIA patterns or window messages without foreground takeover.
+   Desktop operations use supported UIA patterns or window messages without
+   foreground takeover by default; real keyboard input may be requested per
+   call, with the delivery named in the reply ([ADR-0002](../adr/0002-real-keyboard-input-is-opt-in.yaml)).
    Unsupported input is refused, not simulated by an unsafe fallback.
 4. **Verify honestly.** Distinguish request accepted, action delivered, and
    observable postcondition satisfied. A delivered click is not proof that the
@@ -126,6 +131,8 @@ enrolled in that job or swept.
 8. **Keep both target models.** Browser CDP refs and desktop UIA refs are not
    interchangeable, nor are viewport, screen, and client coordinates. Preserve
    domain-specific schemas; any conversion must name its space and scale.
+   Desktop capture states its frame, window DPI and clamp in the reply
+   ([ADR-0004](../adr/0004-capture-frame-and-dpi-are-stated.yaml)).
    Headless Chromium is not a visible desktop window. A joint visible-browser
    scenario requires an explicitly attached compatible browser and separate
    validation; do not assert it works from the headless tests.
@@ -140,9 +147,13 @@ compatibility tests before replacing either surface.
 
 ## Safety and privacy
 
-- Background safety is a hard invariant, not an option or permission that a
-  caller can override. Validate a desktop target before every action, including
-  each action within a batch; a batch is ordered but not atomic.
+- Background safety is the default, not an option a caller can lose implicitly.
+  An explicit per-call real-keyboard opt-in is named in the reply and is never
+  a fallback after posted input fails ([ADR-0002](../adr/0002-real-keyboard-input-is-opt-in.yaml)); it does not relax
+  target validation. Perception never restores, focuses or re-z-orders a
+  background target ([ADR-0005](../adr/0005-perception-is-measured-framed-and-background-safe.yaml)). Validate a desktop target before every
+  action, including each action within a batch; a batch is ordered but not
+  atomic.
 - Elevated windows and inaccessible desktops fail explicitly; never escalate.
   Sensitive or destructive application actions are not inherently safe merely
   because the transport is background-safe. The calling agent remains
@@ -258,7 +269,9 @@ typed unsupported or unverified result instead of pretending to be complete.
 - Read semantic trees with paging, roles, names, supported patterns and
   coordinate provenance; navigate and inspect controls, lists, menus, dialogs,
   text and values where providers expose them. Missing or unavailable data is
-  distinct from an empty or false value.
+  distinct from an empty or false value. An empty UIA walk is typed, never an
+  empty list, and OCR is offered only for windows with no native controls
+  ([ADR-0003](../adr/0003-canvas-windows-are-typed-and-read-by-ocr.yaml)).
 - Perform supported background UIA pattern actions and target-locked keyboard,
   pointer and scroll messages; expose supported selection, expand/collapse,
   and range operations only when a safe background mechanism is actually
@@ -267,7 +280,8 @@ typed unsupported or unverified result instead of pretending to be complete.
   input, foreground activation or clipboard writes when the target has no safe
   pattern.
 - Capture a selected window, monitor or region; provide exact source and
-  image-to-screen mapping, visual comparison and optional privacy masks.
+  image-to-screen mapping, visual comparison and optional privacy masks. The
+  frame, DPI and clamp are stated, not inferred ([ADR-0004](../adr/0004-capture-frame-and-dpi-are-stated.yaml)).
   Report occlusion, minimized/elevated/secure-desktop restrictions, unavailable
   capture backends and stale target identity rather than returning misleading
   pixels.
@@ -295,14 +309,19 @@ Provide window discovery, semantic element inspection, window/region capture,
 cursor observation, background-safe window control, and bounded actions.
 Coordinate spaces must be explicit: element and window rectangles in screen
 pixels; target-bound pointer coordinates in client pixels; screenshots include
-the mapping back to screen coordinates. Multiple monitors, DPI and offscreen
+the mapping back to screen coordinates. Perception replies carry their own
+timings, method, frame, DPI and per-item geometry including z order, and a clamp
+is never silent ([ADR-0005](../adr/0005-perception-is-measured-framed-and-background-safe.yaml)). Multiple monitors, DPI and offscreen
 elements must not be silently normalized into incorrect coordinates.
 
 Never promise that every Windows application accepts UIA or posted messages.
 Report unavailable patterns, blocked integrity levels, minimized windows,
-unsupported raw-input applications and desktop/session restrictions. No
-clipboard writes, physical cursor movement, foreground activation, IME
-composition or cross-window drag in the initial contract.
+unsupported raw-input applications and desktop/session restrictions; a
+minimized window refuses perception rather than being restored
+([ADR-0005](../adr/0005-perception-is-measured-framed-and-background-safe.yaml)). Real keyboard delivery is a per-call opt-in
+([ADR-0002](../adr/0002-real-keyboard-input-is-opt-in.yaml)). No clipboard writes, physical cursor movement, foreground
+activation, IME composition or cross-window drag by default: the existing
+opt-ins remain the only routes to those effects, and none is implicit.
 
 ## Performance: measure “instant”
 
@@ -346,8 +365,10 @@ measured tradeoffs rather than weaken safety or falsify the benchmark.
    control and prove its state changed. The foreground window and physical
    pointer remain unchanged. Repeat with an ambiguous selector and a stale
    window: no unintended target receives an action.
-4. A desktop application that ignores posted input yields delivered or
-   unverified, not verified success; an elevated target is refused.
+4. A desktop application that ignores posted input yields delivered and
+   unverified on the default path, not verified success; the real-key opt-in
+   names the delivery used and verifies only when its opt-in check passes
+   ([ADR-0002](../adr/0002-real-keyboard-input-is-opt-in.yaml)). An elevated target is refused.
 5. Browser navigation invalidates relevant refs; stale refs fail clearly.
    Attached external browser processes, pre-existing pages and profile survive
    hand shutdown; only hand-created pages are closed.
@@ -370,7 +391,8 @@ measured tradeoffs rather than weaken safety or falsify the benchmark.
 11. Launch a controlled fixture on a private desktop; inspect and actuate a
     supported control while the user's foreground window and pointer remain
     unchanged. Demonstrate a raw-input-only or unsupported control produces an
-    explicit failure or unverified result, never physical input fallback.
+    explicit failure or unverified result, never implicit physical input
+    fallback; the opt-in path is governed by [ADR-0002](../adr/0002-real-keyboard-input-is-opt-in.yaml).
 12. Prove desktop semantic absence is not reported as `false`, a stale window
     cannot receive a later action, and wait timeout is distinguishable from a
     successful postcondition.
@@ -387,7 +409,8 @@ measured tradeoffs rather than weaken safety or falsify the benchmark.
     out without reporting success.
 16. Source-level no-steal checks and controlled live fixtures prove no physical
     pointer movement, foreground activation or global keyboard injection by
-    hand. A read-only call reports the raw before/after pointer and foreground
+    hand on the default path; [ADR-0002](../adr/0002-real-keyboard-input-is-opt-in.yaml) governs the opt-in boundary.
+    A read-only call reports the raw before/after pointer and foreground
     samples, its own import table and the input ticks around the call, so a
     change caused by the owner is attributed to the owner and never counted as
     hand's movement. Exercise typed refusal before delivery under both normal
@@ -396,6 +419,12 @@ measured tradeoffs rather than weaken safety or falsify the benchmark.
 17. Scroll a nested browser container and verify its actual offsets; test
     frame-scoped references, partial form failure and a local HTTP 404 with
     observed status. Verify an unsupported frame never acts on the main page.
+18. On a background, occluded or alt-tabbed window, capture, element map and
+    OCR each report their own timings, method, frame and DPI; the per-item
+    geometry and z rule, the minimized refusal and the no-silent-rescale rule
+    are proved from the reply ([ADR-0005](../adr/0005-perception-is-measured-framed-and-background-safe.yaml)). Publish the four falsifiable
+    numbers in [PERFORMANCE.md](PERFORMANCE.md); until the seams report them
+    they are targets, not results.
 
 ## Integration and release
 
@@ -448,6 +477,11 @@ pretending headless Chromium is a desktop window; no durable action journal,
 with unresolved requests classified by the client; no implicit compatibility or
 automatic retirement of either existing product. Baseline measurements and
 first-release fixture creation are implementation prerequisites, not results.
+The 0.6.1 contract records are [ADR-0002](../adr/0002-real-keyboard-input-is-opt-in.yaml), [ADR-0003](../adr/0003-canvas-windows-are-typed-and-read-by-ocr.yaml),
+[ADR-0004](../adr/0004-capture-frame-and-dpi-are-stated.yaml) and [ADR-0005](../adr/0005-perception-is-measured-framed-and-background-safe.yaml); they decide contracts for in-flight
+code, not receipts, and point to the evidence in
+[CAPABILITIES.md](CAPABILITIES.md) and the targets in
+[PERFORMANCE.md](PERFORMANCE.md).
 
 ## Ambition and independent judgment
 

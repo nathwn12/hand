@@ -1,0 +1,96 @@
+{
+  "cacheScope": "private",
+  "capabilities": {
+    "extensions": {
+      "io.modelcontextprotocol/skills": {}
+    },
+    "resources": {},
+    "tools": {
+      "listChanged": false
+    }
+  },
+  "instructions": "hand is a standalone MCP server. Browser: start with browser_snapshot for @eN refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload.\nParameters (required | [optional]):\nbrowser_navigate:url\nbrowser_snapshot:[mode,frame,offset,snapshotId,context,page]\nbrowser_screenshot:[fullPage,path,deterministic,width,height,element|selector,clip,format,quality,freeze,waitForStable,force,scale]\nbrowser_click:[element|selector,frame,hoverFirst,button,clickCount]\nbrowser_type:text[element|selector,submit,frame]\nbrowser_evaluate:expression[target,frame]\nbrowser_wait_for:[selector,text,ms,networkIdle,idleMs,expression]\nbrowser_targets:[action,target]\nbrowser_dialog:[action,accept,promptText]\nbrowser_history:action\nbrowser_network:[action,filter,limit,blockedUrls]\nbrowser_cdp:method[params,session]\nbrowser_console:[action,limit]\nbrowser_upload:paths[element|selector,frame]\nbrowser_fetch_text:url\nbrowser_hover:[element|selector,frame]\nbrowser_select:[element|selector,value,text,frame]\nbrowser_key:key\nbrowser_viewport:[width,height,deviceScaleFactor,mobile,reset]\nbrowser_tabs:action[url,index]\nbrowser_storage:[action,scope,cookies,items,path,allSites,redact,overwrite,force,confirm]\nbrowser_assert_layout:[ref,selector,checks,screenshotOnFail,screenshotPath,deterministic,frame]\nbrowser_layout:[ref,selector,includeOverlaps,frame]\nbrowser_visual:action[name,fullPage,frame,threshold,maxDiffPixels,maxDiffRatio,antialias,includeAA,allowIgnoredAA,minDiffCluster,requireEnvironmentMatch,maskRects,update]\nbrowser_drag:[from,to,fromPoint,toPoint,steps,dataTransfer,frame]\nbrowser_wheel:deltaY[deltaX,x,y]\nbrowser_close:\nbrowser_download:dir[accept,timeoutMs,maxBytes,filename]\nbrowser_assert:kind,expected[target,timeoutMs,pollMs,context,page]\nbrowser_audit:viewports,checks\nbrowser_trace:[dir,screenshots,har,video,videoDurationMs,redact,action]\nbrowser_metrics:[context,page]\nbrowser_clipboard:action[text,context,page,allow_clipboard]\nbrowser_run:steps[continueOnError,timeoutMs]\nbrowser_form:fields[submit,timeoutMs]\nbrowser_context:action[name,url,page,expression,cookies,iso,clock,locale,timezone,permissions,grant,mode,prompt,path]\ndesktop_screenshot:[target,display,region,window,max_px,fmt,quality,grid,allow_crop_fallback,elements,out,privacyMasks]\ndesktop_diff:base,next[threshold,max_px,out,bbox,mask]\ndesktop_list_windows:[include_app_ids]\ndesktop_window:action[title,hwnd,x,y,width,height,target,allow_foreground]\ndesktop_do:actions[background,background_args,focus_guard,settle_ms,dry_run,desktop,target,allow_foreground,allow_cursor,allow_clipboard,restore_clipboard,cursor_restore]\ndesktop_cursor:\ndesktop_elements:[title,hwnd,detail,max_depth,offset,target]\ndesktop_record:target,out[duration_ms,fps,max_px,quality]\ndesktop_text:[title,hwnd,max_depth,target]\n",
+  "resultType": "complete",
+  "serverInfo": {
+    "count": 45,
+    "engines": {
+      "browser": {
+        "available": true,
+        "backend": "chromium",
+        "caps": "render",
+        "cdpUrl": null,
+        "engine": "gladius",
+        "sourcePin": "59c6d77",
+        "toolCount": 35,
+        "version": "0.8.0"
+      },
+      "desktop": {
+        "available": true,
+        "backend": "uia+win32",
+        "engine": "puppet",
+        "sourcePin": "0f790be",
+        "toolCount": 9,
+        "version": "8.0.0"
+      }
+    },
+    "isolatedContexts": {
+      "available": true,
+      "cancellation": "create/open are committed by their own task; tracked state (phase 'creating') survives a cancelled call, and a lost owned engine is reported as no longer reachable instead of a fabricated disposal",
+      "cookieVerification": "name+domain+path identity plus requested secure/httpOnly/sameSite; preexisting reported; expiry not asserted",
+      "determinism": {
+        "clock": "action clock with iso=RFC 3339 instant: a preload script fixes Date before a reload, the page's own Date.now() is read back, and the script is removed; no name targets the legacy default page, a name targets that context's page",
+        "locale": "action locale with locale and/or timezone: Emulation.setLocaleOverride / setTimezoneOverride on one page, verified from Intl.DateTimeFormat().resolvedOptions()",
+        "permissions": "action permissions with name + grant: programmatic Browser.grantPermissions scoped by browserContextId, verified from the page's navigator.permissions state; a UI prompt is REJECTED (invalid_args/rejected)",
+        "reset": "action reset: Storage.clearCookies scoped by browserContextId plus localStorage/sessionStorage.clear() and indexedDB.deleteDatabase on the context's page, verified from the emptied document state"
+      },
+      "disposeOnDetach": true,
+      "hardKillResidual": "a hard kill of hand sends no close frame, so disposeOnDetach cannot run: measured on the pinned build, an abrupt socket drop closed the context's pages but left the context object answering Storage.getCookies, so an attached engine may retain it until that engine exits; hand never reports a hard kill as a disposal and a hard kill is not a cleanup path",
+      "isolation": {
+        "expected": [
+          "indexedDB",
+          "httpCache"
+        ],
+        "process": "one browser process (partitioning only; not a crash boundary)",
+        "verified": [
+          "cookies",
+          "localStorage",
+          "sessionStorage"
+        ]
+      },
+      "legacyReach": "tabs, tabs select and realm-scoped evaluate refuse a context page by name; the raw cdp tool is the documented escape hatch",
+      "limits": [
+        "separate cookies/localStorage/sessionStorage per context in ONE browser process: storage partitioning, not a crash-isolation boundary",
+        "legacy browser_* tools (snapshot/click/type/evaluate/storage/tabs/...) act on the legacy default page and never inside a context; realm-scoped evaluate and tabs select refuse a context page by name, while the raw cdp tool remains the advanced escape hatch",
+        "a page's url and target membership come from CDP target info; the title of a created or opened page is a live document.title read when one answered (source: targetInfo+liveRead) and otherwise the engine's cached value (source: targetInfo, with titleNote saying why); `eval` is the live-evidence route, and a page's `session` field is hand bookkeeping, not a live probe",
+        "a JS dialog opened by a context page is not auto-handled (Page events are not enabled on context sessions); dispose the context to recover",
+        "pages are discovered from Target.getTargets, so a page the site opened appears after the next list/show",
+        "frame-scoped refs are legacy-surface only and do not exist for context pages",
+        "destroy closes the context's pages abruptly: `pagehide` fires but never `beforeunload` or `unload` (measured on Chrome 158; pagehide cannot be suppressed from CDP); use close for an orderly page close",
+        "in an attached engine (GLADIUS_CDP_URL) only contexts hand created are touched: a clean detach (Browser::close sends a WebSocket close frame) disposes them, but a hard kill of hand never runs that path - an abrupt socket drop was measured to close the context pages while leaving the context object answering Storage.getCookies, so an external browser may retain it until that engine exits; a lost attached connection is reported UNVERIFIED (kept tracked and excluded, no disposal claimed) and list/show re-establish the configured connection to reconcile; a hard kill is never reported as a disposal",
+        "an acquisition is matched by its own token, never by name: destroying and re-creating a name cannot let a stale acquisition write into, or roll back, its successor; an id-less creation can always be destroyed (nothing is named) and its task disposes whatever it later creates",
+        "create/open are committed by their own task: a cancelled call leaves tracked state behind (phase 'creating' when it cannot finish) instead of an invisible context, and shutdown reports what it could not dispose",
+        "a set cookie is verified by name+domain+path plus the requested secure/httpOnly/sameSite attributes; expiry is echoed but not asserted, and an identical cookie that already existed is reported preexisting",
+        "clock/locale apply to one page: a preload script fixes Date before a reload and is removed once read back, while locale/timezone are CDP page overrides only; neither is a device or a real clock, and a different page needs its own call",
+        "permissions are programmatic Browser.grantPermissions only; a UI prompt is refused with code invalid_args / reason rejected, and grants are scoped by browserContextId with the page's own navigator.permissions state read back as proof",
+        "state export/import are programmatic CDP plus page reads to one caller-supplied absolute JSON file; import requires a fresh context and verifies every cookie and localStorage item by reading it back, with no UI or clipboard"
+      ],
+      "selection": "browser_context actions that omit `name` only; legacy browser_* tools keep acting on the legacy default page",
+      "stateTransfer": {
+        "export": "action export_state with name + absolute path: one JSON artifact with the context's cookies (Storage.getCookies by browserContextId) and localStorage (page read), no UI or clipboard",
+        "import": "action import_state with a fresh named context + path: Storage.setCookies under that browserContextId and localStorage on its page, each item read back before success"
+      },
+      "teardown": "Target.disposeBrowserContext plus a verified gone-check; on destroy the pages fire `pagehide` but never `beforeunload` or `unload` (measured on Chrome 158; pagehide cannot be suppressed from CDP), and a clean detach (Browser::close sends a WebSocket close frame) disposes hand-created contexts while another client's contexts stay untouched",
+      "tool": "browser_context"
+    },
+    "name": "hand",
+    "platform": "windows-x64",
+    "title": "hand",
+    "version": "0.6.1"
+  },
+  "supportedVersions": [
+    "2025-06-18",
+    "2025-11-25",
+    "2026-07-28"
+  ],
+  "ttlMs": 0
+}

@@ -124,12 +124,92 @@ noise:
 Commands used, all exit 0: cargo build --locked --release; node benchmarks/perf/run.mjs
 (A, B, C, D); node docs-check.mjs --strict.
 
+## 0.6.0 -> 0.6.1: same machine, same harness
+
+Method: `node benchmarks/perf/run.mjs --exe <path> --reps 10 --json` from the
+repository root for each binary; both runs exited 0. Timing rows are medians
+of 10 repetitions; min/max stay in `target/base-report.json` and
+`target/current-report.json`. The harness drives a loopback browser fixture
+in a fresh server per repetition, captures the largest visible desktop window
+(`explorer.exe`), times the launcher through the repo's
+`npm/bin/hand-mcp.js` with each binary staged in a temp copy, and reads sizes
+from real files and a real `npm pack`. No number below was hand-timed.
+Machine: the host in [Machine](#machine) above; the runs are 2026-11-30 UTC
+(base 22:14:44.874Z, current 22:15:12.204Z), back to back.
+
+| Binary | Provenance | tools/list |
+| --- | --- | ---: |
+| 0.6.0 baseline | tag `v0.6.0` (`31510d6`) built into `target/base`; stamps `hand 0.6.0 (31510d6…; release)` | 44 |
+| 0.6.1 current | `release/0.6.1` tip `cbeaacf` built into `target/current`; stamps `hand 0.6.0 (cbeaacf…-dirty; release)` because the catalog additions were uncommitted at build time | 45 |
+
+| Metric | Unit | 0.6.0 | 0.6.1 | Delta |
+| --- | --- | ---: | ---: | ---: |
+| startup `--version` | ms | 12.80 | 13.41 | +0.61 (+4.8%) |
+| handshake to tools/list | ms | 22.09 | 21.94 | -0.15 (-0.7%) |
+| tools/list response frame | bytes | 29,937 | 31,140 | +1,203 (+4.0%) |
+| browser_navigate cold | ms | 381.91 | 370.25 | -11.66 (-3.1%) |
+| browser_navigate warm | ms | 20.63 | 19.12 | -1.51 (-7.3%) |
+| browser_snapshot | ms | 6.42 | 5.17 | -1.25 (-19.5%) |
+| browser_click | ms | 132.14 | 131.08 | -1.06 (-0.8%) |
+| browser_screenshot | ms | 114.91 | 106.77 | -8.14 (-7.1%) |
+| browser_run 10 steps | ms | 18.85 | 18.09 | -0.76 (-4.0%) |
+| desktop_list_windows | ms | 2.65 | 2.60 | -0.05 (-1.9%) |
+| desktop_screenshot (explorer.exe) | ms | 77.01 | 77.13 | +0.12 (+0.2%) |
+| desktop_record (1000 ms requested) | ms | 951.08 | 935.29 | -15.79 (-1.7%) |
+| launcher `node --version` | ms | 67.02 | 69.99 | +2.97 (+4.4%) |
+| release exe | bytes | 13,210,624 | 13,527,040 | +316,416 (+2.4%) |
+| npm tarball | bytes | 4,440,091 | 4,516,949 | +76,858 (+1.7%) |
+| installed unpacked | bytes | 13,282,286 | 13,598,702 | +316,416 (+2.4%) |
+
+The change was four landed seams: `28c7e6e` added opt-in real keyboard input
+and action readback; `89f241f` added typed canvas absence and local OCR
+(`desktop_text`); `a866f56` named the capture frame, DPI and z order;
+`1709199` reused verified frames. The catalog seam's working-tree additions
+published the 45th tool (36 browser, 9 desktop) in the current binary. The
+costs are in the same table: 316,416 more binary bytes, 1,203 more frame bytes
+and a 2.97 ms slower launcher median. Handshake and desktop screenshot are
+unchanged within noise. Cold navigate has a wide tail in both columns (max
+749.44 ms before, 944.14 ms after), so its median delta is not a guarantee.
+
+### 0.6.1-only rows, reproduced from the seam
+
+Reproduced at `cbeaacf` with `cargo test --offline --test shot_frame --
+--nocapture --test-threads=1` (exit 0, 10 passed, 0 failed), from a detached
+checkout of `release/0.6.1`. The test creates its own windows and prints each
+number through the production tool entry point. The contract is in
+[ADR-0005](../adr/0005-perception-is-measured-framed-and-background-safe.yaml) and the frame rule in [ADR-0004](../adr/0004-capture-frame-and-dpi-are-stated.yaml).
+
+| Row | 0.6.0 | 0.6.1 | Printed evidence |
+| --- | --- | --- | --- |
+| Warm 900x900 capture | NOT MEASURED: 0.6.0 had no named frame or per-call ms | 58.001 ms warm; five samples 67.143, 60.666, 62.659, 60.347, 58.001 (median 60.666), frame 886x893, target <=120 | `TIMING` line; five samples, not the 100-call gate. The brief's 63 ms sample was not reproduced exactly |
+| Occluded vs uncovered | NOT MEASURED: 0.6.0 published no occlusion delta | 0 / 110,398 interior pixels changed, 382x289, `printwindow`, occlusion `full`, inset 2 px, threshold 8, ratio 0.000000, gate 1% | `OCCLUDED` line |
+| Two captures 10 s apart with a focus change | NOT MEASURED: 0.6.0 had no frame/identity readback | 0 px width/height drift, same hwnd/pid/created, `relocked=false`, `focus_changed=false` | `LOCK` line; the test asserts both dimensions equal |
+| Consecutive unchanged frame | 243.5 ms on the seam's expired-memo slow path | 69.78 ms, `stale=false`, pixel-identical output | `TIMING` line plus commit `1709199`; not a harness column |
+| Warm OCR of a 900x900 window | NOT MEASURED: no OCR in 0.6.0 | NOT MEASURED: this host has no Windows OCR language pack | Next action: install the language pack in Settings, retry `desktop_text`, print its ms |
+
+The OCR row keeps the target from the previous section: p95 <= 250 ms over at
+least 100 warm calls after at least 10 warmups, on this machine, with the
+reply's own ms and method. Until a language pack exists, that row stays a
+target; no other row here claims the 100x gate from fewer than 100 samples.
+
 ## Not measured
 
+- OCR timing and accuracy on this host: no Windows OCR language pack. Next
+  action: install one in Settings, then retry `desktop_text` and print its ms.
+- Network install of either binary: the harness `npx` probe resolved the
+  cached `hand-mcp 0.5.1`, not these builds. Next action: publish 0.6.1 and
+  run `npx -y hand-mcp --version` online.
+- The harness `--compare` default (0.3.3 executable) is absent on this
+  machine, so no third binary appears in the table above.
+- Desktop keyboard delivery timing: the harness times browser input only, so
+  there is no before/after ms for the `type`/`key` opt-in.
 - Multi-monitor behaviour (one monitor was present; monitor 0 only).
 - DPI scaling other than 100% (all reported windows were dpi 96, scale 1).
+  In these receipts `scale` predates the clamp contract in
+  [ADR-0004](../adr/0004-capture-frame-and-dpi-are-stated.yaml); it is not a DPI-derived scale.
 - Non-elevated desktop targets: all 16 windows observed in this session reported
   elevated:true. The desktop numbers above are from an elevated target.
 - 4K capture: the screenshot target was capped at max_px 1280, recording at 960.
+  Those receipts do not state a frame; [ADR-0004](../adr/0004-capture-frame-and-dpi-are-stated.yaml) now requires one.
 - Long recordings: only a 1000 ms recording at 8 fps was measured.
 - Network install: npx fetching hand-mcp from the registry (see the note above).

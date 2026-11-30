@@ -121,6 +121,7 @@ test("the live block records the server's own tools/list beside the 32-name floo
     "browser_trace",
     "browser_wheel",
     "desktop_record",
+    "desktop_text",
   ]);
 
   assert.deepEqual(Object.keys(live.capture).sort(), ["executable", "executableSha256", "reportedVersion"]);
