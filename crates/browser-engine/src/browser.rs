@@ -3661,10 +3661,13 @@ async fn send_raw_with_timeout(
             shared.dead.store(true, Ordering::SeqCst);
             Err(engine_dead_transport(
                 shared,
-                "cdp: response channel closed",
+                &format!("cdp: {method} response channel closed"),
             ))
         }
-        Err(_) => Err("cdp: response timeout".to_string()),
+        Err(_) => Err(format!(
+            "cdp: {method} did not answer within {}ms; the engine may be busy or the page session may be gone. Retry the call, or call close to drop a stale connection and relaunch the owned engine.",
+            timeout.as_millis()
+        )),
     }
 }
 
@@ -6325,6 +6328,30 @@ mod tests {
         assert!(
             rig.shared.pending.lock().unwrap().is_empty(),
             "a dropped call leaked its pending entry"
+        );
+        rig.shutdown().await;
+    }
+
+    /// A CDP call that never answers must name the method and its budget.
+    /// The old "cdp: response timeout" gave a caller nothing to retry and
+    /// no way to tell which command stalled.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cdp_timeout_names_method_budget_and_recovery() {
+        let rig = rig().await;
+        let err = send_raw_with_timeout(
+            &rig.shared,
+            "Page.enable",
+            json!({}),
+            None,
+            Duration::from_millis(100),
+        )
+        .await
+        .expect_err("the black-hole peer never answers");
+        assert!(err.contains("Page.enable"), "method must be named: {err}");
+        assert!(err.contains("100ms"), "budget must be named: {err}");
+        assert!(
+            err.to_ascii_lowercase().contains("retry"),
+            "recovery must be named: {err}"
         );
         rig.shutdown().await;
     }
