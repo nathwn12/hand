@@ -12,7 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 mjpeg-avi = { path = "../mjpeg-avi" }
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["io-util", "io-std", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "stream", "rustls-tls-native-roots"] }
 futures-util = "0.3"
 serde_json = "1"
