@@ -1,0 +1,46 @@
+id: 5
+title: Perception is measured, framed and background-safe
+status: decided
+date: "2026-12-01"
+context: |-
+  The owner's 0.6.1 perception requirement asks for 100x real seeing: text,
+  buttons and layouts, dimensions and pixel precision, and a precision lock on
+  a window that is alt-tabbed or in the background. A speed claim without a
+  reply-side timing, a frame and a coordinate space cannot be audited, and a
+  fast capture that restores or focuses a window breaks the background
+  boundary in docs/SPEC.md. Gripes H4, H8 and H12 show why a reply that omits
+  frame, DPI or method is not evidence. ADR-0004 fixes the capture frame; this
+  record covers all perception replies, including the element map and OCR.
+decision: |-
+  Every perception reply - capture, element map and OCR - carries its own
+  timings in ms, the method used, the frame it worked in and the DPI. A caller
+  audits precision from the reply, never from a document. Every item carries
+  x, y, w and h in the target's client pixels, the same rect in screen pixels,
+  the DPI, and a z index describing paint or stacking order; where z cannot be
+  established, that item says so instead of reporting 0. Perception works on
+  a window that is in the background, occluded or alt-tabbed: no restore, no
+  focus, no z-order change, and the method that achieved it is named per
+  reply. A minimized window refuses rather than being restored. Nothing is
+  rescaled silently: a clamp is stated, and every coordinate says whether it
+  was scaled and by what factor. The numbers that make "100x" falsifiable live
+  in docs/PERFORMANCE.md beside the machine and method: warm OCR of a 900x900
+  window, warm capture of the same, pixel difference between an occluded and
+  an uncovered capture, and drift across two captures with a focus change
+  between them. They are targets until the code seams report measurements.
+  The reply field names frame, dpi, z and scale_kind and the OCR tool name
+  desktop_text are working names pending those seams; the contract is that
+  each value is stated, not its spelling.
+consequences: |-
+  Replies are self-describing, so a crop, click or diff does not depend on a
+  document's idea of the frame. A z that cannot be established is reported as
+  unknown for that item, never defaulted to 0.
+  Background, occluded and alt-tabbed targets are readable without touching
+  foreground, focus or z-order; minimized stays a typed refusal. The no-steal
+  invariant is unchanged.
+  The four numbers in docs/PERFORMANCE.md are targets marked UNMEASURED: 100x
+  means at least 100 warm calls after at least 10 warmups, with median, p95,
+  max and failures reported on the same machine by the same method. A seam
+  that misses a target publishes the measured distribution instead of
+  weakening the target. This record proves no number; the code seams own the
+  receipts and the tests that report them.
+undo: git revert <sha>

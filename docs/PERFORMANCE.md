@@ -124,12 +124,37 @@ noise:
 Commands used, all exit 0: cargo build --locked --release; node benchmarks/perf/run.mjs
 (A, B, C, D); node docs-check.mjs --strict.
 
+## 0.6.1 perception targets (NOT MEASURED)
+
+The contract is in [ADR-0005](../adr/0005-perception-is-measured-framed-and-background-safe.yaml); the capture frame and clamp are in
+[ADR-0004](../adr/0004-capture-frame-and-dpi-are-stated.yaml). Every row below is a TARGET, not a result: the 0.6.1 code
+seams have not reported a measurement. Machine: the host in
+[Machine](#machine) above (same CPU, memory, OS build and toolchain as the
+0.4.0 run); re-check the binary stamp before a target becomes a receipt.
+Method: one controlled 900x900 client-area window, at least 10 warmups then
+at least 100 measured calls, median/p95/max and failures reported from the
+same run. Reply timings are the per-call audit source: a document is never the
+proof of precision.
+
+| Metric | Unit | Target | Status | Method / evidence |
+| --- | --- | ---: | --- | --- |
+| OCR, warm, 900x900 window | ms p95 | <= 250 | UNMEASURED | 100 warm calls after 10 warmups; read the reply's own ms and method |
+| Capture, warm, 900x900 window | ms p95 | <= 120 | UNMEASURED | same window and frame twice; read the reply's own ms, frame and DPI |
+| Occluded vs uncovered capture | px diff | 0 | UNMEASURED | checksum and decoded pixel diff on the same target, no restore or focus |
+| Drift across two captures with a focus change between them | px geometry drift | 0 | UNMEASURED | same frame, rect and DPI after focus changes; report any image diff with its pixel count and cause, never as a rescale |
+
+These are falsifiable targets, not claims that 0.6.1 is 100x fast: a seam that
+misses one publishes the measured distribution instead of weakening it.
+
 ## Not measured
 
 - Multi-monitor behaviour (one monitor was present; monitor 0 only).
 - DPI scaling other than 100% (all reported windows were dpi 96, scale 1).
+  In these receipts `scale` predates the clamp contract in
+  [ADR-0004](../adr/0004-capture-frame-and-dpi-are-stated.yaml); it is not a DPI-derived scale.
 - Non-elevated desktop targets: all 16 windows observed in this session reported
   elevated:true. The desktop numbers above are from an elevated target.
 - 4K capture: the screenshot target was capped at max_px 1280, recording at 960.
+  Those receipts do not state a frame; [ADR-0004](../adr/0004-capture-frame-and-dpi-are-stated.yaml) now requires one.
 - Long recordings: only a 1000 ms recording at 8 fps was measured.
 - Network install: npx fetching hand-mcp from the registry (see the note above).
