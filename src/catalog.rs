@@ -162,15 +162,26 @@ fn compact_schema(schema: &mut Value, top: bool) {
     obj.retain(|key, _| {
         !matches!(
             key.as_str(),
-            "description" | "default" | "additionalProperties" | "minItems" | "maxItems"
-                | "minimum" | "maximum" | "exclusiveMinimum" | "minLength" | "maxLength" | "minProperties"
-        ) && !(nested_object && key == "type") && !(!top && key == "required")
+            "description"
+                | "default"
+                | "additionalProperties"
+                | "minItems"
+                | "maxItems"
+                | "minimum"
+                | "maximum"
+                | "exclusiveMinimum"
+                | "minLength"
+                | "maxLength"
+                | "minProperties"
+        ) && !(nested_object && key == "type")
+            && !(!top && key == "required")
     });
     if let Some(Value::Array(variants)) = obj.get("anyOf") {
         if variants.len() == 2
-            && variants
-                .iter()
-                .all(|v| v.as_object().is_some_and(|o| o.len() == 1 && o.contains_key("type")))
+            && variants.iter().all(|v| {
+                v.as_object()
+                    .is_some_and(|o| o.len() == 1 && o.contains_key("type"))
+            })
         {
             let types: Vec<Value> = variants
                 .iter()
@@ -188,7 +199,10 @@ fn compact_schema(schema: &mut Value, top: bool) {
 /// Schema facts whose absence would change what a published call means.
 /// Each path is copied back from the uncompacted engine schema verbatim.
 const RESTORED_SCHEMA_PATHS: &[(&str, &[&[&str]])] = &[
-    ("browser_visual", &[&["properties", "maskRects", "items", "required"]]),
+    (
+        "browser_visual",
+        &[&["properties", "maskRects", "items", "required"]],
+    ),
     ("browser_wait_for", &[&["minProperties"]]),
     (
         "browser_context",
@@ -205,15 +219,27 @@ const RESTORED_SCHEMA_PATHS: &[(&str, &[&[&str]])] = &[
             &["properties", "toPoint", "required"],
         ],
     ),
-    ("browser_run", &[&["properties", "steps", "items", "required"]]),
-    ("browser_form", &[&["properties", "fields", "items", "required"]]),
+    (
+        "browser_run",
+        &[&["properties", "steps", "items", "required"]],
+    ),
+    (
+        "browser_form",
+        &[&["properties", "fields", "items", "required"]],
+    ),
     (
         "browser_trace",
-        &[&["properties", "videoDurationMs", "minimum"], &["properties", "videoDurationMs", "maximum"]],
+        &[
+            &["properties", "videoDurationMs", "minimum"],
+            &["properties", "videoDurationMs", "maximum"],
+        ],
     ),
     (
         "browser_click",
-        &[&["properties", "clickCount", "minimum"], &["properties", "clickCount", "maximum"]],
+        &[
+            &["properties", "clickCount", "minimum"],
+            &["properties", "clickCount", "maximum"],
+        ],
     ),
     (
         "browser_screenshot",
@@ -266,7 +292,9 @@ fn restore_path(root: &mut Value, path: &[&str], value: Value) {
     for segment in parents {
         node = match node {
             Value::Object(obj) => obj.entry(*segment).or_insert_with(|| json!({})),
-            Value::Array(items) => items.get_mut(segment.parse::<usize>().expect("array index")).expect("array index"),
+            Value::Array(items) => items
+                .get_mut(segment.parse::<usize>().expect("array index"))
+                .expect("array index"),
             _ => return,
         };
     }
@@ -285,7 +313,10 @@ fn compact(tool: &mut Value) {
         return;
     };
     if let Some(description) = description_for(&name) {
-        obj.insert("description".to_string(), Value::String(description.to_string()));
+        obj.insert(
+            "description".to_string(),
+            Value::String(description.to_string()),
+        );
     }
     for key in ["outputSchema", "title"] {
         obj.remove(key);
