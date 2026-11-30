@@ -806,3 +806,61 @@ test("a pending publish resumes on retry with a skip at the verified gitHead", a
   assert.equal(decision.sourceCommit, SOURCE);
   assert.equal(decision.tagCommit, SOURCE);
 });
+
+// Run 46495602633 attempt 2 landed here: the version was published from HEAD,
+// the remote tag was absent, decide emitted should_publish=false, and both ci
+// and publish were skipped. That state must have a tag-only exit.
+test("a published version with no tag resumes through a tag-only job, not another publish", async () => {
+  const workflow = await readFile(join(REPO_ROOT, ".github", "workflows", "publish.yml"), "utf8");
+  const published = {
+    version: "9.9.9",
+    head: SOURCE,
+    registry: { status: "present", gitHead: SOURCE },
+    tag: { status: "absent" },
+  };
+
+  const jobBlock = (name) => {
+    const lines = workflow.split(/\r?\n/);
+    const start = lines.findIndex((line) => line === `  ${name}:`);
+    assert.notEqual(start, -1, `job ${name} exists in publish.yml`);
+    const end = lines.findIndex((line, index) => index > start && /^  [a-z][a-z0-9_-]*:$/.test(line));
+    return lines.slice(start, end < 0 ? undefined : end).join("\n");
+  };
+
+  // The decision helper must expose the tag-only path to the workflow.
+  assert.match(jobBlock("decide"), /node npm\/release\.mjs --decide/);
+  assert.match(workflow, /should_tag:/, "decide must expose a tag-only path for a published version with no tag");
+
+  const decision = release.workflowDecision(published);
+  assert.equal(decision.should_publish, "false", "a published version is never republished");
+  assert.equal(decision.should_tag, "true", "an absent tag must be creatable without a rebuild");
+  assert.equal(decision.decision, "skip");
+  assert.equal(decision.releaseTagMode, "tag");
+  assert.equal(decision.releaseSourceCommit, SOURCE, "the registry gitHead owns the tag, not a later HEAD");
+  assert.equal(decision.releaseTagCommit, SOURCE);
+
+  const laterHead = release.workflowDecision({ ...published, head: OTHER });
+  assert.equal(laterHead.should_publish, "false");
+  assert.equal(laterHead.releaseSourceCommit, SOURCE, "a later push HEAD is never tagged");
+
+  const pinned = release.HISTORICAL_RELEASE_IDENTITY["0.3.0"];
+  const historical = release.workflowDecision({
+    version: "0.3.0",
+    head: OTHER,
+    registry: { status: "present", gitHead: pinned.sourceCommit },
+    tag: { status: "present", commit: pinned.tagCommit },
+  });
+  assert.equal(historical.should_publish, "false");
+  assert.equal(historical.should_tag, "false");
+  assert.equal(historical.releaseTagMode, "leave");
+
+  // Real job graph: the tag-only job never runs the 13-minute release gate.
+  assert.match(jobBlock("ci"), /if: needs\.decide\.outputs\.should_publish == 'true'/);
+  assert.match(jobBlock("publish"), /needs: \[ci\]/);
+  assert.match(jobBlock("tag"), /if: needs\.decide\.outputs\.should_tag == 'true'/);
+  const tagJob = jobBlock("tag");
+  assert.match(tagJob, /node npm\/release\.mjs --tag/);
+  assert.doesNotMatch(tagJob, /cargo |npm publish|--check|--publish/);
+  assert.match(jobBlock("publish"), /node npm\/release\.mjs --tag/, "both jobs call the same tag implementation");
+  assert.doesNotMatch(workflow, /git tag v/, "tag creation has one home, not a second copy in YAML");
+});

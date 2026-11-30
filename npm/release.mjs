@@ -8,9 +8,12 @@
 //   node npm/release.mjs --check      # read-only artifact proof (preflight, build, pack, version, handshake, data: navigation, protocol rules; loopback advisory)
 //                                     # --bin <path> checks an installed launcher or executable instead of the packed tarball
 //   node npm/release.mjs --status     # read-only npm user, registry, tag and trust state
+//   node npm/release.mjs --decide      # CI: emit workflow outputs from registry and tag identity
+//   node npm/release.mjs --tag         # CI: create the immutable tag from a verified release identity
 //   node npm/release.mjs <mode> --visible  # visible passkey window; parent waits for its exit marker
 // publish is idempotent: a version already on the registry is a skip only when
-// its gitHead names this source commit, never a second publish.
+// its gitHead names this source commit, never a second publish. --decide and
+// --tag share this identity rule so a retry can finish a published release.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -65,7 +68,7 @@ if (binIndex >= 0) {
   binOverride = resolve(process.cwd(), value);
   argv.splice(binIndex, 2);
 }
-const KNOWN = new Set(['--initial', '--publish', '--trust', '--check', '--status', '--visible', '--ci', '--skip-build', '--bin']);
+const KNOWN = new Set(['--initial', '--publish', '--trust', '--check', '--status', '--decide', '--tag', '--visible', '--ci', '--skip-build', '--bin']);
 const unknown = argv.filter((a) => !KNOWN.has(a));
 if (unknown.length) usage(`unknown flag: ${unknown.join(' ')}`);
 const ci = argv.includes('--ci');
@@ -73,16 +76,21 @@ const skipBuild = argv.includes('--skip-build');
 const visible = argv.includes('--visible');
 const check = argv.includes('--check');
 const status = argv.includes('--status');
+const decideRequested = argv.includes('--decide');
+const tagRequested = argv.includes('--tag');
 if (binOverride && !check) usage('--bin belongs to --check only');
 const chosen = ['--initial', '--publish', '--trust'].filter((f) => argv.includes(f));
-if ((check || status) && (chosen.length || ci)) usage('choose one mode: --check and --status are read-only');
+const singleModes = [check, status, decideRequested, tagRequested].filter(Boolean);
+if (singleModes.length > 1) usage('choose one mode: --check, --status, --decide and --tag are exclusive');
+if ((check || status || decideRequested) && (chosen.length || ci)) usage('choose one mode: --check, --status and --decide are read-only');
+if (tagRequested && (chosen.length || ci)) usage('choose one mode: --tag only finishes an already verified release');
 if (ci && !(chosen.length === 1 && chosen[0] === '--publish')) usage('--ci belongs to --publish only');
-if (visible && (check || status || ci)) usage('--visible belongs to --initial, --publish or --trust only');
-const modes = check || status ? [] : ['--initial', '--publish', '--trust'].filter((f) => !chosen.length || chosen.includes(f));
+if (visible && (check || status || decideRequested || tagRequested || ci)) usage('--visible belongs to --initial, --publish or --trust only');
+const modes = singleModes.length ? [] : ['--initial', '--publish', '--trust'].filter((f) => !chosen.length || chosen.includes(f));
 
 function usage(line) {
   console.error(`FAIL usage: ${line}`);
-  console.error('  node npm/release.mjs [--initial | --publish | --trust | --check | --status] [--skip-build] [--visible] [--bin <path>]');
+  console.error('  node npm/release.mjs [--initial | --publish | --trust | --check | --status | --decide | --tag] [--skip-build] [--visible] [--bin <path>]');
   console.error('  --bin is check-only: prove an installed launcher or executable instead of the packed tarball');
   console.error('  no flags = initial, publish, trust in that order');
   console.error('  --visible opens a passkey window for initial, publish or trust');
@@ -254,18 +262,37 @@ export function releaseIdentityDecision({ version, head, registry, tag, historic
     reason: `v${version} is absent from the registry` };
 }
 
-function emitReleaseIdentity({ version, sourceCommit, tagCommit, tagMode }) {
-  const fields = {
+// The workflow's decide step is the only reader of this shape. A skip whose
+// published gitHead has no tag gets should_tag=true so the cheap tag job can
+// finish it; every other skip emits no tag permission.
+export function workflowDecision({ version, head, registry, tag, historical = HISTORICAL_RELEASE_IDENTITY }) {
+  const decision = releaseIdentityDecision({ version, head, registry, tag, historical });
+  return {
+    decision: decision.action,
+    reason: decision.reason,
+    should_publish: decision.action === 'publish' ? 'true' : 'false',
+    should_tag: decision.action === 'skip' && decision.tagMode === 'tag' ? 'true' : 'false',
     releaseVersion: version,
-    releaseSourceCommit: sourceCommit,
-    releaseTagCommit: tagCommit,
-    releaseTagMode: tagMode,
+    releaseSourceCommit: decision.sourceCommit ?? '',
+    releaseTagCommit: decision.tagCommit ?? '',
+    releaseTagMode: decision.tagMode,
   };
+}
+
+function emitOutputs(fields) {
   const out = process.env.GITHUB_OUTPUT;
   for (const [key, value] of Object.entries(fields)) {
     if (out) appendFileSync(out, `${key}=${value}\n`);
     else console.log(`${key}=${value}`);
   }
+}
+function emitReleaseIdentity({ version, sourceCommit, tagCommit, tagMode }) {
+  emitOutputs({
+    releaseVersion: version,
+    releaseSourceCommit: sourceCommit,
+    releaseTagCommit: tagCommit,
+    releaseTagMode: tagMode,
+  });
 }
 // The old helper hard-coded a directory that does not exist and hid the
 // child's output. --visible runs this file in a real window, tees every stream
@@ -686,6 +713,63 @@ async function statusMode() {
   if (conflicts.length) fail('status', conflicts.join('; '));
   console.log('status: no contradictions');
 }
+
+// Read-only identity lookup for the workflow's decide job. The fields it emits
+// are the only permission the tag job has; it never builds, logs in or publishes.
+async function decideMode() {
+  const version = pkg.version;
+  const head = step('decide', () => run('git', ['rev-parse', 'HEAD'])).toLowerCase();
+  const registry = await authoritativeVersion(fetch, pkg.name, version);
+  const tag = step('identity', () => remoteTagCommit((args) => run('git', args), `v${version}`));
+  const result = workflowDecision({ version, head, registry, tag });
+  console.log(`decide: version=${version} head=${short(head)} registry=${registry.status}${registry.gitHead ? ' gitHead=' + short(registry.gitHead) : ''} tag=${tag.status}${tag.commit ? ' commit=' + short(tag.commit) : ''}`);
+  console.log(`decide: action=${result.decision} reason=${result.reason}`);
+  if (result.decision === 'fail') fail('decide', result.reason);
+  console.log(`should_publish=${result.should_publish}`);
+  console.log(`should_tag=${result.should_tag}`);
+  emitOutputs({
+    should_publish: result.should_publish,
+    should_tag: result.should_tag,
+    decision: result.decision,
+    releaseVersion: result.releaseVersion,
+    releaseSourceCommit: result.releaseSourceCommit,
+    releaseTagCommit: result.releaseTagCommit,
+    releaseTagMode: result.releaseTagMode,
+  });
+}
+
+// The one tag implementation, called by both the publish job (verified during
+// this run) and the tag-only job (verified by an earlier decide). It never
+// chooses a commit: the source comes from a release identity decision, and an
+// existing tag at any other commit is a hard failure.
+function tagMode() {
+  const version = process.env.RELEASE_VERSION || pkg.version;
+  const mode = process.env.RELEASE_TAG_MODE;
+  const source = String(process.env.RELEASE_SOURCE_COMMIT ?? '').toLowerCase();
+  const tagCommit = String(process.env.RELEASE_TAG_COMMIT ?? '').toLowerCase();
+  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) fail('tag', `invalid release version ${JSON.stringify(version)}`);
+  if (mode !== 'tag' && mode !== 'leave') fail('tag', `RELEASE_TAG_MODE must be tag or leave, got ${JSON.stringify(mode)}`);
+  if (!/^[0-9a-f]{40}$/.test(source)) fail('tag', 'release step did not report a full source commit');
+  const expected = mode === 'leave' ? tagCommit : source;
+  if (!/^[0-9a-f]{40}$/.test(expected)) fail('tag', 'historical identity did not report a full tag commit');
+  const tag = step('identity', () => remoteTagCommit((args) => run('git', args), `v${version}`));
+  if (tag.status === 'unavailable') fail('tag', `tag lookup failed: ${tag.reason}`);
+  if (tag.status === 'present') {
+    if (tag.commit !== expected) fail('tag', `immutable tag v${version} points at ${tag.commit}, not identity ${expected}`);
+    if (mode === 'leave') console.log(`v${version} is the closed historical identity exception; tag and registry untouched`);
+    else console.log(`tag v${version} already names ${source}`);
+    return;
+  }
+  if (mode === 'leave') fail('tag', `historical identity for v${version} expects an existing tag`);
+  let local = true;
+  try { run('git', ['cat-file', '-e', `${source}^{commit}`]); } catch { local = false; }
+  if (!local) step('fetch', () => run('git', ['fetch', '--depth', '1', 'origin', source]));
+  step('config', () => run('git', ['config', 'user.name', 'github-actions[bot]']));
+  step('config', () => run('git', ['config', 'user.email', 'github-actions[bot]@users.noreply.github.com']));
+  step('tag', () => run('git', ['tag', `v${version}`, source]));
+  step('push', () => run('git', ['push', 'origin', `refs/tags/v${version}`]));
+  console.log(`tag: v${version} -> ${source}`);
+}
 async function publishMode() {
   const head = preflight();
   const registry = await authoritativeVersion(fetch, pkg.name, pkg.version);
@@ -735,7 +819,7 @@ async function publishMode() {
   if (verdict.kind === 'conflict') fail('identity', verdict.reason);
   if (verdict.kind !== 'verified') {
     console.error(`PENDING registry: ${pkg.name}@${pkg.version} was accepted, but ${verdict.reason}.`);
-    console.error(`check ${versionReadUrl(pkg.name, pkg.version)} before announcing anything; a retry resumes with a skip and a verified tag`);
+    console.error(`check ${versionReadUrl(pkg.name, pkg.version)} before announcing anything; a CI retry resumes with a skip and the tag job creates the tag from the registry gitHead`);
     process.exitCode = 2;
     return;
   }
@@ -777,6 +861,8 @@ if (invokedDirectly) {
     if (visible) console.log('visible: stdin is a TTY; running in place, no window needed');
     if (check) await checkMode();
     else if (status) await statusMode();
+    else if (decideRequested) await decideMode();
+    else if (tagRequested) tagMode();
     else {
       for (const mode of modes) {
         if (mode === '--initial') await initial();

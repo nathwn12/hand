@@ -33,13 +33,15 @@ These are the only release commands. `<version>` means the current version in `n
 | A1 | `node npm/release.mjs --check` | agent | Read-only artifact proof, including HTTP navigation through the packaged launcher, before any publish. |
 | A2 | `node npm/release.mjs --status` | agent | Read-only npm user, registry, tag and trust state. |
 | A3 | `node npm/release.mjs --publish --ci` | CI only | OIDC publish with provenance; emits identity for the workflow's tag step. |
+| A4 | `node npm/release.mjs --decide` | CI only | Read registry and tag identity; emits `should_publish` and `should_tag`. |
+| A5 | `node npm/release.mjs --tag` | CI only | Create the immutable tag from a verified release identity; idempotent. |
 | V1 | `npm view hand-mcp@<version> gitHead --json` | agent | Confirm the version exists and which commit owns it. |
 | V2 | `git ls-remote --tags origin refs/tags/v<version>*` | agent | Confirm the remote tag dereferences to that same commit. |
 | V3 | `npm trust list hand-mcp` | agent | Confirm the trusted publisher names the repository and workflow. |
 | V4 | `git tag v<version> <gitHead>` | agent | Create the tag locally only after V1 confirms the registry. |
 | V5 | `git push origin refs/tags/v<version>` | agent | Push that immutable tag once. |
 
-Modes and exit codes are fixed: `--check` and `--status` are read-only and exit 0 only when their proofs hold; a publish exits 0 for published or verified skip, 2 for PENDING (resumable), 1 for failure, 64 for bad flags. `--visible` is legal only with `--initial`, `--publish` and `--trust`; it is refused with `--check`, `--status` and `--ci`. When stdin is already a TTY the wrapper is unnecessary and the mode runs in place.
+Modes and exit codes are fixed: `--check`, `--status` and `--decide` are read-only and exit 0 only when their proofs hold; a publish exits 0 for published or verified skip, 2 for PENDING (resumable), 1 for failure, 64 for bad flags. `--tag` exits 0 when the tag already names the verified commit or was just created, 1 on a lookup or identity failure. `--visible` is legal only with `--initial`, `--publish` and `--trust`; it is refused with `--check`, `--status`, `--decide`, `--tag` and `--ci`. When stdin is already a TTY the wrapper is unnecessary and the mode runs in place.
 
 ## The visible window contract
 
@@ -78,7 +80,7 @@ A first publish cannot use OIDC: npm has no package to bind a trusted publisher 
 ## Case B: existing package
 
 1. Bump the version in `npm/package.json` and the root `Cargo.toml` together, add the CHANGELOG entry, commit and push `main`. The preflight refuses a version disagreement, a dirty tree, a non-main branch or an unpushed HEAD.
-2. CI runs A3 on the push: it publishes over OIDC with `--provenance` and tags the registry's reported gitHead in its own step. The owner does nothing.
+2. CI runs A3 on the push: it publishes over OIDC with `--provenance` and calls A5 with the registry's reported gitHead. The owner does nothing. If A3 exits 2 (PENDING), the next push or rerun takes A4: with the version on the registry and the tag absent it emits `should_publish=false, should_tag=true`, and only the tag job runs A5. No rebuild and no second publish.
 3. Use O2 only when CI is unavailable. That fallback does not tag: confirm with V1, then run V4 and V5 yourself.
 4. Verify with V1, V2 and V3. A2 is the quick read-only summary; a `needs-passkey` trust finding there is a finding, not a failure.
 
@@ -96,7 +98,7 @@ A published version is immutable. If a number is burned by a bad publish or a co
 
 | Symptom | Meaning | Action |
 | --- | --- | --- |
-| Exit 2 `PENDING` | Publish was accepted but not visible through the authoritative read within 180 s. | Wait, then rerun the publish: it resumes as a verified skip and tags the registry's gitHead. Never republish. |
+| Exit 2 `PENDING` | Publish was accepted but not visible through the authoritative read within 180 s, so no tag was created. | Wait, then rerun the workflow: A4 resumes as a verified skip and the tag job calls A5 at the registry's gitHead. Never republish. |
 | Identity conflict | The tag and registry (or the published gitHead and current HEAD) disagree. | Stop. The tag or the registry owns that version; do not retag or republish. Bump to a new number if the release is unusable. |
 | Dirty tree, not on main, not pushed | Publish preflight refuses to build an unreviewed candidate. | Commit or set aside your own changes, check out `main`, push, rerun. A1 tolerates local changes because it never writes. |
 | Registry unavailable | A2 reports `registry ... unavailable`; publish fails closed. | Retry when reachable. Never treat an unavailable registry as an absent version. |
@@ -105,7 +107,7 @@ A published version is immutable. If a number is burned by a bad publish or a co
 
 ## Trusted publishing
 
-`publish.yml` needs `contents: write` for the tag step and `id-token: write` on the publishing job; its publish step runs A3, which adds `--provenance`. No token, OTP or manual publish belongs in that workflow.
+`publish.yml` needs `contents: write` on both jobs that call A5 (the publish job and the tag-only job) and `id-token: write` on the publishing job; its publish step runs A3, which adds `--provenance`. Both jobs call the same A5 implementation in `npm/release.mjs`, which refuses any tag that names a commit other than the verified release identity. No token, OTP or manual publish belongs in that workflow.
 
 The bind is one-time: O3 registers `publish.yml` and `nathwn12/hand` as the trusted publisher for the package. Verify it with V3: the listing must name both the repository and the workflow file. If V3 asks for a passkey, A2 reports `trust: needs-passkey` as a finding and still exits 0.
 
