@@ -10,9 +10,9 @@
 //!
 //! What the tests establish:
 //! - discovery publishes `browser_context` exactly once, with the closed
-//!   action set and `required: ["action"]` on the input, so the published
-//!   contract is the one the engine dispatches; optional MCP metadata (titles,
-//!   annotations, output schemas) is compacted out of every model request;
+//!   action set, `required: ["action"]` on the input and the destructive hint
+//!   intact, so the published contract is the one the engine dispatches;
+//!   `outputSchema` and `title` are not published (no runtime consumer);
 //! - two named contexts are separate storage partitions: a cookie set in one
 //!   is absent from the other's jar and from its `document.cookie`, and each
 //!   jar reports only its own cookie;
@@ -307,11 +307,15 @@ fn catalog_publishes_browser_context_with_its_closed_action_set() {
         );
     }
 
-    // Optional result metadata is not published in the compact catalog; the
-    // engine still returns `ok` on every context result, asserted by the
-    // dispatch tests above and in tests/browser_contexts.rs.
-    assert!(entry.get("outputSchema").is_none(), "outputSchema is compacted out");
-    assert!(entry.get("annotations").is_none(), "annotations are compacted out");
+    // No runtime consumer reads outputSchema; result bodies are asserted by
+    // the dispatch tests in tests/browser_contexts.rs. Annotations are contract:
+    // an absent destructiveHint makes create/destroy look harmless to a client.
+    assert!(entry.get("outputSchema").is_none(), "outputSchema is not published");
+    assert_eq!(
+        entry["annotations"]["destructiveHint"].as_bool(),
+        Some(true),
+        "create/destroy are destructive; the annotation must not hide it"
+    );
 }
 
 #[test]

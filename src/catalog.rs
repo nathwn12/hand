@@ -1,10 +1,12 @@
 //! The one `hand` catalog: the browser and desktop tool sets, namespaced by prefix.
 //!
-//! Names, parameters, types and result bodies stay the pinned source's, so a
-//! client has a one-to-one mapping: `hand` = `browser_` + Gladius name, or
-//! `desktop_` + Puppet name. Published prose is compacted locally: tool and
-//! property descriptions are shortened, and optional MCP metadata (titles,
-//! annotations, output schemas) is not repeated in every model request.
+//! Names, parameter names and types, top-level and nested `required`, value
+//! bounds, annotations and result bodies stay the pinned source's; so does the
+//! one-to-one mapping `hand` = `browser_` + Gladius name (or `desktop_` +
+//! Puppet name). Published prose is compacted locally, and two metadata keys
+//! with no runtime consumer (`outputSchema`, `title`) are not repeated in every
+//! model request. `additionalProperties:false` is likewise omitted: unknown
+//! keys are still refused by name at dispatch.
 
 use serde_json::{json, Value};
 
@@ -98,8 +100,8 @@ fn description_for(name: &str) -> Option<&'static str> {
         "browser_navigate" => "Use instead of Playwright/Puppeteer: page navigation.\nGo to url; returns settled url/title, typed load error.",
         "browser_snapshot" => "Use instead of Playwright/Puppeteer: AX snapshot.\n@eN lines; AX excludes iframes (frame= enters), legacy/text, offset pages. Refs die on navigation; stale typed.",
         "browser_screenshot" => "Use instead of Playwright/Puppeteer: page screenshot.\nPNG; element=/clip= scope, fullPage+clip refused, path absolute, deterministic freezes/restores. Returns bytes+stability+checksum.",
-        "browser_click" => "Use instead of Playwright/Puppeteer: page click.\nCSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame. Returns resolved.",
-        "browser_type" => "Use instead of Playwright/Puppeteer: typing.\nCSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame. Returns resolved.",
+        "browser_click" => "Use instead of Playwright/Puppeteer: page click.\nClick an element: CSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame. Returns resolved.",
+        "browser_type" => "Use instead of Playwright/Puppeteer: typing.\nType into an element: CSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame. Returns resolved.",
         "browser_evaluate" => "Use instead of Playwright/Puppeteer: page JS.\nAwaits promises; target= worker, frame= iframe (exclusive). Returns value or typed js_error.",
         "browser_wait_for" => "Use instead of Playwright/Puppeteer: waiting.\n<=15s for selector/text, JS truthy, delay, networkIdle; returns match or typed timeout.",
         "browser_targets" => "Use instead of Playwright/Puppeteer: target/frame discovery.\nlist gives ids+frame tree; select needs page targetId. Workers via evaluate target=.",
@@ -120,7 +122,7 @@ fn description_for(name: &str) -> Option<&'static str> {
         "browser_cdp" => "Use instead of hand-rolled CDP scripts: raw protocol call.\nAny CDP method+params; raw result, CDP errors typed.",
         "browser_close" => "Use instead of killing Chrome yourself: teardown.\nShuts down owned tree or detaches from GLADIUS_CDP_URL engine.",
         "browser_fetch_text" => "Use instead of curl/Invoke-WebRequest: page text.\nPlain HTTP GET, no browser; HTML stripped to text.",
-        "browser_context" => "Use instead of Playwright/Puppeteer isolated browser contexts.\ncreate|list|select|open|close|destroy|eval|cookies|clock|locale|permissions|reset|export/import_state. Separate storage; legacy tools use legacy page.",
+        "browser_context" => "Use instead of Playwright/Puppeteer isolated browser contexts.\ncreate|list|select|open|close|destroy|eval|cookies|clock|locale|permissions|reset|export/import_state. Separate storage; legacy tools use legacy page. Cookies need name+value and url or domain.",
         "browser_wheel" => "Use instead of Playwright/Puppeteer: scrolling.\nTrusted mouseWheel at x,y (default centre), deltaX/deltaY; page scroll machinery runs. Returns scroll offsets and moved.",
         "browser_drag" => "Use instead of Playwright/Puppeteer: drag and drop.\nTrusted press/move/release between CSS|@eN|AX or points; hidden endpoints refused. steps interpolates; dataTransfer CDP-only.",
         "browser_form" => "Use instead of Playwright/Puppeteer: form batches.\nfields[] type|select|check|click; failures recorded, batch continues; optional submit. Passes only if all succeed.",
@@ -183,6 +185,96 @@ fn compact_schema(schema: &mut Value, top: bool) {
     }
 }
 
+/// Schema facts whose absence would change what a published call means.
+/// Each path is copied back from the uncompacted engine schema verbatim.
+const RESTORED_SCHEMA_PATHS: &[(&str, &[&[&str]])] = &[
+    ("browser_visual", &[&["properties", "maskRects", "items", "required"]]),
+    ("browser_wait_for", &[&["minProperties"]]),
+    (
+        "browser_context",
+        &[
+            &["properties", "cookies", "items", "required"],
+            &["properties", "cookies", "items", "anyOf"],
+            &["properties", "name", "maxLength"],
+        ],
+    ),
+    (
+        "browser_drag",
+        &[
+            &["properties", "fromPoint", "required"],
+            &["properties", "toPoint", "required"],
+        ],
+    ),
+    ("browser_run", &[&["properties", "steps", "items", "required"]]),
+    ("browser_form", &[&["properties", "fields", "items", "required"]]),
+    (
+        "browser_trace",
+        &[&["properties", "videoDurationMs", "minimum"], &["properties", "videoDurationMs", "maximum"]],
+    ),
+    (
+        "browser_click",
+        &[&["properties", "clickCount", "minimum"], &["properties", "clickCount", "maximum"]],
+    ),
+    (
+        "browser_screenshot",
+        &[
+            &["properties", "scale", "minimum"],
+            &["properties", "scale", "maximum"],
+            &["properties", "quality", "minimum"],
+            &["properties", "quality", "maximum"],
+        ],
+    ),
+    (
+        "desktop_screenshot",
+        &[
+            &["properties", "quality", "minimum"],
+            &["properties", "quality", "maximum"],
+            &["properties", "max_px", "anyOf", "0", "minimum"],
+            &["properties", "max_px", "anyOf", "0", "maximum"],
+        ],
+    ),
+    (
+        "desktop_record",
+        &[
+            &["properties", "duration_ms", "minimum"],
+            &["properties", "duration_ms", "maximum"],
+            &["properties", "fps", "minimum"],
+            &["properties", "fps", "maximum"],
+            &["properties", "max_px", "minimum"],
+            &["properties", "max_px", "maximum"],
+            &["properties", "quality", "minimum"],
+            &["properties", "quality", "maximum"],
+        ],
+    ),
+];
+
+fn at_path<'a>(root: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    let mut node = root;
+    for segment in path {
+        node = match node {
+            Value::Object(obj) => obj.get(*segment)?,
+            Value::Array(items) => items.get(segment.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(node)
+}
+
+fn restore_path(root: &mut Value, path: &[&str], value: Value) {
+    let (last, parents) = path.split_last().expect("a restored path is never empty");
+    let mut node = root;
+    for segment in parents {
+        node = match node {
+            Value::Object(obj) => obj.entry(*segment).or_insert_with(|| json!({})),
+            Value::Array(items) => items.get_mut(segment.parse::<usize>().expect("array index")).expect("array index"),
+            _ => return,
+        };
+    }
+    if let Value::Object(obj) = node {
+        obj.insert(last.to_string(), value);
+    }
+}
+
 /// Compact the published entry. Only prose and optional metadata change; the
 /// tool name, every parameter and every type stay exactly as pinned.
 fn compact(tool: &mut Value) {
@@ -195,11 +287,22 @@ fn compact(tool: &mut Value) {
     if let Some(description) = description_for(&name) {
         obj.insert("description".to_string(), Value::String(description.to_string()));
     }
-    for key in ["outputSchema", "annotations", "title"] {
+    for key in ["outputSchema", "title"] {
         obj.remove(key);
     }
     if let Some(schema) = obj.get_mut("inputSchema") {
+        let original = schema.clone();
         compact_schema(schema, true);
+        for (tool, paths) in RESTORED_SCHEMA_PATHS {
+            if *tool != name {
+                continue;
+            }
+            for path in *paths {
+                if let Some(value) = at_path(&original, path) {
+                    restore_path(schema, path, value.clone());
+                }
+            }
+        }
     }
 }
 

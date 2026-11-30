@@ -1,14 +1,40 @@
 //! The tool-definition payload is injected into every model request. Guard it
 //! through the shipped stdio server, not an in-process catalog copy: this is
 //! the exact body a client receives from tools/list.
+//!
+//! Size alone is not the contract. Each asserted schema fact below once let a
+//! call succeed with different semantics than the tool appeared to promise.
 
 mod common;
 
 use common::Session;
-use serde_json::json;
+use serde_json::{json, Value};
+
+/// Measured maximum of the restored catalog: 29892 chars. 608 chars of
+/// headroom absorb a small prose edit without silently ratcheting the payload.
+const PAYLOAD_LIMIT: usize = 30_500;
+
+fn tool<'a>(tools: &'a [Value], name: &str) -> &'a Value {
+    tools
+        .iter()
+        .find(|tool| tool["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("{name} is missing"))
+}
+
+fn contains_all(actual: &Value, expected: &[&str]) {
+    let values: Vec<&str> = actual
+        .as_array()
+        .expect("required is an array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for key in expected {
+        assert!(values.contains(key), "required is missing {key}: {actual}");
+    }
+}
 
 #[test]
-fn tools_list_stays_under_25k_chars_with_all_44_tools() {
+fn tools_list_stays_within_the_measured_budget_with_all_44_tools() {
     let mut session = Session::spawn();
     let frame = session.request("tools/list", json!({}));
     let tools = frame["result"]["tools"]
@@ -19,17 +45,71 @@ fn tools_list_stays_under_25k_chars_with_all_44_tools() {
 
     let payload = serde_json::to_string(tools).expect("tools serialize");
     assert!(
-        payload.len() <= 25_000,
-        "tools/list payload grew to {} chars (limit 25000)",
+        payload.len() <= PAYLOAD_LIMIT,
+        "tools/list payload grew to {} chars (limit {PAYLOAD_LIMIT})",
         payload.len()
     );
+}
 
-    let names: Vec<&str> = tools
-        .iter()
-        .filter_map(|tool| tool["name"].as_str())
-        .collect();
-    assert_eq!(names.len(), tools.len(), "every tool must have a name");
-    for name in ["browser_click", "browser_screenshot", "desktop_do", "desktop_record"] {
-        assert!(names.contains(&name), "{name} is missing");
+#[test]
+fn restored_schema_facts_stay_published() {
+    let mut session = Session::spawn();
+    let frame = session.request("tools/list", json!({}));
+    let tools = frame["result"]["tools"].as_array().expect("tools array");
+
+    // A missing mask coordinate is coerced to zero by the visual engine; without
+    // this required[] the mask is silently dropped and compare still succeeds.
+    let visual = tool(&tools, "browser_visual");
+    contains_all(
+        &visual["inputSchema"]["properties"]["maskRects"]["items"]["required"],
+        &["x", "y", "w", "h"],
+    );
+
+    // Without minProperties, {} runs no condition and returns ok:true.
+    let wait = tool(&tools, "browser_wait_for");
+    assert_eq!(wait["inputSchema"]["minProperties"], json!(1));
+
+    // A cookie needs a value and an origin; two empty anyOf branches would make
+    // the published origin rule vacuously true.
+    let cookies = &tool(&tools, "browser_context")["inputSchema"]["properties"]["cookies"]["items"];
+    contains_all(&cookies["required"], &["name", "value"]);
+    let branches = cookies["anyOf"].as_array().expect("cookie origin anyOf");
+    assert_eq!(branches.len(), 2, "cookie origin has url and domain branches");
+    for branch in branches {
+        assert!(
+            branch["required"].as_array().is_some_and(|keys| !keys.is_empty()),
+            "every cookie origin branch must require a key: {branch}"
+        );
+    }
+
+    // Batch items and pointer endpoints must still name their mandatory fields.
+    for (name, path, keys) in [
+        ("browser_drag", &["properties", "fromPoint", "required"][..], &["x", "y"][..]),
+        ("browser_drag", &["properties", "toPoint", "required"][..], &["x", "y"][..]),
+        ("browser_run", &["properties", "steps", "items", "required"][..], &["tool"][..]),
+        ("browser_form", &["properties", "fields", "items", "required"][..], &["field", "action"][..]),
+    ] {
+        let mut node = &tool(&tools, name)["inputSchema"];
+        for segment in path {
+            node = &node[*segment];
+        }
+        contains_all(node, keys);
+    }
+}
+
+#[test]
+fn every_tool_keeps_its_safety_annotations() {
+    let mut session = Session::spawn();
+    let frame = session.request("tools/list", json!({}));
+    let tools = frame["result"]["tools"].as_array().expect("tools array");
+    for entry in tools {
+        let name = entry["name"].as_str().unwrap_or("<unnamed>");
+        let hints = &entry["annotations"];
+        for key in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] {
+            assert!(
+                hints[key].is_boolean(),
+                "{name} must publish the {key} hint (the MCP default would mislabel it)"
+            );
+        }
     }
 }

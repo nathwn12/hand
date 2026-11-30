@@ -1,5 +1,5 @@
 {
-  "$comment": "Derived baseline for hand. Names, parameters, types and result bodies are the pinned legacy catalogues with the browser_/desktop_ prefix; descriptions, schemas and optional MCP metadata are the compacted text the built server publishes (capture/hand-token-compact.tools.json). Regenerate with: node baseline/scripts/build-hand-catalog.mjs --serve <hand.exe>",
+  "$comment": "Derived baseline for hand. Names, parameter names and types, top-level and nested required, value bounds, annotations and result bodies are the pinned legacy catalogues with the browser_/desktop_ prefix; descriptions are compacted and outputSchema, title and additionalProperties are not published. The capture (catalog/hand-token-compact.tools.json) records exactly what the built server publishes. Regenerate with: node baseline/scripts/build-hand-catalog.mjs --serve <hand.exe>",
   "blockers": [],
   "counts": {
     "browser": 25,
@@ -10,8 +10,8 @@
   "live": {
     "capture": {
       "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\.worktrees\\w1-tokens\\target\\release\\hand.exe",
-      "executableSha256": "sha256:4950acf40736aa9e8ec4c27e87ff6f726bef5d9f8f7b0e661ea365929285c8b5",
-      "reportedVersion": "hand 0.5.3 (75f892a4ae03770cb4aad934b71165d957484153-dirty; release)"
+      "executableSha256": "sha256:6e7847f20730332472611f37b708cddbb6ad6fb6d02cb2397136657d1fb6c2c8",
+      "reportedVersion": "hand 0.5.3 (5c54da8f8de26a7bdcd0a9bbbf2782d9030401ae-dirty; release)"
     },
     "extra": [
       "browser_assert",
@@ -82,7 +82,7 @@
   ],
   "provenance": {
     "generator": "baseline/scripts/build-hand-catalog.mjs",
-    "migration": "one-to-one name mapping only; parameters, types and result bodies stay pinned, prose is compacted locally by src/catalog.rs",
+    "migration": "one-to-one name mapping only; parameters, types, nested required, bounds, annotations and result bodies stay pinned, prose is compacted locally by src/catalog.rs",
     "sources": {
       "gladius": {
         "canonicalHash": "sha256:88334ed7ff2d6d873bdd8e9bf231ee3d6998e3c6a5aba37ba98537101a984476",
@@ -183,6 +183,12 @@
   "spec": "docs/SPEC.md: the 32-tool floor is in 'Initial public surface and lifecycle'; tools beyond it are additions, not violations.",
   "tools": [
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer: page navigation.\nGo to url; returns settled url/title, typed load error.",
       "domain": "browser",
       "inputSchema": {
@@ -206,6 +212,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "Use instead of Playwright/Puppeteer: AX snapshot.\n@eN lines; AX excludes iframes (frame= enters), legacy/text, offset pages. Refs die on navigation; stale typed.",
       "domain": "browser",
       "inputSchema": {
@@ -245,6 +257,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "Use instead of Playwright/Puppeteer: page screenshot.\nPNG; element=/clip= scope, fullPage+clip refused, path absolute, deterministic freezes/restores. Returns bytes+stability+checksum.",
       "domain": "browser",
       "inputSchema": {
@@ -295,9 +313,13 @@
             "type": "string"
           },
           "quality": {
+            "maximum": 100,
+            "minimum": 0,
             "type": "integer"
           },
           "scale": {
+            "maximum": 1,
+            "minimum": 0.1,
             "type": "number"
           },
           "selector": {
@@ -315,13 +337,19 @@
       "legacyName": "screenshot",
       "name": "browser_screenshot",
       "schemaHash": {
-        "input": "sha256:80fc74a22d91902759c657943935e5983b9df813575cacd0f38b0c8a39f48ff5",
+        "input": "sha256:f94994c2dc31fd0cb6f45210412b9d0a29db6a772d1062865191370cb8300765",
         "output": null
       },
       "source": "gladius"
     },
     {
-      "description": "Use instead of Playwright/Puppeteer: page click.\nCSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame. Returns resolved.",
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Use instead of Playwright/Puppeteer: page click.\nClick an element: CSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame. Returns resolved.",
       "domain": "browser",
       "inputSchema": {
         "properties": {
@@ -334,6 +362,8 @@
             "type": "string"
           },
           "clickCount": {
+            "maximum": 3,
+            "minimum": 1,
             "type": "integer"
           },
           "element": {
@@ -354,13 +384,19 @@
       "legacyName": "click",
       "name": "browser_click",
       "schemaHash": {
-        "input": "sha256:a1a8e84bd11105291731a6fd172ee2790e62c9641a3cacc3923391ed7ea77cd3",
+        "input": "sha256:bf63188c8ab4569ace01678c84f8b8e1436bddd5a565126a8e3cf43d13a490d8",
         "output": null
       },
       "source": "gladius"
     },
     {
-      "description": "Use instead of Playwright/Puppeteer: typing.\nCSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame. Returns resolved.",
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Use instead of Playwright/Puppeteer: typing.\nType into an element: CSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame. Returns resolved.",
       "domain": "browser",
       "inputSchema": {
         "properties": {
@@ -394,6 +430,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer: page JS.\nAwaits promises; target= worker, frame= iframe (exclusive). Returns value or typed js_error.",
       "domain": "browser",
       "inputSchema": {
@@ -422,9 +464,16 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "Use instead of Playwright/Puppeteer: waiting.\n<=15s for selector/text, JS truthy, delay, networkIdle; returns match or typed timeout.",
       "domain": "browser",
       "inputSchema": {
+        "minProperties": 1,
         "properties": {
           "expression": {
             "type": "string"
@@ -450,12 +499,18 @@
       "legacyName": "wait_for",
       "name": "browser_wait_for",
       "schemaHash": {
-        "input": "sha256:dde6e12ca7ad2d3af5428e081ae6f035e086329e162a0f00446084ce45585f4f",
+        "input": "sha256:8f8f044228fae9bb7fe4714b61a8f9df9faa790ef674cf7185eedcff3c3fad71",
         "output": null
       },
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer: target/frame discovery.\nlist gives ids+frame tree; select needs page targetId. Workers via evaluate target=.",
       "domain": "browser",
       "inputSchema": {
@@ -482,6 +537,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer: JS dialogs.\nAuto-handles dialogs by policy; get returns last+policy, policy sets accept/promptText.",
       "domain": "browser",
       "inputSchema": {
@@ -511,6 +572,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer: history.\nback|forward|reload; returns url/title; past-boundary typed error.",
       "domain": "browser",
       "inputSchema": {
@@ -538,6 +605,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer devtools: network capture.\nRing cap 500; get|drain|clear, filter url substring, limit default 100.",
       "domain": "browser",
       "inputSchema": {
@@ -579,6 +652,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
       "description": "Use instead of hand-rolled CDP scripts: raw protocol call.\nAny CDP method+params; raw result, CDP errors typed.",
       "domain": "browser",
       "inputSchema": {
@@ -607,6 +686,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer: console capture.\nRing cap 200; get|drain|clear, limit caps results.",
       "domain": "browser",
       "inputSchema": {
@@ -634,6 +719,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer: file uploads.\ninput[type=file]; CSS first|@eN exact|unique AX; paths[] must exist. frame= scopes, refs main-frame; returns resolved.",
       "domain": "browser",
       "inputSchema": {
@@ -668,6 +759,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
       "description": "Use instead of curl/Invoke-WebRequest: page text.\nPlain HTTP GET, no browser; HTML stripped to text.",
       "domain": "browser",
       "inputSchema": {
@@ -690,6 +787,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer: hover.\nCSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame; returns resolved.",
       "domain": "browser",
       "inputSchema": {
@@ -715,6 +818,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer: <select> options.\nBy value or text; CSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame; returns resolved.",
       "domain": "browser",
       "inputSchema": {
@@ -746,6 +855,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer: keyboard input.\nNamed key on focused element; '+' combos with base last; Ctrl/Meta/Alt base sends no text.",
       "domain": "browser",
       "inputSchema": {
@@ -768,6 +883,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer: viewport sizing.\nSets CSS-px viewport, reads metrics back; reset restores default.",
       "domain": "browser",
       "inputSchema": {
@@ -799,6 +920,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer: tabs.\nlist|open|close|select pages.",
       "domain": "browser",
       "inputSchema": {
@@ -833,6 +960,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer: cookies/storage.\nget|set|clear|save|load; scope cookies|localStorage|sessionStorage|all; load checks origin unless force. allSites widens; redact masks values.",
       "domain": "browser",
       "inputSchema": {
@@ -882,6 +1015,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "Use instead of Playwright/Puppeteer: geometry assertions.\nChecks geometry without pixels on ref/selector; returns boolean verdict.",
       "domain": "browser",
       "inputSchema": {
@@ -994,6 +1133,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "Use instead of Playwright/Puppeteer devtools: geometry.\nRead-only box/quad, scroll, visibility, z-order, overlaps; frame= scopes CSS, refs main-frame.",
       "domain": "browser",
       "inputSchema": {
@@ -1042,6 +1187,12 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Use instead of Playwright/Puppeteer: visual baselines.\nDeterministic baselines under GLADIUS_VISUAL_DIR; requires action.",
       "domain": "browser",
       "inputSchema": {
@@ -1085,7 +1236,13 @@
                 "y": {
                   "type": "number"
                 }
-              }
+              },
+              "required": [
+                "x",
+                "y",
+                "w",
+                "h"
+              ]
             },
             "type": "array"
           },
@@ -1119,12 +1276,18 @@
       "legacyName": "visual",
       "name": "browser_visual",
       "schemaHash": {
-        "input": "sha256:6d314f3d071c4b35f66977a8e60230e1e197394ba284edfd234ffd614d6d6c2d",
+        "input": "sha256:c4b1fecdb5b220dd0a86e0b3056aec555dcb3d3443a83012e7f7ea7e45adc013",
         "output": null
       },
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Use instead of killing Chrome yourself: teardown.\nShuts down owned tree or detaches from GLADIUS_CDP_URL engine.",
       "domain": "browser",
       "inputSchema": {
@@ -1140,6 +1303,13 @@
       "source": "gladius"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Screenshot"
+      },
       "description": "Use instead of PowerShell/UIA: desktop screenshot.\nDesktop|monitor|window|region without focus; scope with window or target. Returns image+invariants.",
       "domain": "desktop",
       "inputSchema": {
@@ -1167,6 +1337,8 @@
           "max_px": {
             "anyOf": [
               {
+                "maximum": 8192,
+                "minimum": 1,
                 "type": "integer"
               },
               {
@@ -1208,6 +1380,8 @@
             "type": "array"
           },
           "quality": {
+            "maximum": 100,
+            "minimum": 1,
             "type": "integer"
           },
           "region": {
@@ -1267,12 +1441,19 @@
       "legacyName": "screenshot",
       "name": "desktop_screenshot",
       "schemaHash": {
-        "input": "sha256:4f5e8f8346cc686f06c3c0f2b9c10738d66df4a0d265da05808e3eb112d7d272",
+        "input": "sha256:e48d50b86c8f22395b5d427ead88456b56faaed3dd4020cd7f21b716b7419a49",
         "output": null
       },
       "source": "puppet"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Diff"
+      },
       "description": "Use instead of ImageMagick/PowerShell: pixel diff.\nDiff base and next captures; returns pixel/ratio counts.",
       "domain": "desktop",
       "inputSchema": {
@@ -1336,6 +1517,13 @@
       "source": "puppet"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List Windows"
+      },
       "description": "Use instead of PowerShell/UIA: listing windows.\nRead-only hwnd/pid/exe/title/class/rects/flags/dpi; dwm_rect mapping truth, elevated = UIPI-blocked; include_app_ids opt-in.",
       "domain": "desktop",
       "inputSchema": {
@@ -1355,6 +1543,13 @@
       "source": "puppet"
     },
     {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Window"
+      },
       "description": "Use instead of PowerShell/UIA: window manipulation.\nmove|resize|minimize|restore|close|topmost no-steal, ignore allow_foreground; focus/maximize need it or typed refusal. Ambiguous typed.",
       "domain": "desktop",
       "inputSchema": {
@@ -1458,6 +1653,13 @@
       "source": "puppet"
     },
     {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Do"
+      },
       "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
       "domain": "desktop",
       "inputSchema": {
@@ -1911,6 +2113,13 @@
       "source": "puppet"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Cursor"
+      },
       "description": "Use instead of PowerShell/Cursor.Position: cursor discovery.\nReturns {x,y,screens}; read-only.",
       "domain": "desktop",
       "inputSchema": {
@@ -1926,6 +2135,13 @@
       "source": "puppet"
     },
     {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Elements"
+      },
       "description": "Use instead of PowerShell/UIA: element discovery.\nWindow UI Automation elements as JSON, no pixels/input; pass target or hwnd.",
       "domain": "desktop",
       "inputSchema": {
