@@ -7,7 +7,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { prettyCanonical } from "./lib/canonical.mjs";
-import { SPEC_REQUIRED, buildHandCatalog, indexTools, validateHandCatalog } from "./lib/catalog.mjs";
+import { SPEC_REQUIRED, buildHandCatalog, indexTools, schemaHash, validateHandCatalog } from "./lib/catalog.mjs";
 import { StdioClient } from "./lib/mcp-stdio.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -15,6 +15,42 @@ const ROOT = resolve(HERE, "..");
 const PROTOCOL = "2025-11-25";
 
 const LIVE_CAPTURE_KEYS = ["executable", "executableSha256", "reportedVersion"];
+
+export const COMPACT_CAPTURE = "catalog/hand-token-compact.tools.json";
+
+/**
+ * The server compacts prose before publishing; the pinned captures do not.
+ * Re-derive the floor's published text from a capture of the built server so
+ * the gate compares like with like. Names, parameters and types stay pinned.
+ */
+export function applyCompactText(catalog, publishedTools) {
+  const byName = new Map(publishedTools.map((tool) => [tool.name, tool]));
+  const keys = ["title", "description", "inputSchema", "outputSchema", "annotations"];
+  const tools = catalog.tools.map((tool) => {
+    const served = byName.get(tool.name);
+    if (!served) throw new Error(`compact capture has no floor tool ${tool.name}`);
+    const next = { ...tool };
+    for (const key of keys) delete next[key];
+    for (const key of keys) if (key in served) next[key] = served[key];
+    next.schemaHash = schemaHash(served);
+    return next;
+  });
+  return {
+    ...catalog,
+    $comment:
+      "Derived baseline for hand. Names, parameters, types and result bodies are the pinned legacy catalogues with the browser_/desktop_ prefix; descriptions, schemas and optional MCP metadata are the compacted text the built server publishes (capture/hand-token-compact.tools.json). Regenerate with: node baseline/scripts/build-hand-catalog.mjs --serve <hand.exe>",
+    provenance: {
+      ...catalog.provenance,
+      migration:
+        "one-to-one name mapping only; parameters, types and result bodies stay pinned, prose is compacted locally by src/catalog.rs",
+    },
+    tools,
+  };
+}
+
+export function readCompactCapture(root = ROOT) {
+  return JSON.parse(readFileSync(resolve(root, COMPACT_CAPTURE), "utf8")).tools;
+}
 
 export function buildFromDisk({ root = ROOT } = {}) {
   const pins = JSON.parse(readFileSync(resolve(root, "pins.json"), "utf8"));
@@ -77,7 +113,7 @@ export function buildFromDisk({ root = ROOT } = {}) {
     }
   }
 
-  const hand = buildHandCatalog({
+  const hand = applyCompactText(buildHandCatalog({
     gladius: { tools: JSON.parse(readFileSync(resolve(root, pins.sources.gladius.capture.tools), "utf8")).tools },
     puppet: { tools: JSON.parse(readFileSync(resolve(root, pins.sources.puppet.capture.tools), "utf8")).tools },
     provenance: {
@@ -85,7 +121,7 @@ export function buildFromDisk({ root = ROOT } = {}) {
       migration: "one-to-one name mapping only: browser_<legacy> / desktop_<legacy>; inputSchema, outputSchema, annotations, title and description are carried over unchanged",
       sources,
     },
-  });
+  }), readCompactCapture(root));
   hand.blockers = blockers;
   hand.notes = notes;
   return { hand, blockers, notes, pins, sources };

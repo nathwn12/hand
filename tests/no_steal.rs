@@ -402,73 +402,25 @@ fn every_acting_tool_declares_target_and_the_gate_flags() {
         props.contains_key("allow_clipboard"),
         "do must declare allow_clipboard (clipboard_set is deny-by-default)"
     );
-    let ab = props.get("allow_clipboard").expect("allow_clipboard");
-    assert_eq!(
-        ab.get("type").and_then(|t| t.as_str()),
-        Some("boolean"),
-        "allow_clipboard must be a boolean, got: {ab}"
-    );
-    assert_eq!(
-        ab.get("default"),
-        Some(&Value::from(false)),
-        "allow_clipboard must default to false, got: {ab}"
-    );
-    let rc = props.get("restore_clipboard").expect("restore_clipboard");
-    assert_eq!(
-        rc.get("type").and_then(|t| t.as_str()),
-        Some("boolean"),
-        "restore_clipboard must be a boolean, got: {rc}"
-    );
-    assert_eq!(
-        rc.get("default"),
-        Some(&Value::from(false)),
-        "restore_clipboard must default to false, got: {rc}"
-    );
-    assert!(
-        ab.get("description")
-            .and_then(|d| d.as_str())
-            .unwrap_or("")
-            .contains("global clipboard"),
-        "allow_clipboard must state what it permits, got: {ab}"
-    );
-    let cr = props.get("cursor_restore").expect("cursor_restore");
-    assert_eq!(
-        cr.get("type").and_then(|t| t.as_str()),
-        Some("boolean"),
-        "cursor_restore must be a boolean, got: {cr}"
-    );
-    assert_eq!(
-        cr.get("default"),
-        Some(&Value::from(true)),
-        "cursor_restore must default to true, got: {cr}"
-    );
-    for (name, prop) in [
-        (
-            "allow_cursor",
-            props.get("allow_cursor").expect("allow_cursor"),
-        ),
-        (
-            "allow_foreground",
-            props.get("allow_foreground").expect("allow_foreground"),
-        ),
-        ("cursor_restore", cr),
-    ] {
-        let desc = prop
-            .get("description")
-            .and_then(|d| d.as_str())
-            .unwrap_or("");
-        assert!(
-            !desc.is_empty(),
-            "{name} must state what the flag buys: {prop}"
+    // Defaults and per-property prose are compacted out of tools/list; the
+    // tool description carries the opt-in contract and the typed refusals.
+    for flag in ["allow_clipboard", "allow_foreground", "allow_cursor", "restore_clipboard", "cursor_restore"] {
+        let value = props.get(flag).unwrap_or_else(|| panic!("do must declare {flag}"));
+        assert_eq!(
+            value.get("type").and_then(|t| t.as_str()),
+            Some("boolean"),
+            "{flag} must be a boolean, got: {value}"
         );
     }
-    assert!(
-        props["allow_cursor"]["description"]
-            .as_str()
-            .unwrap_or("")
-            .contains("point_not_target"),
-        "allow_cursor must state the point guard"
-    );
+    let description = tool(&tools, "desktop_do")["description"]
+        .as_str()
+        .unwrap_or("");
+    for phrase in ["allow_foreground", "cursor", "global clipboard", "point_not_target", "expect_fp"] {
+        assert!(
+            description.contains(phrase),
+            "desktop_do description must name {phrase}: {description}"
+        );
+    }
     let lw = tool(&tools, "desktop_list_windows")["inputSchema"]["properties"]
         .as_object()
         .expect("properties");

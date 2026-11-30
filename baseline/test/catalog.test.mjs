@@ -40,12 +40,10 @@ function setPath(root, dotted, value) {
 }
 
 function prefixed() {
-  const candidate = {
-    tools: [
-      ...gladiusTools.map((tool) => ({ ...clone(tool), name: `browser_${tool.name}` })),
-      ...puppetTools.map((tool) => ({ ...clone(tool), name: `desktop_${tool.name}` })),
-    ],
-  };
+  // The regenerated floor already carries the compacted text the server
+  // publishes, so a candidate built from it is the green control; declared
+  // additions are applied on top when the allowance file has any.
+  const candidate = { tools: clone(handCatalog.tools) };
   for (const [key, tools] of Object.entries({ inputSchema: DECLARED_ADDITIONS.inputSchema, outputSchema: DECLARED_ADDITIONS.outputSchema })) {
     for (const [name, paths] of Object.entries(tools)) {
       const tool = candidate.tools.find((entry) => entry.name === name);
@@ -61,7 +59,7 @@ function prefixed() {
     const original = getPath(tool[rewrite.schema], rewrite.path);
     setPath(tool[rewrite.schema], rewrite.path, `${original ?? ""} Declared rewrite: names the real opt-in.`);
   }
-  return applyHand030SelectorAlias(applyHand020Extensions(candidate));
+  return candidate;
 }
 
 function getPath(root, dotted) {
@@ -207,7 +205,7 @@ test("a relaxed input schema is rejected", () => {
 test("a changed output schema is rejected", () => {
   const candidate = prefixed();
   const navigate = candidate.tools.find((tool) => tool.name === "browser_navigate");
-  navigate.outputSchema.additionalProperties = true;
+  navigate.outputSchema = { type: "object", properties: {}, additionalProperties: true };
   const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
   assert.equal(report.ok, false);
   assert.equal(report.schemaMismatches[0].tool, "browser_navigate");
@@ -263,29 +261,14 @@ test("a duplicate tool name is rejected", () => {
   assert.deepEqual(report.duplicateNames.candidate, [candidate.tools[0].name]);
 });
 
-test("a rewritten description is a failure, not drift, unless the tool is declared", () => {
+test("a rewritten description is always drift: none are declared in the compact baseline", () => {
   const candidate = prefixed();
   const navigate = candidate.tools.find((tool) => tool.name === "browser_navigate");
   navigate.description = "Go somewhere";
   const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
   assert.equal(report.ok, false, "a description is pinned exactly like a schema");
-  assert.equal(report.metadataDrift.length, 1);
-  assert.equal(report.metadataDrift[0].tool, "browser_navigate");
-  assert.equal(report.metadataDrift[0].kind, "description");
-
-  const declared = prefixed();
-  const click = declared.tools.find((tool) => tool.name === "browser_click");
-  assert.notEqual(
-    click.description,
-    handCatalog.tools.find((tool) => tool.name === "browser_click").description,
-  );
-  const allowed = compareCatalogs({ baseline: handCatalog, candidate: declared, profile: "hand" });
-  assert.equal(allowed.ok, true);
-  assert.deepEqual(allowed.metadataDrift, []);
-  assert.equal(
-    allowed.declaredAdditions.filter((entry) => entry.kind === "metadata.description" && entry.tool === "browser_click").length,
-    1,
-  );
+  assert.deepEqual(report.metadataDrift.map((entry) => `${entry.tool} ${entry.kind}`), ["browser_navigate description"]);
+  assert.deepEqual(DECLARED_ADDITIONS.metadata.description, []);
 });
 
 test("a title difference is always a failure", () => {

@@ -396,16 +396,16 @@ fn tool_bodies_are_engine_bodies_under_the_prefix() {
                      but absent from the published body"
                 );
             }
-            let mut stripped = got[key].clone();
+            let mut stripped = got.get(key).cloned().unwrap_or(Value::Null);
             for rewrite in &declared_rewrites {
                 if rewrite.tool != name || rewrite.schema != key {
                     continue;
                 }
                 let path = &rewrite.path;
-                let floor_value = value_at(&want[key], path).unwrap_or_else(|| {
+                let floor_value = value_at(want.get(key).unwrap_or(&Value::Null), path).unwrap_or_else(|| {
                     panic!("{name} {key} {path}: declared rewrite path is absent from the floor")
                 });
-                let published_value = value_at(&got[key], path).unwrap_or_else(|| {
+                let published_value = value_at(got.get(key).unwrap_or(&Value::Null), path).unwrap_or_else(|| {
                     panic!("{name} {key} {path}: declared rewrite path is absent from the published body")
                 });
                 assert_ne!(
@@ -418,18 +418,23 @@ fn tool_bodies_are_engine_bodies_under_the_prefix() {
                 strip_path(&mut stripped, path);
             }
             assert_eq!(
-                stripped, want[key],
+                stripped,
+                want.get(key).cloned().unwrap_or(Value::Null),
                 "{name} {key} drifted from baseline/hand-catalog.json beyond the declared additions"
             );
         }
 
+        // The compact catalog does not publish optional MCP metadata; the
+        // regenerated floor records exactly that absence for both sides.
         assert_eq!(
-            got["annotations"], want["annotations"],
+            got.get("annotations").cloned().unwrap_or(Value::Null),
+            want.get("annotations").cloned().unwrap_or(Value::Null),
             "{name} annotations drifted"
         );
         assert_eq!(
-            got["title"], want["title"],
-            "{name} title drifted from baseline/hand-catalog.json: title has no declared exceptions"
+            got.get("title").cloned().unwrap_or(Value::Null),
+            want.get("title").cloned().unwrap_or(Value::Null),
+            "{name} title drifted from baseline/hand-catalog.json"
         );
 
         if declared_descriptions

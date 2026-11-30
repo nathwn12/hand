@@ -42,12 +42,16 @@ and no desktop was touched.
 
 `hand-catalog.json` is the derived baseline: both catalogues concatenated under
 the documented `browser_` / `desktop_` prefix, with `legacyName` and `domain`
-per tool. That field pair is the one-to-one migration mapping. Nothing else
-changed: schemas, annotations, titles and descriptions are carried over
-verbatim, so a difference between this file and a running server is a real
-difference, not a normalization artifact. Its `blockers` and `notes` fields
-record the derivation run: blockers are pinned-capture disagreements, notes are
-tools captured beyond the required floor.
+per tool. That field pair is the one-to-one migration mapping; names,
+parameters, types and result bodies stay the pinned source's. The published
+prose does not: `src/catalog.rs` compacts tool and property descriptions and
+drops optional MCP metadata (titles, annotations, output schemas) so the
+tools/list payload fits every model request. `catalog/hand-token-compact.tools.json`
+is the capture of the built server that carries that text into the derived floor,
+so a difference between this file and a running server is a real difference,
+not a normalization artifact. Its `blockers` and `notes` fields record the
+derivation run: blockers are pinned-capture disagreements, notes are tools
+captured beyond the required floor.
 
 ### The `live` block
 
@@ -107,6 +111,9 @@ node baseline/scripts/build-hand-catalog.mjs
 
 # derive it and record what a built server publishes: counts.live and live
 node baseline/scripts/build-hand-catalog.mjs --serve Q:\path\to\hand.exe
+
+# re-capture the compacted server text before re-deriving the floor
+node baseline/scripts/capture-mcp-catalog.mjs --cmd Q:\path\to\hand.exe --out baseline/catalog/hand-token-compact
 
 # compare a candidate server against the hand baseline
 node baseline/scripts/compare-catalog.mjs --serve Q:\path\to\hand.exe
@@ -178,10 +185,11 @@ the gate cannot pass vacuously.
 
 ## Limits
 
-- A catalogue is not behaviour. Schemas, descriptions and annotations are
-  pinned; handlers, typed error codes, deadlines, budgets and no-steal
-  invariants are not. Those are covered by each project's own test suites, and
-  by the acceptance scenarios in the specification.
+- A catalogue is not behaviour. The regenerated floor pins the compacted
+  schemas, descriptions and metadata the server publishes; handlers, typed
+  error codes, deadlines, budgets and no-steal invariants are not. Those are
+  covered by each project's own test suites, and by the acceptance scenarios
+  in the specification.
 - 32 tools is the floor, not the product: the additional capabilities in the
   specification (isolated contexts, interception, clock/viewport control,
   private-desktop launch, semantic paging, visual-change waits, and the rest)
