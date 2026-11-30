@@ -2,7 +2,7 @@
 
 use crate::cap::{bitblt_grab, finalize, scale_notice, Img, SCALE_KIND_CLAMP};
 use crate::dxgi::{dxgi_grab, dxgi_outputs, pick_output};
-use crate::shot::{capture_window_with_frame, elements_block, CaptureFrame};
+use crate::shot::{capture_window_with_frame, elements_block, CaptureFrame, REUSE_WINDOW_MS};
 use crate::{
     display_monitor_handles, display_monitors, image_block, monitor_device, py_round_n,
     screenshot_ok, text_block, virtual_rect, FORMULA,
@@ -169,7 +169,17 @@ fn warnings_of(quality: Option<i64>, applied: i64, fmt: &str) -> Vec<Value> {
 fn z_index_of(hwnd: HWND) -> Option<i64> {
     crate::enum_windows()
         .into_iter()
-        .filter(|h| unsafe { IsWindowVisible(*h) } != 0)
+        .filter(|h| {
+            unsafe {
+                if IsWindowVisible(*h) == 0 {
+                    return false;
+                }
+                // Mirror window_info's early exit so the listing and the
+                // capture reply count the same rows.
+                let mut rc = windows_sys::Win32::Foundation::RECT::default();
+                GetWindowRect(*h, &mut rc) != 0
+            }
+        })
         .position(|h| h == hwnd)
         .map(|i| i as i64)
 }
@@ -831,6 +841,12 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
         }),
     );
     capt.insert("stale".to_string(), Value::from(cap.stale));
+    capt.insert("reused".to_string(), Value::from(cap.reused));
+    capt.insert(
+        "probe_ms".to_string(),
+        Value::from(py_round_n(cap.probe_ms, 3)),
+    );
+    capt.insert("reuse_window_ms".to_string(), Value::from(REUSE_WINDOW_MS));
     // A confirmed-stale frame still returns its pixels: verify and diff need
     // an unchanged frame to report `effect: unchanged` / `identical: true`.
     // Emit the typed code on the capture block instead of refusing the frame.
@@ -1289,6 +1305,9 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
     capt.insert("method".to_string(), Value::from(backend.clone()));
     capt.insert("backend".to_string(), Value::from(backend.clone()));
     capt.insert("ms".to_string(), Value::from(py_round_n(cap_ms, 3)));
+    capt.insert("reused".to_string(), Value::from(false));
+    capt.insert("probe_ms".to_string(), Value::from(0.0));
+    capt.insert("reuse_window_ms".to_string(), Value::from(REUSE_WINDOW_MS));
     capt.insert("scale_kind".to_string(), Value::from(SCALE_KIND_CLAMP));
     capt.insert(
         "max_px".to_string(),

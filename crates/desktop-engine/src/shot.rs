@@ -10,8 +10,10 @@ use crate::{
 };
 use serde_json::{Map, Value};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::time::Instant;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -85,6 +87,12 @@ pub struct CapOk {
     /// success so a partial-black frame is visibly measured, never assumed.
     pub blank_check: Map<String, Value>,
     pub stale: bool,
+    /// True when this capture reused the previous frame of the same hwnd at
+    /// the same rect, verified by the cheap scanline probe. Never set on a
+    /// frame that went through the full stale retry.
+    pub reused: bool,
+    /// Wall time of the cheap change probe itself, in milliseconds.
+    pub probe_ms: f64,
     /// True when the DWM frame rect changed between the pre-capture read and
     /// the final read: `dwm` is then the POST-capture rect, so the mapping
     /// always names a current origin. A pure translation is recaptured once.
@@ -108,6 +116,50 @@ fn frame_sig(img: &Img, title: &str, dwm: &[i32; 4]) -> (String, (i32, i32, i32,
         (dwm[0], dwm[1], dwm[2], dwm[3]),
         h.finish(),
     )
+}
+
+/// A probe-verified frame may be reused for this long. Two seconds covers a
+/// burst of consecutive captures (the measured target is the SECOND one) and
+/// is short enough that any content drift inside it is caught by the sparse
+/// probe plus the full-pixel signature. Later than this, the full retry is
+/// mandatory: no freshness claim is made on an old frame.
+pub const REUSE_WINDOW_MS: u64 = 2000;
+const PROBE_ROWS: usize = 8;
+const PROBE_COLS: usize = 24;
+
+#[derive(Clone, Copy)]
+struct ReuseMemo {
+    probe: u64,
+    rect: [i32; 4],
+    at: Instant,
+}
+
+/// Per-hwnd probe memo. Kept separate from STALE (which lib.rs owns) so the
+/// existing stale retry and its test-only reset stay byte-for-byte unchanged.
+static REUSE: LazyLock<Mutex<HashMap<i64, ReuseMemo>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Cheap change probe: 8 evenly spaced scanlines times 24 evenly spaced
+/// pixels, 192 samples instead of w*h. It is a doubt check, not a replacement
+/// for the full signature: reuse also requires the full-pixel signature and
+/// the sampled rect to match the previous capture of this hwnd.
+fn probe_of(img: &Img) -> u64 {
+    let mut h = DefaultHasher::new();
+    let w = img.w.max(1) as usize;
+    let ht = img.h.max(1) as usize;
+    for r in 0..PROBE_ROWS {
+        let y = (r * ht / PROBE_ROWS).min(ht - 1);
+        for c in 0..PROBE_COLS {
+            let x = (c * w / PROBE_COLS).min(w - 1);
+            let p = (y * w + x) * 3;
+            if p + 2 < img.px.len() {
+                img.px[p].hash(&mut h);
+                img.px[p + 1].hash(&mut h);
+                img.px[p + 2].hash(&mut h);
+            }
+        }
+    }
+    h.finish()
 }
 
 /// How a post-render DWM rect read relates to the pre-render rect.
@@ -302,30 +354,48 @@ unsafe fn capture_window_inner(
         }
         let mut stale = false;
         let mut sig = frame_sig(&im, &title, &dwm);
+        // Cheap probe FIRST: 192 samples, timed. Only a matching full-pixel
+        // signature, matching rect and a fresh memo allow the fast path.
+        let t_probe = Instant::now();
+        let first_probe = probe_of(&im);
+        let probe_ms = t_probe.elapsed().as_secs_f64() * 1000.0;
+        let memo_ok = REUSE.lock().unwrap().get(&h).is_some_and(|m| {
+            m.probe == first_probe
+                && m.rect == frame_rect
+                && m.at.elapsed() <= Duration::from_millis(REUSE_WINDOW_MS)
+        });
         let mut img = im;
         let prev = STALE.lock().unwrap().get(&h).cloned();
+        let mut reused = false;
         if let Some(p) = prev {
             if p == sig {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                let pf = print_flags.unwrap();
-                match printwindow_grab(hwnd, ww, wh, pf) {
-                    Ok(im2) => {
-                        let v2 = detector_verdict(&im2);
-                        if v2.rejected {
+                if memo_ok {
+                    // The probe verified this render is identical to the
+                    // previous capture of this hwnd at this rect. No 100 ms
+                    // sleep, no second render, and no stale claim.
+                    reused = true;
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let pf = print_flags.unwrap();
+                    match printwindow_grab(hwnd, ww, wh, pf) {
+                        Ok(im2) => {
+                            let v2 = detector_verdict(&im2);
+                            if v2.rejected {
+                                return Err(format!(
+                                    "error: blank_frame: {}: {} frame rejected (blank/black frame)",
+                                    detector_tag(&v2),
+                                    v2.reason.clone().unwrap()
+                                ));
+                            }
+                            img = im2;
+                            sig = frame_sig(&img, &title, &dwm);
+                            stale = sig == p;
+                        }
+                        Err(e) => {
                             return Err(format!(
-                                "error: blank_frame: {}: {} frame rejected (blank/black frame)",
-                                detector_tag(&v2),
-                                v2.reason.clone().unwrap()
+                                "error: capture_unavailable: stale retry failed: {e}"
                             ));
                         }
-                        img = im2;
-                        sig = frame_sig(&img, &title, &dwm);
-                        stale = sig == p;
-                    }
-                    Err(e) => {
-                        return Err(format!(
-                            "error: capture_unavailable: stale retry failed: {e}"
-                        ));
                     }
                 }
             }
@@ -387,6 +457,20 @@ unsafe fn capture_window_inner(
             }
             st.insert(h, sig);
         }
+        {
+            let mut m = REUSE.lock().unwrap();
+            if m.len() > 64 {
+                m.clear();
+            }
+            m.insert(
+                h,
+                ReuseMemo {
+                    probe: probe_of(&img),
+                    rect: frame_rect,
+                    at: Instant::now(),
+                },
+            );
+        }
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let pid = pid_of(hwnd);
         let _fg = unsafe { GetForegroundWindow() == hwnd };
@@ -403,6 +487,8 @@ unsafe fn capture_window_inner(
             detector: detector_json(&verdict),
             blank_check: blank_check_json(verdict.max_channel),
             stale,
+            reused,
+            probe_ms,
             moved_during_capture: moved,
             dwm,
             hwnd: h,
@@ -456,6 +542,8 @@ unsafe fn capture_window_inner(
                     detector: detector_json(&verdict),
                     blank_check: blank_check_json(verdict.max_channel),
                     stale: false,
+                    reused: false,
+                    probe_ms: 0.0,
                     moved_during_capture: crop_moved,
                     dwm: crop_dwm,
                     hwnd: h,

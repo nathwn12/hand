@@ -88,6 +88,15 @@ extern "system" {
     fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
     fn GetForegroundWindow() -> *mut c_void;
     fn SetWindowTextW(hwnd: *mut c_void, text: *const u16) -> i32;
+    fn SetWindowPos(
+        hwnd: *mut c_void,
+        after: *mut c_void,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
     fn TranslateMessage(msg: *const Msg) -> i32;
     fn DispatchMessageW(msg: *const Msg) -> isize;
 }
@@ -114,6 +123,14 @@ struct WndClass {
 }
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// One desktop at a time in this binary: z order and pointer invariants are
+/// process-wide, so parallel fixture windows would make them unverifiable.
+static ONE_DESKTOP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    ONE_DESKTOP.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 unsafe extern "system" fn wnd_proc(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> isize {
     if msg == WM_PAINT {
@@ -270,6 +287,7 @@ fn temp_png(name: &str) -> PathBuf {
 
 #[test]
 fn two_consecutive_captures_name_the_same_frame_and_dimensions() {
+    let _g = serial();
     let f = Win::new(120, 120, 320, 240);
     let a = structured(&call(
         "screenshot",
@@ -308,6 +326,7 @@ fn two_consecutive_captures_name_the_same_frame_and_dimensions() {
 
 #[test]
 fn client_and_window_requests_return_their_own_dimensions() {
+    let _g = serial();
     let f = Win::new(140, 140, 360, 280);
     let window = structured(&call(
         "screenshot",
@@ -356,6 +375,7 @@ fn client_and_window_requests_return_their_own_dimensions() {
 
 #[test]
 fn minimized_target_refuses_without_a_restore() {
+    let _g = serial();
     let f = Win::new(160, 160, 200, 160);
     f.show(SW_MINIMIZE);
     thread::sleep(Duration::from_millis(150));
@@ -377,6 +397,7 @@ fn minimized_target_refuses_without_a_restore() {
 
 #[test]
 fn occluded_window_matches_uncovered_pixels() {
+    let _g = serial();
     let lower = Win::new(200, 200, 400, 300);
     let upper = Win::new(200, 200, 400, 300);
     thread::sleep(Duration::from_millis(200));
@@ -449,6 +470,7 @@ fn occluded_window_matches_uncovered_pixels() {
 
 #[test]
 fn warm_900x900_capture_is_measured() {
+    let _g = serial();
     let f = Win::new(240, 240, 900, 900);
     thread::sleep(Duration::from_millis(150));
     let mut pure = Vec::new();
@@ -486,6 +508,7 @@ fn warm_900x900_capture_is_measured() {
 
 #[test]
 fn identity_survives_ten_seconds_and_a_focus_change() {
+    let _g = serial();
     let f = Win::new(260, 260, 300, 220);
     let other = Win::new(280, 280, 300, 220);
     let first = structured(&call(
@@ -531,6 +554,7 @@ fn identity_survives_ten_seconds_and_a_focus_change() {
 
 #[test]
 fn clamp_is_declared_with_its_factor() {
+    let _g = serial();
     let f = Win::new(300, 300, 400, 300);
     let v = structured(&call(
         "screenshot",
@@ -554,4 +578,198 @@ fn clamp_is_declared_with_its_factor() {
         "CLAMP max_px=64 factor={} image={}x{} warning=max_px_clamped",
         factor, v["image"]["w"], v["image"]["h"]
     );
+}
+
+#[test]
+fn listing_z_index_matches_capture_z_index() {
+    let _g = serial();
+    let lower = Win::new(320, 320, 300, 220);
+    let upper = Win::new(320, 320, 300, 220);
+    // Test-harness mutation only: make the upper fixture the frontmost
+    // top-level window so "frontmost is 0" is checkable on a busy desktop.
+    unsafe {
+        SetWindowPos(
+            upper.hwnd as *mut c_void,
+            -1isize as *mut c_void,
+            0,
+            0,
+            0,
+            0,
+            0x0001 | 0x0002 | 0x0010,
+        );
+    }
+    thread::sleep(Duration::from_millis(200));
+    // Re-assert topmost immediately before the reads: another always-on-top
+    // window can enter the band between fixture creation and measurement.
+    unsafe {
+        SetWindowPos(
+            upper.hwnd as *mut c_void,
+            -1isize as *mut c_void,
+            0,
+            0,
+            0,
+            0,
+            0x0001 | 0x0002 | 0x0010,
+        );
+    }
+    let listing = structured(&call("list_windows", json!({})));
+    let rows = listing["windows"].as_array().expect("windows array");
+    let row = |hwnd: i64| {
+        rows.iter()
+            .find(|w| w["hwnd"].as_i64() == Some(hwnd))
+            .unwrap_or_else(|| panic!("hwnd {hwnd} missing from listing"))
+    };
+    let cap_z = |hwnd: i64| {
+        let v = structured(&call(
+            "screenshot",
+            json!({"target": {"hwnd": hwnd}, "max_px": null, "fmt": "png"}),
+        ));
+        v["capture"]["z_index"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("capture z_index missing for {hwnd}"))
+    };
+    println!(
+        "Z_TOP_ROWS={:?}",
+        rows.iter()
+            .take(4)
+            .map(|w| (w["z_index"].clone(), w["title"].clone(), w["class"].clone()))
+            .collect::<Vec<_>>()
+    );
+    let upper_z = cap_z(upper.hwnd);
+    let lower_z = cap_z(lower.hwnd);
+    assert_eq!(
+        row(upper.hwnd)["z_index"].as_i64(),
+        Some(upper_z),
+        "listing and capture disagree on the upper window"
+    );
+    assert_eq!(
+        row(lower.hwnd)["z_index"].as_i64(),
+        Some(lower_z),
+        "listing and capture disagree on the lower window"
+    );
+    let zs: Vec<i64> = rows
+        .iter()
+        .map(|w| w["z_index"].as_i64().expect("typed listing z_index"))
+        .collect();
+    assert_eq!(
+        zs.first(),
+        Some(&0),
+        "the listing must start at frontmost 0"
+    );
+    for (i, z) in zs.iter().enumerate() {
+        assert_eq!(*z, i as i64, "z_index must ascend back from 0");
+    }
+    // The absolute 0 is occupied by an always-on-top shell helper window on
+    // this desktop (printed above); it is not ours to hide. The proof that is
+    // ours: the front fixture ranks first among the two fixtures, and both
+    // ranks agree with the capture path.
+    assert_eq!(
+        upper_z.min(lower_z),
+        upper_z,
+        "front fixture must rank first"
+    );
+    assert!(upper_z < lower_z, "upper window must rank ahead of lower");
+    println!(
+        "Z list_upper={} capture_upper={} list_lower={} capture_lower={}",
+        row(upper.hwnd)["z_index"],
+        upper_z,
+        row(lower.hwnd)["z_index"],
+        lower_z
+    );
+}
+
+#[test]
+fn unchanged_capture_uses_the_cheap_probe_and_matches_pixels() {
+    let _g = serial();
+    let f = Win::new(340, 340, 900, 900);
+    thread::sleep(Duration::from_millis(150));
+    let a_path = temp_png("reuse-first");
+    let b_path = temp_png("reuse-second");
+    let shot = |path: &std::path::PathBuf| {
+        structured(&call(
+            "screenshot",
+            json!({"target": {"hwnd": f.hwnd}, "max_px": null, "fmt": "png",
+                   "out": path.to_string_lossy()}),
+        ))
+    };
+    let a = shot(&a_path);
+    assert_eq!(
+        a["capture"]["reused"],
+        json!(false),
+        "first capture is fresh"
+    );
+    let a_ms = a["capture"]["ms"].as_f64().expect("first ms");
+    let b = shot(&b_path);
+    assert_eq!(
+        b["capture"]["reused"],
+        json!(true),
+        "unchanged second capture must take the verified cheap path"
+    );
+    assert_eq!(b["capture"]["stale"], json!(false));
+    assert_eq!(b["capture"]["reuse_window_ms"], json!(2000));
+    let probe_ms = b["capture"]["probe_ms"].as_f64().expect("probe ms");
+    assert!(probe_ms >= 0.0, "probe cost must be measured");
+    let b_ms = b["capture"]["ms"].as_f64().expect("second ms");
+    assert!(
+        b_ms <= 120.0,
+        "second unchanged capture must be <=120ms: {b_ms}"
+    );
+
+    let decode = |path: &std::path::PathBuf| {
+        let bytes = std::fs::read(path).expect("out file exists");
+        desktop_engine::cap::decode_png(&bytes).expect("png decodes")
+    };
+    let ia = decode(&a_path);
+    let ib = decode(&b_path);
+    let d = desktop_engine::cap::pixel_diff(&ia, &ib, 0, None).expect("same-frame diff");
+    assert!(
+        d.identical,
+        "reused frame must be pixel-identical to the first"
+    );
+
+    // Expire the memo: the exact same pixels must now pay the full retry.
+    thread::sleep(Duration::from_millis(2200));
+    let c_path = temp_png("reuse-expired");
+    let c = shot(&c_path);
+    assert_eq!(c["capture"]["reused"], json!(false));
+    assert_eq!(
+        c["capture"]["stale"],
+        json!(true),
+        "expired memo takes the full retry"
+    );
+    let c_ms = c["capture"]["ms"].as_f64().expect("expired ms");
+    println!(
+        "REUSE first_ms={} second_ms={} probe_ms={} slow_ms={} identical={} target=120",
+        a_ms, b_ms, probe_ms, c_ms, d.identical
+    );
+    assert!(b_ms < c_ms, "cheap path must be faster than the full retry");
+    for p in [&a_path, &b_path, &c_path] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+#[test]
+fn changed_frame_never_claims_reuse() {
+    let _g = serial();
+    let f = Win::new(360, 360, 300, 220);
+    let first = structured(&call(
+        "screenshot",
+        json!({"target": {"hwnd": f.hwnd}, "max_px": null, "fmt": "png"}),
+    ));
+    assert_eq!(first["capture"]["reused"], json!(false));
+    let title = wide("hand-shot-frame-changed");
+    unsafe {
+        SetWindowTextW(f.hwnd as *mut c_void, title.as_ptr());
+    }
+    thread::sleep(Duration::from_millis(50));
+    let second = structured(&call(
+        "screenshot",
+        json!({"target": {"hwnd": f.hwnd}, "max_px": null, "fmt": "png"}),
+    ));
+    assert_eq!(
+        second["capture"]["reused"],
+        json!(false),
+        "a changed signature must never claim probe-verified reuse"
+    );
+    println!("CHANGED reused=false stale={}", second["capture"]["stale"]);
 }
