@@ -3,13 +3,7 @@
 use std::process::Command;
 
 fn main() {
-    println!("cargo:rerun-if-changed=.git/HEAD");
-    println!("cargo:rerun-if-changed=.git/index");
-    if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        println!("cargo:rerun-if-changed=.git/{reference}");
-    }
-    println!("cargo:rerun-if-changed=.git/logs/HEAD");
-    println!("cargo:rerun-if-changed=.git/packed-refs");
+    watch_git_paths();
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=crates");
     println!("cargo:rerun-if-changed=skills");
@@ -24,6 +18,41 @@ fn main() {
     println!("cargo:rustc-env=HAND_BUILD_PROFILE={profile}");
 
     generate_skills();
+}
+
+fn watch_git_paths() {
+    let (Some(git_dir), Some(common_dir)) = (
+        git(&["rev-parse", "--git-dir"]),
+        git(&["rev-parse", "--git-common-dir"]),
+    ) else {
+        return;
+    };
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let git_dir = absolute(manifest, &git_dir);
+    let common_dir = absolute(manifest, &common_dir);
+    emit_if_exists(&git_dir.join("HEAD"));
+    emit_if_exists(&git_dir.join("logs/HEAD"));
+    emit_if_exists(&common_dir.join("packed-refs"));
+    if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        emit_if_exists(&common_dir.join(reference));
+    }
+    // .git/index is deliberately not watched: git status and git add rewrite
+    // it without a source change, which would rerun this script on every build.
+}
+
+fn absolute(base: &std::path::Path, path: &str) -> std::path::PathBuf {
+    let path = std::path::Path::new(path);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base.join(path)
+    }
+}
+
+fn emit_if_exists(path: &std::path::Path) {
+    if path.exists() {
+        println!("cargo:rerun-if-changed={}", path.to_string_lossy());
+    }
 }
 
 fn git(args: &[&str]) -> Option<String> {
