@@ -47,7 +47,11 @@ fn skills_list_and_read() {
     let bytes = fs::read(format!("{}/skills/routing/SKILL.md", manifest)).expect("read skill");
     let mut h = Sha256::new();
     h.update(&bytes);
-    let hex = format!("{:x}", h.finalize());
+    let hash = h.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in hash.iter() {
+        hex.push_str(&format!("{:02x}", b));
+    }
     let digest = format!("sha256:{}", hex);
 
     let resources = skill["resources"].as_array().expect("resources");
