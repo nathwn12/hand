@@ -75,19 +75,18 @@ PASS hand baseline: 32 baseline tools vs 44 candidate tools
              desktop_elements metadata.description += description
 ```
 
-The 32-name floor is served **with exactly the allowances declared in
-`baseline/declared-additions.json` and no other difference**: thirteen
-`inputSchema` groups and fourteen `outputSchema` groups carry the properties
-listed there, fifteen tool descriptions are rewritten there and one existing
-property description is rewritten in place; every other property, `required`
-list, annotation, `title`, description and name is the pin's. The twelve extras
-above are hand's own tools, not legacy bodies. The live catalog is 44 tools
-(36 `browser_*`, 8 `desktop_*`) against the same 32-name floor: 25 Gladius
-browser bodies plus 11 hand browser tools, and 7 Puppet desktop bodies plus
-`desktop_record`. The file is not a relaxed mode: an
-undeclared description or any title difference fails, and so does a declared
-description that still matches the pin, because the declaration says that one
-was rewritten.
+The 32-name floor is served with **no declared allowances** and this exact
+contract: names, parameter names and types, top-level and nested `required`,
+value bounds, annotations and result bodies are the pinned source's; tool and
+property descriptions are compacted locally and pinned in the regenerated
+`baseline/hand-catalog.json`; `outputSchema`, `title` and
+`additionalProperties:false` are not published by hand, because no runtime
+consumer reads them and `check_unknown` still refuses unknown keys by name.
+The twelve extras above are hand's own tools, not legacy bodies. The live
+catalog is 44 tools (36 `browser_*`, 8 `desktop_*`) against the same 32-name
+floor: 25 Gladius browser bodies plus 11 hand browser tools, and 7 Puppet
+desktop bodies plus `desktop_record`. Any published difference from the
+regenerated floor fails the gate.
 
 ## Name mapping
 
@@ -109,14 +108,12 @@ The only catalog change is the prefix. A client migrates one-to-one:
 
 `tests/discovery.rs::tool_bodies_are_engine_bodies_under_the_prefix` parses the
 committed floor (`baseline/hand-catalog.json`) and `baseline/declared-additions.json`,
-asserts every declared addition is present, removes exactly those paths and
-requires structural equality with the floor for everything else — name,
-`annotations`, `title`, every pinned property, and every description that is not
-declared as rewritten. A declared description must **differ** from the pin: the
-declaration says that one was rewritten, so an identical one is stale. The
-reference is the floor on disk, not `browser_engine::list()`: the engine is the
+requires structural equality with the floor for every published field — name,
+`inputSchema` (including nested `required` and bounds), `annotations`, and every
+description. `outputSchema` and `title` are absent on both sides. The reference
+is the regenerated floor on disk, not `browser_engine::list()`: the engine is the
 same source that publishes hand's bodies, so it cannot go red on a schema change,
-and a deleted allowance entry must.
+and a deleted published field must.
 `tests/discovery.rs::catalog_is_the_floor_plus_hand_additions` asserts count,
 uniqueness and namespacing.
 

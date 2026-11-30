@@ -1,5 +1,5 @@
 {
-  "$comment": "Derived baseline for hand. Tools are the pinned legacy catalogues with the documented browser_/desktop_ prefix; no schema, description, annotation or ordering was changed, except the 0.2.0 browser_network extension (applyHand020Extensions) and the 0.3.0 selector-alias required change (applyHand030SelectorAlias). Regenerate with: node baseline/scripts/build-hand-catalog.mjs",
+  "$comment": "Derived baseline for hand. Names, parameter names and types, top-level and nested required, value bounds, annotations and result bodies are the pinned legacy catalogues with the browser_/desktop_ prefix; descriptions are compacted and outputSchema, title and additionalProperties are not published. The capture (catalog/hand-token-compact.tools.json) records exactly what the built server publishes. Regenerate with: node baseline/scripts/build-hand-catalog.mjs --serve <hand.exe>",
   "blockers": [],
   "counts": {
     "browser": 25,
@@ -9,9 +9,9 @@
   },
   "live": {
     "capture": {
-      "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\debug\\hand.exe",
-      "executableSha256": "sha256:6b61be7e128e102cd5cabbf204330c264c56b12b8df37c219681843c84be75c9",
-      "reportedVersion": "hand 0.5.0 (5155f5254844740ab99dc3ce7d759160ac176351-dirty; debug)"
+      "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\.worktrees\\w1-tokens\\target\\release\\hand.exe",
+      "executableSha256": "sha256:6e7847f20730332472611f37b708cddbb6ad6fb6d02cb2397136657d1fb6c2c8",
+      "reportedVersion": "hand 0.5.3 (5c54da8f8de26a7bdcd0a9bbbf2782d9030401ae-dirty; release)"
     },
     "extra": [
       "browser_assert",
@@ -77,12 +77,12 @@
     "toolCount": 44
   },
   "notes": [
-    "live: 44 tools published by Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\debug\\hand.exe; the floor is 32",
+    "live: 44 tools published by Q:\\PROJECTS\\PERSONAL\\public\\hand\\.worktrees\\w1-tokens\\target\\release\\hand.exe; the floor is 32",
     "live: beyond the 32-tool floor: browser_assert, browser_audit, browser_clipboard, browser_context, browser_download, browser_drag, browser_form, browser_metrics, browser_run, browser_trace, browser_wheel, desktop_record"
   ],
   "provenance": {
     "generator": "baseline/scripts/build-hand-catalog.mjs",
-    "migration": "one-to-one name mapping only: browser_<legacy> / desktop_<legacy>; inputSchema, outputSchema, annotations, title and description are carried over unchanged",
+    "migration": "one-to-one name mapping only; parameters, types, nested required, bounds, annotations and result bodies stay pinned, prose is compacted locally by src/catalog.rs",
     "sources": {
       "gladius": {
         "canonicalHash": "sha256:88334ed7ff2d6d873bdd8e9bf231ee3d6998e3c6a5aba37ba98537101a984476",
@@ -189,10 +189,9 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Navigate the active page to a URL",
+      "description": "Use instead of Playwright/Puppeteer: page navigation.\nGo to url; returns settled url/title, typed load error.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "url": {
             "format": "uri",
@@ -206,31 +205,11 @@
       },
       "legacyName": "navigate",
       "name": "browser_navigate",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "title": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
-          },
-          "warning": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "url",
-          "title"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:ac03174c20bf54e89e4f6bc8179f6ff9361ec8d90a8c7f10a6d020093c35e9fd",
-        "output": "sha256:7afe51eadb3f43198a6d3dc77300bc50e226d22ec46c7b2065780e47a06589a9"
+        "input": "sha256:8a32fc3190c46f3035ccf270a80f999c36b88a01887b46a09fe5b4fdba14a7b3",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Navigate"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -239,11 +218,13 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Snapshot: one line per node with a stable ref (@eN, unique per snapshot), role/name/value, plus page text. Default is the real Accessibility tree (shadow + same-process frames; hidden/ignored subtrees excluded). mode:\"legacy\" keeps the old DOM heuristic (the only path that stamps an attribute into the page); mode:\"text\" is text-only. frame=<CDP frameId> from targets scopes the snapshot to that iframe (same-process first; OOPIF is a follow-up). AX refs resolve by backend node id, so a shadow ref is actionable exactly like a light-DOM ref. Paging: pass the snapshotId from the offset:0 render with offset>0 (required; paging slices that render and never re-renders).",
+      "description": "Use instead of Playwright/Puppeteer: AX snapshot.\n@eN lines; AX excludes iframes (frame= enters), legacy/text, offset pages. Refs die on navigation; stale typed.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
+          "context": {
+            "type": "string"
+          },
           "frame": {
             "type": "string"
           },
@@ -256,12 +237,12 @@
             "type": "string"
           },
           "offset": {
-            "default": 0,
-            "minimum": 0,
             "type": "integer"
           },
+          "page": {
+            "type": "string"
+          },
           "snapshotId": {
-            "description": "required when offset > 0: the id returned by the offset:0 render",
             "type": "string"
           }
         },
@@ -269,105 +250,11 @@
       },
       "legacyName": "snapshot",
       "name": "browser_snapshot",
-      "outputSchema": {
-        "additionalProperties": false,
-        "anyOf": [
-          {
-            "required": [
-              "url",
-              "title",
-              "truncated",
-              "nodes",
-              "snapshotId",
-              "totalLines",
-              "nextOffset"
-            ]
-          },
-          {
-            "required": [
-              "mode",
-              "text"
-            ]
-          }
-        ],
-        "properties": {
-          "mode": {
-            "type": "string"
-          },
-          "nextOffset": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "nodes": {
-            "items": {
-              "additionalProperties": false,
-              "properties": {
-                "disabled": {
-                  "type": "boolean"
-                },
-                "name": {
-                  "type": "string"
-                },
-                "ref": {
-                  "type": "string"
-                },
-                "role": {
-                  "type": "string"
-                },
-                "tag": {
-                  "type": "string"
-                },
-                "value": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "ref",
-                "role",
-                "name",
-                "tag",
-                "disabled",
-                "value"
-              ],
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "offset": {
-            "minimum": 0,
-            "type": "integer"
-          },
-          "snapshotId": {
-            "type": "string"
-          },
-          "text": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "totalLines": {
-            "minimum": 0,
-            "type": "integer"
-          },
-          "truncated": {
-            "type": "boolean"
-          },
-          "url": {
-            "type": "string"
-          }
-        },
-        "required": [],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:151fefc14d20a6b19851dc227a4d9dd22925124d57d0b1aa2e245213d77e7fff",
-        "output": "sha256:2ed2c3748043a2aa2fe17cd34bab19625086894f1d6c453b0144cc014327e8f8"
+        "input": "sha256:7e7b73a71f0893084afded13cce47d102eb5cff01dfc011dcc8b23047a93e33e",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Snapshot"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -376,12 +263,44 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "PNG screenshot of the active page (unavailable with GLADIUS_BACKEND_CAPS=dom-only: no rendering pipeline). Optional path: an ABSOLUTE filesystem path the decoded PNG is also written to (missing parent directories are created; a failed write is a typed error, never a silent success). There is no allowlisted screenshot root: only absolute paths are accepted, and a relative path is rejected. When path is absent the reply shape is unchanged. deterministic:true pins the capture: device metrics fixed (current viewport, or width/height; deviceScaleFactor 1, mobile false) and restored afterwards, prefers-reduced-motion:reduce while the capture runs, cleared back to the engine/host default afterwards (a host that asks for reduced motion reports reduce again, so the guarantee is unchanged-from-baseline; reducedMotionEmulated reports whether the emulation was applied at all, and the freeze stylesheet is what stops CSS animation), a temporary style element freezing animation/transition/caret-color/scrollbars, applied by a walk that reaches the main document, every same-process descendant frame and every OPEN shadow root, and that pauses WAAPI animations, SVG SMIL timelines and media playback (each pinned to its start, because a pause at a wall-clock position is not reproducible); a realm the walk cannot reach is named in freeze.skipped, then `document.fonts.status === 'loaded'` plus every `FontFace` reaching `loaded` or `error` (a face still loading at the budget is counted in `fontsPending` and named in `settleTimeouts`), every img complete and two animation-frame ticks before Page.captureScreenshot({format:png, fromSurface:true, captureBeyondViewport for full page}). The reply then carries viewport, deviceScaleFactor, url, byte length, a cheap content checksum, reducedMotionEmulated, settled, settleTimeouts, fontsPending, freezeMode and freeze. deterministic pins the capture so two captures of the same page in the same engine produce the same PNG bytes; the scope of the freeze is the main document, same-process frames, open shadow roots, CSS animation, WAAPI, SMIL and media (see freeze). Canvas, WebGL, video frames and cross-process iframes are sampled, not frozen. Everything rides CDP: no OS cursor, no OS keyboard, no window, no foreground tab.",
+      "description": "Use instead of Playwright/Puppeteer: page screenshot.\nPNG; element=/clip= scope, fullPage+clip refused, path absolute, deterministic freezes/restores. Returns bytes+stability+checksum.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
+          "clip": {
+            "properties": {
+              "height": {
+                "type": "number"
+              },
+              "width": {
+                "type": "number"
+              },
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              }
+            }
+          },
           "deterministic": {
+            "type": "boolean"
+          },
+          "element": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "format": {
+            "enum": [
+              "png",
+              "jpeg",
+              "webp"
+            ],
+            "type": "string"
+          },
+          "freeze": {
             "type": "boolean"
           },
           "fullPage": {
@@ -393,6 +312,22 @@
           "path": {
             "type": "string"
           },
+          "quality": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scale": {
+            "maximum": 1,
+            "minimum": 0.1,
+            "type": "number"
+          },
+          "selector": {
+            "type": "string"
+          },
+          "waitForStable": {
+            "type": "integer"
+          },
           "width": {
             "type": "integer"
           }
@@ -401,81 +336,11 @@
       },
       "legacyName": "screenshot",
       "name": "browser_screenshot",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "bytes": {
-            "minimum": 0,
-            "type": "integer"
-          },
-          "checksum": {
-            "type": "string"
-          },
-          "deterministic": {
-            "type": "boolean"
-          },
-          "deviceScaleFactor": {
-            "type": "number"
-          },
-          "fontsPending": {
-            "minimum": 0,
-            "type": "integer"
-          },
-          "freeze": {
-            "type": "object"
-          },
-          "freezeMode": {
-            "type": "string"
-          },
-          "mimeType": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "reducedMotionEmulated": {
-            "type": "boolean"
-          },
-          "settleTimeouts": {
-            "type": "array"
-          },
-          "settled": {
-            "type": "boolean"
-          },
-          "size": {
-            "properties": {
-              "height": {
-                "type": "integer"
-              },
-              "width": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "width",
-              "height"
-            ],
-            "type": "object"
-          },
-          "url": {
-            "type": "string"
-          },
-          "viewport": {
-            "type": "object"
-          }
-        },
-        "required": [
-          "mimeType",
-          "bytes"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:b4235e3c722351e9ca197968b1263133016024ead279d5fa7d75c8078ae26afa",
-        "output": "sha256:cdf44a305ceefa369d682978d707d6059f730e2054b9762b2c9021020b067ff5"
+        "input": "sha256:f94994c2dc31fd0cb6f45210412b9d0a29db6a772d1062865191370cb8300765",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Screenshot"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -484,11 +349,23 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Click an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). The click is exactly two CDP events at the element's exact float box centre: mousePressed then mouseReleased - no mouseMoved, no hover, no movement loop, no interpolation. hoverFirst:true sends ONE mouseMoved at that same point first, for pages whose handlers read hover state; the default is false. frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; refs are main-frame only - with frame= use a CSS selector; OOPIF without a mapped target is a typed error, never a main-frame click)",
+      "description": "Use instead of Playwright/Puppeteer: page click.\nClick an element: CSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame. Returns resolved.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
+          "button": {
+            "enum": [
+              "left",
+              "right",
+              "middle"
+            ],
+            "type": "string"
+          },
+          "clickCount": {
+            "maximum": 3,
+            "minimum": 1,
+            "type": "integer"
+          },
           "element": {
             "type": "string"
           },
@@ -497,36 +374,20 @@
           },
           "hoverFirst": {
             "type": "boolean"
+          },
+          "selector": {
+            "type": "string"
           }
         },
         "type": "object"
       },
       "legacyName": "click",
       "name": "browser_click",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "dialog": {
-            "type": "object"
-          },
-          "note": {
-            "type": "string"
-          },
-          "ok": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "ok"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:d9c46ddb92269df76000545b4ee73fe0b28820ebef3bcbc24480caf9fde0be3b",
-        "output": "sha256:5402bffe867b3c93ec51014da4f3401e04f95e560c0e695e13e53b4125c11c6b"
+        "input": "sha256:bf63188c8ab4569ace01678c84f8b8e1436bddd5a565126a8e3cf43d13a490d8",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Click"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -535,15 +396,17 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Type text into an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; refs are main-frame only - with frame= use a CSS selector; OOPIF without a mapped target is a typed error, never a main-frame type)",
+      "description": "Use instead of Playwright/Puppeteer: typing.\nType into an element: CSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame. Returns resolved.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "element": {
             "type": "string"
           },
           "frame": {
+            "type": "string"
+          },
+          "selector": {
             "type": "string"
           },
           "submit": {
@@ -560,31 +423,11 @@
       },
       "legacyName": "type",
       "name": "browser_type",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "note": {
-            "type": "string"
-          },
-          "ok": {
-            "type": "boolean"
-          },
-          "valueLength": {
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "ok"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:165f10e18427fdfaefd99ac7f82709b479123ad23846df7406074b22e089fefe",
-        "output": "sha256:ebd3e080287144eaca631b0662d1d85531fdd8820c5a87eab2d6c73401cbb0dd"
+        "input": "sha256:6f691241087d8f55fca589ec3743bb8634a4ace37ab4d77bf34cd8dfd0c55752",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Type"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -593,10 +436,9 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Evaluate a JS expression in the page, await promises. Optional realm routing: target=<CDP targetId> evaluates in that target's realm (page, dedicated/shared worker, service worker); frame=<CDP frameId> evaluates in that iframe's realm (isolated world, works cross-origin). Without either, the active page's main frame. target and frame are mutually exclusive.",
+      "description": "Use instead of Playwright/Puppeteer: page JS.\nAwaits promises; target= worker, frame= iframe (exclusive). Returns value or typed js_error.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "expression": {
             "type": "string"
@@ -615,28 +457,11 @@
       },
       "legacyName": "evaluate",
       "name": "browser_evaluate",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "dialog": {
-            "type": "object"
-          },
-          "note": {
-            "type": "string"
-          },
-          "value": {}
-        },
-        "required": [
-          "value"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:a2ee4a7c29931db191701d2bd741628bfa020d0110f6761bb04e5afcd6195d4b",
-        "output": "sha256:a1bea6d33ad9d7c49df5b1af70829e410f0128c136f21ecf26736d421f1166e9"
+        "input": "sha256:5b4bce596e1817aab2f77b8894e3415f41d00add0de779aa0cd15c6a9f2e5c9a",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Evaluate"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -645,10 +470,9 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Wait for a selector/text, a JS expression condition, a delay, or network idle (max 15s). networkIdle:true waits for a quiet-network window of idleMs (default 500); a page that never goes idle returns the typed timeout. expression: polls the active page until the JS evaluates truthy (backoff cadence inside ms); expiry is the typed timeout.",
+      "description": "Use instead of Playwright/Puppeteer: waiting.\n<=15s for selector/text, JS truthy, delay, networkIdle; returns match or typed timeout.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "minProperties": 1,
         "properties": {
           "expression": {
@@ -674,24 +498,11 @@
       },
       "legacyName": "wait_for",
       "name": "browser_wait_for",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "ok"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:6855bbc24ed324cc7b164f6330d2516a1203587deefcd9c7e674907a426370b4",
-        "output": "sha256:4528a3c79c4aaee242a31e586366657f8e9a3f11cc8d2cb040d9bf61ab1bbb63"
+        "input": "sha256:8f8f044228fae9bb7fe4714b61a8f9df9faa790ef674cf7185eedcff3c3fad71",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Wait For"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -700,10 +511,9 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "List every CDP target with its stable id (pages, workers of all kinds) plus the active page's frame tree (main frame + nested iframes, each with its frameId), or make a page target current. action list (default)|select; select needs target=<targetId> (page targets only; worker realms are reached via evaluate target=).",
+      "description": "Use instead of Playwright/Puppeteer: target/frame discovery.\nlist gives ids+frame tree; select needs page targetId. Workers via evaluate target=.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "action": {
             "enum": [
@@ -720,43 +530,11 @@
       },
       "legacyName": "targets",
       "name": "browser_targets",
-      "outputSchema": {
-        "additionalProperties": false,
-        "anyOf": [
-          {
-            "required": [
-              "targets"
-            ]
-          },
-          {
-            "required": [
-              "tabs"
-            ]
-          }
-        ],
-        "properties": {
-          "frames": {
-            "type": "array"
-          },
-          "ok": {
-            "type": "boolean"
-          },
-          "tabs": {
-            "type": "array"
-          },
-          "targets": {
-            "type": "array"
-          }
-        },
-        "required": [],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:025a1aeb98b86530a9430a66aa5c30e2ace0fc4b3b4fe209888faf9f163c5dd6",
-        "output": "sha256:4deca09060001141ff263f67a61500e2c372deb62c80c83697d095adbce31112"
+        "input": "sha256:c5d24a969c5c9f5a7addd9914accb02297669369ace65cf5ead98aebbd2c4f44",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Targets"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -765,10 +543,9 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "JS-dialog policy and record. The reader auto-handles every alert/confirm/prompt/beforeunload with the policy (default accept) so a session never deadlocks; the dialog's own text is recorded. action get (default: last dialog + current policy)|policy (set default: needs accept bool, optional promptText for prompt dialogs).",
+      "description": "Use instead of Playwright/Puppeteer: JS dialogs.\nAuto-handles dialogs by policy; get returns last+policy, policy sets accept/promptText.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "accept": {
             "type": "boolean"
@@ -788,37 +565,11 @@
       },
       "legacyName": "dialog",
       "name": "browser_dialog",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "dialog": {},
-          "policy": {
-            "additionalProperties": false,
-            "properties": {
-              "accept": {
-                "type": "boolean"
-              },
-              "promptText": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "accept"
-            ],
-            "type": "object"
-          }
-        },
-        "required": [
-          "policy"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:7ca8820915023b5ee827d700d5c942d859a4a7ebf2093f2252f27e1dffe202b8",
-        "output": "sha256:d0c730531ecfaf5552b81f88fb789c642a3e4b785fdded75897e8b16f2920d15"
+        "input": "sha256:926e3e647958c25b5eb33549172ce288a31c72b38af0eff6ed1e8dfb1859a837",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Dialog"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -827,10 +578,9 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Navigation history on the active page: back|forward step one entry, reload replays the current one. Returns the live url+title after the load settle; a step past the boundary is a typed error, never a silent no-op.",
+      "description": "Use instead of Playwright/Puppeteer: history.\nback|forward|reload; returns url/title; past-boundary typed error.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "action": {
             "enum": [
@@ -848,32 +598,11 @@
       },
       "legacyName": "history",
       "name": "browser_history",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "title": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "ok",
-          "url",
-          "title"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:25a7b81ea433fe28a84fd797151f656c2c559ce52abaef0ad5171aca3c6c0585",
-        "output": "sha256:add084c1c449d495425627983c2f26fdb07055243da68fa8a12a79fde08a8312"
+        "input": "sha256:a7d5688f35f6d1e9a82d48e06e9436dabf9ec255bb9d31912e60720c0696e151",
+        "output": null
       },
-      "source": "gladius",
-      "title": "History"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -882,10 +611,9 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Observable network: captured requests/responses (method, url, status, resource type, timing) since the Network domain was first enabled, cap 500. action get (default)|drain|clear; filter is a plain substring matched against the url; limit caps returned (default 100).",
+      "description": "Use instead of Playwright/Puppeteer devtools: network capture.\nRing cap 500; get|drain|clear, filter url substring, limit default 100.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "action": {
             "enum": [
@@ -917,36 +645,11 @@
       },
       "legacyName": "network",
       "name": "browser_network",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "cap": {
-            "type": "integer"
-          },
-          "cleared": {
-            "type": "integer"
-          },
-          "count": {
-            "type": "integer"
-          },
-          "entries": {
-            "type": "array"
-          },
-          "total": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "cap"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:6a7c2f55d2ac43b40ea708f7c09444cebad6f1f63e8e16e8d4881e461773f585",
-        "output": "sha256:3a713cd510364703cb6e8852a3a1879c09d44616dbac600916114dc71d003f08"
+        "input": "sha256:6638836d2656b3ae6f6555e3c25aca3f9b964e25da68efb14253294b18ef7ee2",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Network"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -955,10 +658,9 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Raw CDP escape hatch: send any protocol method with params on the browser-level connection or on one named session. Returns the raw CDP result; a CDP error reply is a tool error (isError), never a protocol error.",
+      "description": "Use instead of hand-rolled CDP scripts: raw protocol call.\nAny CDP method+params; raw result, CDP errors typed.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "method": {
             "type": "string"
@@ -977,22 +679,11 @@
       },
       "legacyName": "cdp",
       "name": "browser_cdp",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "result": {}
-        },
-        "required": [
-          "result"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:684ee6ba929e8466ff216639aee2452325640f6270151313462603f2e8219027",
-        "output": "sha256:0fc23b3e46107654526a647daa16a371937803c5534e0c1b509a64897ff080d8"
+        "input": "sha256:ec52f7982cc07fa58343a4fac965162f620ac13b41e9daa8f24a57bc3a4745ad",
+        "output": null
       },
-      "source": "gladius",
-      "title": "CDP"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -1001,10 +692,9 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Console capture: buffered console messages + uncaught exceptions, each {type,text,url,line,ts}. Ring buffer, cap 200. action get (default)|drain|clear; limit caps returned (default 100).",
+      "description": "Use instead of Playwright/Puppeteer: console capture.\nRing cap 200; get|drain|clear, limit caps results.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "action": {
             "enum": [
@@ -1022,36 +712,11 @@
       },
       "legacyName": "console",
       "name": "browser_console",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "cap": {
-            "type": "integer"
-          },
-          "cleared": {
-            "type": "integer"
-          },
-          "count": {
-            "type": "integer"
-          },
-          "messages": {
-            "type": "array"
-          },
-          "total": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "cap"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:d448698bc4a13faa83a2ca8d44ed1232f31c3ef9afc5ca3005846321717354e8",
-        "output": "sha256:d5b89e0ef11d649ea5fa0b028abda71ee7cd31e9bc39545ce2ce71a0c0ec5620"
+        "input": "sha256:e968a6144e092d303ddf23e711729b7aa53a7e1ac781f604eaca020ed17a99b1",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Console"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -1060,10 +725,9 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Set files on an <input type=file> by CSS selector (first match) or AX ref (@eN from snapshot; exact). paths[] must exist locally. frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; refs are main-frame only - with frame= use a CSS selector; OOPIF without a mapped target is a typed error, never a main-frame upload)",
+      "description": "Use instead of Playwright/Puppeteer: file uploads.\ninput[type=file]; CSS first|@eN exact|unique AX; paths[] must exist. frame= scopes, refs main-frame; returns resolved.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "element": {
             "type": "string"
@@ -1075,8 +739,10 @@
             "items": {
               "type": "string"
             },
-            "minItems": 1,
             "type": "array"
+          },
+          "selector": {
+            "type": "string"
           }
         },
         "required": [
@@ -1086,28 +752,11 @@
       },
       "legacyName": "upload",
       "name": "browser_upload",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "files": {
-            "type": "integer"
-          },
-          "ok": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "ok",
-          "files"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:81f5031879fd69c37c67c06388c7137476353157cbda7f20f62315f571e98256",
-        "output": "sha256:d480e2380e72cb589980474dbe72365c1b0d6d8d99813dc33a13a568a39e42a0"
+        "input": "sha256:3fd7a518082018379bd24ff91eeb21912aedc52a7bc9209d18dd872c8a906384",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Upload"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -1116,10 +765,9 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Fast plain-HTTP GET with no browser; HTML stripped to text",
+      "description": "Use instead of curl/Invoke-WebRequest: page text.\nPlain HTTP GET, no browser; HTML stripped to text.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "url": {
             "type": "string"
@@ -1132,32 +780,11 @@
       },
       "legacyName": "fetch_text",
       "name": "browser_fetch_text",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "chars": {
-            "type": "integer"
-          },
-          "text": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "text",
-          "url",
-          "chars"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:70a0ee4ad267a54f0f15e23c0f816a1f1920eacbeb10283a06dca6c593c3ca2d",
-        "output": "sha256:7820ec3140f948d1e53d760ada41fd6452b692c4d812f1b81c49f499c489e65e"
+        "input": "sha256:b2bc4e14629eaf8ef61bda177aa8adbc73be9ff46d060c622432cf57b867a625",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Fetch Text"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -1166,15 +793,17 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Hover over an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; refs are main-frame only - with frame= use a CSS selector; OOPIF without a mapped target is a typed error, never a main-frame hover)",
+      "description": "Use instead of Playwright/Puppeteer: hover.\nCSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame; returns resolved.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "element": {
             "type": "string"
           },
           "frame": {
+            "type": "string"
+          },
+          "selector": {
             "type": "string"
           }
         },
@@ -1182,24 +811,11 @@
       },
       "legacyName": "hover",
       "name": "browser_hover",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "ok"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:15be951f597f669ad48c3f9961bd91c97637b33cc9cd40dcddd22804b29186df",
-        "output": "sha256:4528a3c79c4aaee242a31e586366657f8e9a3f11cc8d2cb040d9bf61ab1bbb63"
+        "input": "sha256:cba4fad44e616ce7d335a0e0eb24175ecc2d9d14e85daded7191944f5369518a",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Hover"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -1208,15 +824,17 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Choose a <select> option by value (preferred) or visible text; element is a CSS selector or AX ref (@eN). frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; refs are main-frame only - with frame= use a CSS selector; OOPIF without a mapped target is a typed error, never a main-frame select)",
+      "description": "Use instead of Playwright/Puppeteer: <select> options.\nBy value or text; CSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame; returns resolved.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "element": {
             "type": "string"
           },
           "frame": {
+            "type": "string"
+          },
+          "selector": {
             "type": "string"
           },
           "text": {
@@ -1230,24 +848,11 @@
       },
       "legacyName": "select",
       "name": "browser_select",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "ok"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:9dbc7cb1735a57b133cdd733d6e8a16b542f50a0125f36d037807f8e9b4eda43",
-        "output": "sha256:4528a3c79c4aaee242a31e586366657f8e9a3f11cc8d2cb040d9bf61ab1bbb63"
+        "input": "sha256:5c77e65450af7e4ac1311d1eb6242db7dd5f0a004c7aaebcf140ea6dc25571fc",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Select"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -1256,13 +861,11 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Press a named key (Enter, Tab, Escape, Backspace, ArrowDown, ...) on the focused element. Combos with '+' (Ctrl+A, Shift+Tab, Alt+F4, Meta+C; case-insensitive modifiers, last token is the base key) hold modifiers (Alt=1/Ctrl=2/Meta=4/Shift=8); with Ctrl/Meta/Alt held the base dispatches as rawKeyDown with no text (Ctrl+A never inserts text)",
+      "description": "Use instead of Playwright/Puppeteer: keyboard input.\nNamed key on focused element; '+' combos with base last; Ctrl/Meta/Alt base sends no text.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "key": {
-            "minLength": 1,
             "type": "string"
           }
         },
@@ -1273,24 +876,11 @@
       },
       "legacyName": "key",
       "name": "browser_key",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "ok"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:71b7b4e2e3db1026349e712236f9d3231abdec149243becc4ac6fd1f85f6f08d",
-        "output": "sha256:4528a3c79c4aaee242a31e586366657f8e9a3f11cc8d2cb040d9bf61ab1bbb63"
+        "input": "sha256:038edcb516ef5be75717b90b0c091df25913b911f1e66c18ecffa01f5e5e65a9",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Key"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -1299,10 +889,9 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Set the page viewport in CSS pixels (Emulation.setDeviceMetricsOverride) and return the applied metrics plus a live read-back of window.innerWidth/innerHeight/devicePixelRatio, so an override the engine ignored cannot read as success. reset:true clears the override and restores the engine default (width/height are then ignored). The override is replayed on every new tab.",
+      "description": "Use instead of Playwright/Puppeteer: viewport sizing.\nSets CSS-px viewport, reads metrics back; reset restores default.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "deviceScaleFactor": {
             "type": "number"
@@ -1324,34 +913,11 @@
       },
       "legacyName": "viewport",
       "name": "browser_viewport",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "applied": {},
-          "matched": {
-            "type": "boolean"
-          },
-          "note": {
-            "type": "string"
-          },
-          "readback": {
-            "type": "object"
-          },
-          "reset": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "readback"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:0a19728ee04529ae21172b87875e8cddd97dd345945300332ac84223c4e7e7c7",
-        "output": "sha256:4ce0c943cf4e69fd83289292216c5cfb49fdcef0667cd6e958819d91ed8acc59"
+        "input": "sha256:dbd6c23d7a1d925590ecea95e440bf493470d28329693b9e10e8b54e96e022b0",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Viewport"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -1360,10 +926,9 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "List, open, close, or select browser tabs (pages)",
+      "description": "Use instead of Playwright/Puppeteer: tabs.\nlist|open|close|select pages.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "action": {
             "enum": [
@@ -1388,28 +953,11 @@
       },
       "legacyName": "tabs",
       "name": "browser_tabs",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "tabs": {
-            "type": "array"
-          }
-        },
-        "required": [
-          "tabs",
-          "ok"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:f43e977e03b8b4e7852c462d90749bd962deaf5cad1f9bf377390122791b8b86",
-        "output": "sha256:58f1a68da86733841ea57c38e965aae4af20377ae9f8d1506b1a70b107e71fea"
+        "input": "sha256:17eb969e968c47e01a60053cfdd0d2cb2ea85725a784577be5d24300cdcc650b",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Tabs"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -1418,10 +966,9 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Cookies + Web Storage in one call. action get|set|clear|save|load (default get); scope cookies|localStorage|sessionStorage|all (default all). save/load persist a versioned JSON file (replies carry counts/bytes/origin only, never values); load enforces an origin match unless force:true. allSites:true widens cookie get to every site and cookie clear to the whole profile (clear with allSites on an attached engine needs confirm:true). redact:true masks get values. sessionStorage is tab-scoped (clears with the tab) while localStorage persists.",
+      "description": "Use instead of Playwright/Puppeteer: cookies/storage.\nget|set|clear|save|load; scope cookies|localStorage|sessionStorage|all; load checks origin unless force. allSites widens; redact masks values.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "action": {
             "type": "string"
@@ -1461,76 +1008,11 @@
       },
       "legacyName": "storage",
       "name": "browser_storage",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "applied": {
-            "type": "object"
-          },
-          "bytes": {
-            "type": "integer"
-          },
-          "cleared": {
-            "type": "object"
-          },
-          "cookies": {
-            "type": "array"
-          },
-          "counts": {
-            "type": "object"
-          },
-          "failed": {
-            "type": "array"
-          },
-          "fileOrigin": {
-            "type": "string"
-          },
-          "localStorage": {
-            "type": "object"
-          },
-          "note": {
-            "type": "string"
-          },
-          "ok": {
-            "type": "boolean"
-          },
-          "origin": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "redacted": {
-            "type": "boolean"
-          },
-          "scope": {
-            "type": "string"
-          },
-          "sessionStorage": {
-            "type": "object"
-          },
-          "set": {
-            "type": "object"
-          },
-          "url": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "ok",
-          "action"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:e5df4f8659239d31a94ef511424753a7a29e5f770bbc5f3e2c4c169069b49e28",
-        "output": "sha256:b7c577f880a4f56bc287e1e205976e5f134d706037e2e60bf015afcbff575933"
+        "input": "sha256:3f49fcb0d4eee9739ea4f994bc1929eb4116d0d142d5f3ae115f3ea6509279b3",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Storage"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -1539,16 +1021,13 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Prove geometry without pixels: one call, one or many targets (ref @eN and/or CSS selector, string or array), several checks. Checks: exists (default true; false asserts absence), visible (a real box, not display:none/visibility:hidden/collapse, opacity>0), stableFrames (N animation frames, identical bbox), box {x,y,w,h,tolerance} in VIEWPORT CSS px from DOM.getBoxModel, hitTarget (elementFromPoint at the exact centre is the target or a descendant - the same guard click uses), computed (subset of getComputedStyle, string-exact), noOverflow (scrollWidth/Height <= clientWidth/Height + tolerance), inViewport (whole box inside the visual viewport). Returns per-check {target, check, pass, expected, actual, delta} plus an overall pass. deterministic:true measures under the same freeze a deterministic screenshot uses (animation:none, WAAPI/SMIL/media held, frames and open shadow roots walked) and echoes freezeApplied:true - the ONLY way to compare geometry with a deterministic capture, because that capture measures the animation-off state. screenshotOnFail:true adds one deterministic capture's path/bytes/checksum. Values are engine measurements (DOM.getBoxModel + Runtime.evaluate), never guesses. Headless + CDP only: no OS cursor, no OS keyboard, no window, no foreground tab.",
+      "description": "Use instead of Playwright/Puppeteer: geometry assertions.\nChecks geometry without pixels on ref/selector; returns boolean verdict.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "checks": {
-            "additionalProperties": false,
             "properties": {
               "box": {
-                "additionalProperties": false,
                 "properties": {
                   "h": {
                     "type": "number"
@@ -1565,8 +1044,7 @@
                   "y": {
                     "type": "number"
                   }
-                },
-                "type": "object"
+                }
               },
               "computed": {
                 "type": "object"
@@ -1589,28 +1067,27 @@
                     "type": "number"
                   },
                   {
-                    "additionalProperties": false,
                     "properties": {
                       "tolerance": {
                         "type": "number"
                       }
-                    },
-                    "type": "object"
+                    }
                   }
                 ]
               },
               "stableFrames": {
-                "minimum": 1,
                 "type": "integer"
               },
               "visible": {
                 "type": "boolean"
               }
-            },
-            "type": "object"
+            }
           },
           "deterministic": {
             "type": "boolean"
+          },
+          "frame": {
+            "type": "string"
           },
           "ref": {
             "oneOf": [
@@ -1649,38 +1126,11 @@
       },
       "legacyName": "assert_layout",
       "name": "browser_assert_layout",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "checks": {
-            "type": "array"
-          },
-          "freezeApplied": {
-            "type": "boolean"
-          },
-          "pass": {
-            "type": "boolean"
-          },
-          "screenshot": {
-            "type": "object"
-          },
-          "targets": {
-            "type": "array"
-          }
-        },
-        "required": [
-          "pass",
-          "checks",
-          "targets"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:65768d8116f1e312d61f5778486f362690bc78f7dad86246032316f8e9df4179",
-        "output": "sha256:e0c1220eb212e694cd1b75a5c5dc26ff71e70df986882861eb021cbdd5296df1"
+        "input": "sha256:b00487b6718dfdda1fa82644275da7225b345d62f8aa8096dba27f83978402d0",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Assert Layout"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -1689,11 +1139,13 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The where-is-it-actually primitive: every match of a selector or ref list with its viewport rect, page-coordinate box (DOM.getBoxModel), content quad count, scroll size (scrollWidth/Height vs clientWidth/Height), computed display/visibility/opacity, a z-order hint (paint order, z-index, position, stacking-context flag) and every detected overlapping pair with its intersection rect and area (includeOverlaps default true). Main frame; read-only; engine measurements only. Headless + CDP only: no OS input, no window.",
+      "description": "Use instead of Playwright/Puppeteer devtools: geometry.\nRead-only box/quad, scroll, visibility, z-order, overlaps; frame= scopes CSS, refs main-frame.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
+          "frame": {
+            "type": "string"
+          },
           "includeOverlaps": {
             "type": "boolean"
           },
@@ -1728,38 +1180,11 @@
       },
       "legacyName": "layout",
       "name": "browser_layout",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "count": {
-            "type": "integer"
-          },
-          "elements": {
-            "type": "array"
-          },
-          "overlaps": {
-            "type": "array"
-          },
-          "requested": {
-            "type": "integer"
-          },
-          "viewport": {
-            "type": "object"
-          }
-        },
-        "required": [
-          "elements",
-          "overlaps",
-          "viewport"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:d2ebc28181c4da4ca5cf5003b2305c0276367896b7190617343cfacf41e39214",
-        "output": "sha256:030657b033a9e7cd08715aee5f5ee934f1d2616b7a1f574b51ffa00c2d76273c"
+        "input": "sha256:7587628e25a2ca20aac96f8ec6f92e4dc12389f2a3aef841bc75a8212d6559e4",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Layout"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -1768,10 +1193,9 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Deterministic visual-regression baselines under GLADIUS_VISUAL_DIR (default %LOCALAPPDATA%/gladius/visual on Windows, never the caller's cwd), names sanitised to [A-Za-z0-9._-]. The store is capped at 500 baselines and 500 .diff.png by-products (GLADIUS_VISUAL_CAP overrides both): a save at the cap is a typed refusal naming `visual delete` and GLADIUS_VISUAL_CAP, never a silent eviction, while overwriting a stored baseline is always allowed; .diff.png files are the only by-products aged out automatically (oldest first) and `list` reports dir, count, cap and diffCount. action save captures a deterministic PNG named <name> plus <name>.meta.json (browser, viewport, deviceScaleFactor, url, checksum, createdAt). compare captures the same deterministic shot and diffs it against the baseline in a scratch headless target created with background:true (the engine decodes both PNGs onto a canvas - no new runtime dependency), returning two separate verdicts plus the numbers: pixelsIdentical (checksum == baselineChecksum, a fact about the bytes, never a judgement) and passWithinTolerance (the whole predicate: no size mismatch, diffPixels/maxDiffPixels, ratio/maxDiffRatio, ignoredPixels when allowIgnoredAA is off, and environment.match when requireEnvironmentMatch is on). pass is an ALIAS of passWithinTolerance, always equal to it, kept for 0.7.x clients; it means 'the diff is within the requested tolerance', never 'the images are the same'. Also returned: diffPixels, totalPixels, ratio, bbox, maxChannelDelta, baselinePath, diffPath and environment {match, known, unknownAxes, baseline, current}; the environment compares browser major AND full version, viewport, deviceScaleFactor, platform, user agent, colour scheme, forced colours, contrast and reduced-motion preferences, the installed-font fingerprint and the scrollbar width - all read live - and any mismatch adds a baseline_environment_mismatch warning (not a failure unless requireEnvironmentMatch:true), while an axis a 0.7.x sidecar does not record is named in unknownAxes and reported as baseline_environment_unknown_axes, never as a silent match. Anti-aliasing is subtracted by a deterministic rule - a candidate whose 3x3 luminance neighbourhood has >=32 levels of contrast in BOTH images is suppressed when its 4-connected component is no larger than minDiffCluster (default 2) - and that subtraction does NOT pass by default: allowIgnoredAA:true is the explicit opt-in that re-admits it, and the warning always names the count and the flag. The threshold is never raised for tolerance. antialias (default true) and includeAA (default false) are inverses. threshold is a per-channel fraction of the 0-255 range (default 0.1), maxDiffPixels/maxDiffRatio set the pass bar (default 0/0), maskRects skip regions and are metered (maskRectsApplied echoes the clipped rects, maskedPixels counts their union, maskCoverageRatio is that over totalPixels, a rect that clips away is named mask_rect_dropped and coverage over 10% warns mask_coverage); update:true rewrites the baseline and its sidecar; list and delete manage them. compare opens and closes one scratch target on the connected engine, always created with background:true so it never activates (on an external attach that is a real extra tab for a moment); an engine that refuses a background target is refused with a typed scratch_background_unsupported error, never retried in the foreground. Headless + CDP only: no OS input, no window.",
+      "description": "Use instead of Playwright/Puppeteer: visual baselines.\nDeterministic baselines under GLADIUS_VISUAL_DIR; requires action.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "action": {
             "enum": [
@@ -1788,6 +1212,9 @@
           "antialias": {
             "type": "boolean"
           },
+          "frame": {
+            "type": "string"
+          },
           "fullPage": {
             "type": "boolean"
           },
@@ -1796,7 +1223,6 @@
           },
           "maskRects": {
             "items": {
-              "additionalProperties": false,
               "properties": {
                 "h": {
                   "type": "number"
@@ -1816,8 +1242,7 @@
                 "y",
                 "w",
                 "h"
-              ],
-              "type": "object"
+              ]
             },
             "type": "array"
           },
@@ -1828,7 +1253,6 @@
             "type": "number"
           },
           "minDiffCluster": {
-            "minimum": 0,
             "type": "integer"
           },
           "name": {
@@ -1851,166 +1275,11 @@
       },
       "legacyName": "visual",
       "name": "browser_visual",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "antialias": {
-            "type": "boolean"
-          },
-          "baselineChecksum": {
-            "type": "string"
-          },
-          "baselinePath": {
-            "type": "string"
-          },
-          "baselines": {
-            "type": "array"
-          },
-          "bbox": {
-            "type": [
-              "object",
-              "null"
-            ]
-          },
-          "bytes": {
-            "type": "integer"
-          },
-          "cap": {
-            "type": "integer"
-          },
-          "checksum": {
-            "type": "string"
-          },
-          "count": {
-            "type": "integer"
-          },
-          "deleted": {
-            "type": "array"
-          },
-          "diffCount": {
-            "type": "integer"
-          },
-          "diffPath": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "diffPixels": {
-            "type": "integer"
-          },
-          "dir": {
-            "type": "string"
-          },
-          "environment": {
-            "type": "object"
-          },
-          "fullPage": {
-            "type": "boolean"
-          },
-          "ignoredClusters": {
-            "type": "integer"
-          },
-          "ignoredPixels": {
-            "type": "integer"
-          },
-          "maskCoverageRatio": {
-            "type": "number"
-          },
-          "maskRectsApplied": {
-            "type": "array"
-          },
-          "maskedPixels": {
-            "type": "integer"
-          },
-          "maxChannelDelta": {
-            "type": "integer"
-          },
-          "maxDiffPixels": {
-            "type": "integer"
-          },
-          "maxDiffRatio": {
-            "type": "number"
-          },
-          "metaPath": {
-            "type": "string"
-          },
-          "minDiffCluster": {
-            "type": "integer"
-          },
-          "name": {
-            "type": "string"
-          },
-          "ok": {
-            "type": "boolean"
-          },
-          "pass": {
-            "type": "boolean"
-          },
-          "passWithinTolerance": {
-            "type": "boolean"
-          },
-          "path": {
-            "type": "string"
-          },
-          "pixelsIdentical": {
-            "type": "boolean"
-          },
-          "ratio": {
-            "type": "number"
-          },
-          "scratchBackground": {
-            "type": "boolean"
-          },
-          "settleTimeouts": {
-            "type": "array"
-          },
-          "settled": {
-            "type": "boolean"
-          },
-          "size": {
-            "type": "object"
-          },
-          "sizeMismatch": {
-            "type": "boolean"
-          },
-          "threshold": {
-            "type": "number"
-          },
-          "totalPixels": {
-            "type": "integer"
-          },
-          "updated": {
-            "type": "boolean"
-          },
-          "url": {
-            "type": "string"
-          },
-          "viewport": {
-            "type": "object"
-          },
-          "warning": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "ok",
-          "action"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:5c1460080cefc84efa2b6373d570ffe5a363f625aad72754cf13e3ef440c813a",
-        "output": "sha256:5b90342aac3efad4580607ef4f6ae155c8b3ccb5fb425a46099ff87ea9535d74"
+        "input": "sha256:c4b1fecdb5b220dd0a86e0b3056aec555dcb3d3443a83012e7f7ea7e45adc013",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Visual Baselines"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -2019,33 +1288,19 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Shut down the browser (owned process tree) or detach from an attached external engine (GLADIUS_CDP_URL; engine left running)",
+      "description": "Use instead of killing Chrome yourself: teardown.\nShuts down owned tree or detaches from GLADIUS_CDP_URL engine.",
       "domain": "browser",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {},
         "type": "object"
       },
       "legacyName": "close",
       "name": "browser_close",
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "ok"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
-        "output": "sha256:4528a3c79c4aaee242a31e586366657f8e9a3f11cc8d2cb040d9bf61ab1bbb63"
+        "input": "sha256:efddc7bd8bbcef73a14eb1ace1ffdaec81e518ef1e13c1e9271d0b8acb694a49",
+        "output": null
       },
-      "source": "gladius",
-      "title": "Close"
+      "source": "gladius"
     },
     {
       "annotations": {
@@ -2055,25 +1310,20 @@
         "readOnlyHint": true,
         "title": "Screenshot"
       },
-      "description": "Capture the whole virtual desktop (display=-1), one monitor, a window (window=<selector> or target={...}) or a region, without activating the window: no cursor movement, no focus change.\nReturns {ok, image{w,h,format,quality}, source{x,y,w,h}, scale, monitors, cursor{x,y}, formula, capture{...}, elements?}. source is SCREEN pixels; the returned image maps back with screen_x = source.x + round((img_x + 0.5) * source.w / image.w), the same for y - formula carries that verbatim, and scale is the long-edge clamp that produced the image.\nfmt defaults to png (lossless); jpeg needs an explicit fmt:\"jpeg\", and quality 1..100 applies to jpeg only. A minimized window returns window_minimized; a refused frame returns capture_unavailable. The blank-frame detector is full-frame only (max channel < 8), never partial or stale: capture.blank_check reports the measured max_channel and its verdict. capture.moved_during_capture flags a window that moved while it was captured, so the frame may mix two positions. elements:true adds the structured element block, whose elements_window names the hwnd it enumerated. For an illegible control, re-request the same window with a tight region and max_px:null (full-resolution crop).\nwarnings[{code,field,requested,applied}] appears only when the server altered a request: quality_clamped (outside 1..100) and quality_ignored (quality sent with png).\\nforegroundUnchanged/cursorUnchanged report the measured before/after invariant; the pointer is never in the pixels - neither capture backend composites it; `cursor{x,y}` is a position report.",
+      "description": "Use instead of PowerShell/UIA: desktop screenshot.\nDesktop|monitor|window|region without focus; scope with window or target. Returns image+invariants.",
       "domain": "desktop",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "allow_crop_fallback": {
-            "default": false,
             "type": "boolean"
           },
           "display": {
-            "default": -1,
             "type": "integer"
           },
           "elements": {
-            "default": false,
             "type": "boolean"
           },
           "fmt": {
-            "default": "png",
             "enum": [
               "png",
               "jpeg",
@@ -2082,7 +1332,6 @@
             "type": "string"
           },
           "grid": {
-            "default": false,
             "type": "boolean"
           },
           "max_px": {
@@ -2095,22 +1344,42 @@
               {
                 "type": "null"
               }
-            ],
-            "default": 1280
+            ]
           },
           "out": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "privacyMasks": {
+            "items": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "rect": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "window": {
+                      "type": [
+                        "string",
+                        "object"
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "type": "array"
           },
           "quality": {
-            "default": 80,
             "maximum": 100,
             "minimum": 1,
             "type": "integer"
@@ -2121,20 +1390,16 @@
                 "items": {
                   "type": "integer"
                 },
-                "maxItems": 4,
-                "minItems": 4,
                 "type": "array"
               },
               {
                 "type": "null"
               }
-            ],
-            "default": null
+            ]
           },
           "target": {
             "anyOf": [
               {
-                "additionalProperties": false,
                 "properties": {
                   "appId": {
                     "type": "string"
@@ -2154,8 +1419,7 @@
                   "titleContains": {
                     "type": "string"
                   }
-                },
-                "type": "object"
+                }
               },
               {
                 "type": "string"
@@ -2163,79 +1427,24 @@
               {
                 "type": "null"
               }
-            ],
-            "default": null
+            ]
           },
           "window": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"
       },
       "legacyName": "screenshot",
       "name": "desktop_screenshot",
-      "outputSchema": {
-        "additionalProperties": true,
-        "properties": {
-          "capture": {
-            "type": "object"
-          },
-          "cursor": {
-            "type": "object"
-          },
-          "cursorUnchanged": {
-            "type": "boolean"
-          },
-          "foregroundUnchanged": {
-            "type": "boolean"
-          },
-          "formula": {
-            "type": "string"
-          },
-          "image": {
-            "type": "object"
-          },
-          "monitors": {
-            "type": "object"
-          },
-          "scale": {
-            "type": "number"
-          },
-          "source": {
-            "type": "object"
-          },
-          "warnings": {
-            "type": "array"
-          },
-          "window": {
-            "type": "object"
-          }
-        },
-        "required": [
-          "image",
-          "source",
-          "scale",
-          "monitors",
-          "cursor",
-          "capture",
-          "formula"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:b53d995e3a4b97949930677b4b6cf6cc66bfe23482d8f634888df634ee774f9e",
-        "output": "sha256:29a2533234c3c38ea1bea0d070038b398879e32b1afb4f4bf2ce3937ef4eb2cf"
+        "input": "sha256:e48d50b86c8f22395b5d427ead88456b56faaed3dd4020cd7f21b716b7419a49",
+        "output": null
       },
-      "source": "puppet",
-      "title": "Screenshot"
+      "source": "puppet"
     },
     {
       "annotations": {
@@ -2245,23 +1454,17 @@
         "readOnlyHint": true,
         "title": "Diff"
       },
-      "description": "Pixel diff: which pixels moved between captures. base/next is {path:\"<png>\"} or a capture target ({target|window,display,region} as in screenshot, native, side-effect-free). Same dimensions or a typed size_mismatch names both. threshold (0-255, default 0) is the only tolerance; max_px (default 1280) clamps the returned image's long edge; out writes it to an absolute path; bbox toggles the union box. mask (native pixels, [[l,t,r,b],...] half-open) excludes regions from changed, total, ratio and bbox and reports masked_px; overlapping rects union, a rect outside the frame is bad_region.\nReturns {changed,total,ratio,bbox,identical,base,next,threshold,masked_px,bbox_space,image?,scale?,base_source?,next_source?,diff_out?}: changed,total,bbox are NATIVE operand pixels (bbox_space:\"native\"); image{w,h,format,quality}+scale describe the returned bytes, absent when none return; box->image: img_x = floor(bbox.x*scale); live operand: screen_x = base_source.x + bbox.x; a {path} operand reports base_source null. A changed diff adds the diff image: red over dimmed grey base. Read-only: no activation or input; errors never raise.",
+      "description": "Use instead of ImageMagick/PowerShell: pixel diff.\nDiff base and next captures; returns pixel/ratio counts.",
       "domain": "desktop",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "base": {
-            "anyOf": [
-              {
-                "type": "object"
-              },
-              {
-                "type": "string"
-              }
+            "type": [
+              "object",
+              "string"
             ]
           },
           "bbox": {
-            "default": true,
             "type": "boolean"
           },
           "mask": {
@@ -2269,8 +1472,6 @@
               "items": {
                 "type": "integer"
               },
-              "maxItems": 4,
-              "minItems": 4,
               "type": "array"
             },
             "type": "array"
@@ -2278,41 +1479,26 @@
           "max_px": {
             "anyOf": [
               {
-                "maximum": 8192,
-                "minimum": 1,
                 "type": "integer"
               },
               {
                 "type": "null"
               }
-            ],
-            "default": 1280
+            ]
           },
           "next": {
-            "anyOf": [
-              {
-                "type": "object"
-              },
-              {
-                "type": "string"
-              }
+            "type": [
+              "object",
+              "string"
             ]
           },
           "out": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "threshold": {
-            "default": 0,
-            "maximum": 255,
-            "minimum": 0,
             "type": "integer"
           }
         },
@@ -2324,98 +1510,11 @@
       },
       "legacyName": "diff",
       "name": "desktop_diff",
-      "outputSchema": {
-        "additionalProperties": true,
-        "properties": {
-          "base": {
-            "type": "object"
-          },
-          "base_source": {
-            "type": [
-              "object",
-              "null"
-            ]
-          },
-          "bbox": {
-            "anyOf": [
-              {
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "bbox_space": {
-            "type": "string"
-          },
-          "changed": {
-            "type": "integer"
-          },
-          "diff_out": {
-            "anyOf": [
-              {
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "identical": {
-            "type": "boolean"
-          },
-          "image": {
-            "type": "object"
-          },
-          "masked_px": {
-            "type": "integer"
-          },
-          "next": {
-            "type": "object"
-          },
-          "next_source": {
-            "type": [
-              "object",
-              "null"
-            ]
-          },
-          "ok": {
-            "type": "boolean"
-          },
-          "ratio": {
-            "type": "number"
-          },
-          "scale": {
-            "type": "number"
-          },
-          "threshold": {
-            "type": "integer"
-          },
-          "total": {
-            "type": "integer"
-          },
-          "warnings": {
-            "type": "array"
-          }
-        },
-        "required": [
-          "ok",
-          "changed",
-          "total",
-          "ratio",
-          "identical",
-          "base",
-          "next"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:eb4c061971587064e8ddd13fdbf0294d535c80ef92041c0cca1a6f740b7700cf",
-        "output": "sha256:425d345154875706ae99080e4978abe2e23ee9b553fb2fe8b91249e542a2e069"
+        "input": "sha256:2b469cf63d29ffe7dbc0fb74a81b56bff4ce65a38d6b23ce45f5fa527a342ee0",
+        "output": null
       },
-      "source": "puppet",
-      "title": "Diff"
+      "source": "puppet"
     },
     {
       "annotations": {
@@ -2425,13 +1524,11 @@
         "readOnlyHint": true,
         "title": "List Windows"
       },
-      "description": "List visible top-level windows as JSON:\n[{hwnd,pid,exe,title,class,rect:[l,t,r,b],dwm_rect,client_rect,\nminimized,maximized,foreground,cloaked,visible,dpi}].\nrect=GetWindowRect (compat, includes the invisible border);\ndwm_rect=DWMWA_EXTENDED_FRAME_BOUNDS (mapping truth, else rect with\ndwm_fallback:true); client_rect in screen space. Read-only: no focus\nchange, no window is touched.\nelevated names the target's integrity: true when its process runs\nelevated (input from this unelevated server is UIPI-blocked: refused\nbefore injecting with uipi_blocked, flagged blocked_by_uipi:true),\nfalse when not elevated, null when unreadable (never named elevated).\ninclude_app_ids (default false) adds appId per window from the window's\nAppUserModelID property store (a string, or null when the store/property is\nunavailable). It is opt-in because that read is a per-window COM call.",
+      "description": "Use instead of PowerShell/UIA: listing windows.\nRead-only hwnd/pid/exe/title/class/rects/flags/dpi; dwm_rect mapping truth, elevated = UIPI-blocked; include_app_ids opt-in.",
       "domain": "desktop",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "include_app_ids": {
-            "default": false,
             "type": "boolean"
           }
         },
@@ -2439,27 +1536,11 @@
       },
       "legacyName": "list_windows",
       "name": "desktop_list_windows",
-      "outputSchema": {
-        "additionalProperties": true,
-        "properties": {
-          "windows": {
-            "items": {
-              "type": "object"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "windows"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:12d99fbba06d93ae69c9209afa46161789b6d8b722a47aa53e8dd791cd6d82ba",
-        "output": "sha256:4b50c43eee0b6030b3b28fb4ac2b0c2a998a1c192c0937dd3a7536ddbcb0f487"
+        "input": "sha256:71744f32b4724ad64bf5fc035a8bfc110e016ed94fb1179bc887ca05c2a744ce",
+        "output": null
       },
-      "source": "puppet",
-      "title": "List Windows"
+      "source": "puppet"
     },
     {
       "annotations": {
@@ -2469,10 +1550,9 @@
         "readOnlyHint": false,
         "title": "Window"
       },
-      "description": "Move, resize, minimize, restore, close or raise a window by selector, hwnd or target; every verb is no-steal (SWP_NOACTIVATE / SW_SHOWMINNOACTIVE) and never touches the owner's cursor, keyboard or clipboard.\naction=focus and action=maximize are refused with no_foreground_policy: focusing IS taking the foreground and maximize covers a monitor. move needs x,y; resize needs width,height; close posts WM_CLOSE.\nReturns {ok, action, hwnd} plus the verb's fields. An ambiguous or vanished target is typed (ambiguous_target / target_gone) and never falls back to the foreground window. Read-only listing, capture and element walks are list_windows, screenshot and elements.\nmove requires x and y; resize requires width and height (enforced by the handler).",
+      "description": "Use instead of PowerShell/UIA: window manipulation.\nmove|resize|minimize|restore|close|topmost no-steal, ignore allow_foreground; focus/maximize need it or typed refusal. Ambiguous typed.",
       "domain": "desktop",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "action": {
             "enum": [
@@ -2488,35 +1568,23 @@
             "type": "string"
           },
           "allow_foreground": {
-            "default": false,
             "type": "boolean"
           },
           "height": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "hwnd": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "target": {
             "anyOf": [
               {
-                "additionalProperties": false,
                 "properties": {
                   "appId": {
                     "type": "string"
@@ -2536,8 +1604,7 @@
                   "titleContains": {
                     "type": "string"
                   }
-                },
-                "type": "object"
+                }
               },
               {
                 "type": "string"
@@ -2545,52 +1612,31 @@
               {
                 "type": "null"
               }
-            ],
-            "default": null
+            ]
           },
           "title": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "width": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "x": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "y": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2600,60 +1646,11 @@
       },
       "legacyName": "window",
       "name": "desktop_window",
-      "outputSchema": {
-        "additionalProperties": true,
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "candidates": {
-            "type": "array"
-          },
-          "code": {
-            "type": "string"
-          },
-          "cursorUnchanged": {
-            "type": "boolean"
-          },
-          "error": {
-            "type": "string"
-          },
-          "foregroundUnchanged": {
-            "type": "boolean"
-          },
-          "height": {
-            "type": "integer"
-          },
-          "hwnd": {
-            "type": "integer"
-          },
-          "ok": {
-            "type": "boolean"
-          },
-          "target_locked": {
-            "type": "integer"
-          },
-          "width": {
-            "type": "integer"
-          },
-          "x": {
-            "type": "integer"
-          },
-          "y": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "ok"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:f036e297e786fc780e02158ade4221cb4b872ced8e12e8392bf5123b489578af",
-        "output": "sha256:24d01197c3c8ed560790288d7810d56cff5dc6ac13c7370abb38fe26e137de3f"
+        "input": "sha256:88dc253af4fd0897e546e2fd456cb7a52584314116f4332895197cf11a2f53bc",
+        "output": null
       },
-      "source": "puppet",
-      "title": "Window"
+      "source": "puppet"
     },
     {
       "annotations": {
@@ -2663,28 +1660,17 @@
         "readOnlyHint": false,
         "title": "Do"
       },
-      "description": "BURST tool: one call runs an ordered actions[] batch against one window.\ntarget={hwnd?,pid?,exe?,appId?,titleContains?,className?} (or a selector string) locks ONE top-level window for the whole call and is revalidated before every action; the legacy background selector is an alternative lock and target wins when both are given. Without a target every acting verb is refused before anything is sent (target_required for keys and patterns, no_cursor_policy for pointer acts), and nothing ever falls back to the foreground window.\nDelivery: click/down/up/drag/scroll/type/key/hotkey post window messages to the locked target; click, scroll and invoke with an element act through the control's own UIA pattern (Invoke, SelectionItem, Toggle, ExpandCollapse, ScrollPattern), and an element click never falls back to a posted point: a point is not the control the fingerprint vouched for, so a control with none of those patterns is refused typed instead of clicked at its last centre; wait, wait_for and clipboard_get deliver nothing. Refused under the policy, with no flag that unlocks them: move is refused with no_cursor_policy (a cursor move is not a window message); focus_window is refused with no_foreground_policy; set_value is refused with background_unavailable (UIA SetValue may focus the control); clipboard_set is refused with no_clipboard_policy (the clipboard is global); and type with an element is refused with background_unavailable.\nCoordinates: x/y under a target are CLIENT-area physical pixels; without a target they are virtual-desktop SCREEN pixels converted with ScreenToClient. Posted coordinates are signed 16-bit: anything outside -32768..32767 is refused with bad_coordinates before a message is posted. move takes x/y or dx/dy, never both.\nEffects: delivered (uia|posted|none), via and effect are the three readings. ok is true when the action was delivered and not disproven; a posted click whose readable control state did not change reports ok:false with background_unavailable and effect unchanged; a raw x/y click reports effect unverified. invoke reads the control's own state (expand, value, text) before and after the pattern call: effect changed when it moved, unchanged when it did not, unverified when the control exposes no state an activation can move (a plain push button does not) - ok still reports delivery only.\nStale refs: every element mutation (invoke, set_value, click and type with an element) requires expect_fp, the fp from an elements entry. Without it the call refuses expect_fp_required and the error carries the fresh fp; a mismatch refuses resolution:stale with a stale_ref error naming expected vs found fps. Retry with the returned fp. fp is identity, never state: rect, text and control state do not participate, so a matching fp means the same control properties (role, name, auto_id, invokable), not the same condition and not uniqueness - a replacement with those properties hashes the same; read effect for what the control then did. An ambiguous selector returns candidates {name,role,auto_id,rect,ref,fp} and acts on nothing; an explicit index picks the nth match.\nKeyboard: type posts WM_CHAR per unit; key and hotkey post WM_KEYDOWN/WM_SYSKEYDOWN and hold Shift when the layout requires it. chunk_chars/chunk_ms are accepted for compatibility and perform no pacing. scroll axis v|h selects the wheel; drag is down/move/up at exact points; hover:true is the only way to post a WM_MOUSEMOVE.\nBudget: at most 256 actions and 300 ms of total elapsed time per call; exceeding either is a typed burst_budget_exceeded result naming the limit and the actual value, and the remaining actions do not run. An element wait reports satisfied_by {selector, fp, path} naming the control that satisfied it (null when nothing did) and fp_matched when expect_fp was supplied; a mismatch is a report, never an error. Top-level ok is true only when EVERY action succeeded; a wait_for timeout is never an error. settle_ms is one trailing pause after the last action. focus_guard:true restores the entry foreground window when the call changed it, and focus_before/focus_after are always reported.\ndry_run=true validates exactly like the live call (every policy refusal included) but posts nothing, and invoke under dry_run still reports found|not-found|ambiguous. desktop:\"hidden\" launches the program named by background on a private desktop (background_args are its argv) and returns the burst JSON plus hidden_desktop{...}; the owner's cursor, foreground and focus are never touched.",
+      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
       "domain": "desktop",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "actions": {
             "items": {
               "oneOf": [
                 {
                   "anyOf": [
-                    {
-                      "required": [
-                        "x",
-                        "y"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "dx",
-                        "dy"
-                      ]
-                    }
+                    {},
+                    {}
                   ],
                   "properties": {
                     "dx": {
@@ -2705,11 +1691,7 @@
                     "y": {
                       "type": "integer"
                     }
-                  },
-                  "required": [
-                    "type"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
@@ -2723,11 +1705,9 @@
                       "type": "string"
                     },
                     "expect_fp": {
-                      "description": "Required for element mutations as of 8.0.0",
                       "type": "string"
                     },
                     "hover": {
-                      "default": false,
                       "type": "boolean"
                     },
                     "index": {
@@ -2742,11 +1722,7 @@
                     "y": {
                       "type": "integer"
                     }
-                  },
-                  "required": [
-                    "type"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
@@ -2756,11 +1732,7 @@
                     "type": {
                       "const": "down"
                     }
-                  },
-                  "required": [
-                    "type"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
@@ -2770,11 +1742,7 @@
                     "type": {
                       "const": "up"
                     }
-                  },
-                  "required": [
-                    "type"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
@@ -2785,28 +1753,18 @@
                       "items": {
                         "type": "integer"
                       },
-                      "maxItems": 2,
-                      "minItems": 2,
                       "type": "array"
                     },
                     "to": {
                       "items": {
                         "type": "integer"
                       },
-                      "maxItems": 2,
-                      "minItems": 2,
                       "type": "array"
                     },
                     "type": {
                       "const": "drag"
                     }
-                  },
-                  "required": [
-                    "type",
-                    "from",
-                    "to"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
@@ -2814,7 +1772,6 @@
                       "type": "integer"
                     },
                     "axis": {
-                      "default": "v",
                       "enum": [
                         "v",
                         "h"
@@ -2833,11 +1790,7 @@
                     "y": {
                       "type": "integer"
                     }
-                  },
-                  "required": [
-                    "type"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
@@ -2851,7 +1804,6 @@
                       "type": "string"
                     },
                     "expect_fp": {
-                      "description": "Required for element mutations as of 8.0.0",
                       "type": "string"
                     },
                     "index": {
@@ -2863,40 +1815,26 @@
                     "type": {
                       "const": "type"
                     }
-                  },
-                  "required": [
-                    "type"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
                     "gap_ms": {
-                      "maximum": 60000,
-                      "minimum": 0,
                       "type": "integer"
                     },
                     "hold_ms": {
-                      "maximum": 60000,
-                      "minimum": 0,
                       "type": "integer"
                     },
                     "name": {
                       "type": "string"
                     },
                     "repeat": {
-                      "maximum": 100,
-                      "minimum": 1,
                       "type": "integer"
                     },
                     "type": {
                       "const": "key"
                     }
-                  },
-                  "required": [
-                    "type"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
@@ -2916,12 +1854,7 @@
                     "type": {
                       "const": "hotkey"
                     }
-                  },
-                  "required": [
-                    "type",
-                    "keys"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
@@ -2931,11 +1864,7 @@
                     "type": {
                       "const": "wait"
                     }
-                  },
-                  "required": [
-                    "type"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
@@ -2943,15 +1872,12 @@
                       "items": {
                         "type": "integer"
                       },
-                      "maxItems": 3,
-                      "minItems": 3,
                       "type": "array"
                     },
                     "element": {
                       "type": "string"
                     },
                     "expect_fp": {
-                      "description": "Reported as fp_matched; never turns the wait into an error",
                       "type": "string"
                     },
                     "kind": {
@@ -2971,15 +1897,12 @@
                       "items": {
                         "type": "integer"
                       },
-                      "maxItems": 4,
-                      "minItems": 4,
                       "type": "array"
                     },
                     "selector": {
                       "type": "string"
                     },
                     "state": {
-                      "default": "appear",
                       "enum": [
                         "appear",
                         "disappear",
@@ -3006,45 +1929,26 @@
                     "y": {
                       "type": "integer"
                     }
-                  },
-                  "required": [
-                    "type",
-                    "kind"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
                     "hwnd": {
-                      "anyOf": [
-                        {
-                          "type": "integer"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "default": null
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
                     },
                     "title": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "default": null
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     },
                     "type": {
                       "const": "focus_window"
                     }
-                  },
-                  "required": [
-                    "type"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
@@ -3052,7 +1956,6 @@
                       "type": "string"
                     },
                     "expect_fp": {
-                      "description": "Required for element mutations as of 8.0.0",
                       "type": "string"
                     },
                     "index": {
@@ -3068,12 +1971,7 @@
                     "type": {
                       "const": "invoke"
                     }
-                  },
-                  "required": [
-                    "type",
-                    "element"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
@@ -3081,7 +1979,6 @@
                       "type": "string"
                     },
                     "expect_fp": {
-                      "description": "Required for element mutations as of 8.0.0",
                       "type": "string"
                     },
                     "text": {
@@ -3090,13 +1987,7 @@
                     "type": {
                       "const": "set_value"
                     }
-                  },
-                  "required": [
-                    "type",
-                    "element",
-                    "text"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
@@ -3106,52 +1997,33 @@
                     "type": {
                       "const": "clipboard_set"
                     }
-                  },
-                  "required": [
-                    "type"
-                  ],
-                  "type": "object"
+                  }
                 },
                 {
                   "properties": {
                     "type": {
                       "const": "clipboard_get"
                     }
-                  },
-                  "required": [
-                    "type"
-                  ],
-                  "type": "object"
+                  }
                 }
               ]
             },
-            "maxItems": 256,
-            "minItems": 1,
             "type": "array"
           },
           "allow_clipboard": {
-            "default": false,
-            "description": "Retained for schema compatibility and buys nothing: it would permit overwriting the owner's global clipboard, and clipboard_set is refused with no_clipboard_policy before OpenClipboard whatever this is set to. Reads (clipboard_get) never need it, and a refused call touches no clipboard.",
             "type": "boolean"
           },
           "allow_cursor": {
-            "default": false,
             "type": "boolean"
           },
           "allow_foreground": {
-            "default": false,
             "type": "boolean"
           },
           "background": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "background_args": {
             "anyOf": [
@@ -3164,8 +2036,10 @@
               {
                 "type": "null"
               }
-            ],
-            "default": null
+            ]
+          },
+          "cursor_restore": {
+            "type": "boolean"
           },
           "desktop": {
             "anyOf": [
@@ -3178,25 +2052,23 @@
               {
                 "type": "null"
               }
-            ],
-            "default": null
+            ]
           },
           "dry_run": {
-            "default": false,
             "type": "boolean"
           },
           "focus_guard": {
-            "default": false,
+            "type": "boolean"
+          },
+          "restore_clipboard": {
             "type": "boolean"
           },
           "settle_ms": {
-            "default": 0,
             "type": "integer"
           },
           "target": {
             "anyOf": [
               {
-                "additionalProperties": false,
                 "properties": {
                   "appId": {
                     "type": "string"
@@ -3216,8 +2088,7 @@
                   "titleContains": {
                     "type": "string"
                   }
-                },
-                "type": "object"
+                }
               },
               {
                 "type": "string"
@@ -3225,8 +2096,7 @@
               {
                 "type": "null"
               }
-            ],
-            "default": null
+            ]
           }
         },
         "required": [
@@ -3236,69 +2106,11 @@
       },
       "legacyName": "do",
       "name": "desktop_do",
-      "outputSchema": {
-        "additionalProperties": true,
-        "properties": {
-          "cursorUnchanged": {
-            "type": "boolean"
-          },
-          "events": {
-            "type": "integer"
-          },
-          "failed": {
-            "type": "integer"
-          },
-          "focus_after": {
-            "type": "integer"
-          },
-          "focus_before": {
-            "type": "integer"
-          },
-          "foregroundUnchanged": {
-            "type": "boolean"
-          },
-          "ok": {
-            "type": "boolean"
-          },
-          "results": {
-            "type": "array"
-          },
-          "sendinput_calls": {
-            "type": "integer"
-          },
-          "sendinput_ms": {
-            "type": "number"
-          },
-          "target_exe": {
-            "type": "string"
-          },
-          "target_locked": {
-            "type": "integer"
-          },
-          "target_pid": {
-            "type": "integer"
-          },
-          "total_ms": {
-            "type": "number"
-          }
-        },
-        "required": [
-          "results",
-          "total_ms",
-          "sendinput_calls",
-          "sendinput_ms",
-          "events",
-          "focus_before",
-          "focus_after"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:3078e90863418025922de296560d7dd32f81a01f2b5a54a58bfbfe0bd69dfcb9",
-        "output": "sha256:02da92933a44a4aa2889527f768822b1e8593bdae9bc4d33494ca423cda798e1"
+        "input": "sha256:7150d182b8879809d4a503d339356a66a9d02771beb985cd1d09fab95792c2bc",
+        "output": null
       },
-      "source": "puppet",
-      "title": "Do"
+      "source": "puppet"
     },
     {
       "annotations": {
@@ -3308,41 +2120,19 @@
         "readOnlyHint": true,
         "title": "Cursor"
       },
-      "description": "Current cursor position + monitor rects as JSON:\n{x, y, screens:[[l,t,r,b],...]}.",
+      "description": "Use instead of PowerShell/Cursor.Position: cursor discovery.\nReturns {x,y,screens}; read-only.",
       "domain": "desktop",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {},
         "type": "object"
       },
       "legacyName": "cursor",
       "name": "desktop_cursor",
-      "outputSchema": {
-        "additionalProperties": true,
-        "properties": {
-          "screens": {
-            "type": "array"
-          },
-          "x": {
-            "type": "integer"
-          },
-          "y": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "x",
-          "y",
-          "screens"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
-        "output": "sha256:e37f34231321d44ae2a942dea3cbe7dcced0f97fe8fbe689cd1fd08cc7e48d85"
+        "input": "sha256:efddc7bd8bbcef73a14eb1ace1ffdaec81e518ef1e13c1e9271d0b8acb694a49",
+        "output": null
       },
-      "source": "puppet",
-      "title": "Cursor"
+      "source": "puppet"
     },
     {
       "annotations": {
@@ -3352,41 +2142,28 @@
         "readOnlyHint": true,
         "title": "Elements"
       },
-      "description": "List structured UI elements for a window as JSON, zero-pixel (no screenshot, no focus change, no input).\nTarget by selector (title text or hwnd; the same TargetLock as target:). detail=true keeps the raw win and hwnd fields on each entry and adds text (TextPattern document text, capped at 4000 chars) plus text_truncated; the default false returns the compact {ref,role,name,auto_id,rect,offscreen,invokable,path,fp}.\nEach entry carries fp, a stable identity fingerprint (FNV-1a over role/name/auto_id/invokable, 16 hex chars); pass it as expect_fp to invoke, set_value, click and type on an element: a call without one is refused with the fresh fp, and a mismatched one refuses stale_ref instead of acting on the wrong control. fp is identity, never state: rect, text and control state (checked, selected, expanded, range) do not participate, so an fp match means the same control properties, not the same condition and not uniqueness: a replacement with those four hashes alike; a state-sensitive action needs a readback (effect), never a fingerprint. offscreen:true marks a control with no area: the rect is kept for shape stability but click refuses it with offscreen_element.\nReturns {backend,truncated,rect_space,elements,uia_available,uia_error,fallback,empty[,empty_reason],depth_capped,depth_limit}; rect_space is screen. max_depth (1..32, default 8) bounds the UIA walk; offset pages past the 200-entry cap and next_offset carries the next page or null. When UIA is unavailable the Win32 child enumeration serves the entries.\nOne of title, hwnd or target is required (enforced by the handler).",
+      "description": "Use instead of PowerShell/UIA: element discovery.\nWindow UI Automation elements as JSON, no pixels/input; pass target or hwnd.",
       "domain": "desktop",
       "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "detail": {
-            "default": false,
             "type": "boolean"
           },
           "hwnd": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "max_depth": {
-            "default": 8,
-            "maximum": 32,
-            "minimum": 1,
             "type": "integer"
           },
           "offset": {
-            "default": 0,
-            "minimum": 0,
             "type": "integer"
           },
           "target": {
             "anyOf": [
               {
-                "additionalProperties": false,
                 "properties": {
                   "appId": {
                     "type": "string"
@@ -3406,8 +2183,7 @@
                   "titleContains": {
                     "type": "string"
                   }
-                },
-                "type": "object"
+                }
               },
               {
                 "type": "string"
@@ -3415,82 +2191,24 @@
               {
                 "type": "null"
               }
-            ],
-            "default": null
+            ]
           },
           "title": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"
       },
       "legacyName": "elements",
       "name": "desktop_elements",
-      "outputSchema": {
-        "additionalProperties": true,
-        "properties": {
-          "backend": {
-            "type": "string"
-          },
-          "cursorUnchanged": {
-            "type": "boolean"
-          },
-          "depth_capped": {
-            "type": "boolean"
-          },
-          "depth_limit": {
-            "type": "integer"
-          },
-          "elements": {
-            "type": "array"
-          },
-          "empty": {
-            "type": "boolean"
-          },
-          "empty_reason": {
-            "type": "string"
-          },
-          "fallback": {},
-          "foregroundUnchanged": {
-            "type": "boolean"
-          },
-          "rect_space": {
-            "type": "string"
-          },
-          "truncated": {
-            "type": "boolean"
-          },
-          "uia_available": {
-            "type": "boolean"
-          },
-          "uia_error": {}
-        },
-        "required": [
-          "backend",
-          "truncated",
-          "rect_space",
-          "elements",
-          "uia_available",
-          "empty",
-          "depth_capped",
-          "depth_limit"
-        ],
-        "type": "object"
-      },
       "schemaHash": {
-        "input": "sha256:6320f5ee527800080ade2febe373d7a2a5c6ce95c769128d427817cde671b155",
-        "output": "sha256:84c4ae44eb67ce585facf319056de27e1403740dec2ce9926c22fbf7f1d5e8bd"
+        "input": "sha256:45d9bf936d7aacee2f024ff2081f20a89e410b404280cb59ccca12fd31b136c3",
+        "output": null
       },
-      "source": "puppet",
-      "title": "Elements"
+      "source": "puppet"
     }
   ]
 }

@@ -1,9 +1,12 @@
 //! The one `hand` catalog: the browser and desktop tool sets, namespaced by prefix.
 //!
-//! The prefix is the only change to a tool entry. Every schema, description,
-//! annotation, output schema and result body stays the pinned source's, so a
-//! client has a one-to-one mapping: `hand` = `browser_` + Gladius name, or
-//! `desktop_` + Puppet name.
+//! Names, parameter names and types, top-level and nested `required`, value
+//! bounds, annotations and result bodies stay the pinned source's; so does the
+//! one-to-one mapping `hand` = `browser_` + Gladius name (or `desktop_` +
+//! Puppet name). Published prose is compacted locally, and two metadata keys
+//! with no runtime consumer (`outputSchema`, `title`) are not repeated in every
+//! model request. `additionalProperties:false` is likewise omitted: unknown
+//! keys are still refused by name at dispatch.
 
 use serde_json::{json, Value};
 
@@ -90,32 +93,247 @@ pub fn split(name: &str) -> Option<(Domain, &str)> {
     None
 }
 
-/// One-line descriptions for six entries; schemas, titles and bodies stay pinned.
-fn present(tool: &mut Value) {
-    let Some(name) = tool.get("name").and_then(|n| n.as_str()) else {
+/// Descriptions carried in `tools/list`. Each first line names the trigger and
+/// the tool this replaces; the rest keeps selector, wait and error semantics.
+fn description_for(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "browser_navigate" => "Use instead of Playwright/Puppeteer: page navigation.\nGo to url; returns settled url/title, typed load error.",
+        "browser_snapshot" => "Use instead of Playwright/Puppeteer: AX snapshot.\n@eN lines; AX excludes iframes (frame= enters), legacy/text, offset pages. Refs die on navigation; stale typed.",
+        "browser_screenshot" => "Use instead of Playwright/Puppeteer: page screenshot.\nPNG; element=/clip= scope, fullPage+clip refused, path absolute, deterministic freezes/restores. Returns bytes+stability+checksum.",
+        "browser_click" => "Use instead of Playwright/Puppeteer: page click.\nClick an element: CSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame. Returns resolved.",
+        "browser_type" => "Use instead of Playwright/Puppeteer: typing.\nType into an element: CSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame. Returns resolved.",
+        "browser_evaluate" => "Use instead of Playwright/Puppeteer: page JS.\nAwaits promises; target= worker, frame= iframe (exclusive). Returns value or typed js_error.",
+        "browser_wait_for" => "Use instead of Playwright/Puppeteer: waiting.\n<=15s for selector/text, JS truthy, delay, networkIdle; returns match or typed timeout.",
+        "browser_targets" => "Use instead of Playwright/Puppeteer: target/frame discovery.\nlist gives ids+frame tree; select needs page targetId. Workers via evaluate target=.",
+        "browser_dialog" => "Use instead of Playwright/Puppeteer: JS dialogs.\nAuto-handles dialogs by policy; get returns last+policy, policy sets accept/promptText.",
+        "browser_history" => "Use instead of Playwright/Puppeteer: history.\nback|forward|reload; returns url/title; past-boundary typed error.",
+        "browser_network" => "Use instead of Playwright/Puppeteer devtools: network capture.\nRing cap 500; get|drain|clear, filter url substring, limit default 100.",
+        "browser_console" => "Use instead of Playwright/Puppeteer: console capture.\nRing cap 200; get|drain|clear, limit caps results.",
+        "browser_storage" => "Use instead of Playwright/Puppeteer: cookies/storage.\nget|set|clear|save|load; scope cookies|localStorage|sessionStorage|all; load checks origin unless force. allSites widens; redact masks values.",
+        "browser_tabs" => "Use instead of Playwright/Puppeteer: tabs.\nlist|open|close|select pages.",
+        "browser_viewport" => "Use instead of Playwright/Puppeteer: viewport sizing.\nSets CSS-px viewport, reads metrics back; reset restores default.",
+        "browser_select" => "Use instead of Playwright/Puppeteer: <select> options.\nBy value or text; CSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame; returns resolved.",
+        "browser_hover" => "Use instead of Playwright/Puppeteer: hover.\nCSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame; returns resolved.",
+        "browser_key" => "Use instead of Playwright/Puppeteer: keyboard input.\nNamed key on focused element; '+' combos with base last; Ctrl/Meta/Alt base sends no text.",
+        "browser_upload" => "Use instead of Playwright/Puppeteer: file uploads.\ninput[type=file]; CSS first|@eN exact|unique AX; paths[] must exist. frame= scopes, refs main-frame; returns resolved.",
+        "browser_layout" => "Use instead of Playwright/Puppeteer devtools: geometry.\nRead-only box/quad, scroll, visibility, z-order, overlaps; frame= scopes CSS, refs main-frame.",
+        "browser_assert_layout" => "Use instead of Playwright/Puppeteer: geometry assertions.\nChecks geometry without pixels on ref/selector; returns boolean verdict.",
+        "browser_visual" => "Use instead of Playwright/Puppeteer: visual baselines.\nDeterministic baselines under GLADIUS_VISUAL_DIR; requires action.",
+        "browser_cdp" => "Use instead of hand-rolled CDP scripts: raw protocol call.\nAny CDP method+params; raw result, CDP errors typed.",
+        "browser_close" => "Use instead of killing Chrome yourself: teardown.\nShuts down owned tree or detaches from GLADIUS_CDP_URL engine.",
+        "browser_fetch_text" => "Use instead of curl/Invoke-WebRequest: page text.\nPlain HTTP GET, no browser; HTML stripped to text.",
+        "browser_context" => "Use instead of Playwright/Puppeteer isolated browser contexts.\ncreate|list|select|open|close|destroy|eval|cookies|clock|locale|permissions|reset|export/import_state. Separate storage; legacy tools use legacy page. Cookies need name+value and url or domain.",
+        "browser_wheel" => "Use instead of Playwright/Puppeteer: scrolling.\nTrusted mouseWheel at x,y (default centre), deltaX/deltaY; page scroll machinery runs. Returns scroll offsets and moved.",
+        "browser_drag" => "Use instead of Playwright/Puppeteer: drag and drop.\nTrusted press/move/release between CSS|@eN|AX or points; hidden endpoints refused. steps interpolates; dataTransfer CDP-only.",
+        "browser_form" => "Use instead of Playwright/Puppeteer: form batches.\nfields[] type|select|check|click; failures recorded, batch continues; optional submit. Passes only if all succeed.",
+        "browser_download" => "Use instead of Playwright/Puppeteer: downloads.\nAbsolute dir; timeoutMs bounds wait, maxBytes caps size, no partial on cancel. Returns path, bytes, SHA-256.",
+        "browser_assert" => "Use instead of Playwright/Puppeteer expect: assertions.\ndom|ax|text|url|network, bounded polling; empty ring = false. Returns verdict, not timeout. context= named page, refs legacy-only.",
+        "browser_audit" => "Use instead of Playwright/Puppeteer: layout/a11y audit.\nOverflow, contrast, focus ring, <24px clickables per width; pass needs measured AND passed (measured = coverage). Restores focus.",
+        "browser_trace" => "Use instead of Playwright/Puppeteer tracing: evidence bundle.\nhar|screenshots|video into absolute dir; start refuses existing files. redact[] literal-only; cancel removes own files. Returns manifest.",
+        "browser_metrics" => "Use instead of Playwright/Puppeteer performance APIs: metrics.\nTTFB/DCL/load, FCP/LCP, CLS, INP proxy; missing entries null+reason, never 0. context= selects named page.",
+        "browser_run" => "Use instead of Playwright/Puppeteer scripts: batch.\nsteps[] 1..64 except run/close; continueOnError stops on failure, timeoutMs per step. False assert fails ok; frozen screenshot refused.",
+        "browser_clipboard" => "Use instead of PowerShell/Set-Clipboard: page clipboard.\nread <=1MiB; write REPLACES clipboard and needs allow_clipboard:true or typed refusal. about:blank refused.",
+        "desktop_screenshot" => "Use instead of PowerShell/UIA: desktop screenshot.\nDesktop|monitor|window|region without focus; scope with window or target. Returns image+invariants.",
+        "desktop_diff" => "Use instead of ImageMagick/PowerShell: pixel diff.\nDiff base and next captures; returns pixel/ratio counts.",
+        "desktop_list_windows" => "Use instead of PowerShell/UIA: listing windows.\nRead-only hwnd/pid/exe/title/class/rects/flags/dpi; dwm_rect mapping truth, elevated = UIPI-blocked; include_app_ids opt-in.",
+        "desktop_window" => "Use instead of PowerShell/UIA: window manipulation.\nmove|resize|minimize|restore|close|topmost no-steal, ignore allow_foreground; focus/maximize need it or typed refusal. Ambiguous typed.",
+        "desktop_do" => "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
+        "desktop_cursor" => "Use instead of PowerShell/Cursor.Position: cursor discovery.\nReturns {x,y,screens}; read-only.",
+        "desktop_elements" => "Use instead of PowerShell/UIA: element discovery.\nWindow UI Automation elements as JSON, no pixels/input; pass target or hwnd.",
+        "desktop_record" => "Use instead of ffmpeg/PowerShell: desktop recording.\nOne targeted window to MJPEG AVI, no focus/pointer/clipboard; target and absolute .avi out required. Returns path, bytes, frames.",
+        _ => return None,
+    })
+}
+
+/// Drop schema keywords that duplicate the property name/type or that the
+/// caller never reads, without dropping a property or changing a type.
+fn compact_schema(schema: &mut Value, top: bool) {
+    let Value::Object(obj) = schema else {
+        if let Value::Array(items) = schema {
+            for item in items {
+                compact_schema(item, false);
+            }
+        }
         return;
     };
-    let short = match name {
-        "browser_visual" => {
-            "Deterministic visual-regression baselines under GLADIUS_VISUAL_DIR; requires action."
+    let nested_object = !top
+        && obj.contains_key("properties")
+        && obj.get("type").and_then(Value::as_str) == Some("object");
+    obj.retain(|key, _| {
+        !matches!(
+            key.as_str(),
+            "description"
+                | "default"
+                | "additionalProperties"
+                | "minItems"
+                | "maxItems"
+                | "minimum"
+                | "maximum"
+                | "exclusiveMinimum"
+                | "minLength"
+                | "maxLength"
+                | "minProperties"
+        ) && !(nested_object && key == "type")
+            && !(!top && key == "required")
+    });
+    if let Some(Value::Array(variants)) = obj.get("anyOf") {
+        if variants.len() == 2
+            && variants.iter().all(|v| {
+                v.as_object()
+                    .is_some_and(|o| o.len() == 1 && o.contains_key("type"))
+            })
+        {
+            let types: Vec<Value> = variants
+                .iter()
+                .filter_map(|v| v.get("type").cloned())
+                .collect();
+            obj.remove("anyOf");
+            obj.insert("type".to_string(), Value::Array(types));
         }
-        "browser_assert_layout" => {
-            "Prove element geometry without pixels using checks on ref and/or selector targets."
-        }
-        "desktop_screenshot" => {
-            "Capture the virtual desktop, one monitor, a window or a region without focusing; scope with window or target."
-        }
-        "desktop_elements" => {
-            "List a window's UI Automation elements as JSON without pixels or input; pass target or hwnd."
-        }
-        "desktop_do" => {
-            "Run an ordered actions[] batch against one locked window; requires actions."
-        }
-        "desktop_diff" => "Pixel-diff two captures; requires base and next.",
-        _ => return,
+    }
+    for value in obj.values_mut() {
+        compact_schema(value, false);
+    }
+}
+
+/// Schema facts whose absence would change what a published call means.
+/// Each path is copied back from the uncompacted engine schema verbatim.
+const RESTORED_SCHEMA_PATHS: &[(&str, &[&[&str]])] = &[
+    (
+        "browser_visual",
+        &[&["properties", "maskRects", "items", "required"]],
+    ),
+    ("browser_wait_for", &[&["minProperties"]]),
+    (
+        "browser_context",
+        &[
+            &["properties", "cookies", "items", "required"],
+            &["properties", "cookies", "items", "anyOf"],
+            &["properties", "name", "maxLength"],
+        ],
+    ),
+    (
+        "browser_drag",
+        &[
+            &["properties", "fromPoint", "required"],
+            &["properties", "toPoint", "required"],
+        ],
+    ),
+    (
+        "browser_run",
+        &[&["properties", "steps", "items", "required"]],
+    ),
+    (
+        "browser_form",
+        &[&["properties", "fields", "items", "required"]],
+    ),
+    (
+        "browser_trace",
+        &[
+            &["properties", "videoDurationMs", "minimum"],
+            &["properties", "videoDurationMs", "maximum"],
+        ],
+    ),
+    (
+        "browser_click",
+        &[
+            &["properties", "clickCount", "minimum"],
+            &["properties", "clickCount", "maximum"],
+        ],
+    ),
+    (
+        "browser_screenshot",
+        &[
+            &["properties", "scale", "minimum"],
+            &["properties", "scale", "maximum"],
+            &["properties", "quality", "minimum"],
+            &["properties", "quality", "maximum"],
+        ],
+    ),
+    (
+        "desktop_screenshot",
+        &[
+            &["properties", "quality", "minimum"],
+            &["properties", "quality", "maximum"],
+            &["properties", "max_px", "anyOf", "0", "minimum"],
+            &["properties", "max_px", "anyOf", "0", "maximum"],
+        ],
+    ),
+    (
+        "desktop_record",
+        &[
+            &["properties", "duration_ms", "minimum"],
+            &["properties", "duration_ms", "maximum"],
+            &["properties", "fps", "minimum"],
+            &["properties", "fps", "maximum"],
+            &["properties", "max_px", "minimum"],
+            &["properties", "max_px", "maximum"],
+            &["properties", "quality", "minimum"],
+            &["properties", "quality", "maximum"],
+        ],
+    ),
+];
+
+fn at_path<'a>(root: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    let mut node = root;
+    for segment in path {
+        node = match node {
+            Value::Object(obj) => obj.get(*segment)?,
+            Value::Array(items) => items.get(segment.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(node)
+}
+
+fn restore_path(root: &mut Value, path: &[&str], value: Value) {
+    let (last, parents) = path.split_last().expect("a restored path is never empty");
+    let mut node = root;
+    for segment in parents {
+        node = match node {
+            Value::Object(obj) => obj.entry(*segment).or_insert_with(|| json!({})),
+            Value::Array(items) => items
+                .get_mut(segment.parse::<usize>().expect("array index"))
+                .expect("array index"),
+            _ => return,
+        };
+    }
+    if let Value::Object(obj) = node {
+        obj.insert(last.to_string(), value);
+    }
+}
+
+/// Compact the published entry. Only prose and optional metadata change; the
+/// tool name, every parameter and every type stay exactly as pinned.
+fn compact(tool: &mut Value) {
+    let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_string) else {
+        return;
     };
-    if let Some(obj) = tool.as_object_mut() {
-        obj.insert("description".to_string(), Value::String(short.to_string()));
+    let Some(obj) = tool.as_object_mut() else {
+        return;
+    };
+    if let Some(description) = description_for(&name) {
+        obj.insert(
+            "description".to_string(),
+            Value::String(description.to_string()),
+        );
+    }
+    for key in ["outputSchema", "title"] {
+        obj.remove(key);
+    }
+    if let Some(schema) = obj.get_mut("inputSchema") {
+        let original = schema.clone();
+        compact_schema(schema, true);
+        for (tool, paths) in RESTORED_SCHEMA_PATHS {
+            if *tool != name {
+                continue;
+            }
+            for path in *paths {
+                if let Some(value) = at_path(&original, path) {
+                    restore_path(schema, path, value.clone());
+                }
+            }
+        }
     }
 }
 
@@ -135,7 +353,7 @@ fn prefixed(prefix: &str, tools: Value) -> Vec<Value> {
                             );
                         }
                     }
-                    present(&mut tool);
+                    compact(&mut tool);
                     tool
                 })
                 .collect()

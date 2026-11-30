@@ -28,7 +28,7 @@ does not by itself prove the implementation's behavior or the complete suite.
 
 | File | Content |
 | --- | --- |
-| `*.tools.json` | the `tools/list` result: name, title, description, `inputSchema`, `outputSchema`, annotations |
+| `*.tools.json` | the pinned capture's `tools/list` result: name, title, description, `inputSchema`, `outputSchema`, annotations; the hand capture `hand-token-compact.tools.json` records what hand actually publishes: name, description, `inputSchema`, annotations |
 | `*.tools.modern.json` | the same request with `_meta["io.modelcontextprotocol/protocolVersion"]="2026-07-28"`; differs from the legacy result only by `resultType` |
 | `*.initialize.json` | protocol version, `serverInfo`, capabilities, `instructions` |
 | `*.discover.json` | `server/discover` result |
@@ -42,12 +42,17 @@ and no desktop was touched.
 
 `hand-catalog.json` is the derived baseline: both catalogues concatenated under
 the documented `browser_` / `desktop_` prefix, with `legacyName` and `domain`
-per tool. That field pair is the one-to-one migration mapping. Nothing else
-changed: schemas, annotations, titles and descriptions are carried over
-verbatim, so a difference between this file and a running server is a real
-difference, not a normalization artifact. Its `blockers` and `notes` fields
-record the derivation run: blockers are pinned-capture disagreements, notes are
-tools captured beyond the required floor.
+per tool. That field pair is the one-to-one migration mapping. Published:
+names, parameter names and types, top-level and nested `required`, value
+bounds, annotations and result bodies stay the pinned source's; `src/catalog.rs`
+compacts tool and property descriptions and omits `outputSchema`, `title` and
+`additionalProperties:false` (no runtime consumer; unknown keys are still
+refused by name at dispatch). `catalog/hand-token-compact.tools.json`
+is the capture of the built server that carries that text into the derived floor,
+so a difference between this file and a running server is a real difference,
+not a normalization artifact. Its `blockers` and `notes` fields record the
+derivation run: blockers are pinned-capture disagreements, notes are tools
+captured beyond the required floor.
 
 ### The `live` block
 
@@ -108,6 +113,9 @@ node baseline/scripts/build-hand-catalog.mjs
 # derive it and record what a built server publishes: counts.live and live
 node baseline/scripts/build-hand-catalog.mjs --serve Q:\path\to\hand.exe
 
+# re-capture the compacted server text before re-deriving the floor
+node baseline/scripts/capture-mcp-catalog.mjs --cmd Q:\path\to\hand.exe --out baseline/catalog/hand-token-compact
+
 # compare a candidate server against the hand baseline
 node baseline/scripts/compare-catalog.mjs --serve Q:\path\to\hand.exe
 
@@ -146,8 +154,9 @@ The live tests skip rather than pass when a binary is absent; set
 | Field | `hand` profile (default) | `legacy` profile |
 | --- | --- | --- |
 | name | must be `browser_<legacy>` / `desktop_<legacy>` | exact legacy name |
-| `inputSchema`, `outputSchema`, `annotations` | structural equality, deep and key-order independent | structural equality |
-| `title`, `description` | pinned; a `description` difference fails unless the tool is listed under `metadata.description` in `declared-additions.json`, and a listed description that still matches the pin fails as stale | failure |
+| `inputSchema`, `annotations` | structural equality, deep and key-order independent; nested `required`, bounds and all four hints are part of the floor | structural equality |
+| `description` | pinned; a difference fails unless the tool is listed under `metadata.description` in `declared-additions.json`, and a listed description that still matches the pin fails as stale | failure |
+| `outputSchema`, `title`, `additionalProperties` | not published by hand; absent on both sides of the hand comparison; the pinned legacy captures still carry them | failure in the legacy profile |
 | tool set | all 32 required names must be present; a missing one fails, an additional one is reported as `extra` and passes | exact set: a missing or an additional name fails |
 
 A missing required tool, a duplicate name, a relaxed schema (for example a
@@ -178,10 +187,11 @@ the gate cannot pass vacuously.
 
 ## Limits
 
-- A catalogue is not behaviour. Schemas, descriptions and annotations are
-  pinned; handlers, typed error codes, deadlines, budgets and no-steal
-  invariants are not. Those are covered by each project's own test suites, and
-  by the acceptance scenarios in the specification.
+- A catalogue is not behaviour. The regenerated floor pins the compacted
+  schemas, descriptions and metadata the server publishes; handlers, typed
+  error codes, deadlines, budgets and no-steal invariants are not. Those are
+  covered by each project's own test suites, and by the acceptance scenarios
+  in the specification.
 - 32 tools is the floor, not the product: the additional capabilities in the
   specification (isolated contexts, interception, clock/viewport control,
   private-desktop launch, semantic paging, visual-change waits, and the rest)
