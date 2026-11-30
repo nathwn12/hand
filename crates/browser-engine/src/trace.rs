@@ -125,6 +125,29 @@ fn cleanup_failed(failed: &[(String, String)]) -> Option<serde_json::Value> {
     Some(json!(items))
 }
 
+fn cleanup_text(failed: &[(String, String)]) -> String {
+    failed
+        .iter()
+        .map(|(name, reason)| format!("{name} ({reason})"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Wrap a failed start whose rollback also failed: the primary failure keeps
+/// its code/reason, and the undeleted names and OS reasons reach both halves.
+fn rollback_error(e: ToolErr, dir: &Path, created: &[String]) -> ToolErr {
+    let failed = cleanup(dir, created);
+    match cleanup_failed(&failed) {
+        Some(report) => e
+            .with_extra("cleanupFailed", report)
+            .with_prose_note(&format!(
+                "; rollback could not remove {}",
+                cleanup_text(&failed)
+            )),
+        None => e,
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -645,30 +668,41 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         .and_then(|v| v.as_str())
         .unwrap_or("start");
     if action == "cancel" {
+        // Read without removing: a failed deletion must leave the trace
+        // registered so the advertised retry can actually delete it.
         let (dir, files) = {
-            let mut all = traces().lock().unwrap_or_else(|e| e.into_inner());
-            match all.remove(&browser.id()) {
-                Some(state) => (state.dir, state.files),
+            let all = traces().lock().unwrap_or_else(|e| e.into_inner());
+            match all.get(&browser.id()) {
+                Some(state) => (state.dir.clone(), state.files.clone()),
                 None => (PathBuf::new(), Vec::new()),
             }
         };
+        if files.is_empty() {
+            return ok(json!({
+                "ok": true, "dir": dir.to_string_lossy(), "files": [],
+                "bytes": 0, "redactions": [], "note": "no active trace"
+            }));
+        }
         let failed = cleanup(&dir, &files);
-        let note = if files.is_empty() {
-            "no active trace".to_string()
-        } else if failed.is_empty() {
-            "trace artifacts removed".to_string()
-        } else {
-            let names = failed
-                .iter()
-                .map(|(name, reason)| format!("{name} ({reason})"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("could not remove {names}; delete those files yourself, then retry cancel")
-        };
+        if !failed.is_empty() {
+            return Err(ToolErr::typed(
+                format!(
+                    "{TOOL}: could not remove {}; delete those files yourself, then retry cancel",
+                    cleanup_text(&failed)
+                ),
+                json!({"code": ToolCode::Error.as_str(),
+                       "reason": ToolReason::CleanupFailed.as_str(),
+                       "tool": TOOL, "ok": false,
+                       "files": cleanup_failed(&failed)}),
+            ));
+        }
+        traces()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&browser.id());
         return ok(json!({
             "ok": true, "dir": dir.to_string_lossy(), "files": [],
-            "bytes": 0, "redactions": [],
-            "note": note
+            "bytes": 0, "redactions": [], "note": "trace artifacts removed"
         }));
     }
     if action != "start" {
@@ -707,11 +741,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
                 video_info = info;
             }
             Err(e) => {
-                let failed = cleanup(&dir, &created);
-                return Err(match cleanup_failed(&failed) {
-                    Some(report) => e.with_extra("cleanupFailed", report),
-                    None => e,
-                });
+                return Err(rollback_error(e, &dir, &created));
             }
         }
     }
@@ -728,11 +758,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     let (files, bytes, redactions) = match outcome {
         Ok(v) => v,
         Err(e) => {
-            let failed = cleanup(&dir, &created);
-            return Err(match cleanup_failed(&failed) {
-                Some(report) => e.with_extra("cleanupFailed", report),
-                None => e,
-            });
+            return Err(rollback_error(e, &dir, &created));
         }
     };
     traces().lock().unwrap_or_else(|e| e.into_inner()).insert(
@@ -766,8 +792,9 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_redactions, avi_mjpeg, clamp_note, handle, iso_utc, pad_slots, traces, TraceState,
-        video_duration_arg, video_slots, DEFAULT_VIDEO_MS, MARKER, MAX_VIDEO_MS, MIN_VIDEO_MS, ROW,
+        apply_redactions, avi_mjpeg, clamp_note, handle, iso_utc, pad_slots, rollback_error, traces,
+        ToolErr, TraceState, video_duration_arg, video_slots, DEFAULT_VIDEO_MS, MARKER,
+        MAX_VIDEO_MS, MIN_VIDEO_MS, ROW,
     };
     use serde_json::json;
 
@@ -776,13 +803,17 @@ mod tests {
         assert_eq!(ROW, "B6");
     }
 
-    /// Cancel must not claim a clean removal when a file it wrote cannot be
-    /// deleted. A directory named like the artifact makes `remove_file`
-    /// fail deterministically on Windows; a plain file would hide it.
+    /// A failed deletion is an error, names the OS reason, keeps the trace
+    /// registered so the advertised retry can actually delete, and the retry
+    /// succeeds once the obstacle is gone.
     #[tokio::test]
-    async fn cancel_names_a_failed_deletion_instead_of_silent_success() {
+    async fn cancel_failed_deletion_is_honest_and_retryable() {
         let dir = tempfile::tempdir().expect("trace dir");
-        std::fs::create_dir(dir.path().join("trace.avi")).expect("seed");
+        let blocker = dir.path().join("trace.avi");
+        std::fs::create_dir(&blocker).expect("seed a directory named like the artifact");
+        let os_reason = std::fs::remove_file(&blocker)
+            .expect_err("remove_file on a directory fails")
+            .to_string();
         let browser = crate::Browser::new();
         traces()
             .lock()
@@ -794,20 +825,55 @@ mod tests {
                     files: vec!["trace.avi".to_string()],
                 },
             );
-        let reply = handle(&browser, &json!({"action": "cancel"}))
+
+        let first = handle(&browser, &json!({"action": "cancel"}))
             .await
-            .expect("cancel never errors for an absent bundle");
-        let out = &reply["structuredContent"];
-        assert_eq!(out["ok"], true, "{reply}");
-        let note = out["note"].as_str().unwrap_or("");
-        assert!(note.contains("trace.avi"), "name the file: {out}");
-        assert!(
-            note.to_ascii_lowercase().contains("retry"),
-            "name the recovery: {out}"
+            .expect_err("a failed deletion is not a success")
+            .envelope();
+        assert_eq!(first["isError"], true, "{first}");
+        let out = &first["structuredContent"];
+        assert_eq!(out["ok"], false, "{first}");
+        assert_eq!(out["reason"], "cleanup_failed", "{first}");
+        assert_eq!(out["files"][0]["file"], "trace.avi", "{first}");
+        let prose = first["content"][0]["text"].as_str().unwrap_or("");
+        assert!(prose.contains("trace.avi"), "name the file: {first}");
+        assert!(prose.contains(&os_reason), "name the OS reason: {first}");
+
+        std::fs::remove_dir(&blocker).expect("clear the directory obstacle");
+        std::fs::write(&blocker, b"now deletable").expect("the retry target");
+        let second = handle(&browser, &json!({"action": "cancel"}))
+            .await
+            .expect("the retained trace makes retry work");
+        assert_eq!(
+            second["structuredContent"]["note"],
+            "trace artifacts removed",
+            "{second}"
+        );
+    }
+
+    /// A failed start whose rollback also fails must say so in the text as
+    /// well as in structuredContent; no test covered this path before.
+    #[test]
+    fn failed_start_rollback_is_named_in_text_and_structured_content() {
+        let dir = tempfile::tempdir().expect("trace dir");
+        let blocker = dir.path().join("trace.har");
+        std::fs::create_dir(&blocker).expect("seed an undeletable artifact");
+        let os_reason = std::fs::remove_file(&blocker)
+            .expect_err("remove_file on a directory fails")
+            .to_string();
+        let primary = ToolErr::fallback("browser_trace: primary failure".to_string());
+        let env = rollback_error(primary, dir.path(), &["trace.har".to_string()]).envelope();
+        let prose = env["content"][0]["text"].as_str().unwrap_or("");
+        assert!(prose.contains("trace.har"), "{env}");
+        assert!(prose.contains(&os_reason), "{env}");
+        assert_eq!(
+            env["structuredContent"]["cleanupFailed"][0]["file"],
+            "trace.har",
+            "{env}"
         );
         assert!(
-            !note.contains("trace artifacts removed"),
-            "never claim a clean removal: {out}"
+            prose.contains("primary failure"),
+            "the primary failure stays: {env}"
         );
     }
 

@@ -471,14 +471,14 @@ pub fn list() -> Value {
         .push(crate::clipboard::schema());
     listed["tools"].as_array_mut().expect("tools").push(json!({
         "name": "run", "title": "Run",
-        "description": "Ordered browser batch. steps[] runs in order, 1..64 steps of {tool, args?}; tool is one of the browser tools except run and close. continueOnError (default false) stops at the first failing step; true keeps going. timeoutMs (default 30000) bounds each step. A screenshot step with freeze:true is refused with typed invalid_args (a timeout would drop the future and leave the page frozen); call browser_screenshot directly to freeze. Every step reports {index, tool, status, ms, result?|error?} with the step's own structuredContent as evidence. An assert step whose verdict is false (dom/text/url/network) or the string \"fail\" (ax) is a FAILED step: it gets status:\"assert_failed\", keeps its full result, counts in failed and makes ok false - never a silent success; a hard error or timeout fails the batch too. Aggregate fields are ok, steps, failed, ms and assertions {passed, failed}: assertions counts only steps that carried an assertion verdict (passed or failed); non-assert steps are not counted there. No desktop tool is accepted.",
+        "description": "Ordered browser batch. steps[] runs in order, 1..64 steps of {tool, args?}; tool is one of the browser tools except run and close. continueOnError (default false) stops at the first failing step; true keeps going. timeoutMs (default 30000, max 120000) bounds each step; a step whose own args name a longer budget keeps it. A screenshot step with freeze:true is refused with typed invalid_args (a timeout would drop the future and leave the page frozen); call browser_screenshot directly to freeze. Every step reports {index, tool, status, ms, result?|error?} with the step's own structuredContent as evidence. An assert step whose verdict is false (dom/text/url/network) or the string \"fail\" (ax) is a FAILED step: it gets status:\"assert_failed\", keeps its full result, counts in failed and makes ok false - never a silent success; a hard error or timeout fails the batch too. Aggregate fields are ok, steps, failed, ms and assertions {passed, failed}: assertions counts only steps that carried an assertion verdict (passed or failed); non-assert steps are not counted there. No desktop tool is accepted.",
         "inputSchema": {"type": "object", "properties": {
             "steps": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "object",
                 "properties": {"tool": {"type": "string", "enum": json!(RUN_TOOLS)},
                                "args": {"type": "object"}},
                 "required": ["tool"], "additionalProperties": false}},
             "continueOnError": {"type": "boolean"},
-            "timeoutMs": {"type": "integer", "minimum": 1}},
+            "timeoutMs": {"type": "integer", "minimum": 1, "maximum": 120000}},
             "required": ["steps"], "additionalProperties": false},
         "outputSchema": {"type": "object", "properties": {
             "ok": {"type": "boolean"},
@@ -608,6 +608,13 @@ impl ToolErr {
         if let Some(obj) = self.sc.as_object_mut() {
             obj.insert(key.to_string(), value);
         }
+        self
+    }
+
+    /// Append to the human-readable half of a typed failure so a detail that
+    /// only reached `structuredContent` is visible to prose readers too.
+    pub(crate) fn with_prose_note(mut self, note: &str) -> Self {
+        self.prose.push_str(note);
         self
     }
 
@@ -821,6 +828,10 @@ pub(crate) enum ToolReason {
     Unreachable,
     ClientCancelled,
     BudgetExceeded,
+    /// A `run` wrapper clipped a step before the step's own deadline fired.
+    StepBudgetExceeded,
+    /// A cleanup/rollback could not remove a file this tool had written.
+    CleanupFailed,
     MissingArg,
     /// `element` and its `selector` alias were both passed for one action.
     AmbiguousTarget,
@@ -876,6 +887,8 @@ impl ToolReason {
             Self::Unreachable => "unreachable",
             Self::ClientCancelled => "client_cancelled",
             Self::BudgetExceeded => "budget_exceeded",
+            Self::StepBudgetExceeded => "step_budget_exceeded",
+            Self::CleanupFailed => "cleanup_failed",
             Self::MissingArg => "missing_arg",
             Self::AmbiguousTarget => "ambiguous_target",
             Self::BadValue => "bad_value",
@@ -926,6 +939,8 @@ impl ToolReason {
         Self::Unreachable,
         Self::ClientCancelled,
         Self::BudgetExceeded,
+        Self::StepBudgetExceeded,
+        Self::CleanupFailed,
         Self::MissingArg,
         Self::AmbiguousTarget,
         Self::BadValue,
@@ -3686,29 +3701,77 @@ mod tests {
         }
     }
 
-    /// A per-step budget of u64::MAX is an unbounded hang. The tool must
-    /// refuse it with a typed error naming the hard bound, before any step
-    /// is dispatched.
-    #[tokio::test]
-    async fn run_rejects_an_unbounded_step_budget() {
-        let browser = crate::Browser::new();
-        let reply = super::call(
-            "run",
-            &json!({
-                "steps": [{"tool": "navigate", "args": {"url": "about:blank"}}],
-                "timeoutMs": u64::MAX
-            }),
-            &browser,
-        )
-        .await;
-        let out = &reply["structuredContent"];
-        assert_eq!(out["code"], "invalid_args", "{reply}");
-        assert_eq!(out["reason"], "bad_value", "{reply}");
-        assert!(out["maxMs"].is_u64(), "name the bound: {reply}");
+    /// Schema and runtime must name the same ceiling.
+    #[test]
+    fn run_schema_publishes_the_step_budget_maximum() {
+        let listed = list();
+        let tools = listed["tools"].as_array().expect("tools array");
+        let run = tools
+            .iter()
+            .find(|t| t["name"] == "run")
+            .expect("run tool");
+        assert_eq!(
+            run["inputSchema"]["properties"]["timeoutMs"]["maximum"],
+            120_000,
+            "{run}"
+        );
     }
 
+    /// 120000 is accepted and the step is dispatched; 120001 is rejected by
+    /// validation with the exact maximum and no step is dispatched at all.
+    #[tokio::test]
+    async fn run_budget_boundary_and_no_dispatch_on_rejection() {
+        let browser = crate::Browser::new();
+        let steps = json!({"steps": [{"tool": "evaluate", "args": {}}]});
+
+        let mut at_bound = steps.clone();
+        at_bound["timeoutMs"] = json!(120_000);
+        let accepted = super::call("run", &at_bound, &browser).await;
+        assert_eq!(
+            accepted["structuredContent"]["steps"][0]["error"]["tool"],
+            "evaluate",
+            "the step was dispatched: {accepted}"
+        );
+
+        let mut over_bound = steps;
+        over_bound["timeoutMs"] = json!(120_001);
+        let rejected = super::call("run", &over_bound, &browser).await;
+        let out = &rejected["structuredContent"];
+        assert_eq!(out["code"], "invalid_args", "{rejected}");
+        assert_eq!(out["arg"], "timeoutMs", "{rejected}");
+        assert_eq!(out["maxMs"], 120_000, "{rejected}");
+        assert!(
+            out.get("steps").is_none(),
+            "a rejected run must dispatch nothing: {rejected}"
+        );
+    }
+
+    /// A step must never get a smaller wrapper budget than the tool it
+    /// dispatches accepts on its own.
     #[test]
-    fn run_timeout_step_names_what_was_waited() {
+    fn step_budget_never_clips_a_tools_own_contract() {
+        assert_eq!(
+            super::effective_step_budget_ms(30_000, "download", &json!({"timeoutMs": 300_000})),
+            300_000
+        );
+        assert_eq!(
+            super::effective_step_budget_ms(
+                120_000,
+                "screenshot",
+                &json!({"waitForStable": 9_000})
+            ),
+            120_000
+        );
+        assert_eq!(
+            super::effective_step_budget_ms(30_000, "navigate", &json!({})),
+            30_000
+        );
+    }
+
+    /// The wrapper's timeout is not the tool's own timeout: distinct reason,
+    /// and no second field duplicating the step's existing `ms`.
+    #[test]
+    fn run_timeout_step_has_its_own_reason_without_duplicated_ms() {
         let timed_out = super::RunStep {
             tool: "navigate".to_string(),
             ms: 1234,
@@ -3716,9 +3779,16 @@ mod tests {
             timed_out: true,
         };
         let reply = super::run_account(&[timed_out], 1, 1234);
-        assert_eq!(reply["steps"][0]["status"], "error", "{reply}");
-        assert_eq!(reply["steps"][0]["error"]["waitedMs"], 1234, "{reply}");
-        assert_eq!(reply["steps"][0]["error"]["tool"], "navigate", "{reply}");
+        assert_eq!(reply["steps"][0]["ms"], 1234, "{reply}");
+        assert_eq!(
+            reply["steps"][0]["error"]["reason"],
+            "step_budget_exceeded",
+            "{reply}"
+        );
+        assert!(
+            reply["steps"][0]["error"].get("waitedMs").is_none(),
+            "ms already carries the elapsed time: {reply}"
+        );
     }
 
     #[test]
@@ -6226,8 +6296,8 @@ fn run_account(ran: &[RunStep], requested: usize, total_ms: i64) -> Value {
             failed += 1;
             json!({"index": i + 1, "tool": s.tool, "status": "error", "ms": s.ms,
                    "error": {"code": ToolCode::Timeout.as_str(),
-                             "reason": ToolReason::BudgetExceeded.as_str(),
-                             "tool": s.tool, "waitedMs": s.ms}})
+                             "reason": ToolReason::StepBudgetExceeded.as_str(),
+                             "tool": s.tool}})
         } else {
             let is_error = s
                 .reply
@@ -6280,6 +6350,21 @@ fn collect_steps(canned: &[RunStep], continue_on_error: bool) -> Vec<RunStep> {
         }
     }
     ran
+}
+
+/// Wait budgets a dispatched tool can name in its own step args. Chosen
+/// over maintaining a per-tool table: any tool that grows a new budget key
+/// is covered by adding it here, and a step can never be clipped below what
+/// the tool it dispatches accepts.
+const STEP_BUDGET_KEYS: &[&str] = &["timeoutMs", "waitForStable", "ms"];
+
+fn effective_step_budget_ms(requested: u64, _tool: &str, args: &Value) -> u64 {
+    let own = STEP_BUDGET_KEYS
+        .iter()
+        .filter_map(|key| args.get(*key).and_then(Value::as_u64))
+        .max()
+        .unwrap_or(0);
+    requested.max(own)
 }
 
 async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
@@ -6351,7 +6436,11 @@ async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         }
         let begun = std::time::Instant::now();
         let reply = tokio::time::timeout(
-            std::time::Duration::from_millis(timeout_ms),
+            std::time::Duration::from_millis(effective_step_budget_ms(
+                timeout_ms,
+                tool,
+                &step_args,
+            )),
             Box::pin(call(tool, &step_args, browser)),
         )
         .await;
