@@ -2,7 +2,7 @@
   "name": "hand-mcp",
   "version": "0.5.3",
   "description": "The MCP server that sees and touches both the browser and Windows desktop.",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol", "browser-automation", "computer-use", "rust", "windows", "cdp", "tooling", "agent", "server", "browser"],
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "browser-automation", "desktop-automation", "computer-use", "opencode", "ai-agents", "rust"],
   "type": "module",
   "license": "MIT",
   "repository": {
