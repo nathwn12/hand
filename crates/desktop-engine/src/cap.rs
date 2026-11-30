@@ -1356,6 +1356,34 @@ pub fn finalize(
     Ok((data, iw, ih, scale, f, q))
 }
 
+/// The only scale a screenshot applies: a long-edge max_px clamp. A caller
+/// must never read it as a device/DPI ratio, so every reply names the kind.
+pub const SCALE_KIND_CLAMP: &str = "clamp";
+
+/// Self-describing scale object for a capture reply. `factor` is the clamp
+/// factor actually applied (1.0 when none); `max_px` is the requested bound.
+pub fn scale_notice(
+    scale: f64,
+    max_px: Option<i64>,
+    native: (i64, i64),
+    image: (i64, i64),
+) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("kind".to_string(), Value::from(SCALE_KIND_CLAMP));
+    m.insert(
+        "max_px".to_string(),
+        match max_px {
+            Some(v) => Value::from(v),
+            None => Value::Null,
+        },
+    );
+    m.insert("applied".to_string(), Value::from(native != image));
+    m.insert("factor".to_string(), Value::from(scale));
+    m.insert("native".to_string(), Value::from(vec![native.0, native.1]));
+    m.insert("image".to_string(), Value::from(vec![image.0, image.1]));
+    m
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
