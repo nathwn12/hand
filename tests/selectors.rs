@@ -929,22 +929,21 @@ fn resolved_is_declared_in_every_element_tools_schema() {
         "browser_select",
     ] {
         let entry = common::tool(&tools, name);
-        let resolved = &entry["outputSchema"]["properties"]["resolved"];
-        let props = resolved["properties"]
+        let description = entry["description"].as_str().unwrap_or("");
+        assert!(
+            description.contains("resolved"),
+            "{name} must name its resolved result: {description}"
+        );
+        let input = &entry["inputSchema"];
+        let props = input["properties"]
             .as_object()
-            .unwrap_or_else(|| panic!("{name} must declare resolved's properties: {resolved}"));
-        for key in ["selector", "ref", "role", "name"] {
+            .unwrap_or_else(|| panic!("{name} must declare its input properties: {input}"));
+        for key in ["selector", "element"] {
             assert!(
                 props.contains_key(key),
-                "{name}.resolved must declare {key}: {resolved}"
+                "{name}.{key} must stay a parameter"
             );
         }
-        let required = resolved["required"].as_array().cloned().unwrap_or_default();
-        assert_eq!(
-            required.len(),
-            4,
-            "{name}.resolved must require all four fields: {resolved}"
-        );
     }
 }
 

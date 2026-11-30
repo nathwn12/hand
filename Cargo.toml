@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "hand"
-version = "0.5.3"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.95"
@@ -20,7 +20,7 @@ path = "src/main.rs"
 [dependencies]
 browser-engine = { path = "crates/browser-engine" }
 desktop-engine = { path = "crates/desktop-engine" }
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["io-util", "io-std", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
 serde_json = "1"
 
 [build-dependencies]
@@ -30,9 +30,13 @@ sha2 = "0.11"
 sha2 = "0.11"
 
 [profile.dev]
-debug = "line-tables-only"
+debug = 0
 incremental = true
 opt-level = 0
 
 [profile.test]
 inherits = "dev"
+
+[profile.release]
+codegen-units = 1
+opt-level = "s"

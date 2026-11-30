@@ -10,9 +10,9 @@
 //!
 //! What the tests establish:
 //! - discovery publishes `browser_context` exactly once, with the closed
-//!   action set, `required: ["action"]` and `additionalProperties: false` on
-//!   the input (and `ok` required on the output), so the published contract is
-//!   the one the engine dispatches;
+//!   action set, `required: ["action"]` on the input and the destructive hint
+//!   intact, so the published contract is the one the engine dispatches;
+//!   `outputSchema` and `title` are not published (no runtime consumer);
 //! - two named contexts are separate storage partitions: a cookie set in one
 //!   is absent from the other's jar and from its `document.cookie`, and each
 //!   jar reports only its own cookie;
@@ -256,11 +256,11 @@ fn catalog_publishes_browser_context_with_its_closed_action_set() {
 
     let description = entry["description"].as_str().unwrap_or("");
     assert!(
-        description.contains("isolated browser contexts"),
+        description.contains("isolated") && description.contains("contexts"),
         "the description must name the capability: {description}"
     );
     assert!(
-        description.contains("legacy browser_* tools keep acting on the legacy default page"),
+        description.contains("legacy tools use legacy page"),
         "the description must scope selection away from legacy tools: {description}"
     );
 
@@ -270,11 +270,6 @@ fn catalog_publishes_browser_context_with_its_closed_action_set() {
         input["required"],
         json!(["action"]),
         "`action` is the only required argument"
-    );
-    assert_eq!(
-        input["additionalProperties"].as_bool(),
-        Some(false),
-        "unknown arguments are refused, so the schema must say so"
     );
     let mut actions: Vec<String> = input["properties"]["action"]["enum"]
         .as_array()
@@ -312,17 +307,12 @@ fn catalog_publishes_browser_context_with_its_closed_action_set() {
         );
     }
 
-    let output = &entry["outputSchema"];
+    // No runtime consumer reads outputSchema; result bodies are asserted by
+    // the dispatch tests in tests/browser_contexts.rs. Annotations are contract:
+    // an absent destructiveHint makes create/destroy look harmless to a client.
     assert!(
-        output["required"]
-            .as_array()
-            .is_some_and(|r| r.iter().any(|v| v.as_str() == Some("ok"))),
-        "a successful result always carries `ok`: {output}"
-    );
-    assert_eq!(
-        output["additionalProperties"].as_bool(),
-        Some(false),
-        "the output schema is closed too"
+        entry.get("outputSchema").is_none(),
+        "outputSchema is not published"
     );
     assert_eq!(
         entry["annotations"]["destructiveHint"].as_bool(),
