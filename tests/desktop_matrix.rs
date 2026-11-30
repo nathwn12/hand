@@ -1558,8 +1558,20 @@ fn scroll_changes_the_offset() {
     );
 }
 
+fn interactive_clipboard() -> bool {
+    if std::env::var("HAND_LIVE_CLIPBOARD").as_deref() == Ok("1") {
+        true
+    } else {
+        println!("SKIP copy_reads_the_selection: set HAND_LIVE_CLIPBOARD=1 on an interactive Windows desktop (a headless runner has no clipboard owner); tracked in docs/ENV-SUITES.md");
+        false
+    }
+}
+
 #[test]
 fn copy_reads_the_selection() {
+    if !interactive_clipboard() {
+        return;
+    }
     let _g = conf_serial();
     let _clip = ConfClipboard::save();
     let app = ConfApp::build();
