@@ -1,0 +1,27 @@
+id: 4
+title: Capture frame and DPI are stated, not implied
+status: decided
+date: "2026-12-01"
+context: |-
+  Gripes H4 and H12 in the owner's 0.6.1 ledger record the measurement that
+  forced this: one app captured 746x593 client pixels on one call and 762x632
+  window-plus-title-bar on the next, both reporting scale:1; an earlier case
+  returned 1182x932 and 866x913 for a window rect of 880x920 at dpi 96. The
+  frame was inferred from image dimensions, so crop coordinates and pixel
+  diffs from one capture were wrong for the next.
+decision: |-
+  The capture reply states capture.frame as "window" or "client"; the same
+  target with the same request yields the same frame twice. It states
+  window.dpi read from GetDpiForWindow for that window, and
+  capture.scale_kind:"clamp" with max_px beside it. "scale" is the max-pixel
+  clamp, not a DPI-derived scale, and no rescale is silent: the image-to-screen
+  mapping names the frame and any clamp actually applied.
+consequences: |-
+  A caller can crop, diff and map a pixel back to the screen without guessing
+  whether the title bar was included. Replies from before this decision do not
+  establish a frame and are not comparable on that basis. Any new reply field
+  on a floor tool goes through the catalog allowance; the frame itself is a
+  per-call choice, not a hidden switch. No decision here is a receipt; the
+  implementing seam owns the test that proves the twice-identical frame and
+  the per-window DPI read.
+undo: git revert <sha>

@@ -1,0 +1,34 @@
+id: 2
+title: Real keyboard input is opt-in per call
+status: decided
+date: "2026-12-01"
+context: |-
+  Hand is background-only by charter (docs/SPEC.md): a target is required and
+  revalidated, and there is no foreground fallback. Desktop type posts WM_CHAR
+  and key/hotkey post WM_KEYDOWN/WM_KEYUP; an application that ignores posted
+  messages receives nothing while the reply reports posted delivery with an
+  unverified effect. Gripes H1, H2 and H9 in the owner's 0.6.1 ledger record
+  the cost and the fixed-when. No previous record covers keyboard delivery.
+decision: |-
+  Posted delivery stays the default for type, key and hotkey. Real SendInput
+  keyboard delivery is available only when the caller opts in at the call
+  level: never implicitly, never as a foreground fallback after posted input
+  fails, and never as a way to bypass target validation or a cancel check.
+  Every keyboard action reply names the delivery actually used as
+  delivery:"posted" or delivery:"sendinput". A key name is required; an unknown
+  name is a typed refusal that names the accepted argument and the accepted
+  key-name set. type gains the same opt-in pixel-diff verify that key has:
+  verification is separate from delivery and passes only when the diff passes.
+  Identifiers not settled by the implementing seam - the opt-in flag, the
+  key-name argument and the type verify flag - are provisional; the contract
+  above is not.
+consequences: |-
+  Default callers see no injected keyboard input and no change in delivery;
+  the no-steal checks on the default path still hold. A caller who opts in can
+  drive an application that ignores posted messages, with a revalidated target
+  and a reply that says which delivery ran. Neither delivery nor an unverified
+  effect is proof of an application state change. Additive reply fields and
+  argument names on floor tools must go through the catalog allowance, not a
+  silent body change. No decision here is a receipt: the implementing seam owns
+  the test that proves it.
+undo: git revert <sha>
