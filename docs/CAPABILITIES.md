@@ -77,6 +77,17 @@ node baseline/scripts/compare-catalog.mjs --serve target\release\hand.exe
 node fixtures/run-tasks.mjs
 ```
 
+## Declared 0.6.1 contracts (decisions, not receipts)
+
+The verified table above is 0.4.0-era evidence. The 0.6.1 contracts live in
+their records, not in that table: keyboard delivery opt-in
+([ADR-0002](../adr/0002-real-keyboard-input-is-opt-in.yaml)), typed empty UIA with local OCR
+([ADR-0003](../adr/0003-canvas-windows-are-typed-and-read-by-ocr.yaml)), stated capture frame and DPI
+([ADR-0004](../adr/0004-capture-frame-and-dpi-are-stated.yaml)), and measured, framed, background-safe perception
+([ADR-0005](../adr/0005-perception-is-measured-framed-and-background-safe.yaml)). The implementing seams own the tests; the four
+falsifiable numbers are targets in [PERFORMANCE.md](PERFORMANCE.md) until
+those seams report them.
+
 ## Missing or unverified
 
 These are not implemented, not exercised, or not safe to claim from this slice.

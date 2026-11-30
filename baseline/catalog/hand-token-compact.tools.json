@@ -1951,6 +1951,9 @@
                     },
                     "type": {
                       "const": "drag"
+                    },
+                    "verify": {
+                      "type": "boolean"
                     }
                   }
                 },
@@ -1972,6 +1975,9 @@
                     "type": {
                       "const": "scroll"
                     },
+                    "verify": {
+                      "type": "boolean"
+                    },
                     "x": {
                       "type": "integer"
                     },
@@ -1988,6 +1994,14 @@
                     "chunk_ms": {
                       "type": "integer"
                     },
+                    "delivery": {
+                      "enum": [
+                        "auto",
+                        "posted",
+                        "sendinput"
+                      ],
+                      "type": "string"
+                    },
                     "element": {
                       "type": "string"
                     },
@@ -2002,11 +2016,22 @@
                     },
                     "type": {
                       "const": "type"
+                    },
+                    "verify": {
+                      "type": "boolean"
                     }
                   }
                 },
                 {
                   "properties": {
+                    "delivery": {
+                      "enum": [
+                        "auto",
+                        "posted",
+                        "sendinput"
+                      ],
+                      "type": "string"
+                    },
                     "gap_ms": {
                       "type": "integer"
                     },
@@ -2021,11 +2046,22 @@
                     },
                     "type": {
                       "const": "key"
+                    },
+                    "verify": {
+                      "type": "boolean"
                     }
                   }
                 },
                 {
                   "properties": {
+                    "delivery": {
+                      "enum": [
+                        "auto",
+                        "posted",
+                        "sendinput"
+                      ],
+                      "type": "string"
+                    },
                     "keys": {
                       "anyOf": [
                         {
@@ -2448,6 +2484,69 @@
         "type": "object"
       },
       "name": "desktop_record"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Text"
+      },
+      "description": "Use instead of guessing pixels on a canvas window: local OCR and perception.\nProbes UIA first; a window with native controls is refused (use desktop_elements). Refuses minimized, missing OCR language pack and failed capture with one cause + next_action. Returns words/blocks with box, centre and a named pixel heuristic confidence, layout classes with evidence, client and screen rects with dpi, z (null when paint order is unobservable), pixel grid and measured ms.",
+      "inputSchema": {
+        "properties": {
+          "hwnd": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_depth": {
+            "type": "integer"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "properties": {
+                  "appId": {
+                    "type": "string"
+                  },
+                  "className": {
+                    "type": "string"
+                  },
+                  "exe": {
+                    "type": "string"
+                  },
+                  "hwnd": {
+                    "type": "integer"
+                  },
+                  "pid": {
+                    "type": "integer"
+                  },
+                  "titleContains": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "desktop_text"
     }
   ]
 }

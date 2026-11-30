@@ -54,7 +54,7 @@ const BROWSER_TOOLS: [&str; 36] = [
     "clipboard",
 ];
 
-const DESKTOP_TOOLS: [&str; 8] = [
+const DESKTOP_TOOLS: [&str; 9] = [
     "screenshot",
     "diff",
     "list_windows",
@@ -63,6 +63,7 @@ const DESKTOP_TOOLS: [&str; 8] = [
     "cursor",
     "elements",
     "record",
+    "text",
 ];
 
 #[test]
@@ -106,7 +107,7 @@ fn initialize_identifies_version_platform_and_both_engines() {
     assert_eq!(desktop["sourcePin"].as_str(), Some("0f790be"));
     assert_eq!(desktop["version"].as_str(), Some("8.0.0"));
     assert_eq!(desktop["available"].as_bool(), Some(true));
-    assert_eq!(desktop["toolCount"].as_u64(), Some(8));
+    assert_eq!(desktop["toolCount"].as_u64(), Some(9));
 
     let instructions = result["instructions"].as_str().expect("instructions");
     for needle in [

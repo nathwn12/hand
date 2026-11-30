@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/hand-mcp"><img src="https://img.shields.io/npm/v/hand-mcp" alt="npm version"></a>
   <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="platform">
-  <img src="https://img.shields.io/badge/tools-44-brightgreen" alt="44 tools">
+  <img src="https://img.shields.io/badge/tools-45-brightgreen" alt="45 tools">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT">
 </p>
 
@@ -29,6 +29,37 @@ Most agent tooling makes you choose: a browser MCP *or* a desktop MCP. hand is b
 - **Refusals that say why.** Typed error codes beside the prose. Cancellation and budget answer `outcome: unknown, retry: unsafe` instead of implying the work stopped.
 - **Code-mode ready.** Every tool carries an output schema, so a code-mode host builds a typed API. A healthy run writes nothing to the terminal; diagnostics open only with `HAND_DEBUG=1`.
 - **One server binary.** It ships in the npm tarball; on a fresh machine the first `mcp` start downloads the pinned Chrome for Testing from Google, verifies it and caches it for later runs. No Python sidecar.
+
+## What changed in the latest update
+
+This update adds opt-in real keyboard input, a typed answer for windows with no
+native controls plus local OCR, and a capture path that names its frame and
+DPI. It costs 316,416 bytes in the release binary, 1,203 bytes in the
+`tools/list` frame and 2.97 ms in the launcher median. OCR has no number on
+this host: there is no Windows OCR language pack, so install one and retry
+`desktop_text`.
+
+- **Desktop input.** Posted delivery stays the default; opt-in real keyboard
+  names its delivery and verifies its effect. No before/after ms: the harness
+  times browser input, not desktop keyboard delivery. An app that ignores
+  posted messages becomes drivable when the caller opts in.
+- **Perception.** `desktop_elements` says `no_native_controls` instead of an
+  empty list; `desktop_text` returns rects in client and screen pixels plus a
+  z index. OCR timing is NOT MEASURED here (no language pack); install one and
+  rerun `desktop_text`. A canvas window no longer looks like an empty app.
+- **Capture.** Harness desktop screenshot 77.01 -> 77.13 ms on `explorer.exe`
+  (no change within noise); seam reproduction: occluded vs uncovered 0/110,398
+  pixels, unchanged second frame 243.5 -> 69.78 ms, frame and DPI named. A
+  crop or pixel diff now uses one stated frame, including when the window is
+  covered.
+- **Browser.** Warm navigate 20.63 -> 19.12 ms, snapshot 6.42 -> 5.17 ms,
+  screenshot 114.91 -> 106.77 ms; tools 44 -> 45. Warm inspection takes less
+  time per call while the catalog and binary grow by the amounts above.
+
+Method: 10 reps per harness row on the same Ryzen 7 5800X / Windows 11 Pro
+host, `node benchmarks/perf/run.mjs --exe <path> --reps 10 --json`; seam rows
+printed by `cargo test --test shot_frame -- --nocapture`. Full table and
+min/max: [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ## Install
 
@@ -80,11 +111,14 @@ From source: `cargo build --release`, then `hand doctor` proves the build, the p
 
 Headless extension testing works out of the box: load an unpacked extension into the owned Chromium, drive its popup, read the console.
 
-## Desktop, 8 tools
+## Desktop, 9 tools
 
 - `desktop_list_windows`: every top-level window with hwnd, pid, rect, dpi, foreground and elevated flags
 - `desktop_window`: move, resize, minimize, restore, topmost, close; never steals focus by default: `focus` and `maximize` are explicit per-call opt-ins via `allow_foreground:true` (real `SetForegroundWindow` / `SW_MAXIMIZE`)
 - `desktop_elements`: UI Automation tree with stable fingerprints
+- `desktop_text`: local OCR for a window with no native controls; text boxes
+  carry rects in client and screen pixels plus a z index (needs a Windows OCR
+  language pack; this host has none)
 - `desktop_do`: invoke, set value, click, type on an element
 - `desktop_screenshot`, `desktop_diff`: capture and compare, with blank and stale detection
 - `desktop_cursor`: where the pointer actually is
@@ -105,7 +139,7 @@ await desktop_do({ hwnd: windows[0].hwnd, action: "invoke", name: "Install" });
 
 ## Compatibility
 
-hand serves 44 tools: 36 browser tools (25 mapped one-to-one from Gladius plus `browser_context`, `browser_wheel`, `browser_drag`, `browser_form`, `browser_download`, `browser_assert`, `browser_audit`, `browser_trace`, `browser_metrics`, `browser_run`, `browser_clipboard`) and 8 desktop tools (Puppet's 7 plus `desktop_record`). Names are prefixed, bodies are the pins'. A client migrating from either engine has a one-to-one mapping. Intentional differences, fifteen description rewrites and one property-description rewrite included, are declared in `baseline/declared-additions.json`; `tests/discovery.rs` asserts them against the committed floor and `baseline/scripts/compare-catalog.mjs` recaptures it independently. The 44 is the live hand catalog a user gets; the 32 in `baseline/hand-catalog.json` (`tools: 32`) is the pinned engine floor (25 Gladius browser + 7 Puppet desktop) that the comparison check diffs against.
+hand serves 45 tools: 36 browser tools (25 mapped one-to-one from Gladius plus `browser_context`, `browser_wheel`, `browser_drag`, `browser_form`, `browser_download`, `browser_assert`, `browser_audit`, `browser_trace`, `browser_metrics`, `browser_run`, `browser_clipboard`) and 9 desktop tools (Puppet's 7 plus `desktop_record` and `desktop_text`). Names are prefixed, bodies are the pins'. A client migrating from either engine has a one-to-one mapping. Intentional differences, fifteen description rewrites and one property-description rewrite included, are declared in `baseline/declared-additions.json`; `tests/discovery.rs` asserts them against the committed floor and `baseline/scripts/compare-catalog.mjs` recaptures it independently. The 45 is the live hand catalog a user gets; the 32 in `baseline/hand-catalog.json` (`tools: 32`) is the pinned engine floor (25 Gladius browser + 7 Puppet desktop) that the comparison check diffs against.
 
 An earlier release added `selector` as an alias for `element`, a `void` flag on `browser_evaluate`, a generated parameter index in `initialize.instructions`, a 1440x900 owned-launch viewport echoed by navigate/snapshot/screenshot, screenshot `freeze`, `waitForStable`, `force` and `scale` with motion evidence and jpeg/webp `size`, and the `browser_run` ordered batch. `format`, `quality` and `fullPage` were already present before that; discovery was the gap. This release adds `browser_metrics`, `browser_clipboard`, opt-in trace video and `desktop_record`; see `CHANGELOG.md`. Known limits are named in `docs/CAPABILITIES.md`.
 

@@ -1,8 +1,8 @@
 //! screenshot tool handlers (window + desktop paths).
 
-use crate::cap::{bitblt_grab, finalize, Img};
+use crate::cap::{bitblt_grab, finalize, scale_notice, Img, SCALE_KIND_CLAMP};
 use crate::dxgi::{dxgi_grab, dxgi_outputs, pick_output};
-use crate::shot::{capture_window, elements_block};
+use crate::shot::{capture_window_with_frame, elements_block, CaptureFrame, REUSE_WINDOW_MS};
 use crate::{
     display_monitor_handles, display_monitors, image_block, monitor_device, py_round_n,
     screenshot_ok, text_block, virtual_rect, FORMULA,
@@ -162,6 +162,83 @@ fn warnings_of(quality: Option<i64>, applied: i64, fmt: &str) -> Vec<Value> {
         out.push(Value::Object(w));
     }
     out
+}
+
+/// z index of a top-level window among visible windows, 0 = frontmost.
+/// EnumWindows walks front to back; this read never moves or activates a window.
+fn z_index_of(hwnd: HWND) -> Option<i64> {
+    crate::enum_windows()
+        .into_iter()
+        .filter(|h| {
+            unsafe {
+                if IsWindowVisible(*h) == 0 {
+                    return false;
+                }
+                // Mirror window_info's early exit so the listing and the
+                // capture reply count the same rows.
+                let mut rc = windows_sys::Win32::Foundation::RECT::default();
+                GetWindowRect(*h, &mut rc) != 0
+            }
+        })
+        .position(|h| h == hwnd)
+        .map(|i| i as i64)
+}
+
+/// The explicit origin mapping for one window capture. A caller can turn an
+/// image pixel into a client coordinate without guessing which rect was used.
+fn origin_json(
+    frame: CaptureFrame,
+    frame_rect: &[i32; 4],
+    client_rect: &[i32; 4],
+    native: (i64, i64),
+    image: (i64, i64),
+) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("frame".to_string(), Value::from(frame.label()));
+    m.insert(
+        "frame_screen".to_string(),
+        Value::from(vec![frame_rect[0] as i64, frame_rect[1] as i64]),
+    );
+    m.insert(
+        "client_screen".to_string(),
+        Value::from(vec![client_rect[0] as i64, client_rect[1] as i64]),
+    );
+    m.insert(
+        "frame_to_client".to_string(),
+        Value::from(vec![
+            frame_rect[0] as i64 - client_rect[0] as i64,
+            frame_rect[1] as i64 - client_rect[1] as i64,
+        ]),
+    );
+    m.insert("native".to_string(), Value::from(vec![native.0, native.1]));
+    m.insert("image".to_string(), Value::from(vec![image.0, image.1]));
+    m.insert(
+        "formula".to_string(),
+        Value::from(
+            "screen_x = frame_screen[0] + floor(img_x * native[0] / image[0]); client_x = screen_x - client_screen[0]; same for y",
+        ),
+    );
+    m
+}
+
+/// One warning when max_px actually clamped: the reply says so by name, and
+/// capture.scaled/capture.scale_notice carry the factor beside it.
+fn clamp_warning(max_px: Option<i64>, native: (i64, i64), image: (i64, i64)) -> Option<Value> {
+    if native == image {
+        return None;
+    }
+    let mut w = Map::new();
+    w.insert("code".to_string(), Value::from("max_px_clamped"));
+    w.insert("field".to_string(), Value::from("max_px"));
+    w.insert(
+        "requested".to_string(),
+        match max_px {
+            Some(v) => Value::from(v),
+            None => Value::Null,
+        },
+    );
+    w.insert("applied".to_string(), Value::from(vec![image.0, image.1]));
+    Some(Value::Object(w))
 }
 
 fn py_int_elem(v: &Value) -> Option<i64> {
@@ -479,7 +556,15 @@ fn cmaps_monitors(n: i64, v: VirtualRect, rects: &[[i32; 4]]) -> Map<String, Val
     m
 }
 
+/// The published screenshot entry point: the window frame is the default,
+/// so the same target samples the same rect twice in a row.
 pub fn screenshot_window(a: &ShotArgs) -> String {
+    screenshot_window_with_frame(a, CaptureFrame::Window)
+}
+
+/// One capture of one explicit frame, through the same handler the tool uses.
+/// A client request never silently falls back to the window frame.
+pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String {
     use windows_sys::Win32::Foundation::HWND;
     let witness = RestoreWitness::begin();
     if no_steal_violated() {
@@ -536,7 +621,7 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
     if let Err(e) = revalidate_locked(&locked) {
         return shot_err_restore(&witness, vec![format!("error: {}", e)]);
     }
-    let cap = match unsafe { capture_window(hwnd, a.allow_crop_fallback) } {
+    let cap = match unsafe { capture_window_with_frame(hwnd, a.allow_crop_fallback, frame) } {
         Ok(c) => c,
         Err(e) => return shot_err_restore(&witness, vec![e]),
     };
@@ -593,6 +678,7 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
         Ok(v) => v,
         Err(e) => return shot_err_restore(&witness, vec![e]),
     };
+    let scaled = (iw, ih) != (src_w, src_h);
     let out_obj: Option<Map<String, Value>> = match a.out.as_deref() {
         None => None,
         Some(path) => match crate::cap::write_bytes_out(path, &data) {
@@ -623,6 +709,8 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
     src.insert("w".to_string(), Value::from(src_w));
     src.insert("h".to_string(), Value::from(src_h));
     src.insert("kind".to_string(), Value::from(kind));
+    src.insert("scaled".to_string(), Value::from(scaled));
+    src.insert("scale_factor".to_string(), Value::from(scale));
     cmap.insert("source".to_string(), Value::from(src));
     let mut win = Map::new();
     win.insert("hwnd".to_string(), Value::from(cap.hwnd));
@@ -637,6 +725,23 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
                 .map(|v| Value::from(*v as i64))
                 .collect::<Vec<_>>(),
         ),
+    );
+    win.insert(
+        "client_rect".to_string(),
+        Value::from(
+            cap.client_rect
+                .iter()
+                .map(|v| Value::from(*v as i64))
+                .collect::<Vec<_>>(),
+        ),
+    );
+    win.insert(
+        "dpi".to_string(),
+        Value::from(crate::target::dpi_of(cap.hwnd)),
+    );
+    win.insert(
+        "created".to_string(),
+        Value::from(locked.as_ref().map(|l| l.created).unwrap_or(0) as i64),
     );
     win.insert("cloaked".to_string(), Value::from(cap.cloaked));
     win.insert("minimized".to_string(), Value::from(false));
@@ -659,8 +764,54 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
     cur.insert("y".to_string(), Value::from(cury));
     cmap.insert("cursor".to_string(), Value::from(cur));
     let mut capt = Map::new();
+    capt.insert("frame".to_string(), Value::from(cap.frame.label()));
+    capt.insert(
+        "frame_rect".to_string(),
+        Value::from(
+            cap.frame_rect
+                .iter()
+                .map(|v| Value::from(*v as i64))
+                .collect::<Vec<_>>(),
+        ),
+    );
+    capt.insert(
+        "frame_width".to_string(),
+        Value::from((cap.frame_rect[2] - cap.frame_rect[0]) as i64),
+    );
+    capt.insert(
+        "frame_height".to_string(),
+        Value::from((cap.frame_rect[3] - cap.frame_rect[1]) as i64),
+    );
+    capt.insert("method".to_string(), Value::from(cap.backend.clone()));
     capt.insert("backend".to_string(), Value::from(cap.backend.clone()));
     capt.insert("ms".to_string(), Value::from(py_round_n(cap.ms, 3)));
+    capt.insert(
+        "dpi".to_string(),
+        Value::from(crate::target::dpi_of(cap.hwnd)),
+    );
+    capt.insert("scale_kind".to_string(), Value::from(SCALE_KIND_CLAMP));
+    capt.insert(
+        "max_px".to_string(),
+        match a.max_px {
+            Some(v) => Value::from(v),
+            None => Value::Null,
+        },
+    );
+    capt.insert("scaled".to_string(), Value::from(scaled));
+    capt.insert(
+        "scale_notice".to_string(),
+        Value::from(scale_notice(scale, a.max_px, (src_w, src_h), (iw, ih))),
+    );
+    capt.insert(
+        "z_index".to_string(),
+        match z_index_of(cap.hwnd as HWND) {
+            Some(i) => Value::from(i),
+            None => Value::Null,
+        },
+    );
+    // A lock is revalidated before this capture, never re-acquired: the same
+    // hwnd+pid+created identity is reported with relocked:false.
+    capt.insert("relocked".to_string(), Value::from(false));
     capt.insert("rect_source".to_string(), Value::from(cap.rect_source));
     capt.insert(
         "rect_delta_px".to_string(),
@@ -690,6 +841,12 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
         }),
     );
     capt.insert("stale".to_string(), Value::from(cap.stale));
+    capt.insert("reused".to_string(), Value::from(cap.reused));
+    capt.insert(
+        "probe_ms".to_string(),
+        Value::from(py_round_n(cap.probe_ms, 3)),
+    );
+    capt.insert("reuse_window_ms".to_string(), Value::from(REUSE_WINDOW_MS));
     // A confirmed-stale frame still returns its pixels: verify and diff need
     // an unchanged frame to report `effect: unchanged` / `identical: true`.
     // Emit the typed code on the capture block instead of refusing the frame.
@@ -710,6 +867,16 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
     if let Some(pf) = cap.print_flags {
         capt.insert("print_flags".to_string(), Value::from(pf));
     }
+    cmap.insert(
+        "origin".to_string(),
+        Value::from(origin_json(
+            cap.frame,
+            &cap.frame_rect,
+            &cap.client_rect,
+            (src_w, src_h),
+            (iw, ih),
+        )),
+    );
     cmap.insert("capture".to_string(), Value::from(capt));
     cmap.insert(
         "captureMethod".to_string(),
@@ -720,7 +887,10 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
         }),
     );
     cmap.insert("formula".to_string(), Value::from(FORMULA));
-    let warnings = warnings_of(a.quality, q, &f);
+    let mut warnings = warnings_of(a.quality, q, &f);
+    if let Some(w) = clamp_warning(a.max_px, (src_w, src_h), (iw, ih)) {
+        warnings.push(w);
+    }
     if !warnings.is_empty() {
         cmap.insert("warnings".to_string(), Value::from(warnings));
     }
@@ -1074,6 +1244,7 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
         Ok(v) => v,
         Err(e) => return shot_err_restore(&witness, vec![e]),
     };
+    let scaled = (iw, ih) != (sw as i64, sh as i64);
     let out_obj: Option<Map<String, Value>> = match a.out.as_deref() {
         None => None,
         Some(path) => match crate::cap::write_bytes_out(path, &data) {
@@ -1108,6 +1279,8 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
     src.insert("w".to_string(), Value::from(sw as i64));
     src.insert("h".to_string(), Value::from(sh as i64));
     src.insert("kind".to_string(), Value::from(kind));
+    src.insert("scaled".to_string(), Value::from(scaled));
+    src.insert("scale_factor".to_string(), Value::from(scale));
     cmap.insert("source".to_string(), Value::from(src));
     cmap.insert("scale".to_string(), Value::from(scale));
     cmap.insert(
@@ -1123,8 +1296,36 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
     cur.insert("y".to_string(), Value::from(cury));
     cmap.insert("cursor".to_string(), Value::from(cur));
     let mut capt = Map::new();
+    // A monitor/region capture has no window frame; the label is still typed
+    // on every reply so a caller never has to infer it from the dimensions.
+    capt.insert("frame".to_string(), Value::from("desktop"));
+    // A desktop/region capture has no target z order; null is the typed
+    // absence, so the field is present on every reply.
+    capt.insert("z_index".to_string(), Value::Null);
+    capt.insert("method".to_string(), Value::from(backend.clone()));
     capt.insert("backend".to_string(), Value::from(backend.clone()));
     capt.insert("ms".to_string(), Value::from(py_round_n(cap_ms, 3)));
+    capt.insert("reused".to_string(), Value::from(false));
+    capt.insert("probe_ms".to_string(), Value::from(0.0));
+    capt.insert("reuse_window_ms".to_string(), Value::from(REUSE_WINDOW_MS));
+    capt.insert("scale_kind".to_string(), Value::from(SCALE_KIND_CLAMP));
+    capt.insert(
+        "max_px".to_string(),
+        match a.max_px {
+            Some(v) => Value::from(v),
+            None => Value::Null,
+        },
+    );
+    capt.insert("scaled".to_string(), Value::from(scaled));
+    capt.insert(
+        "scale_notice".to_string(),
+        Value::from(scale_notice(
+            scale,
+            a.max_px,
+            (sw as i64, sh as i64),
+            (iw, ih),
+        )),
+    );
     capt.insert("blank_check".to_string(), Value::from(blank_check));
     if let Some(n) = note {
         capt.insert("note".to_string(), Value::from(n));
@@ -1135,7 +1336,10 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
         cmap.insert(k, v);
     }
     cmap.insert("formula".to_string(), Value::from(FORMULA));
-    let warnings = warnings_of(a.quality, q, &f);
+    let mut warnings = warnings_of(a.quality, q, &f);
+    if let Some(w) = clamp_warning(a.max_px, (sw as i64, sh as i64), (iw, ih)) {
+        warnings.push(w);
+    }
     if !warnings.is_empty() {
         cmap.insert("warnings".to_string(), Value::from(warnings));
     }
@@ -1228,8 +1432,11 @@ mod tests {
         let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/screen.rs"))
             .expect("screen.rs readable");
         let call = "if let Err(e) = revalidate_locked(&locked)";
-        let cap = src.find("capture_window(hwnd").expect("capture call");
         let rev_cap = src.find(call).expect("capture-path revalidate");
+        let cap = src[rev_cap..]
+            .find("capture_window_with_frame(hwnd")
+            .map(|i| rev_cap + i)
+            .expect("capture call");
         assert!(
             rev_cap < cap,
             "revalidate_locked must precede capture_window on the path"

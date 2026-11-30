@@ -1,0 +1,31 @@
+id: 3
+title: A window with no native controls is typed and can be read by OCR
+status: decided
+date: "2026-12-01"
+context: |-
+  Canvas and drawn UIs (for example egui) expose no native controls to UI
+  Automation: the walk reaches the root and nothing else. Gripe H8 in the
+  owner's 0.6.1 ledger records that "pinpoint accurate finding" on such an app
+  cannot rely on the UIA tree. An empty element list lets a caller mistake an
+  empty walk for a complete semantic map. No previous record covers this
+  case or OCR.
+decision: |-
+  An empty UIA walk is typed as elements:{empty:true,
+  reason:"no_native_controls"}, never an empty list; provider-unavailable and
+  access-failure results keep their distinct typed codes. A local OCR pass is
+  offered only for windows with that typed empty result. It returns text boxes
+  with rects, centres and confidence in screen space, so a centre can be used
+  as a click target. The pass uses the Windows OCR engine locally: no network
+  call and no second service. If it cannot run, the refusal carries one cause
+  and one next_action. The tool identifier desktop_text is provisional until
+  the implementing seam publishes its schema; the contract above is not.
+consequences: |-
+  Callers can distinguish "no native controls" from "nothing matched" and get
+  an explicit path to a click target on a canvas window. OCR boxes are
+  pixel-space evidence with a confidence, not an accessibility tree: no UIA
+  parity, semantic role or universal recognition is claimed. Windows OCR
+  availability is a typed limit, never a silent fallback to a remote service.
+  Screen-space rects and centres follow the coordinate rule already in
+  docs/SPEC.md. No decision here is a receipt; the implementing seam owns the
+  test that proves it.
+undo: git revert <sha>

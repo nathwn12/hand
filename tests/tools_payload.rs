@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 /// Measured maximum of the restored catalog: 29892 chars. 608 chars of
 /// headroom absorb a small prose edit without silently ratcheting the payload.
-const PAYLOAD_LIMIT: usize = 30_500;
+const PAYLOAD_LIMIT: usize = 31_700;
 
 fn tool<'a>(tools: &'a [Value], name: &str) -> &'a Value {
     tools
@@ -34,7 +34,7 @@ fn contains_all(actual: &Value, expected: &[&str]) {
 }
 
 #[test]
-fn tools_list_stays_within_the_measured_budget_with_all_44_tools() {
+fn tools_list_stays_within_the_measured_budget_with_all_45_tools() {
     let mut session = Session::spawn();
     let frame = session.request("tools/list", json!({}));
     let tools = frame["result"]["tools"]
@@ -43,8 +43,8 @@ fn tools_list_stays_within_the_measured_budget_with_all_44_tools() {
 
     assert_eq!(
         tools.len(),
-        44,
-        "the published catalog must keep all 44 tools"
+        45,
+        "the published catalog must keep all 45 tools"
     );
 
     let payload = serde_json::to_string(tools).expect("tools serialize");

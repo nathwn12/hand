@@ -395,7 +395,186 @@ fn vk_of(name: &str) -> Result<KeyCode, String> {
             return Ok(KeyCode::Vk(vk, mods & 0x01 != 0));
         }
     }
-    Err(format!("unknown key name \"{name}\""))
+    Err(key_name_error("key/hotkey", "name|keys[]", name))
+}
+
+const BAD_KEY_NAME: &str = "bad_key_name";
+const TARGET_NOT_FOREGROUND: &str = "target_not_foreground";
+const KEY_NAMES: &str = "enter, return, tab, esc, escape, space, backspace, back, delete, del, insert, ins, home, end, pageup, pgup, pagedown, pgdn, up, down, left, right, printscreen, prtsc, pause, break, capslock, caps, numlock, scrolllock, shift, ctrl, control, alt, menu, lwin, rwin, win, apps, f1..f24, or one character";
+
+/// One key-name error for both key verbs. Names the accepted argument and
+/// the valid set so a caller never has to probe the grammar by trial.
+fn key_name_error(verb: &str, arg: &str, got: &str) -> String {
+    format!(
+        "{BAD_KEY_NAME}: {verb} needs a non-empty string \"{arg}\" (valid: {KEY_NAMES}; aliases: enter=return, esc=escape, back=backspace, del=delete, ins=insert, pgup=pageup, pgdn=pagedown, ctrl=control, alt=menu, win=lwin); got \"{got}\""
+    )
+}
+
+fn key_name_refusal(
+    i: usize,
+    typ_v: &Value,
+    arg: &str,
+    got: &str,
+    t0: &Instant,
+) -> Map<String, Value> {
+    let mut m = base_entry(i, typ_v, false, elapsed_ms(t0));
+    m.insert("code".to_string(), Value::from(BAD_KEY_NAME));
+    m.insert("arg".to_string(), Value::from(arg));
+    let verb = if arg == "keys[]" { "hotkey" } else { "key" };
+    m.insert(
+        "error".to_string(),
+        Value::from(key_name_error(verb, arg, got)),
+    );
+    m
+}
+
+/// Verify is opt-in for type/scroll/drag and defaults on for key/hotkey,
+/// which already published that default. A non-boolean is a typed refusal.
+fn verify_arg(a: &Map<String, Value>, default: bool) -> Result<bool, String> {
+    match a.get("verify") {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(v) => Err(format!(
+            "verify must be a boolean (got {})",
+            crate::py_repr_value(v)
+        )),
+    }
+}
+
+/// Echo the exact resolved point and the frame it was resolved in.
+fn echo_point(m: &mut Map<String, Value>, point: (i64, i64)) {
+    m.insert(
+        "point".to_string(),
+        Value::from(vec![Value::from(point.0), Value::from(point.1)]),
+    );
+    m.insert("coordSpace".to_string(), Value::from("client"));
+}
+
+/// Shared pixel-diff readback. A delivered action is never promoted to a
+/// verified effect: the before/after capture decides changed vs unchanged,
+/// and a failed capture reports unverified instead of guessing.
+fn apply_pixel_verify(m: &mut Map<String, Value>, target: i64, before: &crate::cap::Img) {
+    match verify_capture(target) {
+        Ok(after) => match crate::cap::pixel_diff(before, &after, 0, None) {
+            Ok(diff) => {
+                m.insert(
+                    "effect".to_string(),
+                    Value::from(if diff.identical {
+                        "unchanged"
+                    } else {
+                        "changed"
+                    }),
+                );
+                m.insert("changed".to_string(), Value::from(diff.changed));
+                m.insert(
+                    "bbox".to_string(),
+                    match diff.bbox {
+                        Some(b) => Value::from(vec![
+                            Value::from(b[0]),
+                            Value::from(b[1]),
+                            Value::from(b[2]),
+                            Value::from(b[3]),
+                        ]),
+                        None => Value::Null,
+                    },
+                );
+            }
+            Err(e) => {
+                m.insert("ok".to_string(), Value::from(false));
+                m.insert("effect".to_string(), Value::from("unverified"));
+                m.insert("error".to_string(), Value::from(e));
+            }
+        },
+        Err(e) => {
+            m.insert("ok".to_string(), Value::from(false));
+            m.insert("effect".to_string(), Value::from("unverified"));
+            m.insert("error".to_string(), Value::from(e));
+        }
+    }
+}
+
+fn before_verify(
+    i: usize,
+    typ_v: &Value,
+    target: i64,
+    verify: bool,
+    t0: &Instant,
+) -> Result<Option<crate::cap::Img>, Map<String, Value>> {
+    if !verify {
+        return Ok(None);
+    }
+    match verify_capture(target) {
+        Ok(im) => Ok(Some(im)),
+        Err(e) => {
+            let mut m = base_entry(i, typ_v, false, elapsed_ms(t0));
+            m.insert("delivered".to_string(), Value::from("none"));
+            m.insert("effect".to_string(), Value::from("unverified"));
+            m.insert("error".to_string(), Value::from(e));
+            Err(m)
+        }
+    }
+}
+
+fn keyboard_input(vk: u16, scan: u16, flags: u32) -> INPUT {
+    let mut input: INPUT = unsafe { std::mem::zeroed() };
+    input.r#type = INPUT_KEYBOARD;
+    input.Anonymous = INPUT_0 {
+        ki: KEYBDINPUT {
+            wVk: vk,
+            wScan: scan,
+            dwFlags: flags,
+            time: 0,
+            dwExtraInfo: 0,
+        },
+    };
+    input
+}
+
+/// Real input goes only to the locked target. Without the explicit
+/// foreground opt-in this is a typed refusal; with it, focus is re-acquired
+/// at most once and only the same locked hwnd may receive the events.
+fn ensure_keyboard_foreground(target: i64, allow_foreground: bool) -> Result<bool, String> {
+    if fg_now() == target {
+        return Ok(false);
+    }
+    if !allow_foreground || target == 0 {
+        return Err(format!(
+            "{}: keyboard SendInput needs the locked target to be foreground; pass allow_foreground:true and focus_window for that target. No input was sent.",
+            crate::gate::NO_FOREGROUND_POLICY
+        ));
+    }
+    unsafe { SetForegroundWindow(target as HWND) };
+    if fg_now() != target {
+        return Err(format!(
+            "{TARGET_NOT_FOREGROUND}: the locked target hwnd={target} could not be re-focused; no input was sent"
+        ));
+    }
+    Ok(true)
+}
+
+/// Once-only re-lock accounting. A vanished target earns exactly one
+/// re-lock attempt for the whole burst, even when several later actions
+/// also observe the loss.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct RelockState {
+    attempts: u8,
+    relocked: bool,
+}
+
+fn relock_after_gone<R>(state: &mut RelockState, code: &str, relock: R) -> bool
+where
+    R: FnOnce() -> bool,
+{
+    if code != crate::target::GONE || state.attempts >= 1 {
+        return false;
+    }
+    state.attempts += 1;
+    if relock() {
+        state.relocked = true;
+        true
+    } else {
+        false
+    }
 }
 
 /// Monitor containing a virtual-desktop point, for defaulting a watch
@@ -2759,8 +2938,32 @@ impl Burst {
         (ms, err)
     }
 
+    /// Send one real keyboard event batch. The caller has already checked
+    /// the foreground opt-in and the locked target; no implicit path exists.
+    fn send_keyboard(&mut self, inputs: &[INPUT]) -> Result<(), String> {
+        let t = Instant::now();
+        let sent = unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            )
+        } as usize;
+        self.calls += 1;
+        self.sendinput_ms += t.elapsed().as_secs_f64() * 1000.0;
+        self.events += sent as i64;
+        if sent == inputs.len() {
+            Ok(())
+        } else {
+            Err(format!(
+                "sendinput_failed: {sent} of {} keyboard events were injected; the rest were not sent",
+                inputs.len()
+            ))
+        }
+    }
+
     /// Queue one pointer event for the opt-in path. Never called from the
-    /// default path: `real` is None there.
+    /// default path: real is None there.
     fn queue_pointer(&mut self, input: INPUT, is_move: bool) {
         if let Some(real) = self.real.as_mut() {
             real.queued.push(input);
@@ -2898,8 +3101,12 @@ fn real_pointer_step(
             let mut d = base_entry(i, typ_v, false, elapsed_ms(t0));
             d.insert("code".to_string(), Value::from(e.code));
             d.insert("error".to_string(), Value::from(e.text()));
+            echo_point(
+                &mut d,
+                crate::target::screen_point_to_client(target, sx, sy).unwrap_or((sx, sy)),
+            );
             d.insert(
-                "point".to_string(),
+                "screenPoint".to_string(),
                 Value::from(vec![Value::from(sx), Value::from(sy)]),
             );
             d.insert("actualWindow".to_string(), Value::from(owner.actual));
@@ -2909,12 +3116,39 @@ fn real_pointer_step(
         guarded.push((sx, sy));
     }
 
+    let verify = if matches!(verb, "drag" | "scroll") {
+        verify_arg(ad, false)?
+    } else {
+        false
+    };
+    let before = match before_verify(i, typ_v, target, verify, t0) {
+        Ok(b) => b,
+        Err(m) => return Ok(m),
+    };
+
     let mut d = base_entry(i, typ_v, true, elapsed_ms(t0));
     d.insert("delivered".to_string(), Value::from("cursor"));
+    d.insert("delivery".to_string(), Value::from("sendinput"));
     d.insert("via".to_string(), Value::from("sendinput"));
     d.insert("guarded".to_string(), Value::from(true));
+    let client_points: Vec<(i64, i64)> = guarded
+        .iter()
+        .map(|&(x, y)| crate::target::screen_point_to_client(target, x, y).unwrap_or((x, y)))
+        .collect();
+    if let Some(&(cx, cy)) = client_points.first() {
+        echo_point(&mut d, (cx, cy));
+    }
     d.insert(
-        "point".to_string(),
+        "points".to_string(),
+        Value::from(
+            client_points
+                .iter()
+                .map(|&(x, y)| Value::from(vec![Value::from(x), Value::from(y)]))
+                .collect::<Vec<_>>(),
+        ),
+    );
+    d.insert(
+        "screenPoints".to_string(),
         Value::from(
             guarded
                 .iter()
@@ -2965,6 +3199,9 @@ fn real_pointer_step(
             d.insert("ok".to_string(), Value::from(false));
             d.insert("error".to_string(), Value::from(fe));
         }
+    }
+    if let Some(before) = &before {
+        apply_pixel_verify(&mut d, target, before);
     }
     Ok(d)
 }
@@ -3306,7 +3543,7 @@ pub fn do_burst(args: &DoArgs) -> String {
         .map(|d| d.trim().eq_ignore_ascii_case("hidden"))
         .unwrap_or(false);
 
-    let target_lock: Option<crate::target::TargetLock> = match args.target.as_ref() {
+    let mut target_lock: Option<crate::target::TargetLock> = match args.target.as_ref() {
         None | Some(Value::Null) => None,
         Some(v) => {
             let spec = match crate::target::TargetSpec::parse(v) {
@@ -3331,7 +3568,7 @@ pub fn do_burst(args: &DoArgs) -> String {
     let mut hidden_win_pid: u32 = 0;
 
     let bg_mode = background.is_some() || hidden_mode || target_lock.is_some();
-    let (bg_hwnd, bg_error): (Option<i64>, Option<String>) = if let Some(l) = &target_lock {
+    let (mut bg_hwnd, bg_error): (Option<i64>, Option<String>) = if let Some(l) = &target_lock {
         (Some(l.hwnd), None)
     } else if hidden_mode {
         let prog = match background.as_deref() {
@@ -3406,6 +3643,7 @@ pub fn do_burst(args: &DoArgs) -> String {
         false
     };
     let mut posted_total: i64 = 0;
+    let mut relock_state = RelockState::default();
 
     let mut st = Burst {
         pending: Vec::new(),
@@ -3444,6 +3682,7 @@ pub fn do_burst(args: &DoArgs) -> String {
             break;
         }
         let t0 = Instant::now();
+        let mut healed_relock = false;
         let ad = match a {
             Value::Object(m) if m.contains_key("type") => m,
             _ => {
@@ -3464,6 +3703,40 @@ pub fn do_burst(args: &DoArgs) -> String {
         let typ = typ_v.as_str().unwrap_or("\u{0}");
         let has_element =
             matches!(ad.get("element"), Some(v) if py_truthy(v) && !py_str(v).trim().is_empty());
+        let key_name_check: Option<(&str, String)> = if typ == "key" {
+            match ad.get("name") {
+                Some(Value::String(s)) if !s.trim().is_empty() && vk_of(s).is_ok() => None,
+                Some(Value::String(s)) => Some(("name", s.clone())),
+                other => Some(("name", other.map(py_str).unwrap_or_default())),
+            }
+        } else if typ == "hotkey" {
+            let strings: Option<Vec<String>> = match ad.get("keys") {
+                Some(Value::Array(a)) if !a.is_empty() => {
+                    Some(a.iter().map(py_str).collect::<Vec<_>>())
+                }
+                Some(Value::String(s)) if !s.trim().is_empty() => {
+                    Some(s.chars().map(|c| c.to_string()).collect::<Vec<_>>())
+                }
+                _ => None,
+            };
+            match strings {
+                Some(v) if v.iter().all(|s| !s.trim().is_empty() && vk_of(s).is_ok()) => None,
+                Some(v) => Some((
+                    "keys[]",
+                    v.into_iter()
+                        .find(|s| s.trim().is_empty() || vk_of(s).is_err())
+                        .unwrap_or_default(),
+                )),
+                None => Some(("keys[]", ad.get("keys").map(py_str).unwrap_or_default())),
+            }
+        } else {
+            None
+        };
+        if let Some((arg, got)) = key_name_check {
+            let m = key_name_refusal(i, &typ_v, arg, &got, &t0);
+            st.results.push(m);
+            continue;
+        }
         if !crate::gate::uia_text_permitted(private_desktop)
             && (typ == "set_value" || (typ == "type" && has_element))
         {
@@ -3512,12 +3785,18 @@ pub fn do_burst(args: &DoArgs) -> String {
             st.results.push(m);
             continue;
         }
-        // `delivery:"sendinput"` is still refused unless the caller ALSO
-        // opted in at the top level with a locked target and a pointer verb.
-        // There is no implicit foreground/input path.
-        let sendinput_opted = args.allow_cursor
-            && bg_hwnd.is_some()
-            && matches!(typ, "move" | "click" | "down" | "up" | "drag" | "scroll");
+        // Real input is never implicit: the pointer needs allow_cursor and
+        // the keyboard needs allow_foreground, each with a locked target.
+        // Default auto stays posted even when either flag is present.
+        let keyboard_sendinput_opted = args.allow_foreground
+            && target_lock.is_some()
+            && matches!(typ, "type" | "key" | "hotkey")
+            && !has_element
+            && delivery == "sendinput";
+        let sendinput_opted = keyboard_sendinput_opted
+            || (args.allow_cursor
+                && bg_hwnd.is_some()
+                && matches!(typ, "move" | "click" | "down" | "up" | "drag" | "scroll"));
         if delivery == "sendinput" && !sendinput_opted {
             let e = crate::gate::no_foreground_policy(&format!("{typ} delivery:\"sendinput\""));
             let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
@@ -3536,11 +3815,30 @@ pub fn do_burst(args: &DoArgs) -> String {
             st.results.push(m);
             continue;
         }
-        if let Some(l) = &target_lock {
-            if let Err(e) = l.revalidate() {
+        let revalidate_error = target_lock.as_ref().and_then(|l| l.revalidate().err());
+        if let Some(e) = revalidate_error {
+            let spec = target_lock.as_ref().unwrap().spec.clone();
+            let relocked_now = relock_after_gone(&mut relock_state, e.code, || {
+                match crate::target::lock(&spec) {
+                    Ok(next) if next.revalidate().is_ok() => {
+                        target_lock = Some(next.clone());
+                        bg_hwnd = Some(next.hwnd);
+                        true
+                    }
+                    _ => false,
+                }
+            });
+            if relocked_now {
+                healed_relock = true;
+            } else {
                 let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                 m.insert("code".to_string(), Value::from(e.code));
                 m.insert("error".to_string(), Value::from(e.text()));
+                m.insert("relocked".to_string(), Value::from(false));
+                m.insert(
+                    "relock_attempts".to_string(),
+                    Value::from(relock_state.attempts as i64),
+                );
                 if let Some(c) = e.candidates {
                     m.insert(
                         "candidates".to_string(),
@@ -3591,6 +3889,19 @@ pub fn do_burst(args: &DoArgs) -> String {
                 || keyboard_postable
                 || (typ == "scroll" && !has_scroll_element))
                 && !(has_element && matches!(typ, "type" | "click")));
+        let selected_delivery = if gate_delivery == crate::gate::Delivery::Cursor {
+            "sendinput"
+        } else if gate_delivery == crate::gate::Delivery::Foreground {
+            "foreground"
+        } else if gate_delivery == crate::gate::Delivery::Uia {
+            "uia"
+        } else if keyboard_sendinput_opted {
+            "sendinput"
+        } else if gate_delivery == crate::gate::Delivery::Posted {
+            "posted"
+        } else {
+            "none"
+        };
 
         let step: Result<Option<Map<String, Value>>, String> = (|| {
             if gate_delivery == crate::gate::Delivery::Cursor {
@@ -3663,14 +3974,26 @@ pub fn do_burst(args: &DoArgs) -> String {
                     m.insert("posted".to_string(), Value::from(0));
                     m.insert("dry_run".to_string(), Value::from(true));
                     m.insert("note".to_string(), Value::from(BG_NOTE));
+                    if typ == "click" {
+                        if let Ok(point) = bg_point(bg_hwnd.unwrap_or(0), ad, target_lock.is_some())
+                        {
+                            echo_point(&mut m, point);
+                        }
+                    }
                     return Ok(Some(m));
                 }
-                let (ok_b, err_b, n_b) = bg_execute(
-                    bg_hwnd.unwrap_or(0),
-                    ad,
-                    target_lock.is_some(),
-                    private_desktop,
-                );
+                let verify = if matches!(typ, "scroll" | "drag") {
+                    verify_arg(ad, false)?
+                } else {
+                    false
+                };
+                let target = bg_hwnd.unwrap_or(0);
+                let before = match before_verify(i, &typ_v, target, verify, &t0) {
+                    Ok(b) => b,
+                    Err(m) => return Ok(Some(m)),
+                };
+                let (ok_b, err_b, n_b) =
+                    bg_execute(target, ad, target_lock.is_some(), private_desktop);
                 posted_total += n_b;
                 let mut m = base_entry(i, &typ_v, ok_b, elapsed_ms(&t0));
                 m.insert("mode".to_string(), Value::from("background"));
@@ -3683,6 +4006,12 @@ pub fn do_burst(args: &DoArgs) -> String {
                 if typ == "click" {
                     m.insert("delivered".to_string(), Value::from("posted"));
                     m.insert("effect".to_string(), Value::from("unverified"));
+                    if let Ok(point) = bg_point(target, ad, target_lock.is_some()) {
+                        echo_point(&mut m, point);
+                    }
+                }
+                if let Some(before) = &before {
+                    apply_pixel_verify(&mut m, target, before);
                 }
                 if let Some(e) = err_b {
                     m.insert("error".to_string(), Value::from(e));
@@ -3969,6 +4298,9 @@ pub fn do_burst(args: &DoArgs) -> String {
                 d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
                 d.insert("resolution".to_string(), Value::from("found"));
                 let centre = element_centre_client(tgt, &entry);
+                if let Ok((cx, cy)) = centre {
+                    echo_point(&mut d, (cx, cy));
+                }
                 if dry_run {
                     if let Err(r) = centre {
                         if model.backend != "uia" {
@@ -4265,12 +4597,71 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("blocked_by_uipi".to_string(), Value::from(true));
                     return Ok(Some(d));
                 }
+                let verify = verify_arg(ad, false)?;
+                let sendinput = keyboard_sendinput_opted;
                 if dry_run {
                     let mut d = base_entry(i, &typ_v, true, elapsed_ms(&t0));
                     d.insert("dry_run".to_string(), Value::from(true));
                     d.insert("delivered".to_string(), Value::from("posted"));
+                    d.insert(
+                        "delivery".to_string(),
+                        Value::from(if sendinput { "sendinput" } else { "posted" }),
+                    );
                     d.insert("effect".to_string(), Value::from("unverified"));
                     d.insert("posted".to_string(), Value::from(0));
+                    return Ok(Some(d));
+                }
+                let before = match before_verify(i, &typ_v, tgt, verify, &t0) {
+                    Ok(b) => b,
+                    Err(m) => return Ok(Some(m)),
+                };
+                if sendinput {
+                    let reacquired = match ensure_keyboard_foreground(tgt, args.allow_foreground) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                            let code = if e.starts_with(crate::gate::NO_FOREGROUND_POLICY) {
+                                crate::gate::NO_FOREGROUND_POLICY
+                            } else {
+                                TARGET_NOT_FOREGROUND
+                            };
+                            d.insert("code".to_string(), Value::from(code));
+                            d.insert("error".to_string(), Value::from(e));
+                            d.insert("delivery".to_string(), Value::from("none"));
+                            return Ok(Some(d));
+                        }
+                    };
+                    if crate::cancel::cancelled() {
+                        let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                        d.insert("delivered".to_string(), Value::from("sendinput"));
+                        d.insert("effect".to_string(), Value::from("unverified"));
+                        d.insert("error".to_string(), Value::from("cancelled"));
+                        d.insert("posted".to_string(), Value::from(0));
+                        return Ok(Some(d));
+                    }
+                    let mut events = Vec::with_capacity(text.chars().count() * 2);
+                    for unit in utf16_units(&text) {
+                        events.push(keyboard_input(0, unit, KEYEVENTF_UNICODE));
+                        events.push(keyboard_input(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+                    }
+                    let sent = events.len() as i64;
+                    let mut d = base_entry(i, &typ_v, true, elapsed_ms(&t0));
+                    d.insert("delivered".to_string(), Value::from("sendinput"));
+                    d.insert("delivery".to_string(), Value::from("sendinput"));
+                    d.insert("via".to_string(), Value::from("sendinput"));
+                    d.insert("effect".to_string(), Value::from("unverified"));
+                    d.insert("posted".to_string(), Value::from(0));
+                    d.insert("focus_reacquired".to_string(), Value::from(reacquired));
+                    if let Err(e) = st.send_keyboard(&events) {
+                        d.insert("ok".to_string(), Value::from(false));
+                        d.insert("error".to_string(), Value::from(e));
+                        return Ok(Some(d));
+                    }
+                    d.insert("events_sent".to_string(), Value::from(sent));
+                    if let Some(before) = &before {
+                        apply_pixel_verify(&mut d, tgt, before);
+                    }
+                    d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                     return Ok(Some(d));
                 }
                 let dest = bg_text_target(tgt);
@@ -4293,6 +4684,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                 }
                 let mut d = base_entry(i, &typ_v, !failed, elapsed_ms(&t0));
                 d.insert("delivered".to_string(), Value::from("posted"));
+                d.insert("delivery".to_string(), Value::from("posted"));
                 d.insert("effect".to_string(), Value::from("unverified"));
                 d.insert("posted".to_string(), Value::from(posted));
                 if failed {
@@ -4301,15 +4693,20 @@ pub fn do_burst(args: &DoArgs) -> String {
                         Value::from("PostMessage failed: the target did not accept the text"),
                     );
                 }
+                if !failed {
+                    if let Some(before) = &before {
+                        apply_pixel_verify(&mut d, tgt, before);
+                    }
+                }
                 d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                 return Ok(Some(d));
             }
             if typ == "key" {
-                let name = match ad.get("name") {
-                    None => String::new(),
-                    Some(v) => py_str(v),
+                let name = ad.get("name").map(py_str).unwrap_or_default();
+                let code = match vk_of(&name) {
+                    Ok(c) => c,
+                    Err(_) => return Ok(Some(key_name_refusal(i, &typ_v, "name", &name, &t0))),
                 };
-                let code = vk_of(&name)?;
                 let hold_ms = opt_py_int(ad, "hold_ms", 80)?;
                 let repeat = opt_py_int(ad, "repeat", 1)?;
                 let gap_ms = opt_py_int(ad, "gap_ms", 0)?;
@@ -4322,16 +4719,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                 if !(0..=60000).contains(&gap_ms) {
                     return Err(format!("gap_ms out of range 0..60000 (got {gap_ms})"));
                 }
-                let verify = match ad.get("verify") {
-                    None | Some(Value::Null) => true,
-                    Some(Value::Bool(b)) => *b,
-                    Some(v) => {
-                        return Err(format!(
-                            "verify must be a boolean (got {})",
-                            crate::py_repr_value(v)
-                        ));
-                    }
-                };
+                let verify = verify_arg(ad, true)?;
                 let Some(lock) = target_lock.as_ref() else {
                     let e = crate::gate::GateError {
                         code: crate::gate::TARGET_REQUIRED,
@@ -4355,21 +4743,93 @@ pub fn do_burst(args: &DoArgs) -> String {
                     let mut d = base_entry(i, &typ_v, true, elapsed_ms(&t0));
                     d.insert("dry_run".to_string(), Value::from(true));
                     d.insert("delivered".to_string(), Value::from("posted"));
+                    d.insert(
+                        "delivery".to_string(),
+                        Value::from(if keyboard_sendinput_opted {
+                            "sendinput"
+                        } else {
+                            "posted"
+                        }),
+                    );
                     d.insert("effect".to_string(), Value::from("unverified"));
                     d.insert("posted".to_string(), Value::from(0));
                     return Ok(Some(d));
                 }
-                let before = match (verify, verify_capture(tgt)) {
-                    (true, Ok(im)) => Some(im),
-                    (true, Err(e)) => {
+                let before = match before_verify(i, &typ_v, tgt, verify, &t0) {
+                    Ok(b) => b,
+                    Err(m) => return Ok(Some(m)),
+                };
+                if keyboard_sendinput_opted {
+                    let reacquired = match ensure_keyboard_foreground(tgt, args.allow_foreground) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                            let code = if e.starts_with(crate::gate::NO_FOREGROUND_POLICY) {
+                                crate::gate::NO_FOREGROUND_POLICY
+                            } else {
+                                TARGET_NOT_FOREGROUND
+                            };
+                            d.insert("code".to_string(), Value::from(code));
+                            d.insert("error".to_string(), Value::from(e));
+                            d.insert("delivery".to_string(), Value::from("none"));
+                            return Ok(Some(d));
+                        }
+                    };
+                    if crate::cancel::cancelled() {
                         let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                        d.insert("delivered".to_string(), Value::from("none"));
+                        d.insert("delivered".to_string(), Value::from("sendinput"));
                         d.insert("effect".to_string(), Value::from("unverified"));
+                        d.insert("error".to_string(), Value::from("cancelled"));
+                        d.insert("posted".to_string(), Value::from(0));
+                        return Ok(Some(d));
+                    }
+                    let mut events = Vec::new();
+                    for _ in 0..repeat {
+                        match code {
+                            KeyCode::Vk(vk, shift) => {
+                                if shift {
+                                    events.push(keyboard_input(VK_SHIFT, 0, 0));
+                                }
+                                let scan =
+                                    unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 };
+                                events.push(keyboard_input(vk, scan, 0));
+                                events.push(keyboard_input(vk, scan, KEYEVENTF_KEYUP));
+                                if shift {
+                                    events.push(keyboard_input(VK_SHIFT, 0, KEYEVENTF_KEYUP));
+                                }
+                            }
+                            KeyCode::Uni(ch) => {
+                                for unit in utf16_units(&ch.to_string()) {
+                                    events.push(keyboard_input(0, unit, KEYEVENTF_UNICODE));
+                                    events.push(keyboard_input(
+                                        0,
+                                        unit,
+                                        KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    let sent = events.len() as i64;
+                    let mut d = base_entry(i, &typ_v, true, elapsed_ms(&t0));
+                    d.insert("delivered".to_string(), Value::from("sendinput"));
+                    d.insert("delivery".to_string(), Value::from("sendinput"));
+                    d.insert("via".to_string(), Value::from("sendinput"));
+                    d.insert("effect".to_string(), Value::from("unverified"));
+                    d.insert("posted".to_string(), Value::from(0));
+                    d.insert("focus_reacquired".to_string(), Value::from(reacquired));
+                    if let Err(e) = st.send_keyboard(&events) {
+                        d.insert("ok".to_string(), Value::from(false));
                         d.insert("error".to_string(), Value::from(e));
                         return Ok(Some(d));
                     }
-                    (false, _) => None,
-                };
+                    d.insert("events_sent".to_string(), Value::from(sent));
+                    if let Some(before) = &before {
+                        apply_pixel_verify(&mut d, tgt, before);
+                    }
+                    d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    return Ok(Some(d));
+                }
                 let downs = posted_key_downs(&code);
                 let ups = posted_key_ups(&code);
                 let mut posted = 0i64;
@@ -4448,6 +4908,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                 }
                 let mut d = base_entry(i, &typ_v, !failed, elapsed_ms(&t0));
                 d.insert("delivered".to_string(), Value::from("posted"));
+                d.insert("delivery".to_string(), Value::from("posted"));
                 d.insert("posted".to_string(), Value::from(posted));
                 if failed {
                     d.insert("effect".to_string(), Value::from("unverified"));
@@ -4461,46 +4922,8 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("effect".to_string(), Value::from("unverified"));
                     return Ok(Some(d));
                 }
-                let after = match verify_capture(tgt) {
-                    Ok(im) => im,
-                    Err(e) => {
-                        d.insert("ok".to_string(), Value::from(false));
-                        d.insert("effect".to_string(), Value::from("unverified"));
-                        d.insert("error".to_string(), Value::from(e));
-                        return Ok(Some(d));
-                    }
-                };
                 let before = before.expect("verify:true captured before");
-                match crate::cap::pixel_diff(&before, &after, 0, None) {
-                    Ok(diff) => {
-                        d.insert(
-                            "effect".to_string(),
-                            Value::from(if diff.identical {
-                                "unchanged"
-                            } else {
-                                "changed"
-                            }),
-                        );
-                        d.insert("changed".to_string(), Value::from(diff.changed));
-                        d.insert(
-                            "bbox".to_string(),
-                            match diff.bbox {
-                                Some(b) => Value::from(vec![
-                                    Value::from(b[0]),
-                                    Value::from(b[1]),
-                                    Value::from(b[2]),
-                                    Value::from(b[3]),
-                                ]),
-                                None => Value::Null,
-                            },
-                        );
-                    }
-                    Err(e) => {
-                        d.insert("ok".to_string(), Value::from(false));
-                        d.insert("effect".to_string(), Value::from("unverified"));
-                        d.insert("error".to_string(), Value::from(e));
-                    }
-                }
+                apply_pixel_verify(&mut d, tgt, &before);
                 return Ok(Some(d));
             }
             if typ == "hotkey" {
@@ -4517,22 +4940,16 @@ pub fn do_burst(args: &DoArgs) -> String {
                 }
                 let mut codes = Vec::with_capacity(keys.len());
                 for k in &keys {
-                    codes.push(vk_of(k)?);
+                    match vk_of(k) {
+                        Ok(c) => codes.push(c),
+                        Err(_) => return Ok(Some(key_name_refusal(i, &typ_v, "keys[]", k, &t0))),
+                    }
                 }
                 let hold_ms = opt_py_int(ad, "hold_ms", 80)?;
                 if !(0..=60000).contains(&hold_ms) {
                     return Err(format!("hold_ms out of range 0..60000 (got {hold_ms})"));
                 }
-                let verify = match ad.get("verify") {
-                    None | Some(Value::Null) => true,
-                    Some(Value::Bool(b)) => *b,
-                    Some(v) => {
-                        return Err(format!(
-                            "verify must be a boolean (got {})",
-                            crate::py_repr_value(v)
-                        ));
-                    }
-                };
+                let verify = verify_arg(ad, true)?;
                 let Some(lock) = target_lock.as_ref() else {
                     let e = crate::gate::GateError {
                         code: crate::gate::TARGET_REQUIRED,
@@ -4556,21 +4973,108 @@ pub fn do_burst(args: &DoArgs) -> String {
                     let mut d = base_entry(i, &typ_v, true, elapsed_ms(&t0));
                     d.insert("dry_run".to_string(), Value::from(true));
                     d.insert("delivered".to_string(), Value::from("posted"));
+                    d.insert(
+                        "delivery".to_string(),
+                        Value::from(if keyboard_sendinput_opted {
+                            "sendinput"
+                        } else {
+                            "posted"
+                        }),
+                    );
                     d.insert("effect".to_string(), Value::from("unverified"));
                     d.insert("posted".to_string(), Value::from(0));
                     return Ok(Some(d));
                 }
-                let before = match (verify, verify_capture(tgt)) {
-                    (true, Ok(im)) => Some(im),
-                    (true, Err(e)) => {
+                let before = match before_verify(i, &typ_v, tgt, verify, &t0) {
+                    Ok(b) => b,
+                    Err(m) => return Ok(Some(m)),
+                };
+                if keyboard_sendinput_opted {
+                    let reacquired = match ensure_keyboard_foreground(tgt, args.allow_foreground) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                            let code = if e.starts_with(crate::gate::NO_FOREGROUND_POLICY) {
+                                crate::gate::NO_FOREGROUND_POLICY
+                            } else {
+                                TARGET_NOT_FOREGROUND
+                            };
+                            d.insert("code".to_string(), Value::from(code));
+                            d.insert("error".to_string(), Value::from(e));
+                            d.insert("delivery".to_string(), Value::from("none"));
+                            return Ok(Some(d));
+                        }
+                    };
+                    if crate::cancel::cancelled() {
                         let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                        d.insert("delivered".to_string(), Value::from("none"));
+                        d.insert("delivered".to_string(), Value::from("sendinput"));
                         d.insert("effect".to_string(), Value::from("unverified"));
+                        d.insert("error".to_string(), Value::from("cancelled"));
+                        d.insert("posted".to_string(), Value::from(0));
+                        return Ok(Some(d));
+                    }
+                    let mut events = Vec::new();
+                    for code in &codes {
+                        match code {
+                            KeyCode::Vk(vk, shift) => {
+                                if *shift {
+                                    events.push(keyboard_input(VK_SHIFT, 0, 0));
+                                }
+                                let scan =
+                                    unsafe { MapVirtualKeyW(*vk as u32, MAPVK_VK_TO_VSC) as u16 };
+                                events.push(keyboard_input(*vk, scan, 0));
+                                if *shift {
+                                    events.push(keyboard_input(VK_SHIFT, 0, KEYEVENTF_KEYUP));
+                                }
+                            }
+                            KeyCode::Uni(ch) => {
+                                for unit in utf16_units(&ch.to_string()) {
+                                    events.push(keyboard_input(0, unit, KEYEVENTF_UNICODE));
+                                }
+                            }
+                        }
+                    }
+                    for code in codes.iter().rev() {
+                        match code {
+                            KeyCode::Vk(vk, shift) => {
+                                let scan =
+                                    unsafe { MapVirtualKeyW(*vk as u32, MAPVK_VK_TO_VSC) as u16 };
+                                events.push(keyboard_input(*vk, scan, KEYEVENTF_KEYUP));
+                                if *shift {
+                                    events.push(keyboard_input(VK_SHIFT, 0, KEYEVENTF_KEYUP));
+                                }
+                            }
+                            KeyCode::Uni(ch) => {
+                                for unit in utf16_units(&ch.to_string()) {
+                                    events.push(keyboard_input(
+                                        0,
+                                        unit,
+                                        KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    let sent = events.len() as i64;
+                    let mut d = base_entry(i, &typ_v, true, elapsed_ms(&t0));
+                    d.insert("delivered".to_string(), Value::from("sendinput"));
+                    d.insert("delivery".to_string(), Value::from("sendinput"));
+                    d.insert("via".to_string(), Value::from("sendinput"));
+                    d.insert("effect".to_string(), Value::from("unverified"));
+                    d.insert("posted".to_string(), Value::from(0));
+                    d.insert("focus_reacquired".to_string(), Value::from(reacquired));
+                    if let Err(e) = st.send_keyboard(&events) {
+                        d.insert("ok".to_string(), Value::from(false));
                         d.insert("error".to_string(), Value::from(e));
                         return Ok(Some(d));
                     }
-                    (false, _) => None,
-                };
+                    d.insert("events_sent".to_string(), Value::from(sent));
+                    if let Some(before) = &before {
+                        apply_pixel_verify(&mut d, tgt, before);
+                    }
+                    d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    return Ok(Some(d));
+                }
                 let downs: Vec<(u32, u64, LPARAM)> =
                     codes.iter().flat_map(posted_key_downs).collect();
                 let ups: Vec<(u32, u64, LPARAM)> =
@@ -4622,6 +5126,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                 }
                 let mut d = base_entry(i, &typ_v, !failed, elapsed_ms(&t0));
                 d.insert("delivered".to_string(), Value::from("posted"));
+                d.insert("delivery".to_string(), Value::from("posted"));
                 d.insert("posted".to_string(), Value::from(posted));
                 if failed {
                     d.insert("effect".to_string(), Value::from("unverified"));
@@ -4635,46 +5140,8 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("effect".to_string(), Value::from("unverified"));
                     return Ok(Some(d));
                 }
-                let after = match verify_capture(tgt) {
-                    Ok(im) => im,
-                    Err(e) => {
-                        d.insert("ok".to_string(), Value::from(false));
-                        d.insert("effect".to_string(), Value::from("unverified"));
-                        d.insert("error".to_string(), Value::from(e));
-                        return Ok(Some(d));
-                    }
-                };
                 let before = before.expect("verify:true captured before");
-                match crate::cap::pixel_diff(&before, &after, 0, None) {
-                    Ok(diff) => {
-                        d.insert(
-                            "effect".to_string(),
-                            Value::from(if diff.identical {
-                                "unchanged"
-                            } else {
-                                "changed"
-                            }),
-                        );
-                        d.insert("changed".to_string(), Value::from(diff.changed));
-                        d.insert(
-                            "bbox".to_string(),
-                            match diff.bbox {
-                                Some(b) => Value::from(vec![
-                                    Value::from(b[0]),
-                                    Value::from(b[1]),
-                                    Value::from(b[2]),
-                                    Value::from(b[3]),
-                                ]),
-                                None => Value::Null,
-                            },
-                        );
-                    }
-                    Err(e) => {
-                        d.insert("ok".to_string(), Value::from(false));
-                        d.insert("effect".to_string(), Value::from("unverified"));
-                        d.insert("error".to_string(), Value::from(e));
-                    }
-                }
+                apply_pixel_verify(&mut d, tgt, &before);
                 return Ok(Some(d));
             }
             if typ == "clipboard_set" {
@@ -5322,11 +5789,28 @@ pub fn do_burst(args: &DoArgs) -> String {
         })();
 
         match step {
-            Ok(Some(m)) => st.results.push(m),
+            Ok(Some(mut m)) => {
+                if !m.contains_key("delivery") {
+                    let d = if m.get("ok") == Some(&Value::from(true)) {
+                        selected_delivery
+                    } else {
+                        "none"
+                    };
+                    m.insert("delivery".to_string(), Value::from(d));
+                }
+                if healed_relock {
+                    m.insert("relocked".to_string(), Value::from(true));
+                }
+                st.results.push(m);
+            }
             Ok(None) => {}
             Err(e) => {
                 let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                 m.insert("error".to_string(), Value::from(e));
+                m.insert("delivery".to_string(), Value::from("none"));
+                if healed_relock {
+                    m.insert("relocked".to_string(), Value::from(true));
+                }
                 st.results.push(m);
             }
         }
@@ -5569,6 +6053,11 @@ pub fn do_burst(args: &DoArgs) -> String {
         st.calls = 0;
         st.events = 0;
     }
+    for r in &mut st.results {
+        if !r.contains_key("delivery") {
+            r.insert("delivery".to_string(), Value::from("none"));
+        }
+    }
     let mut payload = Map::new();
     let failed = st
         .results
@@ -5648,6 +6137,11 @@ pub fn do_burst(args: &DoArgs) -> String {
             )),
         );
         payload.insert("posted_messages".to_string(), Value::from(posted_total));
+        payload.insert(
+            "relocks".to_string(),
+            Value::from(relock_state.attempts as i64),
+        );
+        payload.insert("relocked".to_string(), Value::from(relock_state.relocked));
         if let Some(be) = bg_error {
             payload.insert("background_error".to_string(), Value::from(be));
         }
@@ -5669,6 +6163,226 @@ pub fn do_burst(args: &DoArgs) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_name_errors_name_the_argument_and_the_valid_set() {
+        for (action, arg, got) in [
+            (serde_json::json!({"type": "key"}), "name", ""),
+            (
+                serde_json::json!({"type": "key", "name": "F99"}),
+                "name",
+                "F99",
+            ),
+            (
+                serde_json::json!({"type": "hotkey", "keys": []}),
+                "keys[]",
+                "",
+            ),
+            (
+                serde_json::json!({"type": "hotkey", "keys": ["ctrl", "F99"]}),
+                "keys[]",
+                "F99",
+            ),
+        ] {
+            let payload = sc(&do_burst(&DoArgs::new(&[action])));
+            let r = &payload["results"][0];
+            assert_eq!(r["code"], Value::from(BAD_KEY_NAME), "{r}");
+            assert_eq!(r["arg"], Value::from(arg), "{r}");
+            let error = r["error"].as_str().unwrap_or_default();
+            assert!(error.contains(arg), "{error}");
+            assert!(
+                error.contains("enter") && error.contains("return"),
+                "{error}"
+            );
+            assert!(error.contains(got), "{error}");
+            assert!(!error.contains("unknown key name"), "{error}");
+        }
+        println!("KEY_NAME_ERROR_OK code={BAD_KEY_NAME} arg=name|keys[]");
+    }
+
+    #[test]
+    fn relock_helper_attempts_once_and_reports_success() {
+        let mut state = RelockState::default();
+        let mut calls = 0;
+        let first = relock_after_gone(&mut state, crate::target::GONE, || {
+            calls += 1;
+            true
+        });
+        let second = relock_after_gone(&mut state, crate::target::GONE, || {
+            calls += 1;
+            true
+        });
+        assert!(first && state.relocked && state.attempts == 1 && calls == 1);
+        assert!(!second && state.attempts == 1 && calls == 1, "exactly once");
+        let mut other = RelockState::default();
+        assert!(!relock_after_gone(&mut other, "target_gone", || false));
+        assert_eq!(other.attempts, 1, "a failed attempt is still consumed");
+        println!("RELOCK_ONCE_OK attempts=1 calls=1");
+    }
+
+    #[test]
+    fn dry_run_selects_sendinput_only_with_the_foreground_opt_in() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::new();
+        let target = serde_json::json!({"hwnd": fx.hwnd_i64()});
+        for (delivery, allow, want) in [
+            ("auto", false, "posted"),
+            ("sendinput", false, "posted"),
+            ("auto", true, "posted"),
+            ("sendinput", true, "sendinput"),
+        ] {
+            let actions = [serde_json::json!({
+                "type": "key", "name": "a", "delivery": delivery, "verify": false
+            })];
+            let out = do_burst(&DoArgs {
+                dry_run: true,
+                target: Some(target.clone()),
+                allow_foreground: allow,
+                ..DoArgs::new(&actions)
+            });
+            let payload = sc(&out);
+            let r = &payload["results"][0];
+            if delivery == "sendinput" && !allow {
+                assert_eq!(
+                    r["code"],
+                    Value::from(crate::gate::NO_FOREGROUND_POLICY),
+                    "{r}"
+                );
+                continue;
+            }
+            assert_eq!(r["delivery"], Value::from(want), "{r}");
+            assert_eq!(
+                r["delivered"],
+                Value::from("none"),
+                "dry run delivers nothing: {r}"
+            );
+        }
+        assert_eq!(
+            sc(&do_burst(&DoArgs::dry(&[serde_json::json!({
+                "type": "type", "text": "hi", "delivery": "sendinput"
+            })])))["results"][0]["code"],
+            Value::from(crate::gate::NO_FOREGROUND_POLICY),
+            "no target never buys real input"
+        );
+        println!("DELIVERY_SELECTION_OK posted-default sendinput-opt-in");
+    }
+
+    #[test]
+    fn type_verify_reports_changed_and_bbox_fields() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::new();
+        let target = serde_json::json!({"hwnd": fx.hwnd_i64()});
+        let out = do_burst(&DoArgs {
+            target: Some(target.clone()),
+            ..DoArgs::new(&[serde_json::json!({
+                "type": "type", "text": "hi", "verify": true
+            })])
+        });
+        let payload = sc(&out);
+        let r = &payload["results"][0];
+        assert_eq!(r["ok"], Value::from(true), "{r}");
+        assert_eq!(r["delivered"], Value::from("posted"), "{r}");
+        assert_eq!(
+            r["effect"],
+            Value::from("unchanged"),
+            "fixture swallows chars: {r}"
+        );
+        assert_eq!(r["changed"], Value::from(0), "{r}");
+        assert!(r["bbox"].is_null(), "{r}");
+        let plain = sc(&do_burst(&DoArgs {
+            target: Some(target),
+            ..DoArgs::new(&[serde_json::json!({
+                "type": "type", "text": "hi", "verify": false
+            })])
+        }));
+        assert_eq!(plain["results"][0]["effect"], Value::from("unverified"));
+        assert!(plain["results"][0].get("changed").is_none());
+        println!("TYPE_VERIFY_OK changed=0 bbox=null");
+    }
+
+    #[test]
+    fn click_reply_echoes_the_resolved_client_point() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::new();
+        let out = do_burst(&DoArgs {
+            target: Some(serde_json::json!({"hwnd": fx.hwnd_i64()})),
+            ..DoArgs::new(&[serde_json::json!({
+                "type": "click", "x": 20, "y": 90
+            })])
+        });
+        let r = sc(&out)["results"][0].clone();
+        assert_eq!(r["point"], serde_json::json!([20, 90]), "{r}");
+        assert_eq!(r["coordSpace"], Value::from("client"), "{r}");
+        assert_eq!(r["delivery"], Value::from("posted"), "{r}");
+        println!("CLICK_ECHO_OK point=[20,90] coordSpace=client");
+    }
+
+    #[test]
+    fn scroll_and_drag_verify_report_changed_fields() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::new();
+        let target = serde_json::json!({"hwnd": fx.hwnd_i64()});
+        for action in [
+            serde_json::json!({"type": "scroll", "x": 100, "y": 180, "verify": true}),
+            serde_json::json!({"type": "drag", "from": [20, 140], "to": [60, 140], "verify": true}),
+        ] {
+            let out = do_burst(&DoArgs {
+                target: Some(target.clone()),
+                ..DoArgs::new(&[action])
+            });
+            let r = sc(&out)["results"][0].clone();
+            assert_eq!(r["ok"], Value::from(true), "{r}");
+            assert!(r["changed"].is_i64(), "{r}");
+            assert!(r.get("bbox").is_some(), "{r}");
+            assert!(
+                matches!(r["effect"].as_str(), Some("changed" | "unchanged")),
+                "{r}"
+            );
+        }
+        println!("SCROLL_DRAG_VERIFY_OK changed+bbox");
+    }
+
+    #[test]
+    fn target_gone_relocks_at_most_once_and_reports_attempts() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::new();
+        let hwnd = fx.hwnd_i64();
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            unsafe {
+                PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0);
+            }
+        });
+        let actions = [
+            serde_json::json!({"type": "wait", "ms": 1}),
+            serde_json::json!({"type": "wait", "ms": 400}),
+            serde_json::json!({"type": "type", "text": "x", "verify": false}),
+            serde_json::json!({"type": "type", "text": "y", "verify": false}),
+        ];
+        let out = do_burst(&DoArgs {
+            target: Some(serde_json::json!({"hwnd": hwnd})),
+            ..DoArgs::new(&actions)
+        });
+        let _ = closer.join();
+        let payload = sc(&out);
+        let results = payload["results"].as_array().unwrap();
+        assert_eq!(results[0]["ok"], Value::from(true), "{results:?}");
+        assert_eq!(results[1]["ok"], Value::from(true), "{results:?}");
+        assert_eq!(
+            results[2]["code"],
+            Value::from(crate::target::GONE),
+            "{results:?}"
+        );
+        assert_eq!(results[2]["relocked"], Value::from(false), "{results:?}");
+        assert_eq!(results[2]["relock_attempts"], Value::from(1), "{results:?}");
+        assert_eq!(
+            results[3]["relock_attempts"],
+            Value::from(1),
+            "no second attempt: {results:?}"
+        );
+        assert_eq!(payload["relocks"], Value::from(1), "{payload}");
+        println!("RELOCK_ONCE_OK attempts=1 relocked=false");
+    }
 
     /// Stub resolver for the pure point guard: no window is created and no
     /// API is called, so the decision is tested without a desktop.

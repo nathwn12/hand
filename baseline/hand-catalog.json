@@ -4,14 +4,14 @@
   "counts": {
     "browser": 25,
     "desktop": 7,
-    "live": 44,
+    "live": 45,
     "total": 32
   },
   "live": {
     "capture": {
-      "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\.worktrees\\w1-tokens\\target\\release\\hand.exe",
-      "executableSha256": "sha256:6e7847f20730332472611f37b708cddbb6ad6fb6d02cb2397136657d1fb6c2c8",
-      "reportedVersion": "hand 0.5.3 (5c54da8f8de26a7bdcd0a9bbbf2782d9030401ae-dirty; release)"
+      "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
+      "executableSha256": "sha256:1b6b2122a3333be1333c395b44a4ccdb532689158335786f0f6739b06e592eba",
+      "reportedVersion": "hand 0.6.1 (327a327118cf5feb9a956290a091cd9a777ae8d3-dirty; release)"
     },
     "extra": [
       "browser_assert",
@@ -25,7 +25,8 @@
       "browser_run",
       "browser_trace",
       "browser_wheel",
-      "desktop_record"
+      "desktop_record",
+      "desktop_text"
     ],
     "names": [
       "browser_assert",
@@ -71,14 +72,15 @@
       "desktop_list_windows",
       "desktop_record",
       "desktop_screenshot",
+      "desktop_text",
       "desktop_window"
     ],
     "protocolVersion": "2025-11-25",
-    "toolCount": 44
+    "toolCount": 45
   },
   "notes": [
-    "live: 44 tools published by Q:\\PROJECTS\\PERSONAL\\public\\hand\\.worktrees\\w1-tokens\\target\\release\\hand.exe; the floor is 32",
-    "live: beyond the 32-tool floor: browser_assert, browser_audit, browser_clipboard, browser_context, browser_download, browser_drag, browser_form, browser_metrics, browser_run, browser_trace, browser_wheel, desktop_record"
+    "live: 45 tools published by Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe; the floor is 32",
+    "live: beyond the 32-tool floor: browser_assert, browser_audit, browser_clipboard, browser_context, browser_download, browser_drag, browser_form, browser_metrics, browser_run, browser_trace, browser_wheel, desktop_record, desktop_text"
   ],
   "provenance": {
     "generator": "baseline/scripts/build-hand-catalog.mjs",
@@ -1763,6 +1765,9 @@
                     },
                     "type": {
                       "const": "drag"
+                    },
+                    "verify": {
+                      "type": "boolean"
                     }
                   }
                 },
@@ -1784,6 +1789,9 @@
                     "type": {
                       "const": "scroll"
                     },
+                    "verify": {
+                      "type": "boolean"
+                    },
                     "x": {
                       "type": "integer"
                     },
@@ -1800,6 +1808,14 @@
                     "chunk_ms": {
                       "type": "integer"
                     },
+                    "delivery": {
+                      "enum": [
+                        "auto",
+                        "posted",
+                        "sendinput"
+                      ],
+                      "type": "string"
+                    },
                     "element": {
                       "type": "string"
                     },
@@ -1814,11 +1830,22 @@
                     },
                     "type": {
                       "const": "type"
+                    },
+                    "verify": {
+                      "type": "boolean"
                     }
                   }
                 },
                 {
                   "properties": {
+                    "delivery": {
+                      "enum": [
+                        "auto",
+                        "posted",
+                        "sendinput"
+                      ],
+                      "type": "string"
+                    },
                     "gap_ms": {
                       "type": "integer"
                     },
@@ -1833,11 +1860,22 @@
                     },
                     "type": {
                       "const": "key"
+                    },
+                    "verify": {
+                      "type": "boolean"
                     }
                   }
                 },
                 {
                   "properties": {
+                    "delivery": {
+                      "enum": [
+                        "auto",
+                        "posted",
+                        "sendinput"
+                      ],
+                      "type": "string"
+                    },
                     "keys": {
                       "anyOf": [
                         {
@@ -2107,7 +2145,7 @@
       "legacyName": "do",
       "name": "desktop_do",
       "schemaHash": {
-        "input": "sha256:7150d182b8879809d4a503d339356a66a9d02771beb985cd1d09fab95792c2bc",
+        "input": "sha256:ac5a5937132ce3e36227146fceedd6032f988cfabe9d1cc813029a78e4ffc623",
         "output": null
       },
       "source": "puppet"

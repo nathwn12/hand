@@ -1588,6 +1588,7 @@ pub mod serve;
 pub mod shot;
 pub mod target;
 pub mod uia;
+pub mod vision;
 pub mod winop;
 
 /// Puppet's tool catalog (`{"tools":[...]}`), every tool body unchanged from
@@ -1785,6 +1786,6 @@ mod tests {
         assert_eq!(info["version"], json!(UPSTREAM_VERSION));
         assert_eq!(info["available"], json!(true));
         assert_eq!(info["backend"], json!("uia+win32"));
-        assert_eq!(info["toolCount"], json!(8));
+        assert_eq!(info["toolCount"], json!(9));
     }
 }

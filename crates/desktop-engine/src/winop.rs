@@ -484,8 +484,14 @@ pub fn do_window(a: &WinArgs) -> String {
 
 pub fn do_list_windows(include_app_ids: bool) -> String {
     let mut out: Vec<Map<String, Value>> = Vec::new();
+    // EnumWindows walks top-level windows front to back. Counting only the
+    // rows we actually publish keeps z_index 0 = frontmost with no gaps, and
+    // uses the same order the capture reply's z_index reads.
+    let mut z = 0i64;
     for h in enum_windows() {
-        if let Some(info) = window_info(h, include_app_ids) {
+        if let Some(mut info) = window_info(h, include_app_ids) {
+            info.insert("z_index".to_string(), Value::from(z));
+            z += 1;
             out.push(info);
         }
     }

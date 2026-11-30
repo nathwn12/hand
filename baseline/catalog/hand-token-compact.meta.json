@@ -1,0 +1,404 @@
+{
+  "args": [],
+  "capturedAtLocal": "Tue Dec 01 2026 06:24:19 GMT+0800 (Philippine Standard Time)",
+  "capturedAtUtc": "2026-11-30T22:24:19.226Z",
+  "catalog": {
+    "canonicalHash": "sha256:75abd0e0abaa6b33f0b5447d73dbc77d4b2103a2a80f6a4192662c01273169c5",
+    "duplicateNames": [],
+    "legacyVsModernResultDiff": [
+      "cacheScope",
+      "resultType",
+      "ttlMs"
+    ],
+    "schemaHashes": {
+      "browser_assert": {
+        "input": "sha256:84748cc28665bf438a8812c1976528f0d3785d5136f8de41d35dee7eb5e98071",
+        "output": null
+      },
+      "browser_assert_layout": {
+        "input": "sha256:b00487b6718dfdda1fa82644275da7225b345d62f8aa8096dba27f83978402d0",
+        "output": null
+      },
+      "browser_audit": {
+        "input": "sha256:af5596c042ea951faad568ef18c5ccca64a01acc13df4a724e7d75d4ddce3e84",
+        "output": null
+      },
+      "browser_cdp": {
+        "input": "sha256:ec52f7982cc07fa58343a4fac965162f620ac13b41e9daa8f24a57bc3a4745ad",
+        "output": null
+      },
+      "browser_click": {
+        "input": "sha256:bf63188c8ab4569ace01678c84f8b8e1436bddd5a565126a8e3cf43d13a490d8",
+        "output": null
+      },
+      "browser_clipboard": {
+        "input": "sha256:42057c218c15e27a6e9958e2971d255dfd14d9b0e5b7397879b12c80accd51e2",
+        "output": null
+      },
+      "browser_close": {
+        "input": "sha256:efddc7bd8bbcef73a14eb1ace1ffdaec81e518ef1e13c1e9271d0b8acb694a49",
+        "output": null
+      },
+      "browser_console": {
+        "input": "sha256:e968a6144e092d303ddf23e711729b7aa53a7e1ac781f604eaca020ed17a99b1",
+        "output": null
+      },
+      "browser_context": {
+        "input": "sha256:522e63cd420197e743e4cf425e97e3976366cdadf2d5504ffb5a88d6ba736c8d",
+        "output": null
+      },
+      "browser_dialog": {
+        "input": "sha256:926e3e647958c25b5eb33549172ce288a31c72b38af0eff6ed1e8dfb1859a837",
+        "output": null
+      },
+      "browser_download": {
+        "input": "sha256:63022764313392dc0307547d919e2eefe4e7629c95fcc55f0b571de7b18f75a0",
+        "output": null
+      },
+      "browser_drag": {
+        "input": "sha256:d0311159bf81f56ec87c882cb5829a9ab89ae6ff8c163f61950aec587cd38cbd",
+        "output": null
+      },
+      "browser_evaluate": {
+        "input": "sha256:5b4bce596e1817aab2f77b8894e3415f41d00add0de779aa0cd15c6a9f2e5c9a",
+        "output": null
+      },
+      "browser_fetch_text": {
+        "input": "sha256:b2bc4e14629eaf8ef61bda177aa8adbc73be9ff46d060c622432cf57b867a625",
+        "output": null
+      },
+      "browser_form": {
+        "input": "sha256:746db849cee9f8a54664c8634d4f6b1f4cc318e21a4944fa68847925125b7b5e",
+        "output": null
+      },
+      "browser_history": {
+        "input": "sha256:a7d5688f35f6d1e9a82d48e06e9436dabf9ec255bb9d31912e60720c0696e151",
+        "output": null
+      },
+      "browser_hover": {
+        "input": "sha256:cba4fad44e616ce7d335a0e0eb24175ecc2d9d14e85daded7191944f5369518a",
+        "output": null
+      },
+      "browser_key": {
+        "input": "sha256:038edcb516ef5be75717b90b0c091df25913b911f1e66c18ecffa01f5e5e65a9",
+        "output": null
+      },
+      "browser_layout": {
+        "input": "sha256:7587628e25a2ca20aac96f8ec6f92e4dc12389f2a3aef841bc75a8212d6559e4",
+        "output": null
+      },
+      "browser_metrics": {
+        "input": "sha256:5ef2ecaa0d24f2d99f541697c60e2063c18839c2f239a0ddf8803c2d420ba426",
+        "output": null
+      },
+      "browser_navigate": {
+        "input": "sha256:8a32fc3190c46f3035ccf270a80f999c36b88a01887b46a09fe5b4fdba14a7b3",
+        "output": null
+      },
+      "browser_network": {
+        "input": "sha256:6638836d2656b3ae6f6555e3c25aca3f9b964e25da68efb14253294b18ef7ee2",
+        "output": null
+      },
+      "browser_run": {
+        "input": "sha256:7d4a5788eff73acfb20a92ad3350ce7107089e61c3b5dfaf4ff5c74008d08f1b",
+        "output": null
+      },
+      "browser_screenshot": {
+        "input": "sha256:f94994c2dc31fd0cb6f45210412b9d0a29db6a772d1062865191370cb8300765",
+        "output": null
+      },
+      "browser_select": {
+        "input": "sha256:5c77e65450af7e4ac1311d1eb6242db7dd5f0a004c7aaebcf140ea6dc25571fc",
+        "output": null
+      },
+      "browser_snapshot": {
+        "input": "sha256:7e7b73a71f0893084afded13cce47d102eb5cff01dfc011dcc8b23047a93e33e",
+        "output": null
+      },
+      "browser_storage": {
+        "input": "sha256:3f49fcb0d4eee9739ea4f994bc1929eb4116d0d142d5f3ae115f3ea6509279b3",
+        "output": null
+      },
+      "browser_tabs": {
+        "input": "sha256:17eb969e968c47e01a60053cfdd0d2cb2ea85725a784577be5d24300cdcc650b",
+        "output": null
+      },
+      "browser_targets": {
+        "input": "sha256:c5d24a969c5c9f5a7addd9914accb02297669369ace65cf5ead98aebbd2c4f44",
+        "output": null
+      },
+      "browser_trace": {
+        "input": "sha256:efb054eb446f72a5a5141dc74ecf0dd55ca5214c5d1985aceaecc95e72a7ea47",
+        "output": null
+      },
+      "browser_type": {
+        "input": "sha256:6f691241087d8f55fca589ec3743bb8634a4ace37ab4d77bf34cd8dfd0c55752",
+        "output": null
+      },
+      "browser_upload": {
+        "input": "sha256:3fd7a518082018379bd24ff91eeb21912aedc52a7bc9209d18dd872c8a906384",
+        "output": null
+      },
+      "browser_viewport": {
+        "input": "sha256:dbd6c23d7a1d925590ecea95e440bf493470d28329693b9e10e8b54e96e022b0",
+        "output": null
+      },
+      "browser_visual": {
+        "input": "sha256:c4b1fecdb5b220dd0a86e0b3056aec555dcb3d3443a83012e7f7ea7e45adc013",
+        "output": null
+      },
+      "browser_wait_for": {
+        "input": "sha256:8f8f044228fae9bb7fe4714b61a8f9df9faa790ef674cf7185eedcff3c3fad71",
+        "output": null
+      },
+      "browser_wheel": {
+        "input": "sha256:448031ebcfafb22b5cc4037ba90afa4032f12a2bdc97b3d8c82aa86998dabe23",
+        "output": null
+      },
+      "desktop_cursor": {
+        "input": "sha256:efddc7bd8bbcef73a14eb1ace1ffdaec81e518ef1e13c1e9271d0b8acb694a49",
+        "output": null
+      },
+      "desktop_diff": {
+        "input": "sha256:2b469cf63d29ffe7dbc0fb74a81b56bff4ce65a38d6b23ce45f5fa527a342ee0",
+        "output": null
+      },
+      "desktop_do": {
+        "input": "sha256:ac5a5937132ce3e36227146fceedd6032f988cfabe9d1cc813029a78e4ffc623",
+        "output": null
+      },
+      "desktop_elements": {
+        "input": "sha256:45d9bf936d7aacee2f024ff2081f20a89e410b404280cb59ccca12fd31b136c3",
+        "output": null
+      },
+      "desktop_list_windows": {
+        "input": "sha256:71744f32b4724ad64bf5fc035a8bfc110e016ed94fb1179bc887ca05c2a744ce",
+        "output": null
+      },
+      "desktop_record": {
+        "input": "sha256:ec10613c3b448131b718239c0765cdbd7419152d083fee0cc907aa5d991d3327",
+        "output": null
+      },
+      "desktop_screenshot": {
+        "input": "sha256:e48d50b86c8f22395b5d427ead88456b56faaed3dd4020cd7f21b716b7419a49",
+        "output": null
+      },
+      "desktop_text": {
+        "input": "sha256:bcaa5f3f0b781ea2c520bc76916027c87c0ae62f43cd27a0c046b73acd359206",
+        "output": null
+      },
+      "desktop_window": {
+        "input": "sha256:88dc253af4fd0897e546e2fd456cb7a52584314116f4332895197cf11a2f53bc",
+        "output": null
+      }
+    },
+    "toolCount": 45,
+    "toolNames": [
+      "browser_navigate",
+      "browser_snapshot",
+      "browser_screenshot",
+      "browser_click",
+      "browser_type",
+      "browser_evaluate",
+      "browser_wait_for",
+      "browser_targets",
+      "browser_dialog",
+      "browser_history",
+      "browser_network",
+      "browser_cdp",
+      "browser_console",
+      "browser_upload",
+      "browser_fetch_text",
+      "browser_hover",
+      "browser_select",
+      "browser_key",
+      "browser_viewport",
+      "browser_tabs",
+      "browser_storage",
+      "browser_assert_layout",
+      "browser_layout",
+      "browser_visual",
+      "browser_drag",
+      "browser_wheel",
+      "browser_close",
+      "browser_download",
+      "browser_assert",
+      "browser_audit",
+      "browser_trace",
+      "browser_metrics",
+      "browser_clipboard",
+      "browser_run",
+      "browser_form",
+      "browser_context",
+      "desktop_screenshot",
+      "desktop_diff",
+      "desktop_list_windows",
+      "desktop_window",
+      "desktop_do",
+      "desktop_cursor",
+      "desktop_elements",
+      "desktop_record",
+      "desktop_text"
+    ]
+  },
+  "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
+  "cwd": "Q:\\PROJECTS\\PERSONAL\\public\\hand",
+  "executable": {
+    "bytes": 13528064,
+    "path": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
+    "sha256": "sha256:1b6b2122a3333be1333c395b44a4ccdb532689158335786f0f6739b06e592eba"
+  },
+  "files": {
+    "discover.json": {
+      "bytes": 10614,
+      "canonical": "sha256:deb6960bfdd97070551b74c32e048a642b8e32303507f6c410b40df4945404ba",
+      "path": "baseline\\catalog\\hand-token-compact.discover.json",
+      "sha256": "sha256:cbd4d3e46eb2038a8e5eed198616a52956dfad379298f180a4a42336a6b9921b"
+    },
+    "initialize.json": {
+      "bytes": 10497,
+      "canonical": "sha256:d95b9e46cc1c096829d4c26312a10fb5ed63a2a170f66c171248485ed1b96131",
+      "path": "baseline\\catalog\\hand-token-compact.initialize.json",
+      "sha256": "sha256:8c0211e79d4db40e598d2d0f2354bebda26d53968a7e599fd5b30f2804376439"
+    },
+    "ping.json": {
+      "bytes": 3,
+      "canonical": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "path": "baseline\\catalog\\hand-token-compact.ping.json",
+      "sha256": "sha256:ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+    },
+    "tools.json": {
+      "bytes": 66839,
+      "canonical": "sha256:75abd0e0abaa6b33f0b5447d73dbc77d4b2103a2a80f6a4192662c01273169c5",
+      "path": "baseline\\catalog\\hand-token-compact.tools.json",
+      "sha256": "sha256:33771b6fa8ac9b3234f9bbc5f4209990dcbe116ef8c29139f125e6de5f7e8d5c"
+    },
+    "tools.modern.json": {
+      "bytes": 66908,
+      "canonical": "sha256:8126dd082ca425ca92f6396ce2dd4df1f57c2ea21f42bfd926f8a1e23aa14c83",
+      "path": "baseline\\catalog\\hand-token-compact.tools.modern.json",
+      "sha256": "sha256:d99041eda51e3150556cfdd8f3f96f17b8850c9f164fb0730b9786b307d5fbd6"
+    },
+    "transcript.jsonl": {
+      "bytes": 93124,
+      "path": "baseline\\catalog\\hand-token-compact.transcript.jsonl",
+      "sha256": "sha256:ad8d15feceda6a0b7137b3ed2534d4187c23ac2210b6076088df063fa6d0b7e1"
+    }
+  },
+  "label": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
+  "node": "v26.13.1",
+  "platform": "win32 x64",
+  "requests": {
+    "modernProtocol": "2026-07-28",
+    "protocol": "2025-11-25",
+    "timingsMs": {
+      "discoverMs": 4.143,
+      "initializeMs": 17.75,
+      "pingMs": 0.282,
+      "toolsListModernMs": 3.088,
+      "toolsListMs": 3.188
+    }
+  },
+  "server": {
+    "exit": {
+      "code": 0,
+      "signal": null
+    },
+    "initialize": {
+      "capabilities": {
+        "extensions": {
+          "io.modelcontextprotocol/skills": {}
+        },
+        "resources": {},
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "protocolVersion": "2025-11-25",
+      "serverInfo": {
+        "count": 45,
+        "engines": {
+          "browser": {
+            "available": true,
+            "backend": "chromium",
+            "caps": "render",
+            "cdpUrl": null,
+            "engine": "gladius",
+            "sourcePin": "59c6d77",
+            "toolCount": 35,
+            "version": "0.8.0"
+          },
+          "desktop": {
+            "available": true,
+            "backend": "uia+win32",
+            "engine": "puppet",
+            "sourcePin": "0f790be",
+            "toolCount": 9,
+            "version": "8.0.0"
+          }
+        },
+        "isolatedContexts": {
+          "available": true,
+          "cancellation": "create/open are committed by their own task; tracked state (phase 'creating') survives a cancelled call, and a lost owned engine is reported as no longer reachable instead of a fabricated disposal",
+          "cookieVerification": "name+domain+path identity plus requested secure/httpOnly/sameSite; preexisting reported; expiry not asserted",
+          "determinism": {
+            "clock": "action clock with iso=RFC 3339 instant: a preload script fixes Date before a reload, the page's own Date.now() is read back, and the script is removed; no name targets the legacy default page, a name targets that context's page",
+            "locale": "action locale with locale and/or timezone: Emulation.setLocaleOverride / setTimezoneOverride on one page, verified from Intl.DateTimeFormat().resolvedOptions()",
+            "permissions": "action permissions with name + grant: programmatic Browser.grantPermissions scoped by browserContextId, verified from the page's navigator.permissions state; a UI prompt is REJECTED (invalid_args/rejected)",
+            "reset": "action reset: Storage.clearCookies scoped by browserContextId plus localStorage/sessionStorage.clear() and indexedDB.deleteDatabase on the context's page, verified from the emptied document state"
+          },
+          "disposeOnDetach": true,
+          "hardKillResidual": "a hard kill of hand sends no close frame, so disposeOnDetach cannot run: measured on the pinned build, an abrupt socket drop closed the context's pages but left the context object answering Storage.getCookies, so an attached engine may retain it until that engine exits; hand never reports a hard kill as a disposal and a hard kill is not a cleanup path",
+          "isolation": {
+            "expected": [
+              "indexedDB",
+              "httpCache"
+            ],
+            "process": "one browser process (partitioning only; not a crash boundary)",
+            "verified": [
+              "cookies",
+              "localStorage",
+              "sessionStorage"
+            ]
+          },
+          "legacyReach": "tabs, tabs select and realm-scoped evaluate refuse a context page by name; the raw cdp tool is the documented escape hatch",
+          "limits": [
+            "separate cookies/localStorage/sessionStorage per context in ONE browser process: storage partitioning, not a crash-isolation boundary",
+            "legacy browser_* tools (snapshot/click/type/evaluate/storage/tabs/...) act on the legacy default page and never inside a context; realm-scoped evaluate and tabs select refuse a context page by name, while the raw cdp tool remains the advanced escape hatch",
+            "a page's url and target membership come from CDP target info; the title of a created or opened page is a live document.title read when one answered (source: targetInfo+liveRead) and otherwise the engine's cached value (source: targetInfo, with titleNote saying why); `eval` is the live-evidence route, and a page's `session` field is hand bookkeeping, not a live probe",
+            "a JS dialog opened by a context page is not auto-handled (Page events are not enabled on context sessions); dispose the context to recover",
+            "pages are discovered from Target.getTargets, so a page the site opened appears after the next list/show",
+            "frame-scoped refs are legacy-surface only and do not exist for context pages",
+            "destroy closes the context's pages abruptly: `pagehide` fires but never `beforeunload` or `unload` (measured on Chrome 158; pagehide cannot be suppressed from CDP); use close for an orderly page close",
+            "in an attached engine (GLADIUS_CDP_URL) only contexts hand created are touched: a clean detach (Browser::close sends a WebSocket close frame) disposes them, but a hard kill of hand never runs that path - an abrupt socket drop was measured to close the context pages while leaving the context object answering Storage.getCookies, so an external browser may retain it until that engine exits; a lost attached connection is reported UNVERIFIED (kept tracked and excluded, no disposal claimed) and list/show re-establish the configured connection to reconcile; a hard kill is never reported as a disposal",
+            "an acquisition is matched by its own token, never by name: destroying and re-creating a name cannot let a stale acquisition write into, or roll back, its successor; an id-less creation can always be destroyed (nothing is named) and its task disposes whatever it later creates",
+            "create/open are committed by their own task: a cancelled call leaves tracked state behind (phase 'creating' when it cannot finish) instead of an invisible context, and shutdown reports what it could not dispose",
+            "a set cookie is verified by name+domain+path plus the requested secure/httpOnly/sameSite attributes; expiry is echoed but not asserted, and an identical cookie that already existed is reported preexisting",
+            "clock/locale apply to one page: a preload script fixes Date before a reload and is removed once read back, while locale/timezone are CDP page overrides only; neither is a device or a real clock, and a different page needs its own call",
+            "permissions are programmatic Browser.grantPermissions only; a UI prompt is refused with code invalid_args / reason rejected, and grants are scoped by browserContextId with the page's own navigator.permissions state read back as proof",
+            "state export/import are programmatic CDP plus page reads to one caller-supplied absolute JSON file; import requires a fresh context and verifies every cookie and localStorage item by reading it back, with no UI or clipboard"
+          ],
+          "selection": "browser_context actions that omit `name` only; legacy browser_* tools keep acting on the legacy default page",
+          "stateTransfer": {
+            "export": "action export_state with name + absolute path: one JSON artifact with the context's cookies (Storage.getCookies by browserContextId) and localStorage (page read), no UI or clipboard",
+            "import": "action import_state with a fresh named context + path: Storage.setCookies under that browserContextId and localStorage on its page, each item read back before success"
+          },
+          "teardown": "Target.disposeBrowserContext plus a verified gone-check; on destroy the pages fire `pagehide` but never `beforeunload` or `unload` (measured on Chrome 158; pagehide cannot be suppressed from CDP), and a clean detach (Browser::close sends a WebSocket close frame) disposes hand-created contexts while another client's contexts stay untouched",
+          "tool": "browser_context"
+        },
+        "name": "hand",
+        "platform": "windows-x64",
+        "title": "hand",
+        "version": "0.6.1"
+      }
+    },
+    "stderr": ""
+  },
+  "unsolicitedFrames": [],
+  "version": {
+    "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe --version",
+    "status": 0,
+    "stderr": "",
+    "stdout": "hand 0.6.1 (327a327118cf5feb9a956290a091cd9a777ae8d3-dirty; release)"
+  }
+}
