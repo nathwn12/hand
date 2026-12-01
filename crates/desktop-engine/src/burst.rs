@@ -552,6 +552,20 @@ fn ensure_keyboard_foreground(target: i64, allow_foreground: bool) -> Result<boo
     Ok(true)
 }
 
+/// Pure, hardware-free decision for the instant of injection. The foreground
+/// opt-in is checked earlier too, but a window can take the foreground between
+/// that check and SendInput; this second check makes the injection itself
+/// refuse instead of spraying into whichever window is foreground now.
+fn sendinput_target_ok(locked: i64, foreground: i64) -> Result<(), String> {
+    if locked != 0 && foreground == locked {
+        Ok(())
+    } else {
+        Err(format!(
+            "{TARGET_NOT_FOREGROUND}: foreground hwnd={foreground} is not the locked target hwnd={locked}; no input was sent"
+        ))
+    }
+}
+
 /// Once-only re-lock accounting. A vanished target earns exactly one
 /// re-lock attempt for the whole burst, even when several later actions
 /// also observe the loss.
@@ -2821,6 +2835,11 @@ fn mouse_button_flags(btn: &str) -> Option<(u32, u32)> {
 /// pass `allow_cursor:true`, so a default burst cannot reach SendInput at all.
 struct RealInput {
     dry_run: bool,
+    /// The hwnd locked for the whole burst. Queued pointer events are
+    /// re-checked against it at flush time, never sent on a stale lock.
+    target: i64,
+    /// Screen points already guarded at queue time, re-guarded at flush.
+    points: Vec<(i64, i64)>,
     queued: Vec<INPUT>,
     moves: i64,
 }
@@ -2912,8 +2931,19 @@ impl Burst {
             return (0.0, None);
         };
         let inputs = std::mem::take(&mut real.queued);
+        let points = std::mem::take(&mut real.points);
         if inputs.is_empty() || real.dry_run {
             return (0.0, None);
+        }
+        // The guard ran when each point was queued. Run it again at the
+        // instant of injection: a window that moved under the point, or a
+        // re-lock that changed the target, must receive nothing at all.
+        for &(x, y) in &points {
+            let owner = point_owner_at(real.target, x, y);
+            if let Err(e) = point_guard(real.target, "pointer", x, y, &owner) {
+                real.queued.clear();
+                return (0.0, Some(e.text()));
+            }
         }
         let t = Instant::now();
         let sent = unsafe {
@@ -2940,7 +2970,11 @@ impl Burst {
 
     /// Send one real keyboard event batch. The caller has already checked
     /// the foreground opt-in and the locked target; no implicit path exists.
-    fn send_keyboard(&mut self, inputs: &[INPUT]) -> Result<(), String> {
+    /// The target is checked again here, at the instant of injection, so a
+    /// focus change between the two checks cannot spray events into another
+    /// window.
+    fn send_keyboard(&mut self, inputs: &[INPUT], target: i64) -> Result<(), String> {
+        sendinput_target_ok(target, fg_now())?;
         let t = Instant::now();
         let sent = unsafe {
             SendInput(
@@ -3115,6 +3149,11 @@ fn real_pointer_step(
         }
         guarded.push((sx, sy));
     }
+    // Keep the guarded points on the opt-in state so flush can re-check them
+    // at the instant of injection. The default path carries no real state.
+    if let Some(real) = st.real.as_mut() {
+        real.points.extend_from_slice(&guarded);
+    }
 
     let verify = if matches!(verb, "drag" | "scroll") {
         verify_arg(ad, false)?
@@ -3173,6 +3212,18 @@ fn real_pointer_step(
                     "bad_coordinates: screen point ({sx},{sy}) is outside i32 range; nothing was sent"
                 )),
             );
+            return Ok(d);
+        }
+        // Second guard, immediately before the pointer moves: the point must
+        // still belong to the locked target, or no hardware event is sent.
+        let owner = point_owner_at(target, sx, sy);
+        if let Err(e) = point_guard(target, verb, sx, sy, &owner) {
+            d.insert("ok".to_string(), Value::from(false));
+            d.insert("code".to_string(), Value::from(e.code));
+            d.insert("error".to_string(), Value::from(e.text()));
+            d.insert("delivered".to_string(), Value::from("none"));
+            d.insert("delivery".to_string(), Value::from("none"));
+            d.insert("via".to_string(), Value::from("none"));
             return Ok(d);
         }
         let ok = unsafe { SetCursorPos(sx as i32, sy as i32) != 0 };
@@ -3655,6 +3706,8 @@ pub fn do_burst(args: &DoArgs) -> String {
         flush_uipi: false,
         real: args.allow_cursor.then(|| RealInput {
             dry_run,
+            target: bg_hwnd.unwrap_or(0),
+            points: Vec::new(),
             queued: Vec::new(),
             moves: 0,
         }),
@@ -4652,9 +4705,18 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("effect".to_string(), Value::from("unverified"));
                     d.insert("posted".to_string(), Value::from(0));
                     d.insert("focus_reacquired".to_string(), Value::from(reacquired));
-                    if let Err(e) = st.send_keyboard(&events) {
+                    if let Err(e) = st.send_keyboard(&events, tgt) {
                         d.insert("ok".to_string(), Value::from(false));
-                        d.insert("error".to_string(), Value::from(e));
+                        d.insert("error".to_string(), Value::from(e.clone()));
+                        if e.starts_with(TARGET_NOT_FOREGROUND) {
+                            // Nothing was injected: never claim sendinput
+                            // delivery for a refusal.
+                            d.insert("delivered".to_string(), Value::from("none"));
+                            d.insert("delivery".to_string(), Value::from("none"));
+                            d.insert("via".to_string(), Value::from("none"));
+                            d.insert("code".to_string(), Value::from(TARGET_NOT_FOREGROUND));
+                            d.insert("events_sent".to_string(), Value::from(0));
+                        }
                         return Ok(Some(d));
                     }
                     d.insert("events_sent".to_string(), Value::from(sent));
@@ -4818,9 +4880,18 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("effect".to_string(), Value::from("unverified"));
                     d.insert("posted".to_string(), Value::from(0));
                     d.insert("focus_reacquired".to_string(), Value::from(reacquired));
-                    if let Err(e) = st.send_keyboard(&events) {
+                    if let Err(e) = st.send_keyboard(&events, tgt) {
                         d.insert("ok".to_string(), Value::from(false));
-                        d.insert("error".to_string(), Value::from(e));
+                        d.insert("error".to_string(), Value::from(e.clone()));
+                        if e.starts_with(TARGET_NOT_FOREGROUND) {
+                            // Nothing was injected: never claim sendinput
+                            // delivery for a refusal.
+                            d.insert("delivered".to_string(), Value::from("none"));
+                            d.insert("delivery".to_string(), Value::from("none"));
+                            d.insert("via".to_string(), Value::from("none"));
+                            d.insert("code".to_string(), Value::from(TARGET_NOT_FOREGROUND));
+                            d.insert("events_sent".to_string(), Value::from(0));
+                        }
                         return Ok(Some(d));
                     }
                     d.insert("events_sent".to_string(), Value::from(sent));
@@ -5063,9 +5134,18 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("effect".to_string(), Value::from("unverified"));
                     d.insert("posted".to_string(), Value::from(0));
                     d.insert("focus_reacquired".to_string(), Value::from(reacquired));
-                    if let Err(e) = st.send_keyboard(&events) {
+                    if let Err(e) = st.send_keyboard(&events, tgt) {
                         d.insert("ok".to_string(), Value::from(false));
-                        d.insert("error".to_string(), Value::from(e));
+                        d.insert("error".to_string(), Value::from(e.clone()));
+                        if e.starts_with(TARGET_NOT_FOREGROUND) {
+                            // Nothing was injected: never claim sendinput
+                            // delivery for a refusal.
+                            d.insert("delivered".to_string(), Value::from("none"));
+                            d.insert("delivery".to_string(), Value::from("none"));
+                            d.insert("via".to_string(), Value::from("none"));
+                            d.insert("code".to_string(), Value::from(TARGET_NOT_FOREGROUND));
+                            d.insert("events_sent".to_string(), Value::from(0));
+                        }
                         return Ok(Some(d));
                     }
                     d.insert("events_sent".to_string(), Value::from(sent));
@@ -6382,6 +6462,48 @@ mod tests {
         );
         assert_eq!(payload["relocks"], Value::from(1), "{payload}");
         println!("RELOCK_ONCE_OK attempts=1 relocked=false");
+    }
+
+    /// The injection-time guard is pure: only the locked hwnd may receive
+    /// real keyboard input, and a zero lock never matches any foreground.
+    #[test]
+    fn sendinput_target_guard_refuses_every_foreground_but_the_lock() {
+        assert!(sendinput_target_ok(42, 42).is_ok());
+        for (locked, foreground) in [(42, 7), (0, 42), (0, 0), (42, 0)] {
+            let e = sendinput_target_ok(locked, foreground).expect_err("must refuse");
+            assert!(e.starts_with(TARGET_NOT_FOREGROUND), "{e}");
+        }
+    }
+
+    /// A queued pointer event is dropped, never sent, when the guard no
+    /// longer resolves to the locked target at flush time. No window is
+    /// created and no hardware input is injected.
+    #[test]
+    fn flush_drops_queued_pointer_input_when_the_lock_is_stale() {
+        let mut st = Burst {
+            pending: Vec::new(),
+            marked: Vec::new(),
+            results: Vec::new(),
+            calls: 0,
+            events: 0,
+            sendinput_ms: 0.0,
+            flush_uipi: false,
+            real: Some(RealInput {
+                dry_run: false,
+                target: 0,
+                points: vec![(1, 2)],
+                queued: vec![mouse_at(1, 2, 0, 0)],
+                moves: 0,
+            }),
+        };
+        let (_, err) = st.flush();
+        assert!(
+            err.as_ref()
+                .is_some_and(|e| e.starts_with(crate::gate::POINT_NOT_TARGET)),
+            "a stale lock must refuse with point_not_target: {err:?}"
+        );
+        assert_eq!(st.calls, 0, "no SendInput call");
+        assert_eq!(st.events, 0, "no event injected");
     }
 
     /// Stub resolver for the pure point guard: no window is created and no
