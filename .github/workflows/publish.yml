@@ -1,55 +1,49 @@
-# Release lane: push to main publishes a new version by OIDC trusted publishing.
-# A version already on the registry is a skip only when its gitHead names this
-# source commit; a conflicting immutable tag is refused before publish. The tag
-# is created at the published source commit, once, and never moved. A skip whose
-# tag is absent takes the cheap tag job; it never rebuilds or republishes.
-# workflow_dispatch is the escape hatch. The full gate is local; this job only
-# builds, packs, proves, publishes and tags. No token, OTP or manual publish.
+# Release lane: an immutable vX.Y.Z tag pushed by a human is the release
+# decision. A merge to main never publishes. Before any build the lane proves
+# the tag version equals npm/package.json and Cargo.toml and the tagged commit
+# is an ancestor of main; a version already on the registry is a skip only
+# when its gitHead names that same commit. A version held by another commit is
+# refused. workflow_dispatch reruns the decision for the current version and
+# its existing tag. This workflow never creates, moves or pushes a tag.
 #
 # No GitHub Release page exists for this product, and none may be created here.
 # hand is npm-only: the server binary ships inside the npm tarball, so the npm
 # registry is the download. A Releases page would be a second, stale home for
-# the same fact (AGENTS.md public surface). This lane writes exactly two
-# artifacts -- the npm version and the immutable v* tag -- and makes no call
-# to the Releases API. Do not add a release action or a Releases API write to
-# this workflow; if the shipping shape ever changes, record that decision in
-# an ADR and the spec before editing this file.
+# the same fact (AGENTS.md public surface). This lane writes exactly one
+# artifact -- the npm version -- and leaves the human-owned v* tag untouched.
+# Do not add a tag step, a release action or a Releases API write to this
+# workflow; if the shipping shape ever changes, record that decision in an
+# ADR and the spec before editing this file.
 name: publish
 
 on:
   push:
-    branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.github/**.md'
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: publish-${{ github.ref }}
+  group: publish
   cancel-in-progress: false
 
 jobs:
   # The full release gate is expensive (~13 minutes on two cold images). When
-  # this version is already on the registry, both ci and publish are pure
-  # overhead. This cheap job lets release.mjs make the identity call; it never
-  # reimplements version or tag rules, and a lookup that cannot run fails the
-  # job rather than silently skipping or repeating a release.
+  # this version is already on the registry from the tagged commit, both ci
+  # and publish are pure overhead. This cheap job lets release.mjs make the
+  # identity call; it never reimplements version or tag rules, and a lookup
+  # that cannot run fails the job rather than silently skipping or repeating a
+  # release.
   decide:
     runs-on: windows-2022
     permissions:
       contents: read
     outputs:
       should_publish: ${{ steps.decide.outputs.should_publish }}
-      should_tag: ${{ steps.decide.outputs.should_tag }}
       decision: ${{ steps.decide.outputs.decision }}
       releaseVersion: ${{ steps.decide.outputs.releaseVersion }}
       releaseSourceCommit: ${{ steps.decide.outputs.releaseSourceCommit }}
-      releaseTagCommit: ${{ steps.decide.outputs.releaseTagCommit }}
-      releaseTagMode: ${{ steps.decide.outputs.releaseTagMode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -62,6 +56,7 @@ jobs:
         id: decide
         shell: bash
         run: |
+          set -e
           node npm/release.mjs --status
           node npm/release.mjs --decide
 
@@ -113,10 +108,12 @@ jobs:
     needs: [ci]
     runs-on: windows-2022
     permissions:
-      contents: write
+      contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 # zizmor: ignore[artipacked] -- the tag step pushes with this token
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 22
@@ -125,33 +122,3 @@ jobs:
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
       - id: publish
         run: node npm/release.mjs --publish --ci
-      - name: Tag the published source commit
-        env:
-          RELEASE_VERSION: ${{ steps.publish.outputs.releaseVersion }}
-          RELEASE_SOURCE_COMMIT: ${{ steps.publish.outputs.releaseSourceCommit }}
-          RELEASE_TAG_COMMIT: ${{ steps.publish.outputs.releaseTagCommit }}
-          RELEASE_TAG_MODE: ${{ steps.publish.outputs.releaseTagMode }}
-        run: node npm/release.mjs --tag
-
-  # PENDING publishes the version but exits before tagging. On retry decide
-  # sees the registry at that commit and an absent tag, so ci and publish are
-  # both skipped and this job is the only path that can finish the release.
-  # It creates no build and no new version.
-  tag:
-    needs: decide
-    if: needs.decide.outputs.should_tag == 'true'
-    runs-on: windows-2022
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 # zizmor: ignore[artipacked] -- the tag step pushes with this token
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: 22
-      - name: Tag the published source commit
-        env:
-          RELEASE_VERSION: ${{ needs.decide.outputs.releaseVersion }}
-          RELEASE_SOURCE_COMMIT: ${{ needs.decide.outputs.releaseSourceCommit }}
-          RELEASE_TAG_COMMIT: ${{ needs.decide.outputs.releaseTagCommit }}
-          RELEASE_TAG_MODE: ${{ needs.decide.outputs.releaseTagMode }}
-        run: node npm/release.mjs --tag

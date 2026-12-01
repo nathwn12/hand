@@ -73,6 +73,7 @@ async function makeCrate(dir) {
   );
   await writeFile(join(crate, ".gitignore"), "target/\n", "utf8");
   git(crate, ["init", "-q"]);
+  git(crate, ["checkout", "-q", "-b", "test/fixture"]);
   const lock = run("cargo", ["generate-lockfile", "--manifest-path", join(crate, "Cargo.toml")], crate);
   assert.equal(lock.status, 0, lock.stderr || lock.stdout);
   git(crate, ["add", "."]);
@@ -84,7 +85,7 @@ async function makeCrate(dir) {
     "commit",
     "-q",
     "-m",
-    "initial",
+    "test: initial fixture",
   ]);
   return crate;
 }
@@ -807,10 +808,9 @@ test("a pending publish resumes on retry with a skip at the verified gitHead", a
   assert.equal(decision.tagCommit, SOURCE);
 });
 
-// Run 46495602633 attempt 2 landed here: the version was published from HEAD,
-// the remote tag was absent, decide emitted should_publish=false, and both ci
-// and publish were skipped. That state must have a tag-only exit.
-test("a published version with no tag resumes through a tag-only job, not another publish", async () => {
+// The decision is a human-owned v* tag. A merge to main never starts this lane;
+// the workflow only publishes the tag that was already pushed.
+test("the workflow publishes only a human-owned v* tag, never a merge to main", async () => {
   const workflow = await readFile(join(REPO_ROOT, ".github", "workflows", "publish.yml"), "utf8");
   const published = {
     version: "9.9.9",
@@ -827,40 +827,37 @@ test("a published version with no tag resumes through a tag-only job, not anothe
     return lines.slice(start, end < 0 ? undefined : end).join("\n");
   };
 
-  // The decision helper must expose the tag-only path to the workflow.
+  // The decide job is the only gate before the expensive build.
   assert.match(jobBlock("decide"), /node npm\/release\.mjs --decide/);
-  assert.match(workflow, /should_tag:/, "decide must expose a tag-only path for a published version with no tag");
+  assert.match(jobBlock("decide"), /node npm\/release\.mjs --status/);
+  assert.match(workflow, /tags: \['v\*\x27\]/, "only a pushed v* tag triggers the lane");
+  assert.match(workflow, /workflow_dispatch:/, "a stated rerun is still available");
+  assert.doesNotMatch(workflow, /branches: \[main\]/, "a merge to main never publishes");
+  assert.doesNotMatch(workflow, /paths-ignore:/, "no branch push trigger remains");
+  assert.doesNotMatch(workflow, /should_tag:/, "no tag-only job path remains");
+  assert.doesNotMatch(workflow, /^\s{2}tag:/m, "no tag job exists");
+  assert.doesNotMatch(workflow, /release\.mjs --tag/, "no workflow step creates or moves a tag");
 
-  const decision = release.workflowDecision(published);
-  assert.equal(decision.should_publish, "false", "a published version is never republished");
-  assert.equal(decision.should_tag, "true", "an absent tag must be creatable without a rebuild");
-  assert.equal(decision.decision, "skip");
-  assert.equal(decision.releaseTagMode, "tag");
-  assert.equal(decision.releaseSourceCommit, SOURCE, "the registry gitHead owns the tag, not a later HEAD");
-  assert.equal(decision.releaseTagCommit, SOURCE);
 
-  const laterHead = release.workflowDecision({ ...published, head: OTHER });
-  assert.equal(laterHead.should_publish, "false");
-  assert.equal(laterHead.releaseSourceCommit, SOURCE, "a later push HEAD is never tagged");
+  // The tag guard, not a tag job, gates the build and the publish.
+  const facts = {
+    tag: "v9.9.9",
+    version: "9.9.9",
+    cargoVersion: "9.9.9",
+    tagCommit: SOURCE,
+    head: SOURCE,
+    onMain: true,
+    registry: { status: "present", gitHead: SOURCE },
+  };
+  const guarded = release.tagReleaseDecision(facts);
+  assert.equal(guarded.action, "skip", "a version published from the tagged commit skips");
+  assert.equal(release.tagReleaseDecision({ ...facts, onMain: false }).action, "fail", "a tag off main refuses");
+  assert.equal(release.tagReleaseDecision({ ...facts, cargoVersion: "9.9.10" }).action, "fail", "a version mismatch refuses");
 
-  const pinned = release.HISTORICAL_RELEASE_IDENTITY["0.3.0"];
-  const historical = release.workflowDecision({
-    version: "0.3.0",
-    head: OTHER,
-    registry: { status: "present", gitHead: pinned.sourceCommit },
-    tag: { status: "present", commit: pinned.tagCommit },
-  });
-  assert.equal(historical.should_publish, "false");
-  assert.equal(historical.should_tag, "false");
-  assert.equal(historical.releaseTagMode, "leave");
-
-  // Real job graph: the tag-only job never runs the 13-minute release gate.
+  // Real job graph: no tag job and no second publish after a skip.
   assert.match(jobBlock("ci"), /if: needs\.decide\.outputs\.should_publish == 'true'/);
   assert.match(jobBlock("publish"), /needs: \[ci\]/);
-  assert.match(jobBlock("tag"), /if: needs\.decide\.outputs\.should_tag == 'true'/);
-  const tagJob = jobBlock("tag");
-  assert.match(tagJob, /node npm\/release\.mjs --tag/);
-  assert.doesNotMatch(tagJob, /cargo |npm publish|--check|--publish/);
-  assert.match(jobBlock("publish"), /node npm\/release\.mjs --tag/, "both jobs call the same tag implementation");
+  assert.match(jobBlock("publish"), /node npm\/release\.mjs --publish --ci/);
+  assert.doesNotMatch(jobBlock("publish"), /contents: write/, "publishing no longer writes git refs");
   assert.doesNotMatch(workflow, /git tag v/, "tag creation has one home, not a second copy in YAML");
 });
