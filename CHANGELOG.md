@@ -37,6 +37,27 @@ Desktop gains perception and real input, and both say what they did. Every numbe
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-01
+
+Shrink and harden: the served surface stays at 44 tools while the discovery frame and the binary get smaller, and stalled browser waits get bounded with honest errors.
+
+### Added
+
+- `tests/tools_payload.rs` serves `tools/list` through the shipped stdio server and pins the served contract: all 44 tool names, parameter names, types and top-level required arrays, with every safety annotation present.
+
+### Changed
+
+- Compact published tool descriptions to the trigger plus the replaced CLI, stripping optional MCP metadata and redundant schema keywords. The `tools/list` frame falls from 90,943 bytes (0.4.0 run) to 29,937 bytes (0.6.0 run) in `docs/PERFORMANCE.md`.
+- Shrink the release binary with `codegen-units = 1`, dev `debug = 0`, tokio `full` replaced by the nine features the workspace uses, and sha2 0.10 to 0.11. Registry unpacked size falls from 20,822,205 bytes (0.5.3) to 13,303,023 bytes (0.6.0) via `npm view hand-mcp@<version> dist.unpackedSize`.
+- Restore call-accuracy schema facts whose absence changed published calls (maskRect positions, `wait_for` minimums, cookie name/value plus origin, batch and point required fields, value bounds) and republish annotations on all 44 tools.
+
+### Fixed
+
+- `browser_run` is hard-bounded at 120 s: the schema publishes `maximum: 120000`, the effective step budget takes the larger of the requested and the step's own budget, and a wrapper timeout reports `step_budget_exceeded` distinct from a step's own `budget_exceeded`.
+- CDP reply timeouts name the method, the budget and the recovery instead of a bare response timeout.
+- `browser_trace` cancel names each undeleted file with its reason, keeps state on cleanup failure behind an honest `ok:false` envelope, and failed-start rollback failures reach both text and structured content.
+- The build watcher follows resolved git paths instead of worktree `.git` files, and the clipboard env-suite case is gated on an interactive desktop.
+
 ## [0.5.3] - 2026-11-30
 
 ### Fixed
