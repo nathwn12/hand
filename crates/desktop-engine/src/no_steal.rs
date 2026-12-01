@@ -40,15 +40,22 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 /// has no pointer writer, it means every writer it has is an opt-in one.
 const OPT_IN: &[&str] = &["SendInput", "SetCursorPos", "SetForegroundWindow"];
 
-const BANNED: &[&str] = &[
-    "SetPhysicalCursorPos",
+pub const BANNED: &[&str] = &[
     "mouse_event",
     "keybd_event",
+    "SetPhysicalCursorPos",
     "BringWindowToTop",
     "SetActiveWindow",
     "SwitchToThisWindow",
     "AttachThreadInput",
     "SetFocus",
+    "FlashWindow",
+    "FlashWindowEx",
+    "MessageBeep",
+    "MessageBoxA",
+    "MessageBoxW",
+    "SetCapture",
+    "ReleaseCapture",
 ];
 
 #[derive(Clone, Debug)]
