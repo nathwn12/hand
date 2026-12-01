@@ -1,6 +1,6 @@
 {
   "name": "hand-mcp",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "The MCP server that sees and touches both the browser and Windows desktop.",
   "keywords": [
     "mcp",

@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "hand"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "browser-engine",
  "desktop-engine",

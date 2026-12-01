@@ -3,6 +3,27 @@
 All notable changes to this project will be documented in this file.
 
 
+## [0.6.2] - 2026-12-01
+
+A no-steal contract, enforced by tests rather than prose. Nothing about the tool surface changed.
+
+### Added
+
+- `adr/0006-no-steal-contract.yaml`: every session-touching call site audited with a verdict - removed, gated, or justified. `FlashWindow`, `MessageBeep`, `MessageBox`, `SetActiveWindow`, `BringWindowToTop`, `SwitchToThisWindow`, `AttachThreadInput`, `SetPhysicalCursorPos`, `mouse_event`, `keybd_event`, `SetCapture` and `SetFocus` have zero call sites, and a guard test fails the build if one returns.
+- `tests/non_steal_guard.rs`: static guardrails - banned writers, opt-in seam confinement, `SWP_NOACTIVATE` on every production `SetWindowPos`, and capture modules free of input or clipboard writers.
+- `tests/posted_delivery.rs`: posted input proven inert against a message-only window - 0 `sendinput_calls`, 0 events, per-action `delivery:"posted"`; an unflagged sendinput is refused with `no_foreground_policy`.
+- `tests/capture_background.rs`: a non-foreground window captures identically to an independent memory-DC render, and an occluded capture differs by 0 of 69,158 interior pixels, with owner foreground and z-order unchanged.
+
+### Changed
+
+- Capture runs through `PrintWindow` into a memory DC on a private desktop thread; it never activates, focuses or reorders the target window.
+- `SetCursorPos`, `SendInput`, foreground activation and clipboard writes stay gated behind `allow_cursor`, `allow_foreground` and `allow_clipboard` with a locked target, plus new injection-time and flush-time re-checks.
+
+### Known limits
+
+- The 0.6.1 warm-capture and ten-second drift timings were not re-timed here: reproducing them requires a visible focus change, which the no-steal rule forbids. Their dated provenance stands in `docs/PERFORMANCE.md`.
+- Live `SendInput` into a focused third-party window remains unproven; only its guard and refusal shape are tested.
+
 ## [0.6.1] - 2026-12-01
 
 Desktop gains perception and real input, and both say what they did. Every number below was printed by the gate or the seam that produced it; the rows that could not be measured are listed as limits, not filled in.
