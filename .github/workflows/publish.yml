@@ -80,7 +80,7 @@ jobs:
           node-version: 22
       - run: npm install -g npm@11.21.3 # zizmor: ignore[adhoc-packages] -- pinned release toolchain, not a project dependency
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --locked -p mjpeg-avi
       - run: cargo test --locked -p desktop-engine -- --skip live_
       - run: cargo test -p hand --test discovery
@@ -119,6 +119,6 @@ jobs:
           node-version: 22
       - run: npm install -g npm@11.21.3 # zizmor: ignore[adhoc-packages] -- pinned release toolchain, not a project dependency
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - id: publish
         run: node npm/release.mjs --publish --ci
