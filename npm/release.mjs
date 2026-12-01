@@ -9,11 +9,15 @@
 //                                     # --bin <path> checks an installed launcher or executable instead of the packed tarball
 //   node npm/release.mjs --status     # read-only npm user, registry, tag and trust state
 //   node npm/release.mjs --decide      # CI: emit workflow outputs from registry and tag identity
-//   node npm/release.mjs --tag         # CI: create the immutable tag from a verified release identity
+//   node npm/release.mjs --tag         # manual helper only; the workflow never creates or moves a tag
 //   node npm/release.mjs <mode> --visible  # visible passkey window; parent waits for its exit marker
-// publish is idempotent: a version already on the registry is a skip only when
-// its gitHead names this source commit, never a second publish. --decide and
-// --tag share this identity rule so a retry can finish a published release.
+// The release decision is a human-owned vX.Y.Z tag. A merge to main publishes
+// nothing. Before any build, --decide and --publish require that tag to match
+// npm/package.json and Cargo.toml and to name a commit ancestral to main. A
+// version already on the registry is a skip only when its gitHead is that tagged
+// commit; a version held by another commit is refused. workflow_dispatch reruns
+// the decision for the current package version and its existing tag. --check is
+// read-only, so it proves a candidate commit in any worktree, not only main.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -262,9 +266,8 @@ export function releaseIdentityDecision({ version, head, registry, tag, historic
     reason: `v${version} is absent from the registry` };
 }
 
-// The workflow's decide step is the only reader of this shape. A skip whose
-// published gitHead has no tag gets should_tag=true so the cheap tag job can
-// finish it; every other skip emits no tag permission.
+// Retained for the release-evidence suite. The publish lane now uses the
+// tag-only decision below; a tag is pushed before this workflow starts.
 export function workflowDecision({ version, head, registry, tag, historical = HISTORICAL_RELEASE_IDENTITY }) {
   const decision = releaseIdentityDecision({ version, head, registry, tag, historical });
   return {
@@ -279,6 +282,58 @@ export function workflowDecision({ version, head, registry, tag, historical = HI
   };
 }
 
+function cargoManifestVersion() {
+  const cargo = readFileSync(join(repo, 'Cargo.toml'), 'utf8');
+  return (cargo.match(/^version\s*=\s*"([^"]+)"/m) || [])[1] ?? null;
+}
+
+// Fail-closed gate for the tag-only lane: every fact is injected so the rule
+// is testable without git or a registry. Anything absent or mismatched fails,
+// and a failure is emitted before a build or a publish is allowed.
+export function tagReleaseDecision({ tag, version, cargoVersion, tagCommit, onMain, head, registry, fromTag = true }) {
+  const fail = (reason) => ({ action: 'fail', version, sourceCommit: '', reason });
+  if (typeof tag !== 'string' || !/^v\d+\.\d+\.\d+$/.test(tag)) return fail(`release tag ${JSON.stringify(tag)} is not vX.Y.Z`);
+  const tagged = tag.slice(1);
+  if (tagged !== version) return fail(`tag ${tag} names ${tagged}, but npm/package.json is ${version}`);
+  if (tagged !== cargoVersion) return fail(`tag ${tag} names ${tagged}, but Cargo.toml is ${cargoVersion}`);
+  if (!tagCommit || !/^[0-9a-f]{40}$/i.test(tagCommit)) return fail(`tag ${tag} has no resolvable commit`);
+  const commit = tagCommit.toLowerCase();
+  if (fromTag && head && head.toLowerCase() !== commit) {
+    return fail(`tag ${tag} names ${short(commit)}, but this checkout is ${short(head)}; refusing to publish from a different commit`);
+  }
+  if (onMain !== true) return fail(`tag ${tag} commit ${short(commit)} is not an ancestor of main`);
+  if (registry.status === 'unavailable') return fail(`registry lookup failed: ${registry.reason}`);
+  if (registry.status === 'present') {
+    if (String(registry.gitHead ?? '').toLowerCase() !== commit) {
+      return fail(`version ${version} is already published from ${short(registry.gitHead)}, not tagged commit ${short(commit)}; refusing to publish or retag`);
+    }
+    return { action: 'skip', version, sourceCommit: commit, reason: `v${version} is already published from tagged commit ${short(commit)}` };
+  }
+  return { action: 'publish', version, sourceCommit: commit, reason: `v${version} is absent from the registry` };
+}
+
+// Collect the injected facts for tagReleaseDecision. A tag push names the ref;
+// a dispatch re-run uses the current package version and its existing tag.
+function tagContext(headOverride) {
+  const ref = process.env.GITHUB_REF ?? '';
+  const fromTag = ref.startsWith('refs/tags/');
+  const tag = fromTag ? ref.slice('refs/tags/'.length) : `v${pkg.version}`;
+  if (!/^v\d+\.\d+\.\d+$/.test(tag)) fail('identity', `release ref ${JSON.stringify(ref)} is not a vX.Y.Z tag`);
+  const head = headOverride ?? step('identity', () => run('git', ['rev-parse', 'HEAD'])).toLowerCase();
+  const lookup = step('identity', () => remoteTagCommit((args) => run('git', args), tag));
+  let onMain = false;
+  if (lookup.status === 'present') {
+    step('fetch', () => run('git', ['fetch', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main']));
+    try {
+      run('git', ['merge-base', '--is-ancestor', lookup.commit, 'origin/main']);
+      onMain = true;
+    } catch {
+      onMain = false;
+    }
+  }
+  return { tag, fromTag, head, tagCommit: lookup.status === 'present' ? lookup.commit : null, onMain };
+}
+
 function emitOutputs(fields) {
   const out = process.env.GITHUB_OUTPUT;
   for (const [key, value] of Object.entries(fields)) {
@@ -286,14 +341,7 @@ function emitOutputs(fields) {
     else console.log(`${key}=${value}`);
   }
 }
-function emitReleaseIdentity({ version, sourceCommit, tagCommit, tagMode }) {
-  emitOutputs({
-    releaseVersion: version,
-    releaseSourceCommit: sourceCommit,
-    releaseTagCommit: tagCommit,
-    releaseTagMode: tagMode,
-  });
-}
+
 // The old helper hard-coded a directory that does not exist and hid the
 // child's output. --visible runs this file in a real window, tees every stream
 // to a log so the npm URL stays on screen, and waits for an exit marker.
@@ -354,9 +402,11 @@ async function initial() {
   console.log(`initial: logged in as ${after}`);
 }
 
-function preflight({ allowDirty = false } = {}) {
+function preflight({ allowDirty = false, readOnly = false } = {}) {
   const head = step('preflight', () => run('git', ['rev-parse', 'HEAD'])).toLowerCase();
-  if (!ci) {
+  // A read-only proof never publishes, so it may run in any worktree; a real
+  // publish still requires a clean, pushed main unless CI already proved it.
+  if (!ci && !readOnly) {
     const branch = step('preflight', () => run('git', ['rev-parse', '--abbrev-ref', 'HEAD']));
     if (branch !== 'main') fail('preflight', `branch is ${branch}, not main. Check out main first: git checkout main`);
     const dirty = step('preflight', () => run('git', ['status', '--porcelain']));
@@ -368,8 +418,7 @@ function preflight({ allowDirty = false } = {}) {
     if (head !== origin) fail('preflight', `HEAD ${head.slice(0, 8)} is not origin/main ${origin.slice(0, 8)}. Push or pull main first`);
   }
 
-  const cargo = readFileSync(join(repo, 'Cargo.toml'), 'utf8');
-  const cargoVersion = (cargo.match(/^version\s*=\s*"([^"]+)"/m) || [])[1];
+  const cargoVersion = cargoManifestVersion();
   if (cargoVersion !== pkg.version) fail('preflight', `package ${pkg.version} and Cargo ${cargoVersion} disagree`);
   return head;
 }
@@ -648,7 +697,7 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
 }
 
 async function checkMode() {
-  const head = preflight({ allowDirty: true });
+  const head = preflight({ allowDirty: true, readOnly: true });
   if (binOverride) {
     if (!existsSync(binOverride)) fail('check', `--bin launcher missing: ${binOverride}`);
     await packAndVerify(head, true, binOverride);
@@ -714,34 +763,28 @@ async function statusMode() {
   console.log('status: no contradictions');
 }
 
-// Read-only identity lookup for the workflow's decide job. The fields it emits
-// are the only permission the tag job has; it never builds, logs in or publishes.
+// Read-only gate for the workflow's decide job. It emits only should_publish;
+// the tag already exists and the workflow never creates or moves one.
 async function decideMode() {
-  const version = pkg.version;
-  const head = step('decide', () => run('git', ['rev-parse', 'HEAD'])).toLowerCase();
-  const registry = await authoritativeVersion(fetch, pkg.name, version);
-  const tag = step('identity', () => remoteTagCommit((args) => run('git', args), `v${version}`));
-  const result = workflowDecision({ version, head, registry, tag });
-  console.log(`decide: version=${version} head=${short(head)} registry=${registry.status}${registry.gitHead ? ' gitHead=' + short(registry.gitHead) : ''} tag=${tag.status}${tag.commit ? ' commit=' + short(tag.commit) : ''}`);
-  console.log(`decide: action=${result.decision} reason=${result.reason}`);
-  if (result.decision === 'fail') fail('decide', result.reason);
-  console.log(`should_publish=${result.should_publish}`);
-  console.log(`should_tag=${result.should_tag}`);
+  const ctx = tagContext();
+  const registry = await authoritativeVersion(fetch, pkg.name, pkg.version);
+  const result = tagReleaseDecision({ ...ctx, version: pkg.version, cargoVersion: cargoManifestVersion(), registry });
+  console.log(`decide: tag=${ctx.tag} commit=${short(ctx.tagCommit)} onMain=${ctx.onMain} head=${short(ctx.head)} registry=${registry.status}${registry.gitHead ? ' gitHead=' + short(registry.gitHead) : ''}`);
+  console.log(`decide: action=${result.action} reason=${result.reason}`);
+  if (result.action === 'fail') fail('decide', result.reason);
+  const should_publish = result.action === 'publish' ? 'true' : 'false';
+  console.log(`should_publish=${should_publish}`);
   emitOutputs({
-    should_publish: result.should_publish,
-    should_tag: result.should_tag,
-    decision: result.decision,
-    releaseVersion: result.releaseVersion,
-    releaseSourceCommit: result.releaseSourceCommit,
-    releaseTagCommit: result.releaseTagCommit,
-    releaseTagMode: result.releaseTagMode,
+    should_publish,
+    decision: result.action,
+    releaseVersion: result.version,
+    releaseSourceCommit: result.sourceCommit,
   });
 }
 
-// The one tag implementation, called by both the publish job (verified during
-// this run) and the tag-only job (verified by an earlier decide). It never
-// chooses a commit: the source comes from a release identity decision, and an
-// existing tag at any other commit is a hard failure.
+// Retained manual helper for an operator who has already verified a release;
+// the publish workflow never calls it. It never chooses a commit: the source
+// comes from explicit identity env, and an existing tag elsewhere is a hard failure.
 function tagMode() {
   const version = process.env.RELEASE_VERSION || pkg.version;
   const mode = process.env.RELEASE_TAG_MODE;
@@ -772,13 +815,12 @@ function tagMode() {
 }
 async function publishMode() {
   const head = preflight();
+  const ctx = tagContext(head);
   const registry = await authoritativeVersion(fetch, pkg.name, pkg.version);
-  const tag = step('identity', () => remoteTagCommit((args) => run('git', args), `v${pkg.version}`));
-  const decision = releaseIdentityDecision({ version: pkg.version, head, registry, tag });
+  const decision = tagReleaseDecision({ ...ctx, version: pkg.version, cargoVersion: cargoManifestVersion(), registry });
   if (decision.action === 'fail') fail('identity', decision.reason);
   if (decision.action === 'skip') {
-    emitReleaseIdentity({ version: pkg.version, ...decision });
-    console.log(`publish: ${decision.reason}; nothing to publish, tag mode ${decision.tagMode}`);
+    console.log(`publish: ${decision.reason}; nothing to publish`);
     return;
   }
 
@@ -819,11 +861,11 @@ async function publishMode() {
   if (verdict.kind === 'conflict') fail('identity', verdict.reason);
   if (verdict.kind !== 'verified') {
     console.error(`PENDING registry: ${pkg.name}@${pkg.version} was accepted, but ${verdict.reason}.`);
-    console.error(`check ${versionReadUrl(pkg.name, pkg.version)} before announcing anything; a CI retry resumes with a skip and the tag job creates the tag from the registry gitHead`);
+    console.error(`check ${versionReadUrl(pkg.name, pkg.version)} before announcing anything; a CI retry of the same tag resumes with a skip, never a second publish`);
     process.exitCode = 2;
     return;
   }
-  emitReleaseIdentity({ version: pkg.version, sourceCommit: verdict.gitHead, tagCommit: verdict.gitHead, tagMode: 'tag' });
+
   console.log(`published: ${pkg.name}@${pkg.version} from ${verdict.gitHead.slice(0, 8)} (authoritative read-back, ${verdict.reads} read${verdict.reads === 1 ? '' : 's'})`);
 }
 
