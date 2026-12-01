@@ -73,6 +73,7 @@ async function makeCrate(dir) {
   );
   await writeFile(join(crate, ".gitignore"), "target/\n", "utf8");
   git(crate, ["init", "-q"]);
+  git(crate, ["checkout", "-q", "-b", "test/fixture"]);
   const lock = run("cargo", ["generate-lockfile", "--manifest-path", join(crate, "Cargo.toml")], crate);
   assert.equal(lock.status, 0, lock.stderr || lock.stdout);
   git(crate, ["add", "."]);
@@ -837,28 +838,6 @@ test("the workflow publishes only a human-owned v* tag, never a merge to main", 
   assert.doesNotMatch(workflow, /^\s{2}tag:/m, "no tag job exists");
   assert.doesNotMatch(workflow, /release\.mjs --tag/, "no workflow step creates or moves a tag");
 
-  const decision = release.workflowDecision(published);
-  assert.equal(decision.should_publish, "false", "a published version is never republished");
-  assert.equal(decision.should_tag, "true", "an absent tag must be creatable without a rebuild");
-  assert.equal(decision.decision, "skip");
-  assert.equal(decision.releaseTagMode, "tag");
-  assert.equal(decision.releaseSourceCommit, SOURCE, "the registry gitHead owns the tag, not a later HEAD");
-  assert.equal(decision.releaseTagCommit, SOURCE);
-
-  const laterHead = release.workflowDecision({ ...published, head: OTHER });
-  assert.equal(laterHead.should_publish, "false");
-  assert.equal(laterHead.releaseSourceCommit, SOURCE, "a later push HEAD is never tagged");
-
-  const pinned = release.HISTORICAL_RELEASE_IDENTITY["0.3.0"];
-  const historical = release.workflowDecision({
-    version: "0.3.0",
-    head: OTHER,
-    registry: { status: "present", gitHead: pinned.sourceCommit },
-    tag: { status: "present", commit: pinned.tagCommit },
-  });
-  assert.equal(historical.should_publish, "false");
-  assert.equal(historical.should_tag, "false");
-  assert.equal(historical.releaseTagMode, "leave");
 
   // The tag guard, not a tag job, gates the build and the publish.
   const facts = {

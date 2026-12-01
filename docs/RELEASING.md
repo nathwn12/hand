@@ -34,14 +34,13 @@ These are the only release commands. `<version>` means the current version in `n
 | A2 | `node npm/release.mjs --status` | agent | Read-only npm user, registry, tag and trust state. |
 | A3 | `node npm/release.mjs --publish --ci` | CI only | OIDC publish with provenance for an already-pushed tag; creates no tag. |
 | A4 | `node npm/release.mjs --decide` | CI only | Check tag/version identity and ancestry on main; emits `should_publish`. |
-| A5 | `node npm/release.mjs --tag` | manual only | Retained helper; the workflow never calls it. The human creates and pushes the tag. |
 | V1 | `npm view hand-mcp@<version> gitHead --json` | agent | Confirm the version exists and which commit owns it. |
 | V2 | `git ls-remote --tags origin refs/tags/v<version>*` | agent | Confirm the remote tag dereferences to that same commit. |
 | V3 | `npm trust list hand-mcp` | agent | Confirm the trusted publisher names the repository and workflow. |
 | V4 | `git tag v<version> <gitHead>` | agent | Create the tag at the release commit; this is the release decision. |
 | V5 | `git push origin refs/tags/v<version>` | agent | Push that immutable tag once; the lane publishes only this tag. |
 
-Modes and exit codes are fixed: `--check`, `--status` and `--decide` are read-only and exit 0 only when their proofs hold; a publish exits 0 for published or verified skip, 2 for PENDING (resumable), 1 for failure, 64 for bad flags. `--tag` exits 0 when the tag already names the verified commit or was just created, 1 on a lookup or identity failure. `--visible` is legal only with `--initial`, `--publish` and `--trust`; it is refused with `--check`, `--status`, `--decide`, `--tag` and `--ci`. When stdin is already a TTY the wrapper is unnecessary and the mode runs in place.
+Modes and exit codes are fixed: `--check`, `--status` and `--decide` are read-only and exit 0 only when their proofs hold; a publish exits 0 for published or verified skip, 2 for PENDING (resumable), 1 for failure, 64 for bad flags. There is no tag mode: the human creates the tag with V4 and V5. `--visible` is legal only with `--initial`, `--publish` and `--trust`; it is refused with `--check`, `--status`, `--decide` and `--ci`. When stdin is already a TTY the wrapper is unnecessary and the mode runs in place.
 
 ## The visible window contract
 
@@ -80,7 +79,7 @@ A first publish cannot use OIDC: npm has no package to bind a trusted publisher 
 ## Case B: existing package
 
 1. Bump the version in `npm/package.json` and the root `Cargo.toml` together, add the CHANGELOG entry, commit and push `main`. That merge publishes nothing. The preflight refuses a version disagreement, a dirty tree, a non-main branch or an unpushed HEAD for a local publish.
-2. The human creates and pushes `vX.Y.Z` at a commit on main (V4, V5). That tag starts the lane: A4 checks tag/version identity and ancestry, then A3 publishes over OIDC with `--provenance`. A merge to main does none of this. If A3 exits 2 (PENDING), rerun workflow_dispatch on the same tag: the version is already on the registry, so A4 returns `should_publish=false` and no build or second publish runs.
+2. The human creates and pushes `vX.Y.Z` at a commit on main (V4, V5). That tag starts the lane: A4 checks tag/version identity and ancestry, then A3 publishes over OIDC with `--provenance`. A merge to main does none of this. If A3 exits 2 (PENDING), rerun workflow_dispatch at the tagged commit: any other checkout is refused, so the lane can only publish the tag's bytes; when the version is already on the registry, A4 returns `should_publish=false` and no build or second publish runs.
 3. Use O2 only when CI is unavailable. That fallback still needs the human's tag: run V4 and V5 first, then confirm with V1 and V2.
 4. Verify with V1, V2 and V3. A2 is the quick read-only summary; a `needs-passkey` trust finding there is a finding, not a failure.
 
@@ -107,7 +106,7 @@ A published version is immutable. If a number is burned by a bad publish or a co
 
 ## Trusted publishing
 
-`publish.yml` needs `contents: read` on every job and `id-token: write` on the publishing job; its publish step runs A3, which adds `--provenance`. No step calls A5 and no job creates or moves a tag: the human pushed it. Both A4 and A3 apply the same fail-closed guard in `npm/release.mjs`, which refuses a tag whose version disagrees with `npm/package.json` or `Cargo.toml`, whose commit is not on main, or which names a commit other than the published source. No token, OTP or manual publish belongs in that workflow.
+`publish.yml` needs `contents: read` on every job and `id-token: write` on the publishing job; its publish step runs A3, which adds `--provenance`. There is no tag mode anywhere in the lane: no step or helper creates or moves a tag; the human pushed it. Both A4 and A3 apply the same fail-closed guard in `npm/release.mjs`, which refuses a tag whose version disagrees with `npm/package.json` or `Cargo.toml`, whose commit is not on main, or which names a commit other than the published source. No token, OTP or manual publish belongs in that workflow.
 
 The bind is one-time: O3 registers `publish.yml` and `nathwn12/hand` as the trusted publisher for the package. Verify it with V3: the listing must name both the repository and the workflow file. If V3 asks for a passkey, A2 reports `trust: needs-passkey` as a finding and still exits 0.
 

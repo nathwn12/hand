@@ -74,10 +74,22 @@ test("an unavailable registry fails closed", () => {
   assert.match(decision.reason, /registry lookup failed/);
 });
 
-test("workflow_dispatch accepts an older tag that is an ancestor of main", () => {
+test("workflow_dispatch refuses a checkout that differs from the tag", () => {
   const decision = tagReleaseDecision(facts({ fromTag: false, head: OTHER }));
-  assert.equal(decision.action, "publish");
-  assert.equal(decision.sourceCommit, SOURCE, "the tag, not the dispatch HEAD, owns the publish");
+  assert.equal(decision.action, "fail", "the fromTag flag cannot exempt a dispatch from commit identity");
+  assert.match(decision.reason, /checkout/);
+});
+
+test("workflow_dispatch on an off-main ref is refused", () => {
+  const decision = tagReleaseDecision(facts({ fromTag: false, head: OTHER, tagCommit: OTHER, onMain: false }));
+  assert.equal(decision.action, "fail");
+  assert.match(decision.reason, /ancestor of main/);
+});
+
+test("a tag with a trailing space is refused", () => {
+  const decision = tagReleaseDecision(facts({ tag: "v1.2.3 " }));
+  assert.equal(decision.action, "fail");
+  assert.match(decision.reason, /vX\.Y\.Z/);
 });
 
 test("a tag push whose checkout disagrees with the remote tag refuses", () => {
