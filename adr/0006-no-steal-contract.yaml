@@ -1,0 +1,68 @@
+id: 6
+title: The desktop engine never steals the owner's session
+status: decided
+date: "2026-12-01"
+context: |-
+  The owner requires hand-mcp to be provably non-invasive on the desktop the
+  owner sits at: no mouse, keyboard, clipboard, window or attention steal.
+  Background and alt-tabbed windows must capture the same pixels as foreground
+  ones, and speed must never be bought by touching the owner's session.
+  Version 0.6.1 already had opt-in writers, a pure point guard and a
+  PrintWindow/memory-DC capture path, but the contract was spread over prose in
+  several modules and the SendInput decision was made before the injection,
+  leaving a gap in which a window that took foreground could receive events.
+decision: |-
+  One line per surface, each with the check that proves it:
+
+  - Mouse: no SetCursorPos or SendInput outside allow_cursor; a point is guarded before and again at injection; cursor_restore puts the pointer back. Check: tests/non_steal_guard.rs and tests/posted_delivery.rs.
+  - Keyboard: posted delivery is the default; SendInput needs allow_foreground, a locked target and a foreground re-check at the instant of injection; a stale lock refuses target_not_foreground and sends nothing. Check: the sendinput_target_ok unit test, the flush re-guard unit test and tests/posted_delivery.rs.
+  - Clipboard: reads are explicit actions; OpenClipboard/EmptyClipboard/SetClipboardData writes need allow_clipboard and are ledgers with restore_clipboard. No clipboard call in capture or window code. Check: tests/non_steal_guard.rs and the clipboard unit tests.
+  - Window: move, resize, minimize, restore, close and topmost act on the locked target with SWP_NOACTIVATE or SW_SHOWMINNOACTIVE; only an explicit allow_foreground focus or maximize activates, and focus_guard restores the entry window. Capture changes neither focus nor z order. Check: tests/non_steal_guard.rs (SWP_NOACTIVATE on every production SetWindowPos) and tests/capture_background.rs (z before equals z after).
+  - Attention: no FlashWindow, MessageBeep, MessageBox, sound, popup or visible fixture on the owner's screen in any production path. Check: tests/non_steal_guard.rs (zero call sites) and the private-desktop capture fixture, which is invisible to the owner.
+
+  Capture uses PrintWindow into a memory DC. It needs no focus, performs no
+  activation and refuses an occlusion-prone desktop crop rather than restoring
+  a window. A capture on a non-foreground target is pixel-identical to an
+  independent memory-DC PrintWindow render.
+
+  Audit of every input/capture call site in crates/desktop-engine/src (verdict:
+  removed, gated or justified):
+
+  | Site | API | Verdict |
+  | --- | --- | --- |
+  | winop.rs:220 focus | SetForegroundWindow | GATED by foreground_decision + allow_foreground + locked target |
+  | winop.rs:248 move | SetWindowPos | JUSTIFIED: target only, SWP_NOACTIVATE |
+  | winop.rs:308 resize | SetWindowPos | JUSTIFIED: target only, SWP_NOACTIVATE |
+  | winop.rs:340 minimize | ShowWindow(SW_SHOWMINNOACTIVE) | JUSTIFIED: no activation |
+  | winop.rs:360 maximize | ShowWindow(SW_MAXIMIZE) | GATED by allow_foreground |
+  | winop.rs:399 restore | SetWindowPos | JUSTIFIED: target only, SWP_NOACTIVATE |
+  | winop.rs:435 topmost | SetWindowPos | JUSTIFIED: target z only, SWP_NOACTIVATE, explicit verb |
+  | winop.rs:427 close | PostMessageW(WM_CLOSE) | JUSTIFIED: posted, no activation |
+  | winop.rs:1155 live test restore | SetForegroundWindow | GATED: test-only half, skipped by --skip live_ |
+  | burst.rs:546 keyboard re-focus | SetForegroundWindow | GATED by allow_foreground + locked target |
+  | burst.rs:5761 focus_window | SetForegroundWindow | GATED by gate Delivery::Foreground + allow_foreground |
+  | burst.rs:5875 focus_guard | SetForegroundWindow | GATED by focus_guard after an allowed focus change |
+  | burst.rs:2920 pointer flush | SendInput | GATED by allow_cursor, point guard plus new flush-time re-guard |
+  | burst.rs:2946 keyboard | SendInput | GATED by allow_foreground, locked target plus new injection-time re-check |
+  | burst.rs:3178 absolute move | SetCursorPos | GATED by allow_cursor plus new pre-move re-guard |
+  | burst.rs:5847 cursor_restore | SetCursorPos | GATED by allow_cursor + cursor_restore |
+  | burst.rs:689-915 clipboard | OpenClipboard/GetClipboardData/SetClipboardData/EmptyClipboard/CloseClipboard | GATED by allow_clipboard for writes; reads are explicit clipboard_get actions |
+  | screen.rs:84,96; record.rs:239,257; burst.rs:7932 | GetClipboardSequenceNumber | JUSTIFIED: read-only telemetry |
+  | cap.rs:387; hidden.rs:1273 | PrintWindow into memory DC | JUSTIFIED: capture, no activation or focus |
+  | cap.rs:469 | BitBlt desktop crop | JUSTIFIED: only the explicit fallback; never used for a non-foreground target |
+  | hidden.rs:611,628,776 | CreateDesktopW/SetThreadDesktop | JUSTIFIED: private desktop on a dedicated thread, owner untouched |
+  | hidden.rs:757 | PostMessageW(WM_CLOSE) | JUSTIFIED: posted teardown |
+  | vision.rs:1076,1100,1109; fixture.rs:579,1300,1309; serve.rs:2296 | ShowWindow/SetWindowPos on test fixtures | JUSTIFIED: cfg(test) only, SW_SHOWNOACTIVATE/SWP_NOACTIVATE |
+  | uia.rs:102 | SetFocus | NOT A CALL SITE: prose only; ValuePattern text entry is refused background_unavailable on the owner's desktop |
+  | FlashWindow, MessageBeep, MessageBoxA/W, SetActiveWindow, BringWindowToTop, SwitchToThisWindow, AttachThreadInput, SetPhysicalCursorPos, mouse_event, keybd_event, SetCapture, ReleaseCapture | all | REMOVED: zero call sites, enforced by tests/non_steal_guard.rs |
+consequences: |-
+  Every default desktop call leaves the owner's mouse, keyboard, clipboard,
+  focus, z order and attention untouched; the opt-in paths name the surface
+  they touch and the reply names the delivery that actually ran. A caller who
+  opts in accepts a real focus or pointer change on the named target only.
+  The injection-time checks add no new argument and change no schema name,
+  refusal string, timing field, z index, DPI or frame field. Occlusion and
+  non-foreground capture were re-proved on a private desktop (0/69,158 changed
+  interior pixels, 302x229); the 0.6.1 timing rows were NOT re-timed because
+  reproducing them needs visible fixtures and an explicit focus change.
+undo: git revert <sha>

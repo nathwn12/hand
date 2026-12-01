@@ -30,6 +30,20 @@ Most agent tooling makes you choose: a browser MCP *or* a desktop MCP. hand is b
 - **Code-mode ready.** Every tool carries an output schema, so a code-mode host builds a typed API. A healthy run writes nothing to the terminal; diagnostics open only with `HAND_DEBUG=1`.
 - **One server binary.** It ships in the npm tarball; on a fresh machine the first `mcp` start downloads the pinned Chrome for Testing from Google, verifies it and caches it for later runs. No Python sidecar.
 
+## Non-steal policy
+
+hand must be provably non-invasive on the desktop the owner sits at. One line
+per surface, with the check that proves it:
+
+- **Mouse.** No SetCursorPos or SendInput without `allow_cursor`; each point is guarded before and again at injection, and `cursor_restore` puts the pointer back. Proved by `tests/non_steal_guard.rs` and `tests/posted_delivery.rs`.
+- **Keyboard.** Posted delivery is the default. SendInput requires `allow_foreground`, a locked target and a foreground check at the instant of injection; a stale lock refuses `target_not_foreground` and injects nothing. Proved by the `sendinput_target_ok` and flush re-guard unit tests and `tests/posted_delivery.rs`.
+- **Clipboard.** Reads are explicit actions; writes require `allow_clipboard` and are ledgered with optional restore. No capture or window path opens the clipboard. Proved by `tests/non_steal_guard.rs`.
+- **Window.** Move, resize, minimize, restore, close and topmost act only on the locked target with `SWP_NOACTIVATE` or `SW_SHOWMINNOACTIVE`; only explicit `allow_foreground` focus or maximize activates, with `focus_guard` restoring the entry window. Capture changes neither focus nor z order. Proved by `tests/non_steal_guard.rs` and `tests/capture_background.rs`.
+- **Attention.** No flash, sound, message box, popup or visible fixture on the owner's screen. Capture uses a PrintWindow memory DC on a private desktop fixture. Proved by `tests/non_steal_guard.rs` and `tests/capture_background.rs`.
+
+The decision and the full call-site audit are in
+[ADR-0006](adr/0006-no-steal-contract.yaml).
+
 ## What changed in the latest update
 
 This update adds opt-in real keyboard input, a typed answer for windows with no

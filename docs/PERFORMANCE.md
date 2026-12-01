@@ -192,6 +192,23 @@ least 100 warm calls after at least 10 warmups, on this machine, with the
 reply's own ms and method. Until a language pack exists, that row stays a
 target; no other row here claims the 100x gate from fewer than 100 samples.
 
+## Re-proved on the non-steal branch (2026-12-01)
+
+Commands: `cargo test --locked -p desktop-engine --test capture_background -- --nocapture` and
+`cargo test --locked -p desktop-engine --test posted_delivery` (both exit 0). Fixtures live
+on a private desktop created by the test process; no window is visible on the owner's
+screen, no activation or focus API is called and no app is launched.
+
+| Row | Measured | Printed evidence |
+| --- | --- | --- |
+| Non-foreground target vs independent memory-DC render | 0 differing pixels; backend `printwindow`; frame `window` | byte equality assertion in `nonforeground_capture_matches_the_memory_dc_render_without_stealing` |
+| Occluded vs uncovered interior | 0 / 69,158 pixels changed, 302x229, ratio 0.000000, second capture `reused:false` | `OCCLUDED_PRIVATE` line |
+| Posted delivery hardware state | 0 SendInput calls, 0 injected events; foreground and cursor unchanged | `posted_burst_never_touches_hardware_input_state` |
+
+The 0.6.1 timing rows above (warm 900x900 capture, reuse probe and the ten-second
+drift with a focus change) were NOT re-timed here: reproducing them needs visible
+fixtures and an explicit focus change, which the non-steal constraint forbids.
+
 ## Not measured
 
 - OCR timing and accuracy on this host: no Windows OCR language pack. Next
