@@ -478,6 +478,19 @@ function protocolRuleFailures(handshake) {
   return failures;
 }
 
+// A Windows npm shim is a cmd.exe wrapper; spawning it inserts a shell layer
+// that cannot carry the JSON-RPC stdio handshake. Name the two launchers that
+// can, so the refusal says what to pass instead.
+export function binTargetDecision(target) {
+  if (/\.(cmd|bat)$/i.test(target)) {
+    return {
+      action: 'refuse',
+      reason: `--bin cannot use a Windows command shim: ${target}. Use the native executable beside it (e.g. <pkg>\\hand.exe) or the packaged JS launcher (e.g. <pkg>\\bin\\hand-mcp.js).`,
+    };
+  }
+  return { action: 'proceed' };
+}
+
 // One pack-and-prove path shared by --publish and --check. Nothing here
 // logs in, publishes, tags or writes to the registry.
 async function packAndVerify(head, noBuild = false, binLauncher = null) {
@@ -682,6 +695,8 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
 async function checkMode() {
   const head = preflight({ allowDirty: true, readOnly: true });
   if (binOverride) {
+    const target = binTargetDecision(binOverride);
+    if (target.action === 'refuse') fail('check', target.reason);
     if (!existsSync(binOverride)) fail('check', `--bin launcher missing: ${binOverride}`);
     await packAndVerify(head, true, binOverride);
     console.log('check: all proofs passed; no login, no publish, no tag, no registry write');

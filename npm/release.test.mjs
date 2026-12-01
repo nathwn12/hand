@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { tagReleaseDecision } from "./release.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO = dirname(HERE);
 
 const SOURCE = "a".repeat(40);
 const OTHER = "b".repeat(40);
@@ -101,4 +109,24 @@ test("a tag push whose checkout disagrees with the remote tag refuses", () => {
   const decision = tagReleaseDecision(facts({ head: OTHER }));
   assert.equal(decision.action, "fail");
   assert.match(decision.reason, /checkout/);
+});
+
+
+test("a Windows command shim is refused before the launcher is spawned", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hand-bin-cmd-"));
+  const shim = join(dir, "hand-mcp.cmd");
+  writeFileSync(shim, "@echo off\r\n");
+  const result = spawnSync(process.execPath, [join(HERE, "release.mjs"), "--check", "--bin", shim], {
+    cwd: REPO,
+    encoding: "utf8",
+  });
+  const out = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+  assert.notEqual(result.status, 0, "a .cmd shim must fail the check, not pass it");
+  assert.doesNotMatch(out, /ChildProcess\.spawn|spawn EINVAL/, "a refused shim must never reach the spawn");
+  assert.doesNotMatch(out, /installed artifact; build and pack skipped/, "the refusal must precede packAndVerify");
+  const fails = out.split(/\r?\n/).filter((line) => line.startsWith("FAIL "));
+  assert.equal(fails.length, 1, "one clear FAIL line, not a stack trace or a cascade");
+  assert.match(fails[0], /^FAIL check:/);
+  assert.match(fails[0], /hand\.exe/, "name the native executable beside the shim");
+  assert.match(fails[0], /bin[\\/]hand-mcp\.js/, "name the packaged JS launcher");
 });
