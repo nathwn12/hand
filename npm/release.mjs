@@ -281,7 +281,7 @@ export function tagReleaseDecision({ tag, version, cargoVersion, tagCommit, onMa
   if (tagged !== cargoVersion) return fail(`tag ${tag} names ${tagged}, but Cargo.toml is ${cargoVersion}`);
   if (!tagCommit || !/^[0-9a-f]{40}$/i.test(tagCommit)) return fail(`tag ${tag} has no resolvable commit`);
   const commit = tagCommit.toLowerCase();
-  if (head && head.toLowerCase() !== commit) {
+  if (!head || head.toLowerCase() !== commit) {
     return fail(`tag ${tag} names ${short(commit)}, but this checkout is ${short(head)}; refusing to publish from a different commit`);
   }
   if (onMain !== true) return fail(`tag ${tag} commit ${short(commit)} is not an ancestor of main`);

@@ -74,6 +74,11 @@ test("an unavailable registry fails closed", () => {
   assert.match(decision.reason, /registry lookup failed/);
 });
 
+test("a missing checkout identity is refused, never exempted", () => {
+  const decision = tagReleaseDecision(facts({ head: "" }));
+  assert.equal(decision.action, "fail", "an absent head must fail closed, not skip the identity check");
+});
+
 test("workflow_dispatch refuses a checkout that differs from the tag", () => {
   const decision = tagReleaseDecision(facts({ fromTag: false, head: OTHER }));
   assert.equal(decision.action, "fail", "the fromTag flag cannot exempt a dispatch from commit identity");
