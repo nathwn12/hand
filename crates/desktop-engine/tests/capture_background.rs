@@ -9,21 +9,28 @@
 //! foreground" half is NOT run: that would take focus. The equality check is
 //! against the same memory-DC PrintWindow render a foreground capture uses.
 
+use desktop_engine::cap::Img;
 use serde_json::json;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const WM_PAINT: u32 = 0x000F;
+const WM_PAINT_REQUEST: u32 = 0x8000;
 const WM_CLOSE: u32 = 0x0010;
 const WM_QUIT: u32 = 0x0012;
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF0000;
 const WS_VISIBLE: u32 = 0x10000000;
 const DESKTOP_ALL_ACCESS: u32 = 0x000F_01FF;
 const GW_HWNDPREV: u32 = 3;
+const SMTO_ABORTIFHUNG: u32 = 0x0002;
+const PM_REMOVE: u32 = 0x0001;
+const PUMP_BUDGET: Duration = Duration::from_millis(20);
+const PAINT_TIMEOUT_MS: u32 = 2000;
+const SETTLE_MAX_FRAMES: u32 = 12;
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -130,6 +137,18 @@ extern "system" {
         security: *const c_void,
     ) -> *mut c_void;
     fn CloseDesktop(desktop: *mut c_void) -> i32;
+    fn SendMessageTimeoutW(
+        hwnd: *mut c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+        flags: u32,
+        timeout_ms: u32,
+        result: *mut usize,
+    ) -> isize;
+    fn InvalidateRect(hwnd: *mut c_void, rc: *const Rect, erase: i32) -> i32;
+    fn UpdateWindow(hwnd: *mut c_void) -> i32;
+    fn PeekMessageW(msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32, remove: u32) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -163,6 +182,26 @@ unsafe extern "system" fn wndproc(h: *mut c_void, m: u32, w: usize, l: isize) ->
         paint(hdc, h);
         EndPaint(h, &ps);
         return 0;
+    }
+    if m == WM_PAINT_REQUEST {
+        unsafe {
+            InvalidateRect(h, std::ptr::null(), 1);
+            UpdateWindow(h);
+            let mut msg: Msg = std::mem::zeroed();
+            let deadline = Instant::now() + PUMP_BUDGET;
+            while Instant::now() < deadline {
+                if PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) == 0 {
+                    break;
+                }
+                if msg.message == WM_QUIT {
+                    PostQuitMessage(0);
+                    break;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        return 1;
     }
     if m == WM_CLOSE {
         DestroyWindow(h);
@@ -356,6 +395,59 @@ fn out_path() -> PathBuf {
     p
 }
 
+fn request_paint(hwnd: i64) -> Result<(), String> {
+    let mut result = 0usize;
+    let answered = unsafe {
+        SendMessageTimeoutW(
+            hwnd as *mut c_void,
+            WM_PAINT_REQUEST,
+            0,
+            0,
+            SMTO_ABORTIFHUNG,
+            PAINT_TIMEOUT_MS,
+            &mut result,
+        )
+    };
+    if answered == 0 {
+        return Err(format!("paint request timed out for hwnd {hwnd}"));
+    }
+    Ok(())
+}
+
+fn settle_frames<F>(mut frame: F, max_frames: u32) -> Result<(Img, u32), String>
+where
+    F: FnMut() -> Result<Img, String>,
+{
+    let mut previous = frame()?;
+    for frames in 2..=max_frames {
+        let current = frame()?;
+        let identical =
+            current.w == previous.w && current.h == previous.h && current.px == previous.px;
+        previous = current;
+        if identical {
+            return Ok((previous, frames - 1));
+        }
+    }
+    Err(format!(
+        "frame did not settle after {} comparisons ({} frames)",
+        max_frames - 1,
+        max_frames
+    ))
+}
+
+fn settled_frame(hwnd: i64, w: i32, h: i32, flags: u32) -> Result<(Img, u32), String> {
+    let mut frames = 0u32;
+    settle_frames(
+        || {
+            frames += 1;
+            request_paint(hwnd)?;
+            unsafe { desktop_engine::cap::printwindow_grab(hwnd as *mut c_void, w, h, flags) }
+        },
+        SETTLE_MAX_FRAMES,
+    )
+    .map_err(|e| format!("{e}; last frame {frames}"))
+}
+
 #[test]
 fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -371,6 +463,32 @@ fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
         "the fixture must not be foreground on its own desktop"
     );
 
+    let warm_path = out_path();
+    let warm = desktop_engine::call_tool(
+        json!(1),
+        "1",
+        json!({"name": "screenshot", "arguments": {
+            "target": {"hwnd": fixture.hwnds[0]},
+            "fmt": "png",
+            "max_px": null,
+            "out": warm_path.to_string_lossy()
+        }}),
+    )
+    .expect("tool answered");
+    let warm = warm["result"]["structuredContent"].clone();
+    let probe_w = warm["image"]["w"].as_i64().expect("image width");
+    let probe_h = warm["image"]["h"].as_i64().expect("image height");
+    assert!(probe_w > 0 && probe_h > 0, "a frame was produced: {warm}");
+    let probe_flags = warm["capture"]["print_flags"].as_u64().unwrap_or(0) as u32;
+    let _pre_settled = settled_frame(
+        fixture.hwnds[0],
+        probe_w as i32,
+        probe_h as i32,
+        probe_flags,
+    )
+    .expect("the fixture reached a stable frame");
+    let _ = std::fs::remove_file(&warm_path);
+
     let path = out_path();
     let frame = desktop_engine::call_tool(
         json!(1),
@@ -384,6 +502,13 @@ fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
     )
     .expect("tool answered");
     let out = frame["result"]["structuredContent"].clone();
+    let (reference, comparisons) = settled_frame(
+        fixture.hwnds[0],
+        probe_w as i32,
+        probe_h as i32,
+        probe_flags,
+    )
+    .expect("the fixture reached a stable frame");
     let z_after = unsafe { GetWindow(fixture.hwnds[0] as *mut c_void, GW_HWNDPREV) as i64 };
     let private_fg_after = foreground();
     fixture.leave();
@@ -406,22 +531,12 @@ fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
     let w = out["image"]["w"].as_i64().expect("image width");
     let h = out["image"]["h"].as_i64().expect("image height");
     assert!(w > 0 && h > 0, "a frame was produced: {out}");
-    let flags = out["capture"]["print_flags"].as_u64().unwrap_or(0) as u32;
     let produced = desktop_engine::cap::decode_png(&std::fs::read(&path).expect("out file"))
         .expect("decode png");
-    let reference = unsafe {
-        desktop_engine::cap::printwindow_grab(
-            fixture.hwnds[0] as *mut c_void,
-            w as i32,
-            h as i32,
-            flags,
-        )
-    }
-    .expect("independent memory-DC PrintWindow render");
     assert_eq!((produced.w, produced.h), (w as i32, h as i32));
     assert_eq!(
         produced.px, reference.px,
-        "background and direct render match"
+        "background and direct render match after {comparisons} comparisons"
     );
     assert!(
         produced.px.iter().any(|v| *v != 0),
@@ -545,4 +660,62 @@ fn occluded_target_matches_uncovered_without_touching_the_owner() {
     );
     let _ = std::fs::remove_file(&covered_path);
     let _ = std::fs::remove_file(&clear_path);
+}
+
+#[test]
+fn settle_frames_accepts_an_already_stable_target() {
+    let expected = vec![7, 8, 9];
+    let (frame, comparisons) = settle_frames(
+        || {
+            Ok(Img {
+                w: 1,
+                h: 1,
+                px: vec![7, 8, 9],
+            })
+        },
+        6,
+    )
+    .expect("stable");
+    assert_eq!(frame.px, expected);
+    assert_eq!(comparisons, 1);
+}
+
+#[test]
+fn settle_frames_waits_for_one_change_then_stabilises() {
+    let frames = [1u8, 2, 2];
+    let mut index = 0;
+    let (frame, comparisons) = settle_frames(
+        || {
+            let px = frames[index];
+            index += 1;
+            Ok(Img {
+                w: 1,
+                h: 1,
+                px: vec![px],
+            })
+        },
+        6,
+    )
+    .expect("stable after one change");
+    assert_eq!(frame.px, vec![2]);
+    assert_eq!(comparisons, 2);
+}
+
+#[test]
+fn settle_frames_names_the_attempt_count_when_the_target_never_settles() {
+    let mut n = 0u8;
+    let error = settle_frames(
+        || {
+            n += 1;
+            Ok(Img {
+                w: 1,
+                h: 1,
+                px: vec![n],
+            })
+        },
+        4,
+    )
+    .err()
+    .expect("never stable");
+    assert!(error.contains("3 comparisons (4 frames)"), "{error}");
 }
