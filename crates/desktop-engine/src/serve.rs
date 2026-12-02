@@ -2239,9 +2239,7 @@ mod tests {
             Value::from(true),
             Value::Array(Vec::new()),
         ] {
-            let e = observation_policy_arg(&args(Some(bad)))
-                .err()
-                .expect("a typed error");
+            let e = observation_policy_arg(&args(Some(bad))).expect_err("a typed error");
             assert_eq!(e.loc, "observation_policy", "error must name the argument");
             assert_eq!(e.typ, "literal_error", "error must be typed");
             assert!(
