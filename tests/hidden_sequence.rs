@@ -19,13 +19,41 @@ static SEQ_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const CHECKPOINTS: &[(&str, usize)] = &[("step-typed", 0), ("step-toggled", 1), ("step-final", 2)];
 
-fn scratch(tag: &str) -> PathBuf {
-    let tmp = std::env::temp_dir();
-    let base = if tmp.join("opencode").is_dir() {
-        tmp.join("opencode")
-    } else {
-        tmp
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = PathBuf;
+
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(tag: &str) -> Scratch {
+    let base = match std::env::var_os("NSTACK_SCRATCH").filter(|v| !v.is_empty()) {
+        Some(v) => PathBuf::from(v),
+        None => {
+            let tmp = std::env::temp_dir();
+            if tmp.join("opencode").is_dir() {
+                tmp.join("opencode")
+            } else {
+                tmp
+            }
+        }
     };
+    let _ = std::fs::create_dir_all(&base);
     let dir = base.join(format!(
         "hand-seq-{}-{}-{}",
         tag,
@@ -36,7 +64,7 @@ fn scratch(tag: &str) -> PathBuf {
             .unwrap_or(0)
     ));
     std::fs::create_dir_all(&dir).expect("scratch directory");
-    dir
+    Scratch(dir)
 }
 
 fn rustc_path() -> PathBuf {
