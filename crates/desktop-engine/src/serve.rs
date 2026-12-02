@@ -831,6 +831,7 @@ fn call_do(args: &Map<String, Value>) -> String {
             "allow_clipboard",
             "restore_clipboard",
             "cursor_restore",
+            "checkpoints",
         ],
     );
     let actions: Option<Vec<Value>> = match args.get("actions") {
@@ -923,6 +924,75 @@ fn call_do(args: &Map<String, Value>) -> String {
     let allow_cursor = do_bool(args, &mut errs, "allow_cursor");
     let allow_clipboard = do_bool(args, &mut errs, "allow_clipboard");
     let restore_clipboard = do_bool(args, &mut errs, "restore_clipboard");
+    let checkpoints: Option<Option<Vec<crate::burst::CheckpointRequest>>> = match args
+        .get("checkpoints")
+    {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Array(items)) => {
+            let mut out: Vec<crate::burst::CheckpointRequest> = Vec::new();
+            for (i, item) in items.iter().enumerate() {
+                let Value::Object(fields) = item else {
+                    errs.push(crate::VErr {
+                        loc: format!("checkpoints[{i}]"),
+                        msg: "Input should be an object with label and after_action".to_string(),
+                        typ: "model_type".to_string(),
+                        iv: crate::render_iv(item),
+                        it: crate::input_type_of(item).to_string(),
+                    });
+                    continue;
+                };
+                let label = match fields.get("label") {
+                    Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+                    _ => {
+                        errs.push(crate::VErr {
+                            loc: format!("checkpoints[{i}].label"),
+                            msg: "Input should be a non-empty string".to_string(),
+                            typ: "string_type".to_string(),
+                            iv: fields
+                                .get("label")
+                                .map(crate::render_iv)
+                                .unwrap_or_else(|| crate::render_iv(&Value::Null)),
+                            it: "str".to_string(),
+                        });
+                        None
+                    }
+                };
+                let index = match fields.get("after_action").and_then(Value::as_i64) {
+                    Some(v) if v >= 0 => Some(v as usize),
+                    _ => {
+                        errs.push(crate::VErr {
+                            loc: format!("checkpoints[{i}].after_action"),
+                            msg: "Input should be a non-negative integer".to_string(),
+                            typ: "int_type".to_string(),
+                            iv: fields
+                                .get("after_action")
+                                .map(crate::render_iv)
+                                .unwrap_or_else(|| crate::render_iv(&Value::Null)),
+                            it: "int".to_string(),
+                        });
+                        None
+                    }
+                };
+                if let (Some(label), Some(after_action)) = (label, index) {
+                    out.push(crate::burst::CheckpointRequest {
+                        label,
+                        after_action,
+                    });
+                }
+            }
+            Some(Some(out))
+        }
+        Some(v) => {
+            errs.push(crate::VErr {
+                loc: "checkpoints".to_string(),
+                msg: "Input should be a valid list".to_string(),
+                typ: "list_type".to_string(),
+                iv: crate::render_iv(v),
+                it: crate::input_type_of(v).to_string(),
+            });
+            None
+        }
+    };
     // Unlike the other flags this one defaults to TRUE: the entry pointer is
     // restored after an opt-in burst unless the caller explicitly opts out.
     let cursor_restore = match args.get("cursor_restore") {
@@ -949,6 +1019,7 @@ fn call_do(args: &Map<String, Value>) -> String {
         allow_clipboard: allow_clipboard.unwrap(),
         restore_clipboard: restore_clipboard.unwrap(),
         cursor_restore: cursor_restore.unwrap(),
+        checkpoints: checkpoints.unwrap(),
     })
 }
 

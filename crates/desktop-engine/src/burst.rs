@@ -991,6 +991,10 @@ impl ClipboardLedger {
         }
     }
 
+    fn writes(&self) -> i64 {
+        self.writes
+    }
+
     fn to_map(&self) -> Map<String, Value> {
         let mut m = Map::new();
         m.insert("writes".to_string(), Value::from(self.writes));
@@ -3467,6 +3471,14 @@ fn expand_arg(v: Option<&Value>) -> Result<Option<bool>, String> {
 /// `do` call arguments. Explicit struct (not a 10-positional-args function)
 /// so every call site names what it is asking for: a target lock, and the
 /// two no-steal permissions the gate mints permits from.
+/// One requested intra-transaction observation. after_action is the index
+/// of the action whose result must precede this checkpoint.
+#[derive(Clone, Debug)]
+pub struct CheckpointRequest {
+    pub label: String,
+    pub after_action: usize,
+}
+
 pub struct DoArgs<'a> {
     pub actions: &'a [Value],
     pub background: Option<String>,
@@ -3493,6 +3505,8 @@ pub struct DoArgs<'a> {
     /// `allow_cursor:true` burst, including a partial or failed one. Default
     /// true; false leaves the pointer wherever the real input put it.
     pub cursor_restore: bool,
+    /// Optional named intra-transaction checkpoints; inert when absent.
+    pub checkpoints: Option<Vec<CheckpointRequest>>,
 }
 
 impl<'a> DoArgs<'a> {
@@ -3512,6 +3526,7 @@ impl<'a> DoArgs<'a> {
             allow_clipboard: false,
             restore_clipboard: false,
             cursor_restore: true,
+            checkpoints: None,
         }
     }
 
@@ -3533,6 +3548,197 @@ impl<'a> DoArgs<'a> {
             ..DoArgs::new(actions)
         }
     }
+}
+
+fn checkpoint_refusal(arg: &str, message: &str) -> String {
+    let mut p = Map::new();
+    p.insert("ok".to_string(), Value::from(false));
+    p.insert("code".to_string(), Value::from("invalid_args"));
+    p.insert("reason".to_string(), Value::from("bad_value"));
+    p.insert("arg".to_string(), Value::from(arg));
+    p.insert("error".to_string(), Value::from(message));
+    wrapped_text(&crate::py_dumps(&Value::Object(p)))
+}
+
+/// Shape and policy gate for the optional checkpoint field. Everything here
+/// runs before a process or a private desktop is created, so every refusal is
+/// inert. The field is absent on every ordinary call.
+fn validate_checkpoints(
+    args: &DoArgs,
+    hidden_mode: bool,
+    has_target: bool,
+) -> Result<Option<Vec<CheckpointRequest>>, (String, String)> {
+    let Some(v) = args.checkpoints.as_ref() else {
+        return Ok(None);
+    };
+    if !hidden_mode {
+        return Err((
+            "desktop".to_string(),
+            "checkpoints need desktop=\"hidden\": no checkpoint was taken".to_string(),
+        ));
+    }
+    if has_target {
+        return Err((
+            "target".to_string(),
+            "checkpoints cannot be combined with an explicit target on desktop=\"hidden\": no checkpoint was taken".to_string(),
+        ));
+    }
+    if args.dry_run {
+        return Err((
+            "dry_run".to_string(),
+            "checkpoints deliver nothing under dry_run and cannot observe a live fixture: no process was launched".to_string(),
+        ));
+    }
+    for (flag, on) in [
+        ("allow_cursor", args.allow_cursor),
+        ("allow_foreground", args.allow_foreground),
+        ("allow_clipboard", args.allow_clipboard),
+        ("restore_clipboard", args.restore_clipboard),
+    ] {
+        if on {
+            return Err((
+                flag.to_string(),
+                format!(
+                    "checkpoints on desktop=\"hidden\" cannot be combined with {flag}: no process was launched"
+                ),
+            ));
+        }
+    }
+    if args.background.is_none() {
+        return Err((
+            "background".to_string(),
+            "checkpoints need background to name the program to launch: no process was launched"
+                .to_string(),
+        ));
+    }
+    let items = v;
+    if items.len() < 2 {
+        return Err((
+            "checkpoints".to_string(),
+            "checkpoints need at least two named steps on two different actions: nothing was launched"
+                .to_string(),
+        ));
+    }
+    let mut out: Vec<CheckpointRequest> = Vec::new();
+    for (k, item) in items.iter().enumerate() {
+        let label = item.label.as_str();
+        if label.trim().is_empty() {
+            return Err((
+                format!("checkpoints[{k}].label"),
+                "a checkpoint label must be a non-empty string".to_string(),
+            ));
+        }
+        let index = item.after_action as i64;
+        if index < 0 || index as usize >= args.actions.len() {
+            return Err((
+                format!("checkpoints[{k}].after_action"),
+                format!(
+                    "after_action {index} is outside actions 0..{}",
+                    args.actions.len()
+                ),
+            ));
+        }
+        if out.iter().any(|r| r.label == label) {
+            return Err((
+                format!("checkpoints[{k}].label"),
+                format!("checkpoint label {label:?} is repeated; each step needs its own name"),
+            ));
+        }
+        if out.iter().any(|r| r.after_action == index as usize) {
+            return Err((
+                format!("checkpoints[{k}].after_action"),
+                format!("after_action {index} is repeated; one checkpoint per step"),
+            ));
+        }
+        out.push(CheckpointRequest {
+            label: label.to_string(),
+            after_action: index as usize,
+        });
+    }
+    out.sort_by_key(|r| r.after_action);
+    Ok(Some(out))
+}
+
+/// One checkpoint as published: real capture bytes and flags, the fixture's
+/// own semantic state, the input issued so far, and independently sampled
+/// owner-surface invariants. No field here is inferred from delivery.
+fn checkpoint_json(
+    cp: &crate::hidden::Checkpoint,
+    focus_before: i64,
+    cursor_before: (i64, i64),
+    clip_writes: i64,
+) -> Value {
+    let mut cap = Map::new();
+    cap.insert("ok".to_string(), Value::from(cp.capture.ok));
+    cap.insert(
+        "print_flags".to_string(),
+        Value::from(cp.capture.flags as i64),
+    );
+    cap.insert("w".to_string(), Value::from(cp.capture.w as i64));
+    cap.insert("h".to_string(), Value::from(cp.capture.h as i64));
+    cap.insert("min".to_string(), Value::from(cp.capture.min as i64));
+    cap.insert("max".to_string(), Value::from(cp.capture.max as i64));
+    cap.insert(
+        "uniform".to_string(),
+        Value::from(cp.capture.min == cp.capture.max),
+    );
+    if let Some(png) = cp.capture.png.as_ref() {
+        cap.insert("bytes".to_string(), Value::from(png.len() as i64));
+        cap.insert(
+            "png_b64".to_string(),
+            Value::from(base64::engine::general_purpose::STANDARD.encode(png)),
+        );
+    }
+    if let Some(e) = cp.capture.error.as_ref() {
+        cap.insert("error".to_string(), Value::from(e.clone()));
+    }
+    let fg_unchanged = fg_now() == focus_before;
+    let cursor_unchanged = cursor_now() == cursor_before;
+    let clipboard_unchanged = clip_writes == 0;
+    let mut issued = Map::new();
+    issued.insert("posted".to_string(), Value::from(cp.posted_total as i64));
+    issued.insert(
+        "sendinput".to_string(),
+        Value::from(cp.sendinput_calls as i64),
+    );
+    let mut pixel = Map::new();
+    pixel.insert("changed".to_string(), Value::from(cp.changed));
+    pixel.insert(
+        "total".to_string(),
+        Value::from((cp.capture.w as i64) * (cp.capture.h as i64)),
+    );
+    let mut m = Map::new();
+    m.insert("label".to_string(), Value::from(cp.label.clone()));
+    m.insert("index".to_string(), Value::from(0));
+    m.insert("t_ms".to_string(), Value::from(py_round_n(cp.t_ms, 3)));
+    m.insert("capture".to_string(), Value::Object(cap));
+    m.insert(
+        "readback".to_string(),
+        cp.readback.clone().map(Value::from).unwrap_or(Value::Null),
+    );
+    m.insert("pixel".to_string(), Value::Object(pixel));
+    m.insert("issued".to_string(), Value::Object(issued));
+    m.insert(
+        "observe_ms".to_string(),
+        Value::from(py_round_n(cp.observe_ms, 3)),
+    );
+    m.insert(
+        "readback_ms".to_string(),
+        Value::from(py_round_n(cp.readback_ms, 3)),
+    );
+    m.insert("foregroundUnchanged".to_string(), Value::from(fg_unchanged));
+    m.insert("cursorUnchanged".to_string(), Value::from(cursor_unchanged));
+    m.insert(
+        "clipboardUnchanged".to_string(),
+        Value::from(clipboard_unchanged),
+    );
+    m.insert(
+        "noSteal".to_string(),
+        Value::from(
+            fg_unchanged && cursor_unchanged && clipboard_unchanged && cp.sendinput_calls == 0,
+        ),
+    );
+    Value::Object(m)
 }
 
 pub fn do_burst(args: &DoArgs) -> String {
@@ -3607,6 +3813,13 @@ pub fn do_burst(args: &DoArgs) -> String {
             }
         }
     };
+    let checkpoints = match validate_checkpoints(args, hidden_mode, target_lock.is_some()) {
+        Ok(c) => c,
+        Err((arg, message)) => return checkpoint_refusal(&arg, &message),
+    };
+    let mut emitted_checkpoints: Vec<Value> = Vec::new();
+    let mut hidden_launch_ms = 0.0;
+    let mut hidden_checkpoint_denial: Option<String> = None;
     let mut hidden_owner: Option<crate::hidden::Hidden> = None;
     let mut hidden_created = false;
     let hidden_launch_requested = hidden_mode && target_lock.is_none();
@@ -3633,7 +3846,9 @@ pub fn do_burst(args: &DoArgs) -> String {
             Err(e) => (None, Some(e)),
             Ok(p) => {
                 let empty: Vec<String> = Vec::new();
+                let t_launch = Instant::now();
                 let h = crate::hidden::spawn(&p, background_args.as_ref().unwrap_or(&empty));
+                hidden_launch_ms = t_launch.elapsed().as_secs_f64() * 1000.0;
                 hidden_created = h.ready.created;
                 hidden_set_desktop = h.ready.set_desktop;
                 hidden_pid = h.ready.pid;
@@ -5894,6 +6109,42 @@ pub fn do_burst(args: &DoArgs) -> String {
                 st.results.push(m);
             }
         }
+        if let (Some(owner), Some(reqs)) = (hidden_owner.as_mut(), checkpoints.as_ref()) {
+            for req in reqs.iter().filter(|r| r.after_action == i) {
+                let posted = posted_total.max(0) as u64;
+                let sendinput = st.calls as u64;
+                match owner.checkpoint(&req.label, posted, sendinput, t_all) {
+                    Ok(cp) => {
+                        let mut value =
+                            checkpoint_json(&cp, focus_before, cursor_before, clip.writes());
+                        if value.get("noSteal").and_then(Value::as_bool) != Some(true) {
+                            hidden_checkpoint_denial.get_or_insert_with(|| {
+                                format!(
+                                    "a physical foreground, cursor, clipboard or SendInput delta \
+                                     was measured at checkpoint {:?}; no-steal and success are denied",
+                                    req.label
+                                )
+                            });
+                        }
+                        if let Value::Object(ref mut fields) = value {
+                            fields
+                                .insert("index".to_string(), Value::from(req.after_action as i64));
+                        }
+                        emitted_checkpoints.push(value);
+                    }
+                    Err(e) => {
+                        let mut m =
+                            base_entry(i, &Value::from("checkpoint"), false, elapsed_ms(&t0));
+                        m.insert("label".to_string(), Value::from(req.label.clone()));
+                        m.insert("error".to_string(), Value::from(e.clone()));
+                        st.results.push(m);
+                        if hidden_checkpoint_denial.is_none() {
+                            hidden_checkpoint_denial = Some(e);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     let (_, ferr) = st.flush();
@@ -5972,6 +6223,10 @@ pub fn do_burst(args: &DoArgs) -> String {
         let mut hd = Map::new();
         hd.insert("requested".to_string(), Value::from("hidden"));
         hd.insert("desktop_name".to_string(), Value::from(hidden_name.clone()));
+        hd.insert(
+            "launch_ms".to_string(),
+            Value::from(py_round_n(hidden_launch_ms, 3)),
+        );
         hd.insert("desktop_created".to_string(), Value::from(hidden_created));
         hd.insert(
             "hard_kill_cover".to_string(),
@@ -6012,9 +6267,16 @@ pub fn do_burst(args: &DoArgs) -> String {
             "absent_from_owner_enum_windows".to_string(),
             Value::from(owner_absent),
         );
+        let t_teardown = Instant::now();
         let done = owner.teardown();
+        let teardown_ms = t_teardown.elapsed().as_secs_f64() * 1000.0;
         let cursor_after = cursor_now();
         let fg_end = fg_now();
+        let fg_unchanged = fg_end == focus_before;
+        let cursor_unchanged = cursor_after == cursor_before;
+        let clipboard_unchanged = clip.writes() == 0;
+        let hidden_no_steal =
+            fg_unchanged && cursor_unchanged && clipboard_unchanged && st.calls == 0;
         hd.insert("window_alive".to_string(), Value::from(done.alive));
         hd.insert(
             "text_readback".to_string(),
@@ -6084,6 +6346,10 @@ pub fn do_burst(args: &DoArgs) -> String {
             "open_after_close_null".to_string(),
             Value::from(done.open_after_close_null),
         );
+        td.insert(
+            "teardown_ms".to_string(),
+            Value::from(py_round_n(teardown_ms, 3)),
+        );
         td.insert("proven".to_string(), Value::from(done.teardown_proven));
         if let Some(e) = done.error {
             td.insert("error".to_string(), Value::from(e));
@@ -6113,6 +6379,41 @@ pub fn do_burst(args: &DoArgs) -> String {
         );
         hd.insert("foreground_before".to_string(), Value::from(focus_before));
         hd.insert("foreground_after".to_string(), Value::from(fg_end));
+        hd.insert(
+            "checkpoints".to_string(),
+            Value::from(emitted_checkpoints.clone()),
+        );
+        if !hidden_no_steal {
+            let mut interference = Map::new();
+            interference.insert("foregroundUnchanged".to_string(), Value::from(fg_unchanged));
+            interference.insert("cursorUnchanged".to_string(), Value::from(cursor_unchanged));
+            interference.insert(
+                "clipboardUnchanged".to_string(),
+                Value::from(clipboard_unchanged),
+            );
+            interference.insert("sendinput_calls".to_string(), Value::from(st.calls));
+            interference.insert("foreground_before".to_string(), Value::from(focus_before));
+            interference.insert("foreground_after".to_string(), Value::from(fg_end));
+            interference.insert(
+                "cursor_before".to_string(),
+                Value::from(vec![
+                    Value::from(cursor_before.0),
+                    Value::from(cursor_before.1),
+                ]),
+            );
+            interference.insert(
+                "cursor_after".to_string(),
+                Value::from(vec![
+                    Value::from(cursor_after.0),
+                    Value::from(cursor_after.1),
+                ]),
+            );
+            hd.insert("interference".to_string(), Value::Object(interference));
+            hidden_checkpoint_denial.get_or_insert_with(|| {
+                "a physical foreground, cursor, clipboard or SendInput delta was measured on                  the owner's surfaces during the hidden checkpoint call; no-steal and success                  are denied"
+                    .to_string()
+            });
+        }
         hidden_meta = Some(hd);
     } else if hidden_launch_requested {
         let mut hd = Map::new();
@@ -6145,7 +6446,22 @@ pub fn do_burst(args: &DoArgs) -> String {
         .filter(|r| r.get("ok") != Some(&Value::from(true)))
         .count();
     let launch_failed = hidden_launch_requested && !hidden_created;
-    payload.insert("ok".to_string(), Value::from(failed == 0 && !launch_failed));
+    let denial = hidden_checkpoint_denial.clone();
+    payload.insert(
+        "ok".to_string(),
+        Value::from(failed == 0 && !launch_failed && denial.is_none()),
+    );
+    if let Some(message) = denial {
+        let code = if message.starts_with("a physical") {
+            "no_steal_violation"
+        } else if message.contains("did not return within") {
+            "capture_timeout"
+        } else {
+            "background_unavailable"
+        };
+        payload.insert("code".to_string(), Value::from(code));
+        payload.insert("error".to_string(), Value::from(message));
+    }
     payload.insert("failed".to_string(), Value::from(failed as i64));
     payload.insert(
         "results".to_string(),

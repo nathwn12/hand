@@ -281,7 +281,37 @@ pub struct Capture {
     pub min: u8,
     pub max: u8,
     pub png: Option<Vec<u8>>,
+    /// Raw RGB bytes used to measure the change since the previous checkpoint.
+    pub px: Vec<u8>,
     pub error: Option<String>,
+}
+
+/// One intra-transaction observation, taken on the hidden-desktop thread
+/// while the private window is still alive. The caller drives posted actions
+/// between checkpoints; this thread owns the desktop and its device contexts.
+pub struct Checkpoint {
+    pub label: String,
+    pub t_ms: f64,
+    pub capture: Capture,
+    pub readback: Option<String>,
+    pub posted_total: u64,
+    pub sendinput_calls: u64,
+    pub changed: i64,
+    pub observe_ms: f64,
+    pub readback_ms: f64,
+}
+
+/// Commands the owner thread accepts between setup and teardown. Finish is
+/// sent exactly once by teardown; dropping the sender also ends the loop, so
+/// a cancelled or killed caller still triggers the same teardown.
+pub enum HiddenCommand {
+    Checkpoint {
+        label: String,
+        posted: u64,
+        sendinput: u64,
+        started: Instant,
+    },
+    Finish,
 }
 
 /// Teardown result, delivered after the caller signals it is done driving.
@@ -321,14 +351,50 @@ pub struct Hidden {
     pub ready: Ready,
     pub hard_kill_cover: bool,
     job: Option<job::Cover>,
-    tx_go: mpsc::Sender<()>,
+    tx_cmd: mpsc::Sender<HiddenCommand>,
+    rx_cp: mpsc::Receiver<Checkpoint>,
     rx_done: mpsc::Receiver<Done>,
     join: Option<JoinHandle<()>>,
 }
 
 impl Hidden {
+    /// Take one checkpoint while the target is still alive. The deadline is
+    /// the same capture family the final capture uses; a denial here is
+    /// truthful and the caller must still call teardown.
+    pub fn checkpoint(
+        &self,
+        label: &str,
+        posted: u64,
+        sendinput: u64,
+        started: Instant,
+    ) -> Result<Checkpoint, String> {
+        let cmd = HiddenCommand::Checkpoint {
+            label: label.to_string(),
+            posted,
+            sendinput,
+            started,
+        };
+        if self.tx_cmd.send(cmd).is_err() {
+            return Err(
+                "the hidden desktop ended before the checkpoint could be taken".to_string(),
+            );
+        }
+        let limit = crate::deadline::limit(crate::deadline::Family::Capture);
+        match self.rx_cp.recv_timeout(limit) {
+            Ok(cp) => Ok(cp),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("the hidden desktop ended before the checkpoint could be reported".to_string())
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(crate::deadline::timeout_text(
+                crate::deadline::Family::Capture,
+                "hidden_desktop_checkpoint",
+                limit,
+            )),
+        }
+    }
+
     pub fn teardown(mut self) -> Done {
-        let _ = self.tx_go.send(());
+        let _ = self.tx_cmd.send(HiddenCommand::Finish);
         let limit = crate::deadline::limit(crate::deadline::Family::Capture);
         let done = match self.rx_done.recv_timeout(limit) {
             Ok(d) => d,
@@ -487,7 +553,8 @@ fn build_command_line(program: &str, args: &[String]) -> Vec<u16> {
 /// keep running.
 pub fn spawn(program: &str, args: &[String]) -> Hidden {
     let (tx_ready, rx_ready) = mpsc::channel::<Ready>();
-    let (tx_go, rx_go) = mpsc::channel::<()>();
+    let (tx_cmd, rx_cmd) = mpsc::channel::<HiddenCommand>();
+    let (tx_cp, rx_cp) = mpsc::channel::<Checkpoint>();
     let (tx_done, rx_done) = mpsc::channel::<Done>();
     let (tx_cover, rx_cover) = mpsc::channel::<job::Cover>();
     let (tx_ack, rx_ack) = mpsc::channel::<()>();
@@ -496,7 +563,9 @@ pub fn spawn(program: &str, args: &[String]) -> Hidden {
     let argv: Vec<String> = args.to_vec();
     let nm = name.clone();
     let join = std::thread::spawn(move || {
-        owner(prog, argv, nm, tx_ready, tx_cover, rx_ack, rx_go, tx_done)
+        owner(
+            prog, argv, nm, tx_ready, tx_cover, rx_ack, rx_cmd, tx_cp, tx_done,
+        )
     });
     let job = match rx_cover.recv_timeout(Duration::from_secs(5)) {
         Ok(c) => {
@@ -525,7 +594,8 @@ pub fn spawn(program: &str, args: &[String]) -> Hidden {
         ready,
         hard_kill_cover,
         job,
-        tx_go,
+        tx_cmd,
+        rx_cp,
         rx_done,
         join: Some(join),
     }
@@ -586,7 +656,8 @@ fn owner(
     tx_ready: mpsc::Sender<Ready>,
     tx_cover: mpsc::Sender<job::Cover>,
     rx_ack: mpsc::Receiver<()>,
-    rx_go: mpsc::Receiver<()>,
+    rx_cmd: mpsc::Receiver<HiddenCommand>,
+    tx_cp: mpsc::Sender<Checkpoint>,
     tx_done: mpsc::Sender<Done>,
 ) {
     unsafe {
@@ -740,7 +811,60 @@ fn owner(
             error: None,
         });
 
-        let _ = rx_go.recv();
+        let mut previous_px: Option<Vec<u8>> = None;
+        while let Ok(cmd) = rx_cmd.recv() {
+            let (label, posted, sendinput, started) = match cmd {
+                HiddenCommand::Checkpoint {
+                    label,
+                    posted,
+                    sendinput,
+                    started,
+                } => (label, posted, sendinput, started),
+                HiddenCommand::Finish => break,
+            };
+            let t_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let t_observe = Instant::now();
+            let capture = hwnd.map(capture_window).unwrap_or_else(|| Capture {
+                ok: false,
+                flags: 2,
+                w: 0,
+                h: 0,
+                min: 0,
+                max: 0,
+                png: None,
+                px: Vec::new(),
+                error: Some("the hidden target has no window to capture".to_string()),
+            });
+            let observe_ms = t_observe.elapsed().as_secs_f64() * 1000.0;
+            let t_read = Instant::now();
+            let readback = hwnd.and_then(read_target_text);
+            let readback_ms = t_read.elapsed().as_secs_f64() * 1000.0;
+            let changed = match previous_px.as_deref() {
+                Some(prev) if prev.len() == capture.px.len() => prev
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(capture.px.as_chunks::<3>().0.iter())
+                    .filter(|(a, b)| a != b)
+                    .count() as i64,
+                Some(_) => -1,
+                None => 0,
+            };
+            if capture.ok {
+                previous_px = Some(capture.px.clone());
+            }
+            let _ = tx_cp.send(Checkpoint {
+                label,
+                t_ms,
+                capture,
+                readback,
+                posted_total: posted,
+                sendinput_calls: sendinput,
+                changed,
+                observe_ms,
+                readback_ms,
+            });
+        }
 
         let alive = match hwnd {
             Some(h) => IsWindow(h as HWND) != 0,
@@ -1315,6 +1439,7 @@ fn capture_window(hwnd: i64) -> Capture {
             min: 0,
             max: 0,
             png: None,
+            px: Vec::new(),
             error: Some("zero-size hidden window rect".to_string()),
         };
     }
@@ -1345,6 +1470,7 @@ fn capture_window(hwnd: i64) -> Capture {
             min: 0,
             max: 0,
             png: None,
+            px: Vec::new(),
             error: Some(last_err),
         }
     }
@@ -1360,6 +1486,7 @@ fn finish_capture(img: Img, flags: u32, w: i32, h: i32, mn: u8, mx: u8) -> Captu
             min: mn,
             max: mx,
             png: Some(bytes),
+            px: img.px,
             error: None,
         },
         Err(e) => Capture {
@@ -1370,6 +1497,7 @@ fn finish_capture(img: Img, flags: u32, w: i32, h: i32, mn: u8, mx: u8) -> Captu
             min: mn,
             max: mx,
             png: None,
+            px: Vec::new(),
             error: Some(e),
         },
     }
