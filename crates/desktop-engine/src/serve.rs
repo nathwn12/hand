@@ -1,6 +1,6 @@
 //! JSON-RPC stdio loop + per-tool validation (pydantic-shaped) + dispatch.
 
-use crate::burst::do_burst;
+use crate::burst::{do_burst, ObservationPolicy};
 use crate::schemas::{
     TOOL_CURSOR, TOOL_DIFF, TOOL_DO, TOOL_ELEMENTS, TOOL_LIST_WINDOWS, TOOL_RECORD,
     TOOL_SCREENSHOT, TOOL_WINDOW,
@@ -812,6 +812,23 @@ fn empty_burst_refusal() -> String {
     wrapped_text(&py_dumps(&Value::Object(payload)))
 }
 
+/// Bounded string enum: absent, null and "strict" are STRICT; "report" is
+/// the only opt-in. A bad value is a typed argument error, not a fallback.
+fn observation_policy_arg(args: &Map<String, Value>) -> Result<ObservationPolicy, crate::VErr> {
+    match args.get("observation_policy") {
+        None | Some(Value::Null) => Ok(ObservationPolicy::Strict),
+        Some(Value::String(s)) if s == "strict" => Ok(ObservationPolicy::Strict),
+        Some(Value::String(s)) if s == "report" => Ok(ObservationPolicy::Report),
+        Some(v) => Err(crate::VErr {
+            loc: "observation_policy".to_string(),
+            msg: "Input should be 'strict' or 'report'".to_string(),
+            typ: "literal_error".to_string(),
+            iv: crate::render_iv(v),
+            it: crate::input_type_of(v).to_string(),
+        }),
+    }
+}
+
 fn call_do(args: &Map<String, Value>) -> String {
     let mut errs = Vec::new();
     check_no_extra(
@@ -832,6 +849,7 @@ fn call_do(args: &Map<String, Value>) -> String {
             "restore_clipboard",
             "cursor_restore",
             "checkpoints",
+            "observation_policy",
         ],
     );
     let actions: Option<Vec<Value>> = match args.get("actions") {
@@ -999,6 +1017,13 @@ fn call_do(args: &Map<String, Value>) -> String {
         None => Some(true),
         Some(_) => do_bool(args, &mut errs, "cursor_restore"),
     };
+    let observation_policy = match observation_policy_arg(args) {
+        Ok(p) => p,
+        Err(e) => {
+            errs.push(e);
+            ObservationPolicy::Strict
+        }
+    };
     if !errs.is_empty() {
         return err_result_text(&verr_text("do", &errs));
     }
@@ -1020,6 +1045,7 @@ fn call_do(args: &Map<String, Value>) -> String {
         restore_clipboard: restore_clipboard.unwrap(),
         cursor_restore: cursor_restore.unwrap(),
         checkpoints: checkpoints.unwrap(),
+        observation_policy,
     })
 }
 
@@ -2179,6 +2205,50 @@ mod tests {
             s.contains("does not fit in i64") && s.contains("int_parsing"),
             "overflow hwnd needs the shared range message, got: {s}"
         );
+    }
+
+    #[test]
+    fn do_observation_policy_is_bounded_and_strict_by_default() {
+        let args = |v: Option<Value>| {
+            let mut a = Map::new();
+            if let Some(v) = v {
+                a.insert("observation_policy".to_string(), v);
+            }
+            a
+        };
+        assert!(matches!(
+            observation_policy_arg(&args(None)),
+            Ok(ObservationPolicy::Strict)
+        ));
+        assert!(matches!(
+            observation_policy_arg(&args(Some(Value::Null))),
+            Ok(ObservationPolicy::Strict)
+        ));
+        assert!(matches!(
+            observation_policy_arg(&args(Some(Value::from("strict")))),
+            Ok(ObservationPolicy::Strict)
+        ));
+        assert!(matches!(
+            observation_policy_arg(&args(Some(Value::from("report")))),
+            Ok(ObservationPolicy::Report)
+        ));
+        for bad in [
+            Value::from("lax"),
+            Value::from("REPORT"),
+            Value::from(1),
+            Value::from(true),
+            Value::Array(Vec::new()),
+        ] {
+            let e = observation_policy_arg(&args(Some(bad)))
+                .err()
+                .expect("a typed error");
+            assert_eq!(e.loc, "observation_policy", "error must name the argument");
+            assert_eq!(e.typ, "literal_error", "error must be typed");
+            assert!(
+                e.msg.contains("'strict'") && e.msg.contains("'report'"),
+                "error must name the valid set"
+            );
+        }
     }
 
     /// The `do` schema declares the element fields the `type` action already

@@ -198,6 +198,18 @@ fn catalog_is_the_floor_plus_hand_additions() {
     );
 }
 
+#[test]
+fn desktop_do_publishes_the_bounded_observation_policy_enum() {
+    let mut s = Session::spawn();
+    let tools = s.list_tools();
+    let t = tool(&tools, "desktop_do");
+    assert_eq!(
+        t["inputSchema"]["properties"]["observation_policy"],
+        json!({"type": "string", "enum": ["strict", "report"]}),
+        "OpenCode must discover the exact bounded enum: {t:?}"
+    );
+}
+
 /// The pinned compatibility floor as committed by the baseline generator, and
 /// the one machine-readable list of properties `hand` adds on purpose. The
 /// executable gate reads the same two files as `baseline/scripts/compare-catalog.mjs`,
