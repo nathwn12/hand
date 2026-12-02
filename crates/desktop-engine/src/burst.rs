@@ -3703,9 +3703,18 @@ fn observation_hook_deltas() -> Option<(bool, bool)> {
         Ok(v) if armed => v,
         _ => return None,
     };
-    let cursor = raw == "1" || raw == "both" || raw.contains("cursor");
-    let foreground = raw == "1" || raw == "both" || raw.contains("foreground");
+    let transient = raw.contains("transient");
+    let cursor = raw == "1" || raw == "both" || raw.contains("cursor") || transient;
+    let foreground = raw == "1" || raw == "both" || raw.contains("foreground") || transient;
     Some((cursor, foreground))
+}
+
+/// Transient hook samples are reported at checkpoints only: the endpoint is
+/// back at its entry state by the final sample. The hook never opts a caller
+/// in; it only changes which samples are reported.
+fn observation_hook_transient() -> bool {
+    let armed = std::env::var("HAND_TEST_HOOKS").as_deref() == Ok("1");
+    std::env::var("HAND_TEST_OBSERVATION_DELTA").is_ok_and(|v| armed && v.contains("transient"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3714,6 +3723,9 @@ pub(crate) struct ObservationInput {
     /// True only for the explicit per-call "report" flag on a hidden,
     /// checkpointed call. Never derived from the test hook.
     pub report_opt_in: bool,
+    /// Any endpoint delta reported at a checkpoint, even one that reverted
+    /// before the final sample. STRICT denies it; "report" only reports it.
+    pub checkpoint_delta: bool,
     pub cursor_delta: bool,
     pub foreground_delta: bool,
     pub engine_foreground: bool,
@@ -3738,7 +3750,7 @@ pub(crate) struct ObservationOutcome {
 /// noSteal:false, but success survives. Every other path is strict: a delta
 /// denies. Engine surface operations and structural failures always deny.
 pub(crate) fn observation_decision(i: ObservationInput) -> ObservationOutcome {
-    let observed = i.cursor_delta || i.foreground_delta;
+    let observed = i.cursor_delta || i.foreground_delta || i.checkpoint_delta;
     let no_steal = !observed
         && !i.engine_foreground
         && !i.engine_cursor
@@ -4057,6 +4069,7 @@ pub fn do_burst(args: &DoArgs) -> String {
     } else {
         None
     };
+    let transient_observation = observation_hook_transient();
 
     for (i, a) in actions.iter().enumerate() {
         if t_all.elapsed() >= budget {
@@ -6403,7 +6416,12 @@ pub fn do_burst(args: &DoArgs) -> String {
         let teardown_ms = t_teardown.elapsed().as_secs_f64() * 1000.0;
         let cursor_after = cursor_now();
         let fg_end = fg_now();
-        let (cursor_after_report, fg_end_report) = match observation_report {
+        let final_report = if transient_observation {
+            None
+        } else {
+            observation_report
+        };
+        let (cursor_after_report, fg_end_report) = match final_report {
             Some((cd, fd)) => (
                 if cd {
                     (cursor_before.0.wrapping_add(1), cursor_before.1)
@@ -6434,10 +6452,16 @@ pub fn do_burst(args: &DoArgs) -> String {
                 .and_then(Value::as_bool)
                 != Some(true)
         });
+        // A checkpoint delta is observed even when the endpoint is back at
+        // its entry state by the final sample: strict must deny it.
+        let cp_endpoint_delta = emitted_checkpoints
+            .iter()
+            .any(|c| c.get("noSteal").and_then(Value::as_bool) == Some(false));
         let outcome = observation_decision(ObservationInput {
             checkpoints: checkpoints.is_some(),
             report_opt_in: args.observation_policy == ObservationPolicy::Report
                 && checkpoints.is_some(),
+            checkpoint_delta: cp_endpoint_delta,
             cursor_delta: !cursor_unchanged,
             foreground_delta: !fg_unchanged,
             engine_foreground: args.allow_foreground,
@@ -6593,7 +6617,7 @@ pub fn do_burst(args: &DoArgs) -> String {
         if checkpoints.is_some() {
             if !outcome.success && hidden_checkpoint_denial.is_none() {
                 if args.observation_policy == ObservationPolicy::Strict
-                    && (!cursor_unchanged || !fg_unchanged)
+                    && (!cursor_unchanged || !fg_unchanged || cp_endpoint_delta)
                 {
                     hidden_checkpoint_denial = Some(
                         "a physical foreground or cursor delta was reported at a checkpoint; no-steal and success are denied without observation_policy:\"report\""
@@ -6765,6 +6789,7 @@ mod tests {
         let clean = ObservationInput {
             checkpoints: true,
             report_opt_in: true,
+            checkpoint_delta: false,
             cursor_delta: false,
             foreground_delta: false,
             engine_foreground: false,
@@ -6799,6 +6824,22 @@ mod tests {
                     no_steal: false,
                 },
                 "report cursor={cd} foreground={fd}: {i:?}"
+            );
+        }
+
+        // A transient checkpoint delta with clean final samples is observed:
+        // strict denies it, "report" permits it, and neither claims no-steal.
+        for (report, want) in [(false, false), (true, true)] {
+            let mut i = clean;
+            i.report_opt_in = report;
+            i.checkpoint_delta = true;
+            assert_eq!(
+                observation_decision(i),
+                ObservationOutcome {
+                    success: want,
+                    no_steal: false,
+                },
+                "transient checkpoint delta report={report}: {i:?}"
             );
         }
 
@@ -6917,7 +6958,7 @@ mod tests {
             "absent observation_policy is STRICT"
         );
         println!(
-            "OBSERVATION_POLICY_TRUTH_TABLE_OK rows=30 strict_default=true report_only_opt_in=true"
+            "OBSERVATION_POLICY_TRUTH_TABLE_OK rows=32 strict_default=true report_only_opt_in=true"
         );
     }
 
