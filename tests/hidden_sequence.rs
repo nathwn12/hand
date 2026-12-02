@@ -860,3 +860,145 @@ fn observation_policy_report_without_checkpoints_is_a_typed_refusal() {
     assert_eq!(sc["arg"].as_str(), Some("observation_policy"), "{sc}");
     eprintln!("OBSERVE_REFUSAL arg=observation_policy code=invalid_args");
 }
+
+#[test]
+fn observation_policy_absent_denies_transient_checkpoint_delta() {
+    let _serial = SEQ_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("observe-transient-strict");
+    let exe = build_fixture(&dir);
+    let journal = dir.join("journal.txt");
+    let mut s = Session::spawn_with_env(&[
+        ("HAND_TEST_HOOKS", "1"),
+        ("HAND_TEST_OBSERVATION_DELTA", "transient"),
+    ]);
+    // NO observation_policy: a checkpoint delta is fatal under strict even
+    // when the endpoint is back at its entry state by the final sample.
+    let resp = s.call("desktop_do", sequence_args(&exe, &journal));
+    let sc = structured(&resp);
+    assert_eq!(sc["ok"].as_bool(), Some(false), "strict denies: {sc}");
+    assert_eq!(sc["code"].as_str(), Some("no_steal_violation"), "{sc}");
+    assert!(
+        sc["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "the denial names its cause: {sc}"
+    );
+    assert_eq!(sc["sendinput_calls"], Value::from(0), "{sc}");
+    let hd = &sc["hidden_desktop"];
+    assert_eq!(
+        hd["owner_cursor_delta"],
+        Value::from(0),
+        "final cursor clean: {hd}"
+    );
+    assert_eq!(
+        hd["owner_foreground_delta"],
+        Value::from(0),
+        "final focus clean: {hd}"
+    );
+    assert_eq!(hd["cursor_before"], hd["cursor_after"], "{hd}");
+    assert_eq!(hd["foreground_before"], hd["foreground_after"], "{hd}");
+    assert_eq!(
+        hd["observation_hook"]["source"].as_str(),
+        Some("test-hook"),
+        "{hd}"
+    );
+    let cps = hd["checkpoints"].as_array().expect("checkpoints array");
+    assert_eq!(cps.len(), CHECKPOINTS.len(), "{hd}");
+    for cp in cps {
+        assert_eq!(
+            cp["noSteal"].as_bool(),
+            Some(false),
+            "the transient delta is still reported at the checkpoint: {cp}"
+        );
+        assert_eq!(cp["capture"]["ok"].as_bool(), Some(true), "{cp}");
+        assert_eq!(cp["issued"]["sendinput"], Value::from(0), "{cp}");
+    }
+    assert_eq!(hd["teardown"]["proven"].as_bool(), Some(true), "{hd}");
+    assert!(journal.exists(), "the fixture must have launched");
+    assert!(
+        wait_gone(journal_pid(&journal), &exe, 15000),
+        "strict transient trial orphaned the fixture"
+    );
+    eprintln!(
+        "OBSERVE_TRANSIENT_DENIED code=no_steal_violation checkpoints=1,1 final=0,0 ok=false"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn observation_policy_report_permits_transient_checkpoint_delta() {
+    let _serial = SEQ_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("observe-transient-report");
+    let exe = build_fixture(&dir);
+    let journal = dir.join("journal.txt");
+    let mut s = Session::spawn_with_env(&[
+        ("HAND_TEST_HOOKS", "1"),
+        ("HAND_TEST_OBSERVATION_DELTA", "transient"),
+    ]);
+    let mut args = sequence_args(&exe, &journal);
+    args["observation_policy"] = json!("report");
+    let resp = s.call("desktop_do", args);
+    assert!(
+        !is_error(&resp),
+        "an explicit report opt-in must not be a tool error: {}",
+        text_of(&resp)
+    );
+    let sc = structured(&resp);
+    assert_eq!(sc["ok"].as_bool(), Some(true), "permitted success: {sc}");
+    assert_eq!(sc["failed"], Value::from(0), "{sc}");
+    assert!(
+        sc.get("code").is_none(),
+        "no denial on a permitted call: {sc}"
+    );
+    assert_eq!(sc["sendinput_calls"], Value::from(0), "{sc}");
+    let hd = &sc["hidden_desktop"];
+    assert_eq!(
+        hd["owner_cursor_delta"],
+        Value::from(0),
+        "final cursor clean: {hd}"
+    );
+    assert_eq!(
+        hd["owner_foreground_delta"],
+        Value::from(0),
+        "final focus clean: {hd}"
+    );
+    assert_eq!(hd["cursor_before"], hd["cursor_after"], "{hd}");
+    assert_eq!(hd["foreground_before"], hd["foreground_after"], "{hd}");
+    assert_eq!(
+        hd["observation_hook"]["source"].as_str(),
+        Some("test-hook"),
+        "{hd}"
+    );
+    let cps = hd["checkpoints"].as_array().expect("checkpoints array");
+    assert_eq!(cps.len(), CHECKPOINTS.len(), "{hd}");
+    let mut readbacks = Vec::new();
+    for cp in cps {
+        assert_eq!(
+            cp["noSteal"].as_bool(),
+            Some(false),
+            "report only reports the transient delta: {cp}"
+        );
+        assert_eq!(cp["capture"]["ok"].as_bool(), Some(true), "{cp}");
+        assert!(cp["capture"]["bytes"].as_u64().unwrap_or(0) > 0, "{cp}");
+        assert_eq!(cp["issued"]["sendinput"], Value::from(0), "{cp}");
+        readbacks.push(cp["readback"].as_str().expect("readback").to_string());
+    }
+    readbacks.sort();
+    readbacks.dedup();
+    assert_eq!(
+        readbacks.len(),
+        CHECKPOINTS.len(),
+        "every action landed: {readbacks:?}"
+    );
+    assert_eq!(hd["teardown"]["proven"].as_bool(), Some(true), "{hd}");
+    assert_eq!(
+        hd["teardown"]["desktop_empty"].as_bool(),
+        Some(true),
+        "{hd}"
+    );
+    assert!(journal.exists(), "the fixture must have launched");
+    assert!(
+        wait_gone(journal_pid(&journal), &exe, 15000),
+        "report transient trial orphaned the fixture"
+    );
+    eprintln!("OBSERVE_TRANSIENT_OK policy=report checkpoints=1,1 final=0,0 noSteal=false teardown_proven=true");
+    let _ = std::fs::remove_dir_all(&dir);
+}
