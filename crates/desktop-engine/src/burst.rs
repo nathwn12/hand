@@ -3659,6 +3659,71 @@ fn validate_checkpoints(
     Ok(Some(out))
 }
 
+fn observation_hook_deltas() -> Option<(bool, bool)> {
+    let armed = std::env::var("HAND_TEST_HOOKS").as_deref() == Ok("1");
+    let raw = match std::env::var("HAND_TEST_OBSERVATION_DELTA") {
+        Ok(v) if armed => v,
+        _ => return None,
+    };
+    let cursor = raw == "1" || raw == "both" || raw.contains("cursor");
+    let foreground = raw == "1" || raw == "both" || raw.contains("foreground");
+    Some((cursor, foreground))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ObservationInput {
+    pub checkpoints: bool,
+    pub cursor_delta: bool,
+    pub foreground_delta: bool,
+    pub engine_foreground: bool,
+    pub engine_cursor: bool,
+    pub clipboard_writes: bool,
+    pub sendinput: bool,
+    pub invalid_checkpoint: bool,
+    pub capture_failed: bool,
+    pub teardown_failed: bool,
+    pub deadline: bool,
+    pub cancelled: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ObservationOutcome {
+    pub success: bool,
+    pub no_steal: bool,
+}
+
+/// Endpoint samples are report-only on a checkpointed hidden call: an ambient
+/// cursor/foreground delta with unknown provenance never blocks success but is
+/// always reported as noSteal:false. Engine operations and structural failures
+/// deny. Without checkpoints the strict rule is unchanged.
+pub(crate) fn observation_decision(i: ObservationInput) -> ObservationOutcome {
+    let observed = i.cursor_delta || i.foreground_delta;
+    let no_steal = !observed
+        && !i.engine_foreground
+        && !i.engine_cursor
+        && !i.clipboard_writes
+        && !i.sendinput;
+    if !i.checkpoints {
+        return ObservationOutcome {
+            success: !observed && !i.clipboard_writes && !i.sendinput,
+            no_steal,
+        };
+    }
+    let forbidden = i.engine_foreground
+        || i.engine_cursor
+        || i.clipboard_writes
+        || i.sendinput
+        || i.invalid_checkpoint
+        || i.capture_failed
+        || i.teardown_failed
+        || i.deadline
+        || i.cancelled;
+    ObservationOutcome {
+        success: !forbidden,
+        no_steal,
+    }
+}
+
 /// One checkpoint as published: real capture bytes and flags, the fixture's
 /// own semantic state, the input issued so far, and independently sampled
 /// owner-surface invariants. No field here is inferred from delivery.
@@ -3667,6 +3732,7 @@ fn checkpoint_json(
     focus_before: i64,
     cursor_before: (i64, i64),
     clip_writes: i64,
+    observation_report: Option<(bool, bool)>,
 ) -> Value {
     let mut cap = Map::new();
     cap.insert("ok".to_string(), Value::from(cp.capture.ok));
@@ -3692,8 +3758,16 @@ fn checkpoint_json(
     if let Some(e) = cp.capture.error.as_ref() {
         cap.insert("error".to_string(), Value::from(e.clone()));
     }
-    let fg_unchanged = fg_now() == focus_before;
-    let cursor_unchanged = cursor_now() == cursor_before;
+    let fg_unchanged = if observation_report.is_some_and(|(_, f)| f) {
+        false
+    } else {
+        fg_now() == focus_before
+    };
+    let cursor_unchanged = if observation_report.is_some_and(|(c, _)| c) {
+        false
+    } else {
+        cursor_now() == cursor_before
+    };
     let clipboard_unchanged = clip_writes == 0;
     let mut issued = Map::new();
     issued.insert("posted".to_string(), Value::from(cp.posted_total as i64));
@@ -3820,6 +3894,8 @@ pub fn do_burst(args: &DoArgs) -> String {
     let mut emitted_checkpoints: Vec<Value> = Vec::new();
     let mut hidden_launch_ms = 0.0;
     let mut hidden_checkpoint_denial: Option<String> = None;
+    let mut cp_hard_error = false;
+    let mut cp_deadline = false;
     let mut hidden_owner: Option<crate::hidden::Hidden> = None;
     let mut hidden_created = false;
     let hidden_launch_requested = hidden_mode && target_lock.is_none();
@@ -3926,6 +4002,12 @@ pub fn do_burst(args: &DoArgs) -> String {
             queued: Vec::new(),
             moves: 0,
         }),
+    };
+
+    let observation_report = if hidden_owner.is_some() && checkpoints.is_some() {
+        observation_hook_deltas()
+    } else {
+        None
     };
 
     for (i, a) in actions.iter().enumerate() {
@@ -6115,17 +6197,13 @@ pub fn do_burst(args: &DoArgs) -> String {
                 let sendinput = st.calls as u64;
                 match owner.checkpoint(&req.label, posted, sendinput, t_all) {
                     Ok(cp) => {
-                        let mut value =
-                            checkpoint_json(&cp, focus_before, cursor_before, clip.writes());
-                        if value.get("noSteal").and_then(Value::as_bool) != Some(true) {
-                            hidden_checkpoint_denial.get_or_insert_with(|| {
-                                format!(
-                                    "a physical foreground, cursor, clipboard or SendInput delta \
-                                     was measured at checkpoint {:?}; no-steal and success are denied",
-                                    req.label
-                                )
-                            });
-                        }
+                        let mut value = checkpoint_json(
+                            &cp,
+                            focus_before,
+                            cursor_before,
+                            clip.writes(),
+                            observation_report,
+                        );
                         if let Value::Object(ref mut fields) = value {
                             fields
                                 .insert("index".to_string(), Value::from(req.after_action as i64));
@@ -6138,6 +6216,11 @@ pub fn do_burst(args: &DoArgs) -> String {
                         m.insert("label".to_string(), Value::from(req.label.clone()));
                         m.insert("error".to_string(), Value::from(e.clone()));
                         st.results.push(m);
+                        if e.contains("did not return within") {
+                            cp_deadline = true;
+                        } else {
+                            cp_hard_error = true;
+                        }
                         if hidden_checkpoint_denial.is_none() {
                             hidden_checkpoint_denial = Some(e);
                         }
@@ -6272,11 +6355,51 @@ pub fn do_burst(args: &DoArgs) -> String {
         let teardown_ms = t_teardown.elapsed().as_secs_f64() * 1000.0;
         let cursor_after = cursor_now();
         let fg_end = fg_now();
-        let fg_unchanged = fg_end == focus_before;
-        let cursor_unchanged = cursor_after == cursor_before;
+        let (cursor_after_report, fg_end_report) = match observation_report {
+            Some((cd, fd)) => (
+                if cd {
+                    (cursor_before.0.wrapping_add(1), cursor_before.1)
+                } else {
+                    cursor_after
+                },
+                if fd {
+                    focus_before.wrapping_add(1)
+                } else {
+                    fg_end
+                },
+            ),
+            None => (cursor_after, fg_end),
+        };
+        let fg_unchanged = fg_end_report == focus_before;
+        let cursor_unchanged = cursor_after_report == cursor_before;
         let clipboard_unchanged = clip.writes() == 0;
         let hidden_no_steal =
             fg_unchanged && cursor_unchanged && clipboard_unchanged && st.calls == 0;
+        let teardown_failed = !done.teardown_proven || done.error.is_some();
+        let final_capture_failed = done
+            .capture
+            .as_ref()
+            .is_some_and(|c| !c.ok || c.error.is_some());
+        let cp_capture_failed = emitted_checkpoints.iter().any(|c| {
+            c.get("capture")
+                .and_then(|x| x.get("ok"))
+                .and_then(Value::as_bool)
+                != Some(true)
+        });
+        let outcome = observation_decision(ObservationInput {
+            checkpoints: checkpoints.is_some(),
+            cursor_delta: !cursor_unchanged,
+            foreground_delta: !fg_unchanged,
+            engine_foreground: args.allow_foreground,
+            engine_cursor: args.allow_cursor && st.pointer_moved(),
+            clipboard_writes: !clipboard_unchanged,
+            sendinput: st.calls > 0,
+            invalid_checkpoint: cp_hard_error,
+            capture_failed: checkpoints.is_some() && (cp_capture_failed || final_capture_failed),
+            teardown_failed: checkpoints.is_some() && teardown_failed,
+            deadline: checkpoints.is_some() && (cp_deadline || t_all.elapsed() >= budget),
+            cancelled: crate::cancel::cancelled(),
+        });
         hd.insert("window_alive".to_string(), Value::from(done.alive));
         hd.insert(
             "text_readback".to_string(),
@@ -6357,7 +6480,7 @@ pub fn do_burst(args: &DoArgs) -> String {
         hd.insert("teardown".to_string(), Value::Object(td));
         hd.insert(
             "owner_cursor_delta".to_string(),
-            Value::from(if cursor_after == cursor_before { 0 } else { 1 }),
+            Value::from(if cursor_unchanged { 0 } else { 1 }),
         );
         hd.insert(
             "cursor_before".to_string(),
@@ -6369,20 +6492,27 @@ pub fn do_burst(args: &DoArgs) -> String {
         hd.insert(
             "cursor_after".to_string(),
             Value::from(vec![
-                Value::from(cursor_after.0),
-                Value::from(cursor_after.1),
+                Value::from(cursor_after_report.0),
+                Value::from(cursor_after_report.1),
             ]),
         );
         hd.insert(
             "owner_foreground_delta".to_string(),
-            Value::from(if fg_end == focus_before { 0 } else { 1 }),
+            Value::from(if fg_unchanged { 0 } else { 1 }),
         );
         hd.insert("foreground_before".to_string(), Value::from(focus_before));
-        hd.insert("foreground_after".to_string(), Value::from(fg_end));
+        hd.insert("foreground_after".to_string(), Value::from(fg_end_report));
         hd.insert(
             "checkpoints".to_string(),
             Value::from(emitted_checkpoints.clone()),
         );
+        if let Some((cd, fd)) = observation_report {
+            let mut obs = Map::new();
+            obs.insert("source".to_string(), Value::from("test-hook"));
+            obs.insert("cursor_delta".to_string(), Value::from(cd));
+            obs.insert("foreground_delta".to_string(), Value::from(fd));
+            hd.insert("observation_hook".to_string(), Value::Object(obs));
+        }
         if !hidden_no_steal {
             let mut interference = Map::new();
             interference.insert("foregroundUnchanged".to_string(), Value::from(fg_unchanged));
@@ -6393,7 +6523,7 @@ pub fn do_burst(args: &DoArgs) -> String {
             );
             interference.insert("sendinput_calls".to_string(), Value::from(st.calls));
             interference.insert("foreground_before".to_string(), Value::from(focus_before));
-            interference.insert("foreground_after".to_string(), Value::from(fg_end));
+            interference.insert("foreground_after".to_string(), Value::from(fg_end_report));
             interference.insert(
                 "cursor_before".to_string(),
                 Value::from(vec![
@@ -6404,11 +6534,20 @@ pub fn do_burst(args: &DoArgs) -> String {
             interference.insert(
                 "cursor_after".to_string(),
                 Value::from(vec![
-                    Value::from(cursor_after.0),
-                    Value::from(cursor_after.1),
+                    Value::from(cursor_after_report.0),
+                    Value::from(cursor_after_report.1),
                 ]),
             );
             hd.insert("interference".to_string(), Value::Object(interference));
+        }
+        if checkpoints.is_some() {
+            if !outcome.success && hidden_checkpoint_denial.is_none() {
+                hidden_checkpoint_denial = Some(
+                    "the hidden call was denied: an engine surface operation or a checkpoint, capture, teardown or deadline failure was measured"
+                        .to_string(),
+                );
+            }
+        } else if !hidden_no_steal {
             hidden_checkpoint_denial.get_or_insert_with(|| {
                 "a physical foreground, cursor, clipboard or SendInput delta was measured on the owner's surfaces during the hidden checkpoint call; no-steal and success are denied"
                     .to_string()
@@ -6561,6 +6700,115 @@ pub fn do_burst(args: &DoArgs) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observation_policy_truth_table() {
+        let clean = ObservationInput {
+            checkpoints: true,
+            cursor_delta: false,
+            foreground_delta: false,
+            engine_foreground: false,
+            engine_cursor: false,
+            clipboard_writes: false,
+            sendinput: false,
+            invalid_checkpoint: false,
+            capture_failed: false,
+            teardown_failed: false,
+            deadline: false,
+            cancelled: false,
+        };
+        let permitted = ObservationOutcome {
+            success: true,
+            no_steal: true,
+        };
+        assert_eq!(observation_decision(clean), permitted, "{clean:?}");
+
+        for (cd, fd) in [(true, false), (false, true), (true, true)] {
+            let mut i = clean;
+            i.cursor_delta = cd;
+            i.foreground_delta = fd;
+            assert_eq!(
+                observation_decision(i),
+                ObservationOutcome {
+                    success: true,
+                    no_steal: false,
+                },
+                "observation-only cursor={cd} foreground={fd}: {i:?}"
+            );
+        }
+
+        for (k, name) in [
+            "engine_foreground",
+            "engine_cursor",
+            "clipboard_writes",
+            "sendinput",
+            "invalid_checkpoint",
+            "capture_failed",
+            "teardown_failed",
+            "deadline",
+            "cancelled",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut i = clean;
+            match k {
+                0 => i.engine_foreground = true,
+                1 => i.engine_cursor = true,
+                2 => i.clipboard_writes = true,
+                3 => i.sendinput = true,
+                4 => i.invalid_checkpoint = true,
+                5 => i.capture_failed = true,
+                6 => i.teardown_failed = true,
+                7 => i.deadline = true,
+                _ => i.cancelled = true,
+            }
+            assert!(
+                !observation_decision(i).success,
+                "{name} must deny: {i:?}"
+            );
+            let mut with_delta = i;
+            with_delta.cursor_delta = true;
+            with_delta.foreground_delta = true;
+            assert!(
+                !observation_decision(with_delta).success,
+                "{name} must deny even with an observed delta: {with_delta:?}"
+            );
+        }
+
+        let mut strict = clean;
+        strict.checkpoints = false;
+        assert_eq!(
+            observation_decision(strict),
+            permitted,
+            "strict default unchanged: {strict:?}"
+        );
+        for (cd, fd) in [(true, false), (false, true), (true, true)] {
+            let mut i = strict;
+            i.cursor_delta = cd;
+            i.foreground_delta = fd;
+            assert_eq!(
+                observation_decision(i),
+                ObservationOutcome {
+                    success: false,
+                    no_steal: false,
+                },
+                "strict default still denies an observed delta: {i:?}"
+            );
+        }
+        let mut opted = strict;
+        opted.engine_foreground = true;
+        opted.engine_cursor = true;
+        assert_eq!(
+            observation_decision(opted),
+            ObservationOutcome {
+                success: true,
+                no_steal: false,
+            },
+            "strict default keeps opted-in surface ops with no endpoint delta: {opted:?}"
+        );
+        println!("OBSERVATION_POLICY_TRUTH_TABLE_OK rows=26");
+    }
 
     #[test]
     fn key_name_errors_name_the_argument_and_the_valid_set() {

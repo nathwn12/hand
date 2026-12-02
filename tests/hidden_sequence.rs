@@ -625,3 +625,129 @@ fn checkpoint_capture_deadline_still_leaves_no_process_or_desktop() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn observation_delta_is_reported_but_checkpointed_success_is_permitted() {
+    let _serial = SEQ_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("observe-ok");
+    let exe = build_fixture(&dir);
+    let journal = dir.join("journal.txt");
+    let mut s = Session::spawn_with_env(&[
+        ("HAND_TEST_HOOKS", "1"),
+        ("HAND_TEST_OBSERVATION_DELTA", "1"),
+    ]);
+    let resp = s.call("desktop_do", sequence_args(&exe, &journal));
+    assert!(
+        !is_error(&resp),
+        "an observation-only delta must not be a tool error: {}",
+        text_of(&resp)
+    );
+    let sc = structured(&resp);
+    assert_eq!(sc["ok"].as_bool(), Some(true), "permitted success: {sc}");
+    assert_eq!(sc["failed"], Value::from(0), "{sc}");
+    assert!(sc.get("code").is_none(), "no denial on a permitted call: {sc}");
+    assert_eq!(
+        sc["sendinput_calls"],
+        Value::from(0),
+        "the hook changed no input counter: {sc}"
+    );
+    let hd = &sc["hidden_desktop"];
+    assert_eq!(hd["owner_cursor_delta"], Value::from(1), "{hd}");
+    assert_eq!(hd["owner_foreground_delta"], Value::from(1), "{hd}");
+    assert_ne!(hd["cursor_before"], hd["cursor_after"], "{hd}");
+    assert_ne!(hd["foreground_before"], hd["foreground_after"], "{hd}");
+    let hook = &hd["observation_hook"];
+    assert_eq!(hook["source"].as_str(), Some("test-hook"), "{hd}");
+    assert_eq!(hook["cursor_delta"].as_bool(), Some(true), "{hd}");
+    assert_eq!(hook["foreground_delta"].as_bool(), Some(true), "{hd}");
+    let cps = hd["checkpoints"].as_array().expect("checkpoints array");
+    assert_eq!(cps.len(), CHECKPOINTS.len(), "{hd}");
+    let mut readbacks = Vec::new();
+    for cp in cps {
+        assert_eq!(
+            cp["noSteal"].as_bool(),
+            Some(false),
+            "an observed delta is never claimed clean: {cp}"
+        );
+        assert_eq!(cp["foregroundUnchanged"].as_bool(), Some(false), "{cp}");
+        assert_eq!(cp["cursorUnchanged"].as_bool(), Some(false), "{cp}");
+        assert_eq!(cp["clipboardUnchanged"].as_bool(), Some(true), "{cp}");
+        assert_eq!(cp["issued"]["sendinput"], Value::from(0), "{cp}");
+        assert_eq!(cp["capture"]["ok"].as_bool(), Some(true), "{cp}");
+        assert!(cp["capture"]["bytes"].as_u64().unwrap_or(0) > 0, "{cp}");
+        let rb = cp["readback"].as_str().expect("readback").to_string();
+        assert!(!rb.is_empty(), "{cp}");
+        readbacks.push(rb);
+    }
+    readbacks.sort();
+    readbacks.dedup();
+    assert_eq!(
+        readbacks.len(),
+        CHECKPOINTS.len(),
+        "every action landed: {readbacks:?}"
+    );
+    let lines: Vec<String> = std::fs::read_to_string(&journal)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert!(lines.iter().any(|l| l == "edit=alpha"), "journal: {lines:?}");
+    assert!(lines.iter().any(|l| l == "toggle=on"), "journal: {lines:?}");
+    assert!(lines.iter().any(|l| l == "close"), "journal: {lines:?}");
+    assert_eq!(hd["teardown"]["proven"].as_bool(), Some(true), "{hd}");
+    assert_eq!(hd["teardown"]["desktop_empty"].as_bool(), Some(true), "{hd}");
+    assert_eq!(hd["teardown"]["process_exited"].as_bool(), Some(true), "{hd}");
+    assert!(journal.exists(), "the fixture must have launched");
+    assert!(
+        wait_gone(journal_pid(&journal), &exe, 15000),
+        "observation trial orphaned the fixture"
+    );
+    eprintln!("OBSERVE_OK deltas=1,1 noSteal=false teardown_proven=true");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn observation_delta_does_not_excuse_a_deadline() {
+    let _serial = SEQ_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("observe-deny");
+    let exe = build_fixture(&dir);
+    let journal = dir.join("journal.txt");
+    let mut s = Session::spawn_with_env(&[
+        ("HAND_TEST_HOOKS", "1"),
+        ("HAND_TEST_OBSERVATION_DELTA", "1"),
+        ("PUPPET_TEST_BURST_BUDGET_MS", "500"),
+    ]);
+    let mut args = sequence_args(&exe, &journal);
+    args["actions"] = json!([
+        {"type": "type", "text": "alpha"},
+        {"type": "wait", "ms": 3000},
+        {"type": "click", "x": 358, "y": 394}
+    ]);
+    let resp = s.call("desktop_do", args);
+    let sc = structured(&resp);
+    assert_eq!(sc["ok"].as_bool(), Some(false), "a deadline denies: {sc}");
+    let code = sc["code"].as_str().unwrap_or("");
+    assert!(!code.is_empty(), "the denial is typed: {sc}");
+    assert!(
+        sc["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "the denial names its cause: {sc}"
+    );
+    assert_eq!(
+        sc["sendinput_calls"],
+        Value::from(0),
+        "the hook changed no input counter: {sc}"
+    );
+    let hd = &sc["hidden_desktop"];
+    assert_eq!(hd["owner_cursor_delta"], Value::from(1), "{hd}");
+    assert_eq!(hd["owner_foreground_delta"], Value::from(1), "{hd}");
+    assert_eq!(hd["observation_hook"]["source"].as_str(), Some("test-hook"), "{hd}");
+    assert_eq!(hd["teardown"]["proven"].as_bool(), Some(true), "{hd}");
+    assert!(journal.exists(), "the fixture must have launched");
+    assert!(
+        wait_gone(journal_pid(&journal), &exe, 15000),
+        "deadline trial orphaned the fixture"
+    );
+    eprintln!("OBSERVE_DENIED code={code} deltas=1,1 ok=false");
+    let _ = std::fs::remove_dir_all(&dir);
+}
