@@ -1117,3 +1117,172 @@ fn cleanup_guard_terminates_only_identity_verified_processes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The shared fixture is compiled from the same source the measured launch
+/// uses, so the test and the paired run share one independent journal oracle.
+fn build_shared_fixture(dir: &Path) -> PathBuf {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("desktop_fixture")
+        .join("fixture_app.rs");
+    assert!(src.is_file(), "fixture source missing: {}", src.display());
+    let exe = dir.join("shared-fixture.exe");
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let out = std::process::Command::new(rustc)
+        .args(["--edition", "2021", "-A", "warnings", "-o"])
+        .arg(&exe)
+        .arg(&src)
+        .output()
+        .expect("compile shared fixture");
+    assert!(
+        out.status.success(),
+        "shared fixture build failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        exe.is_file(),
+        "shared fixture exe missing at {}",
+        exe.display()
+    );
+    exe
+}
+
+fn shared_pid(journal: &Path) -> Option<u32> {
+    let text = std::fs::read_to_string(journal).unwrap_or_default();
+    text.lines().find_map(|line| {
+        line.strip_prefix("ready pid=")?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    })
+}
+
+fn launch_evidence(sc: &Value) -> &Value {
+    assert_eq!(sc["failed"], Value::from(0), "{sc}");
+    assert_eq!(sc["sendinput_calls"], Value::from(0), "{sc}");
+    let hd = &sc["hidden_desktop"];
+    assert_eq!(hd["teardown"]["proven"].as_bool(), Some(true), "{hd}");
+    assert_eq!(
+        hd["teardown"]["process_exited"].as_bool(),
+        Some(true),
+        "{hd}"
+    );
+    assert_eq!(
+        hd["absent_from_owner_enum_windows"].as_bool(),
+        Some(true),
+        "{hd}"
+    );
+    hd
+}
+
+/// A pre-created journal-shaped file argument is not a document title: the
+/// engine must not spend the old 4 s title-stem budget on it. The cap is
+/// measured at the public desktop_do entry point, not read from a payload
+/// field, and the bound leaves generous room for launch/teardown overhead.
+#[test]
+fn hidden_journal_argument_wait_is_bounded_by_one_second() {
+    let dir = scratch("stem-cap");
+    let exe = build_shared_fixture(&dir);
+    let journal = dir.join("journal.txt");
+    std::fs::write(&journal, "pre-created journal\n").expect("pre-create journal");
+
+    let mut s = Session::spawn();
+    let args = json!({
+        "desktop": "hidden",
+        "background": exe.to_string_lossy(),
+        "background_args": [journal.to_string_lossy()],
+        "actions": [{"type": "wait", "ms": 0}],
+    });
+    let started = Instant::now();
+    let resp = s.call("desktop_do", args);
+    let elapsed = started.elapsed();
+    assert!(!is_error(&resp), "capped call failed: {}", text_of(&resp));
+
+    let sc = structured(&resp);
+    let hd = launch_evidence(sc);
+    let title = hd["window_title"].as_str().unwrap_or_default();
+    assert!(!title.contains("journal"), "title must stay real: {title}");
+    assert!(
+        title.contains("hand-desktop-fixture"),
+        "the launched fixture must be the resolved window: {title}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(3000),
+        "title-stem wait was not capped: {elapsed:?} (main waits ~4 s); {sc}"
+    );
+    assert!(
+        shared_pid(&journal).is_some(),
+        "the fixture never journalled its pid"
+    );
+    eprintln!("STEM_CAP elapsed_ms={}", elapsed.as_millis());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Win11 Notepad shape: a restored tab is ready immediately, then the file tab
+/// is selected async and the title changes. The switch is at 600 ms, inside
+/// the 1 s cap, so a wait that merely expired would snapshot "restored text"
+/// and fail here. The fixture's own journal plus the pre-drive read-back prove
+/// real confirmation happened before Hand drove the document.
+#[test]
+fn hidden_async_document_tab_is_confirmed_before_driving() {
+    let dir = scratch("async-doc");
+    let exe = build_shared_fixture(&dir);
+    let stem = format!("doc-{}", std::process::id());
+    let doc = dir.join(format!("{stem}.txt"));
+    std::fs::write(&doc, "document text").expect("pre-create document");
+
+    let mut s = Session::spawn();
+    let args = json!({
+        "desktop": "hidden",
+        "background": exe.to_string_lossy(),
+        "background_args": [doc.to_string_lossy(), format!("async:600:{stem}")],
+        "actions": [{"type": "type", "text": "alpha"}],
+    });
+    let started = Instant::now();
+    let resp = s.call("desktop_do", args);
+    let elapsed = started.elapsed();
+    assert!(
+        !is_error(&resp),
+        "async document call failed: {}",
+        text_of(&resp)
+    );
+
+    let sc = structured(&resp);
+    let hd = launch_evidence(sc);
+    let title = hd["window_title"].as_str().unwrap_or_default();
+    assert!(
+        title.to_lowercase().contains(&stem),
+        "async tab was not confirmed before the wait ended: {title}"
+    );
+    let pre = hd["pre_drive_text"].as_str().unwrap_or_default();
+    assert!(
+        pre.contains("document text"),
+        "snapshot took the restored tab: {pre}"
+    );
+    assert!(
+        !pre.contains("restored text"),
+        "snapshot preceded tab selection: {pre}"
+    );
+    let post = hd["post_revert_text"].as_str().unwrap_or_default();
+    assert!(
+        post.contains("document text"),
+        "document text was not reverted: {post}"
+    );
+    assert_eq!(
+        hd["reverted"].as_bool(),
+        Some(true),
+        "the async document tab must be reverted: {hd}"
+    );
+    let journal = std::fs::read_to_string(&doc).unwrap_or_default();
+    assert!(
+        journal.contains("title_switched=1"),
+        "fixture never selected the document tab: {journal}"
+    );
+    assert!(
+        shared_pid(&doc).is_some(),
+        "the fixture never journalled its pid: {journal}"
+    );
+    eprintln!("ASYNC_DOC elapsed_ms={} title={title}", elapsed.as_millis());
+    let _ = std::fs::remove_dir_all(&dir);
+}
