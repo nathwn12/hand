@@ -627,7 +627,7 @@ fn checkpoint_capture_deadline_still_leaves_no_process_or_desktop() {
 }
 
 #[test]
-fn observation_delta_is_reported_but_checkpointed_success_is_permitted() {
+fn observation_policy_report_permits_only_the_observation_delta() {
     let _serial = SEQ_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = scratch("observe-ok");
     let exe = build_fixture(&dir);
@@ -636,16 +636,21 @@ fn observation_delta_is_reported_but_checkpointed_success_is_permitted() {
         ("HAND_TEST_HOOKS", "1"),
         ("HAND_TEST_OBSERVATION_DELTA", "1"),
     ]);
-    let resp = s.call("desktop_do", sequence_args(&exe, &journal));
+    let mut args = sequence_args(&exe, &journal);
+    args["observation_policy"] = json!("report");
+    let resp = s.call("desktop_do", args);
     assert!(
         !is_error(&resp),
-        "an observation-only delta must not be a tool error: {}",
+        "an explicit report opt-in must not be a tool error: {}",
         text_of(&resp)
     );
     let sc = structured(&resp);
     assert_eq!(sc["ok"].as_bool(), Some(true), "permitted success: {sc}");
     assert_eq!(sc["failed"], Value::from(0), "{sc}");
-    assert!(sc.get("code").is_none(), "no denial on a permitted call: {sc}");
+    assert!(
+        sc.get("code").is_none(),
+        "no denial on a permitted call: {sc}"
+    );
     assert_eq!(
         sc["sendinput_calls"],
         Value::from(0),
@@ -692,23 +697,87 @@ fn observation_delta_is_reported_but_checkpointed_success_is_permitted() {
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
         .collect();
-    assert!(lines.iter().any(|l| l == "edit=alpha"), "journal: {lines:?}");
+    assert!(
+        lines.iter().any(|l| l == "edit=alpha"),
+        "journal: {lines:?}"
+    );
     assert!(lines.iter().any(|l| l == "toggle=on"), "journal: {lines:?}");
     assert!(lines.iter().any(|l| l == "close"), "journal: {lines:?}");
     assert_eq!(hd["teardown"]["proven"].as_bool(), Some(true), "{hd}");
-    assert_eq!(hd["teardown"]["desktop_empty"].as_bool(), Some(true), "{hd}");
-    assert_eq!(hd["teardown"]["process_exited"].as_bool(), Some(true), "{hd}");
+    assert_eq!(
+        hd["teardown"]["desktop_empty"].as_bool(),
+        Some(true),
+        "{hd}"
+    );
+    assert_eq!(
+        hd["teardown"]["process_exited"].as_bool(),
+        Some(true),
+        "{hd}"
+    );
     assert!(journal.exists(), "the fixture must have launched");
     assert!(
         wait_gone(journal_pid(&journal), &exe, 15000),
         "observation trial orphaned the fixture"
     );
-    eprintln!("OBSERVE_OK deltas=1,1 noSteal=false teardown_proven=true");
+    eprintln!("OBSERVE_OK policy=report deltas=1,1 noSteal=false teardown_proven=true");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn observation_delta_does_not_excuse_a_deadline() {
+fn observation_policy_absent_denies_the_same_injected_delta() {
+    let _serial = SEQ_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("observe-strict");
+    let exe = build_fixture(&dir);
+    let journal = dir.join("journal.txt");
+    let mut s = Session::spawn_with_env(&[
+        ("HAND_TEST_HOOKS", "1"),
+        ("HAND_TEST_OBSERVATION_DELTA", "1"),
+    ]);
+    // NO observation_policy: the hook alone must never opt a caller in.
+    let resp = s.call("desktop_do", sequence_args(&exe, &journal));
+    let sc = structured(&resp);
+    assert_eq!(
+        sc["ok"].as_bool(),
+        Some(false),
+        "strict default denies: {sc}"
+    );
+    assert_eq!(sc["code"].as_str(), Some("no_steal_violation"), "{sc}");
+    assert!(
+        sc["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "the denial names its cause: {sc}"
+    );
+    assert_eq!(
+        sc["sendinput_calls"],
+        Value::from(0),
+        "the hook changed no input counter: {sc}"
+    );
+    let hd = &sc["hidden_desktop"];
+    assert_eq!(hd["owner_cursor_delta"], Value::from(1), "{hd}");
+    assert_eq!(hd["owner_foreground_delta"], Value::from(1), "{hd}");
+    assert_eq!(
+        hd["observation_hook"]["source"].as_str(),
+        Some("test-hook"),
+        "{hd}"
+    );
+    let cps = hd["checkpoints"].as_array().expect("checkpoints array");
+    assert_eq!(cps.len(), CHECKPOINTS.len(), "{hd}");
+    for cp in cps {
+        assert_eq!(cp["noSteal"].as_bool(), Some(false), "{cp}");
+        assert_eq!(cp["capture"]["ok"].as_bool(), Some(true), "{cp}");
+        assert_eq!(cp["issued"]["sendinput"], Value::from(0), "{cp}");
+    }
+    assert_eq!(hd["teardown"]["proven"].as_bool(), Some(true), "{hd}");
+    assert!(journal.exists(), "the fixture must have launched");
+    assert!(
+        wait_gone(journal_pid(&journal), &exe, 15000),
+        "strict trial orphaned the fixture"
+    );
+    eprintln!("OBSERVE_DENIED_STRICT code=no_steal_violation deltas=1,1 ok=false");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn observation_policy_absent_deadline_still_denies() {
     let _serial = SEQ_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = scratch("observe-deny");
     let exe = build_fixture(&dir);
@@ -741,13 +810,53 @@ fn observation_delta_does_not_excuse_a_deadline() {
     let hd = &sc["hidden_desktop"];
     assert_eq!(hd["owner_cursor_delta"], Value::from(1), "{hd}");
     assert_eq!(hd["owner_foreground_delta"], Value::from(1), "{hd}");
-    assert_eq!(hd["observation_hook"]["source"].as_str(), Some("test-hook"), "{hd}");
+    assert_eq!(
+        hd["observation_hook"]["source"].as_str(),
+        Some("test-hook"),
+        "{hd}"
+    );
     assert_eq!(hd["teardown"]["proven"].as_bool(), Some(true), "{hd}");
     assert!(journal.exists(), "the fixture must have launched");
     assert!(
         wait_gone(journal_pid(&journal), &exe, 15000),
         "deadline trial orphaned the fixture"
     );
-    eprintln!("OBSERVE_DENIED code={code} deltas=1,1 ok=false");
+    eprintln!("OBSERVE_DENIED_STRICT_DEADLINE code={code} deltas=1,1 ok=false");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn observation_policy_bad_value_is_a_typed_argument_error() {
+    let mut s = Session::spawn();
+    let mut args = sequence_args(Path::new("fixture.exe"), Path::new("journal.txt"));
+    args["observation_policy"] = json!("lax");
+    let resp = s.call("desktop_do", args);
+    assert!(
+        is_error(&resp),
+        "an out-of-enum value must be fatal: {resp}"
+    );
+    let text = text_of(&resp);
+    assert!(text.contains("observation_policy"), "{text}");
+    assert!(
+        text.contains("'strict'") && text.contains("'report'"),
+        "{text}"
+    );
+    assert!(text.contains("literal_error"), "{text}");
+    eprintln!("OBSERVE_BAD_VALUE typed=observation_policy valid=[strict,report]");
+}
+
+#[test]
+fn observation_policy_report_without_checkpoints_is_a_typed_refusal() {
+    let mut s = Session::spawn();
+    let mut args = sequence_args(Path::new("fixture.exe"), Path::new("journal.txt"));
+    args.as_object_mut()
+        .expect("do arguments object")
+        .remove("checkpoints");
+    args["observation_policy"] = json!("report");
+    let resp = s.call("desktop_do", args);
+    let sc = structured(&resp);
+    assert_eq!(sc["ok"].as_bool(), Some(false), "{sc}");
+    assert_eq!(sc["code"].as_str(), Some("invalid_args"), "{sc}");
+    assert_eq!(sc["arg"].as_str(), Some("observation_policy"), "{sc}");
+    eprintln!("OBSERVE_REFUSAL arg=observation_policy code=invalid_args");
 }

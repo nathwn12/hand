@@ -3468,6 +3468,15 @@ fn expand_arg(v: Option<&Value>) -> Result<Option<bool>, String> {
     }
 }
 
+/// Per-call policy for observation-only endpoint deltas on a hidden,
+/// checkpointed call. Absent, null and "strict" are STRICT on every path;
+/// "report" is the sole explicit opt-in and is refused without checkpoints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObservationPolicy {
+    Strict,
+    Report,
+}
+
 /// `do` call arguments. Explicit struct (not a 10-positional-args function)
 /// so every call site names what it is asking for: a target lock, and the
 /// two no-steal permissions the gate mints permits from.
@@ -3507,6 +3516,9 @@ pub struct DoArgs<'a> {
     pub cursor_restore: bool,
     /// Optional named intra-transaction checkpoints; inert when absent.
     pub checkpoints: Option<Vec<CheckpointRequest>>,
+    /// Explicit opt-in for report-only endpoint deltas on a checkpointed
+    /// hidden call. Default STRICT: a delta denies success.
+    pub observation_policy: ObservationPolicy,
 }
 
 impl<'a> DoArgs<'a> {
@@ -3527,6 +3539,7 @@ impl<'a> DoArgs<'a> {
             restore_clipboard: false,
             cursor_restore: true,
             checkpoints: None,
+            observation_policy: ObservationPolicy::Strict,
         }
     }
 
@@ -3558,6 +3571,31 @@ fn checkpoint_refusal(arg: &str, message: &str) -> String {
     p.insert("arg".to_string(), Value::from(arg));
     p.insert("error".to_string(), Value::from(message));
     wrapped_text(&crate::py_dumps(&Value::Object(p)))
+}
+
+/// "report" is a typed, inert refusal unless the caller has a live hidden
+/// desktop with valid checkpoints and no incompatible flag. Never downgrade
+/// it to strict and never let the test hook stand in for the per-call flag.
+fn validate_observation_policy(args: &DoArgs, hidden_mode: bool) -> Result<(), (String, String)> {
+    if args.observation_policy == ObservationPolicy::Strict {
+        return Ok(());
+    }
+    if !hidden_mode
+        || args.checkpoints.is_none()
+        || args.dry_run
+        || args.background.is_none()
+        || args.target.as_ref().is_some_and(|v| !v.is_null())
+        || args.allow_cursor
+        || args.allow_foreground
+        || args.allow_clipboard
+        || args.restore_clipboard
+    {
+        return Err((
+            "observation_policy".to_string(),
+            "observation_policy:\"report\" needs desktop=\"hidden\" with checkpoints, a background program and no dry_run, target or allow_* flag; nothing was launched".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Shape and policy gate for the optional checkpoint field. Everything here
@@ -3673,6 +3711,9 @@ fn observation_hook_deltas() -> Option<(bool, bool)> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ObservationInput {
     pub checkpoints: bool,
+    /// True only for the explicit per-call "report" flag on a hidden,
+    /// checkpointed call. Never derived from the test hook.
+    pub report_opt_in: bool,
     pub cursor_delta: bool,
     pub foreground_delta: bool,
     pub engine_foreground: bool,
@@ -3692,10 +3733,10 @@ pub(crate) struct ObservationOutcome {
     pub no_steal: bool,
 }
 
-/// Endpoint samples are report-only on a checkpointed hidden call: an ambient
-/// cursor/foreground delta with unknown provenance never blocks success but is
-/// always reported as noSteal:false. Engine operations and structural failures
-/// deny. Without checkpoints the strict rule is unchanged.
+/// "report" is the sole explicit opt-in and only exists on a hidden,
+/// checkpointed call. There an endpoint cursor/foreground delta is report-only:
+/// noSteal:false, but success survives. Every other path is strict: a delta
+/// denies. Engine surface operations and structural failures always deny.
 pub(crate) fn observation_decision(i: ObservationInput) -> ObservationOutcome {
     let observed = i.cursor_delta || i.foreground_delta;
     let no_steal = !observed
@@ -3703,21 +3744,23 @@ pub(crate) fn observation_decision(i: ObservationInput) -> ObservationOutcome {
         && !i.engine_cursor
         && !i.clipboard_writes
         && !i.sendinput;
-    if !i.checkpoints {
+    let structural =
+        i.invalid_checkpoint || i.capture_failed || i.teardown_failed || i.deadline || i.cancelled;
+    if !i.report_opt_in || !i.checkpoints {
+        // Engine surface operations are fatal on any checkpointed call; the
+        // opt-in only ever relaxes endpoint observation samples.
+        let checkpoint_engine = i.checkpoints && (i.engine_foreground || i.engine_cursor);
         return ObservationOutcome {
-            success: !observed && !i.clipboard_writes && !i.sendinput,
+            success: !observed
+                && !i.clipboard_writes
+                && !i.sendinput
+                && !structural
+                && !checkpoint_engine,
             no_steal,
         };
     }
-    let forbidden = i.engine_foreground
-        || i.engine_cursor
-        || i.clipboard_writes
-        || i.sendinput
-        || i.invalid_checkpoint
-        || i.capture_failed
-        || i.teardown_failed
-        || i.deadline
-        || i.cancelled;
+    let forbidden =
+        i.engine_foreground || i.engine_cursor || i.clipboard_writes || i.sendinput || structural;
     ObservationOutcome {
         success: !forbidden,
         no_steal,
@@ -3887,6 +3930,9 @@ pub fn do_burst(args: &DoArgs) -> String {
             }
         }
     };
+    if let Err((arg, message)) = validate_observation_policy(args, hidden_mode) {
+        return checkpoint_refusal(&arg, &message);
+    }
     let checkpoints = match validate_checkpoints(args, hidden_mode, target_lock.is_some()) {
         Ok(c) => c,
         Err((arg, message)) => return checkpoint_refusal(&arg, &message),
@@ -4004,6 +4050,8 @@ pub fn do_burst(args: &DoArgs) -> String {
         }),
     };
 
+    // The hook only injects reported samples. It can never opt a caller in:
+    // permission comes solely from observation_policy on the decision path.
     let observation_report = if hidden_owner.is_some() && checkpoints.is_some() {
         observation_hook_deltas()
     } else {
@@ -6388,6 +6436,8 @@ pub fn do_burst(args: &DoArgs) -> String {
         });
         let outcome = observation_decision(ObservationInput {
             checkpoints: checkpoints.is_some(),
+            report_opt_in: args.observation_policy == ObservationPolicy::Report
+                && checkpoints.is_some(),
             cursor_delta: !cursor_unchanged,
             foreground_delta: !fg_unchanged,
             engine_foreground: args.allow_foreground,
@@ -6542,10 +6592,19 @@ pub fn do_burst(args: &DoArgs) -> String {
         }
         if checkpoints.is_some() {
             if !outcome.success && hidden_checkpoint_denial.is_none() {
-                hidden_checkpoint_denial = Some(
-                    "the hidden call was denied: an engine surface operation or a checkpoint, capture, teardown or deadline failure was measured"
-                        .to_string(),
-                );
+                if args.observation_policy == ObservationPolicy::Strict
+                    && (!cursor_unchanged || !fg_unchanged)
+                {
+                    hidden_checkpoint_denial = Some(
+                        "a physical foreground or cursor delta was reported at a checkpoint; no-steal and success are denied without observation_policy:\"report\""
+                            .to_string(),
+                    );
+                } else {
+                    hidden_checkpoint_denial = Some(
+                        "the hidden call was denied: an engine surface operation or a checkpoint, capture, teardown or deadline failure was measured"
+                            .to_string(),
+                    );
+                }
             }
         } else if !hidden_no_steal {
             hidden_checkpoint_denial.get_or_insert_with(|| {
@@ -6705,6 +6764,7 @@ mod tests {
     fn observation_policy_truth_table() {
         let clean = ObservationInput {
             checkpoints: true,
+            report_opt_in: true,
             cursor_delta: false,
             foreground_delta: false,
             engine_foreground: false,
@@ -6721,8 +6781,13 @@ mod tests {
             success: true,
             no_steal: true,
         };
-        assert_eq!(observation_decision(clean), permitted, "{clean:?}");
+        assert_eq!(
+            observation_decision(clean),
+            permitted,
+            "report opt-in, no delta: {clean:?}"
+        );
 
+        // "report" permits ONLY observation deltas, never a surface operation.
         for (cd, fd) in [(true, false), (false, true), (true, true)] {
             let mut i = clean;
             i.cursor_delta = cd;
@@ -6733,10 +6798,28 @@ mod tests {
                     success: true,
                     no_steal: false,
                 },
-                "observation-only cursor={cd} foreground={fd}: {i:?}"
+                "report cursor={cd} foreground={fd}: {i:?}"
             );
         }
 
+        // Absent / null / "strict" is STRICT on the SAME checkpointed call.
+        for (cd, fd) in [(true, false), (false, true), (true, true)] {
+            let mut i = clean;
+            i.report_opt_in = false;
+            i.cursor_delta = cd;
+            i.foreground_delta = fd;
+            assert_eq!(
+                observation_decision(i),
+                ObservationOutcome {
+                    success: false,
+                    no_steal: false,
+                },
+                "strict default denies cursor={cd} foreground={fd}: {i:?}"
+            );
+        }
+
+        // Every forced operation or failure denies under "report", with or
+        // without an observed delta: nothing is masked by the opt-in.
         for (k, name) in [
             "engine_foreground",
             "engine_cursor",
@@ -6765,23 +6848,31 @@ mod tests {
             }
             assert!(
                 !observation_decision(i).success,
-                "{name} must deny: {i:?}"
+                "report {name} must deny: {i:?}"
             );
             let mut with_delta = i;
             with_delta.cursor_delta = true;
             with_delta.foreground_delta = true;
             assert!(
                 !observation_decision(with_delta).success,
-                "{name} must deny even with an observed delta: {with_delta:?}"
+                "report {name} must deny even with an observed delta: {with_delta:?}"
+            );
+            let mut strict = i;
+            strict.report_opt_in = false;
+            assert!(
+                !observation_decision(strict).success,
+                "strict {name} must deny: {strict:?}"
             );
         }
 
+        // No fallback: an opt-in cannot exist off the hidden checkpointed path.
         let mut strict = clean;
         strict.checkpoints = false;
+        strict.report_opt_in = false;
         assert_eq!(
             observation_decision(strict),
             permitted,
-            "strict default unchanged: {strict:?}"
+            "strict non-checkpoint path unchanged: {strict:?}"
         );
         for (cd, fd) in [(true, false), (false, true), (true, true)] {
             let mut i = strict;
@@ -6793,7 +6884,7 @@ mod tests {
                     success: false,
                     no_steal: false,
                 },
-                "strict default still denies an observed delta: {i:?}"
+                "strict non-checkpoint path still denies an observed delta: {i:?}"
             );
         }
         let mut opted = strict;
@@ -6805,9 +6896,29 @@ mod tests {
                 success: true,
                 no_steal: false,
             },
-            "strict default keeps opted-in surface ops with no endpoint delta: {opted:?}"
+            "strict non-checkpoint path keeps base opt-in surface ops: {opted:?}"
         );
-        println!("OBSERVATION_POLICY_TRUTH_TABLE_OK rows=26");
+        let mut impossible = strict;
+        impossible.report_opt_in = true;
+        impossible.cursor_delta = true;
+        assert_eq!(
+            observation_decision(impossible),
+            ObservationOutcome {
+                success: false,
+                no_steal: false,
+            },
+            "no fallback: report without checkpoints stays strict: {impossible:?}"
+        );
+
+        let actions = [serde_json::json!({"type": "wait", "ms": 0})];
+        assert_eq!(
+            DoArgs::new(&actions).observation_policy,
+            ObservationPolicy::Strict,
+            "absent observation_policy is STRICT"
+        );
+        println!(
+            "OBSERVATION_POLICY_TRUTH_TABLE_OK rows=30 strict_default=true report_only_opt_in=true"
+        );
     }
 
     #[test]

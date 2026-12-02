@@ -33,6 +33,10 @@ function greenCandidate() {
       required: ["label", "after_action"],
     },
   });
+  setPath(doTool.inputSchema, "properties.observation_policy", {
+    type: "string",
+    enum: ["strict", "report"],
+  });
   return candidate;
 }
 
@@ -72,12 +76,12 @@ test("the baseline declares exactly the local checkpoint addition and the compar
   assert.equal(rawFile.version, 1, "the file is versioned");
   assert.deepEqual(Object.keys(rawFile).sort(), ["$comment", "inputSchema", "metadata", "outputSchema", "version"]);
   assert.deepEqual(rawFile.inputSchema, {
-    desktop_do: ["properties.checkpoints"],
+    desktop_do: ["properties.checkpoints", "properties.observation_policy"],
   });
   assert.deepEqual(rawFile.outputSchema, {});
   assert.deepEqual(rawFile.metadata, {});
   assert.deepEqual(DECLARED_ADDITIONS.inputSchema, {
-    desktop_do: ["properties.checkpoints"],
+    desktop_do: ["properties.checkpoints", "properties.observation_policy"],
   });
   assert.deepEqual(DECLARED_ADDITIONS.outputSchema, {});
   assert.deepEqual(DECLARED_ADDITIONS.metadata.description, []);
@@ -115,6 +119,30 @@ test("renaming the declared checkpoint property fails as drift and as a missing 
   assert.equal(cli.status, 1, cli.stdout + cli.stderr);
   assert.match(cli.stdout, /MISSING-ADDITION desktop_do inputSchema/);
   assert.match(cli.stdout, /properties\.checkpoints/);
+});
+
+test("renaming the declared observation_policy property fails as drift and as a missing allowance", () => {
+  const candidate = greenCandidate();
+  const doTool = candidate.tools.find((entry) => entry.name === "desktop_do");
+  const declared = doTool.inputSchema.properties.observation_policy;
+  delete doTool.inputSchema.properties.observation_policy;
+  setPath(doTool.inputSchema, "properties.observation_policyz", declared);
+
+  const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.declaredMissing, [
+    { tool: "desktop_do", kind: "inputSchema", paths: ["properties.observation_policy"] },
+  ]);
+  assert.ok(
+    report.schemaMismatches.some(
+      (entry) => entry.tool === "desktop_do" && entry.kind === "inputSchema",
+    ),
+  );
+
+  const cli = runCli(candidate);
+  assert.equal(cli.status, 1, cli.stdout + cli.stderr);
+  assert.match(cli.stdout, /MISSING-ADDITION desktop_do inputSchema/);
+  assert.match(cli.stdout, /properties\.observation_policy/);
 });
 
 test("an undeclared addition fails: red on properties.bogus", () => {
