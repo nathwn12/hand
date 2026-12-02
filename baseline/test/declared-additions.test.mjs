@@ -19,7 +19,21 @@ const rawFile = JSON.parse(readFileSync(DECLARED_ADDITIONS_PATH, "utf8"));
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
 function greenCandidate() {
-  return { tools: clone(handCatalog.tools) };
+  const candidate = { tools: clone(handCatalog.tools) };
+  const doTool = candidate.tools.find((entry) => entry.name === "desktop_do");
+  setPath(doTool.inputSchema, "properties.checkpoints", {
+    type: "array",
+    minItems: 2,
+    items: {
+      type: "object",
+      properties: {
+        label: { type: "string", minLength: 1 },
+        after_action: { type: "integer", minimum: 0 },
+      },
+      required: ["label", "after_action"],
+    },
+  });
+  return candidate;
 }
 
 function setPath(root, dotted, value) {
@@ -54,24 +68,53 @@ function runCli(candidate) {
   }
 }
 
-test("the regenerated baseline declares no allowances and the comparator reads that file", () => {
+test("the baseline declares exactly the local checkpoint addition and the comparator reads that file", () => {
   assert.equal(rawFile.version, 1, "the file is versioned");
   assert.deepEqual(Object.keys(rawFile).sort(), ["$comment", "inputSchema", "metadata", "outputSchema", "version"]);
-  assert.deepEqual(rawFile.inputSchema, {});
+  assert.deepEqual(rawFile.inputSchema, {
+    desktop_do: ["properties.checkpoints"],
+  });
   assert.deepEqual(rawFile.outputSchema, {});
   assert.deepEqual(rawFile.metadata, {});
-  assert.deepEqual(DECLARED_ADDITIONS.inputSchema, {});
+  assert.deepEqual(DECLARED_ADDITIONS.inputSchema, {
+    desktop_do: ["properties.checkpoints"],
+  });
   assert.deepEqual(DECLARED_ADDITIONS.outputSchema, {});
   assert.deepEqual(DECLARED_ADDITIONS.metadata.description, []);
   assert.deepEqual(DECLARED_ADDITIONS.metadata.rewrites, []);
 });
 
-test("the floor itself passes the real CLI, exit 0", () => {
+test("the floor plus its declared checkpoint addition passes the real CLI, exit 0", () => {
   const cli = runCli(greenCandidate());
   assert.equal(cli.status, 0, cli.stdout + cli.stderr);
   assert.match(cli.stdout, /^PASS hand baseline: 32 baseline tools vs 32 candidate tools/m);
   assert.match(cli.stdout, /metadata {3}0 title\/description difference\(s\) \(strict: on\)/);
   assert.match(cli.stdout, /rewrites {3}0 property description rewrite\(s\) applied/);
+  assert.match(cli.stdout, /declared {3}1 addition group\(s\) allowed by baseline\/declared-additions\.json/);
+});
+
+test("renaming the declared checkpoint property fails as drift and as a missing allowance", () => {
+  const candidate = greenCandidate();
+  const doTool = candidate.tools.find((entry) => entry.name === "desktop_do");
+  const declared = doTool.inputSchema.properties.checkpoints;
+  delete doTool.inputSchema.properties.checkpoints;
+  setPath(doTool.inputSchema, "properties.checkpointz", declared);
+
+  const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.declaredMissing, [
+    { tool: "desktop_do", kind: "inputSchema", paths: ["properties.checkpoints"] },
+  ]);
+  assert.ok(
+    report.schemaMismatches.some(
+      (entry) => entry.tool === "desktop_do" && entry.kind === "inputSchema",
+    ),
+  );
+
+  const cli = runCli(candidate);
+  assert.equal(cli.status, 1, cli.stdout + cli.stderr);
+  assert.match(cli.stdout, /MISSING-ADDITION desktop_do inputSchema/);
+  assert.match(cli.stdout, /properties\.checkpoints/);
 });
 
 test("an undeclared addition fails: red on properties.bogus", () => {
