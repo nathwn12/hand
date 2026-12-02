@@ -62,6 +62,7 @@ pub const ERROR_CODES: &[&str] = &[
     "burst_budget_exceeded",
     "capture_failed",
     "capture_timeout",
+    "checkpoint_unavailable",
     "capture_unavailable",
     "clipboard_unavailable",
     "empty_crop",

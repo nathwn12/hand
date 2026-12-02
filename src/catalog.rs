@@ -202,6 +202,29 @@ fn compact_schema(schema: &mut Value, top: bool) {
 /// Each path is copied back from the uncompacted engine schema verbatim.
 const RESTORED_SCHEMA_PATHS: &[(&str, &[&[&str]])] = &[
     (
+        "desktop_do",
+        &[
+            &["properties", "checkpoints", "minItems"],
+            &["properties", "checkpoints", "items", "required"],
+            &[
+                "properties",
+                "checkpoints",
+                "items",
+                "properties",
+                "label",
+                "minLength",
+            ],
+            &[
+                "properties",
+                "checkpoints",
+                "items",
+                "properties",
+                "after_action",
+                "minimum",
+            ],
+        ],
+    ),
+    (
         "browser_visual",
         &[&["properties", "maskRects", "items", "required"]],
     ),

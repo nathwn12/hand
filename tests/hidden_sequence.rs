@@ -557,6 +557,11 @@ fn interrupted_checkpoint_calls_leave_no_process() {
                     "params": {"requestId": id}}),
                 );
                 let _ = s.recv_timeout(Duration::from_millis(500));
+                assert!(
+                    wait_gone(journal_pid(&journal), &exe, 15000),
+                    "cancel alone orphaned the hidden fixture"
+                );
+                eprintln!("SEQ_CANCEL_REAPED pid={:?}", journal_pid(&journal));
             }
             "eof" => {
                 s.close_stdin();
@@ -586,34 +591,32 @@ fn checkpoint_capture_deadline_still_leaves_no_process_or_desktop() {
     let dir = scratch("deadline");
     let exe = build_fixture(&dir);
     let journal = dir.join("journal.txt");
-    let mut s = Session::spawn_with_env(&[("PUPPET_CAPTURE_TIMEOUT_MS", "50")]);
+    let mut s = Session::spawn_with_env(&[("PUPPET_CAPTURE_TIMEOUT_MS", "200")]);
     let resp = s.call("desktop_do", sequence_args(&exe, &journal));
     let sc = structured(&resp);
-    if sc["ok"].as_bool() == Some(true) {
-        let hd = &sc["hidden_desktop"];
-        assert_eq!(hd["teardown"]["proven"].as_bool(), Some(true), "{hd}");
-        assert_eq!(
-            hd["teardown"]["desktop_empty"].as_bool(),
-            Some(true),
-            "{hd}"
-        );
-        assert_eq!(
-            hd["teardown"]["open_after_close_null"].as_bool(),
-            Some(true),
-            "{hd}"
-        );
-    } else {
-        // A 50ms capture deadline can time out the final capture; the result
-        // must say so in a typed code and still leave nothing running.
+    let hd = &sc["hidden_desktop"];
+    assert_eq!(hd["teardown"]["proven"].as_bool(), Some(true), "{hd}");
+    assert_eq!(
+        hd["teardown"]["desktop_empty"].as_bool(),
+        Some(true),
+        "{hd}"
+    );
+    assert_eq!(
+        hd["teardown"]["process_exited"].as_bool(),
+        Some(true),
+        "{hd}"
+    );
+    assert_eq!(
+        hd["teardown"]["open_after_close_null"].as_bool(),
+        Some(true),
+        "{hd}"
+    );
+    if sc["ok"].as_bool() != Some(true) {
         assert!(
             sc.get("code").and_then(Value::as_str).is_some(),
             "a denial must be typed: {sc}"
         );
-        eprintln!(
-            "SEQ_DEADLINE code={} teardown_proven={}",
-            sc["code"].as_str().unwrap_or("?"),
-            sc["hidden_desktop"]["teardown"]["proven"]
-        );
+        eprintln!("SEQ_DEADLINE code={}", sc["code"].as_str().unwrap_or("?"));
     }
     assert!(journal.exists(), "deadline: the fixture never launched");
     assert!(

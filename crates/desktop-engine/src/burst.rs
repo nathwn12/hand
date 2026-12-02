@@ -6410,7 +6410,7 @@ pub fn do_burst(args: &DoArgs) -> String {
             );
             hd.insert("interference".to_string(), Value::Object(interference));
             hidden_checkpoint_denial.get_or_insert_with(|| {
-                "a physical foreground, cursor, clipboard or SendInput delta was measured on                  the owner's surfaces during the hidden checkpoint call; no-steal and success                  are denied"
+                "a physical foreground, cursor, clipboard or SendInput delta was measured on the owner's surfaces during the hidden checkpoint call; no-steal and success are denied"
                     .to_string()
             });
         }
@@ -6456,6 +6456,8 @@ pub fn do_burst(args: &DoArgs) -> String {
             "no_steal_violation"
         } else if message.contains("did not return within") {
             "capture_timeout"
+        } else if message.contains("hidden desktop ended before") {
+            "checkpoint_unavailable"
         } else {
             "background_unavailable"
         };

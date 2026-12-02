@@ -44,10 +44,11 @@ checkpoint 0 / 169 / 111. Captures are real `PrintWindow` frames, not
 synthetic images.
 
 A separate gate trial (`cargo test --locked -p hand --test hidden_sequence --
---nocapture`, in `green.txt`) returned `ok:true` with all three
-checkpoints `noSteal:true`: client elapsed 5282 ms, launch 4092.844 ms,
-observe 38.958 / 43.483 / 41.304 ms, read-back 0.281 / 0.888 / 0.274 ms,
-teardown 42.446 ms, teardown `proven:true`.
+--nocapture`, output in
+`C:/Users/nathan/AppData/Local/Temp/opencode/hand-desktop-hardening/green.txt`)
+returned `ok:true` with all three checkpoints `noSteal:true`: client elapsed
+5264 ms, launch 4084.96 ms, observe 40.016 / 41.091 / 33.535 ms, read-back
+0.137 / 0.13 / 0.3 ms, teardown 47.676 ms, teardown `proven:true`.
 
 ## Residuals — NOT measured phases
 

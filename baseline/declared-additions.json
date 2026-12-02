@@ -1,6 +1,6 @@
 {
-  "$comment": "The token-compaction baseline is regenerated from the built server, so the published text is the floor: no schema additions or prose rewrites are declared. Any difference from the floor is drift and fails the gate. Regenerate with: node baseline/scripts/build-hand-catalog.mjs --serve <hand.exe> after re-capturing baseline/catalog/hand-token-compact.tools.json.",
-  "inputSchema": {},
+  "$comment": "The token-compaction baseline is regenerated from the built server, so the published text is the floor. One additive local option is declared: desktop_do.inputSchema.properties.checkpoints. Any other difference from the floor is drift and fails the gate. Regenerate with: node baseline/scripts/build-hand-catalog.mjs --serve <hand.exe> after re-capturing baseline/catalog/hand-token-compact.tools.json.",
+  "inputSchema": { "desktop_do": ["properties.checkpoints"] },
   "metadata": {},
   "outputSchema": {},
   "version": 1

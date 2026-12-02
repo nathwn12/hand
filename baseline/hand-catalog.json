@@ -9,9 +9,9 @@
   },
   "live": {
     "capture": {
-      "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
-      "executableSha256": "sha256:1b6b2122a3333be1333c395b44a4ccdb532689158335786f0f6739b06e592eba",
-      "reportedVersion": "hand 0.6.1 (327a327118cf5feb9a956290a091cd9a777ae8d3-dirty; release)"
+      "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\.worktrees\\harden-seq\\target\\debug\\hand.exe",
+      "executableSha256": "sha256:13d14410fea9276d1307235a5c9b76fa224e7af86a5ea2ec53f148dee8ef7376",
+      "reportedVersion": "hand 0.6.2 (815f01935d5e14269b20233944c3274e03f11e44-dirty; debug)"
     },
     "extra": [
       "browser_assert",
@@ -79,7 +79,7 @@
     "toolCount": 45
   },
   "notes": [
-    "live: 45 tools published by Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe; the floor is 32",
+    "live: 45 tools published by Q:\\PROJECTS\\PERSONAL\\public\\hand\\.worktrees\\harden-seq\\target\\debug\\hand.exe; the floor is 32",
     "live: beyond the 32-tool floor: browser_assert, browser_audit, browser_clipboard, browser_context, browser_download, browser_drag, browser_form, browser_metrics, browser_run, browser_trace, browser_wheel, desktop_record, desktop_text"
   ],
   "provenance": {
