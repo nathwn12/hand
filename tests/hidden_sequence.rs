@@ -1002,3 +1002,156 @@ fn observation_policy_report_permits_transient_checkpoint_delta() {
     eprintln!("OBSERVE_TRANSIENT_OK policy=report checkpoints=1,1 final=0,0 noSteal=false teardown_proven=true");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn hidden_evidence_intact(sc: &Value) {
+    let hd = &sc["hidden_desktop"];
+    assert_eq!(sc["failed"], Value::from(0), "{sc}");
+    assert_eq!(sc["sendinput_calls"], Value::from(0), "{sc}");
+    assert_eq!(hd["teardown"]["proven"].as_bool(), Some(true), "{hd}");
+    assert_eq!(
+        hd["teardown"]["desktop_empty"].as_bool(),
+        Some(true),
+        "{hd}"
+    );
+    let cps = hd["checkpoints"].as_array().expect("checkpoints array");
+    assert_eq!(cps.len(), CHECKPOINTS.len(), "{hd}");
+    let mut readbacks = Vec::new();
+    for cp in cps {
+        assert_eq!(cp["capture"]["ok"].as_bool(), Some(true), "{cp}");
+        assert!(cp["capture"]["bytes"].as_u64().unwrap_or(0) > 0, "{cp}");
+        assert_eq!(cp["issued"]["sendinput"], Value::from(0), "{cp}");
+        readbacks.push(cp["readback"].as_str().expect("readback").to_string());
+    }
+    readbacks.sort();
+    readbacks.dedup();
+    assert_eq!(
+        readbacks.len(),
+        CHECKPOINTS.len(),
+        "every action landed: {readbacks:?}"
+    );
+    // A transient owner-surface delta is a typed denial, never a success. Both
+    // outcomes must still carry the checkpoint and teardown proof above.
+    match sc["ok"].as_bool() {
+        Some(true) => assert!(sc.get("code").is_none(), "{sc}"),
+        Some(false) => assert_eq!(sc["code"].as_str(), Some("no_steal_violation"), "{sc}"),
+        None => panic!("ok must be reported: {sc}"),
+    }
+}
+
+/// A pre-created journal-shaped file argument is not a document: the launch
+/// must not spend the document-stem budget waiting for a title that never
+/// names it (the fixture's title is hand-desktop-fixture-<pid>).
+#[test]
+fn hidden_journal_argument_does_not_stall_launch() {
+    let _serial = SEQ_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("journal-arg");
+    let exe = build_fixture(&dir);
+    let journal = dir.join("journal.txt");
+    std::fs::write(&journal, "pre-created journal\nready pending\n").expect("pre-create journal");
+    assert!(
+        journal.is_file(),
+        "the document inference must see the file"
+    );
+    let mut s = Session::spawn();
+    let resp = s.call("desktop_do", sequence_args(&exe, &journal));
+    assert!(!is_error(&resp), "journal call failed: {}", text_of(&resp));
+    let sc = structured(&resp);
+    hidden_evidence_intact(sc);
+    let launch = sc["hidden_desktop"]["launch_ms"]
+        .as_f64()
+        .expect("launch_ms");
+    assert!(
+        launch < 1500.0,
+        "journal argument stalled launch: {launch} ms; {sc}"
+    );
+    let title = sc["hidden_desktop"]["window_title"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        !title.contains("journal"),
+        "the title must stay real: {title}"
+    );
+    assert!(
+        wait_gone(journal_pid(&journal), &exe, 15000),
+        "journal trial orphaned the fixture"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Simulated Win11 Notepad: the app shows a restored tab with an editable
+/// control immediately, then selects the async file tab and retitles itself.
+/// Hand must still wait for that title before snapshotting and driving, so
+/// the typed text lands in the document and the revert restores it.
+#[test]
+fn hidden_async_document_tab_is_confirmed_before_driving() {
+    let _serial = SEQ_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("async-doc");
+    let exe = build_fixture(&dir);
+    let stem = format!("doc-{}", std::process::id());
+    let doc = dir.join(format!("{stem}.txt"));
+    std::fs::write(&doc, "document text").expect("pre-create document");
+    let delay = 600u64;
+    let bx = 300 + 10 + 96 / 2;
+    let by = 300 + 80 + 28 / 2;
+    let args = json!({
+        "desktop": "hidden",
+        "background": exe.to_string_lossy(),
+        "background_args": [
+            doc.to_string_lossy(),
+            format!("async:{delay}:{stem}")
+        ],
+        "actions": [
+            {"type": "type", "text": "alpha"},
+            {"type": "click", "x": bx, "y": by},
+            {"type": "type", "text": "beta"}
+        ],
+        "checkpoints": checkpoint_spec(),
+        "settle_ms": 0
+    });
+    let mut s = Session::spawn();
+    let resp = s.call("desktop_do", args);
+    assert!(
+        !is_error(&resp),
+        "async document call failed: {}",
+        text_of(&resp)
+    );
+    let sc = structured(&resp);
+    hidden_evidence_intact(sc);
+    let hd = &sc["hidden_desktop"];
+    let title = hd["window_title"].as_str().unwrap_or_default().to_string();
+    assert!(
+        title.to_lowercase().contains(&stem),
+        "async tab was not confirmed: {title}"
+    );
+    let pre = hd["pre_drive_text"].as_str().unwrap_or_default();
+    assert!(
+        pre.contains("document text"),
+        "snapshot took the restored tab: {pre}"
+    );
+    assert!(
+        !pre.contains("restored text"),
+        "snapshot preceded tab selection: {pre}"
+    );
+    let post = hd["post_revert_text"].as_str().unwrap_or_default();
+    assert!(
+        post.contains("document text"),
+        "document text was not reverted: {post}"
+    );
+    assert_eq!(
+        hd["reverted"].as_bool(),
+        Some(true),
+        "the async document tab must be reported reverted after drive: {hd}"
+    );
+    // The document file doubles as the fixture journal in this mode: the
+    // first argument is the file Hand must infer the stem from.
+    let journal_text = std::fs::read_to_string(&doc).unwrap_or_default();
+    assert!(
+        journal_text.contains("title_switched=1"),
+        "fixture never selected the document tab: {journal_text}"
+    );
+    assert!(
+        wait_gone(journal_pid(&doc), &exe, 15000),
+        "async trial orphaned the fixture"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

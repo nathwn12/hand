@@ -64,6 +64,7 @@ use crate::cap::{encode_png, Img};
 /// DESKTOP_* rights but not the combined mask, so it is spelled here.
 const DESKTOP_ALL_ACCESS: u32 = 0x000F_01FF;
 const SETUP_TIMEOUT_MS: u64 = 8000;
+const TITLE_STEM_TIMEOUT_MS: u64 = 1000;
 const TEARDOWN_TIMEOUT_MS: u32 = 3000;
 
 /// Per-request desktop name with no module-level mutable state.
@@ -783,7 +784,7 @@ fn owner(
         let hwnd = wait_for_window(hdesk, pid);
         if let Some(h) = hwnd {
             wait_for_text_target(h as HWND, 3000);
-            wait_for_title_stem(h as HWND, &args, 4000);
+            wait_for_title_stem(h as HWND, &args, TITLE_STEM_TIMEOUT_MS);
         }
         let mut pre_text: Vec<TextSnapshot> = Vec::new();
         if let Some(h) = hwnd {
