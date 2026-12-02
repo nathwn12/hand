@@ -65,11 +65,26 @@ returned `ok:true` with all three checkpoints `noSteal:true`: client elapsed
 
 ## Surface truth and leak evidence
 
-- In all three transcript trials a physical cursor delta was measured; one
-  trial also measured a foreground change. Clipboard writes and SendInput
-  calls were 0. Every affected call returned `code:no_steal_violation` and
-  `ok:false`, with `noSteal:false` on every checkpoint. No success or
-  zero-steal claim is made for those trials.
+- All three trials in `candidate-transcript.txt` are CLEAN: `ok:true`,
+  `code:null`, `noSteal:true` on every checkpoint, foreground/cursor/clipboard
+  all unchanged and 0 SendInput calls. No physical delta was measured in them.
+- The real `no_steal_violation` denials are gate cases, not transcript trials.
+  `SEQ_DENIED` at `green.txt:155` and `seq-run.txt:12` reports a physical
+  foreground and cursor delta: `foregroundUnchanged:false`,
+  `cursorUnchanged:false`, `clipboardUnchanged:true`, `sendinput_calls:0`,
+  `teardown_proven:true`. `SEQ_DEADLINE` at `green.txt:149` and
+  `seq-run.txt:6` reports only `code:no_steal_violation` with
+  `teardown_proven:true`; no surface object is printed there, so no measured
+  delta is claimed for those two.
+- `no_steal_violation` reports a MEASURED PHYSICAL DELTA at a checkpoint; it is
+  not a measurement of Hand injecting input. The engine compares before/after
+  samples and denies success when a delta is present, but does not attribute
+  the delta to an actor — provenance is UNKNOWN. In the cited denials SendInput
+  calls and clipboard writes were 0 (`sendinput_calls:0`,
+  `clipboardUnchanged:true`), and a time-aligned control measured comparable
+  cursor deltas with no `desktop_do` in flight, so correlation alone does not
+  attribute movement to Hand. No success or zero-steal claim is made for those
+  calls.
 - The clean gate trial reported foreground, cursor and clipboard unchanged
   and `noSteal:true` on all three checkpoints.
 - All three transcript trials and the gate trials reported
