@@ -92,6 +92,8 @@ unsafe extern "system" {
     fn PostQuitMessage(code: i32);
     fn SetWindowTextW(hwnd: Handle, text: *const u16) -> i32;
     fn GetWindowTextW(hwnd: Handle, buf: *mut u16, max: i32) -> i32;
+    fn SetTimer(hwnd: Handle, id: usize, elapse: u32, proc: *const c_void) -> usize;
+    fn KillTimer(hwnd: Handle, id: usize) -> i32;
     fn LoadCursorW(instance: Handle, name: *const u16) -> Handle;
 }
 
@@ -106,6 +108,7 @@ const IDC_ARROW: usize = 32512;
 const COLOR_WINDOW: usize = 5;
 
 const WM_COMMAND: u32 = 0x0111;
+const WM_TIMER: u32 = 0x0113;
 const WM_CLOSE: u32 = 0x0010;
 const WM_DESTROY: u32 = 0x0002;
 const WM_LBUTTONDOWN: u32 = 0x0201;
@@ -124,6 +127,8 @@ static BUTTON_HWND: AtomicUsize = AtomicUsize::new(0);
 /// True while a button-down inside the button is outstanding.
 static ARMED: AtomicBool = AtomicBool::new(false);
 static TOGGLED: AtomicBool = AtomicBool::new(false);
+static ASYNC_TITLE: OnceLock<String> = OnceLock::new();
+static ASYNC_EDIT: AtomicUsize = AtomicUsize::new(0);
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -205,6 +210,18 @@ unsafe extern "system" fn wndproc(hwnd: Handle, msg: u32, w: usize, l: isize) ->
             }
             0
         }
+        WM_TIMER => {
+            if let Some(title) = ASYNC_TITLE.get() {
+                let edit = ASYNC_EDIT.load(Ordering::SeqCst) as Handle;
+                if !edit.is_null() {
+                    set_text(edit, "document text");
+                }
+                set_text(hwnd, title);
+                journal("title_switched=1");
+                KillTimer(hwnd, w);
+            }
+            0
+        }
         WM_CLOSE => {
             journal(EV_CLOSE);
             DestroyWindow(hwnd);
@@ -251,8 +268,20 @@ fn main() {
         std::process::exit(2);
     };
     let _ = JOURNAL.set(path);
+    let async_spec = std::env::args().nth(2).and_then(|s| {
+        let rest = s.strip_prefix("async:")?;
+        let (ms, stem) = rest.split_once(':')?;
+        Some((ms.parse::<u32>().ok()?, stem.to_string()))
+    });
     let class = wide(WINDOW_CLASS);
-    let title = wide(&format!("{WINDOW_TITLE_PREFIX}-{}", std::process::id()));
+    let (title_text, initial_edit) = match &async_spec {
+        Some((_, stem)) => ("restored-tab".to_string(), Some(format!("restored text {stem}"))),
+        None => (format!("{WINDOW_TITLE_PREFIX}-{}", std::process::id()), None),
+    };
+    if let Some((_, stem)) = &async_spec {
+        let _ = ASYNC_TITLE.set(format!("{stem} - document"));
+    }
+    let title = wide(&title_text);
     unsafe {
         let mut wc: WndClassW = std::mem::zeroed();
         wc.lpfn_wnd_proc = Some(wndproc);
@@ -284,7 +313,7 @@ fn main() {
         let edit = child(
             hwnd,
             "EDIT",
-            None,
+            initial_edit.as_deref(),
             WS_BORDER | ES_AUTOHSCROLL,
             EDIT_ID,
             EDIT,
@@ -304,6 +333,10 @@ fn main() {
         }
         STATUS_HWND.store(status as usize, Ordering::SeqCst);
         BUTTON_HWND.store(button as usize, Ordering::SeqCst);
+        ASYNC_EDIT.store(edit as usize, Ordering::SeqCst);
+        if let Some((ms, _)) = async_spec {
+            SetTimer(hwnd, 1, ms, std::ptr::null());
+        }
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         journal(&format!(
             "{EV_READY} pid={} hwnd={}",
