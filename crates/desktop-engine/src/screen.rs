@@ -1553,6 +1553,222 @@ mod tests {
         );
     }
 
+    fn client_pixel(o: &Map<String, Value>, px: i64, py: i64) -> (i64, i64) {
+        let slot =
+            |k: &str, i: usize| -> i64 { o[k].as_array().expect(k)[i].as_i64().expect("int slot") };
+        let sx = slot("frame_screen", 0) + (px * slot("native", 0)).div_euclid(slot("image", 0));
+        let sy = slot("frame_screen", 1) + (py * slot("native", 1)).div_euclid(slot("image", 1));
+        (sx - slot("client_screen", 0), sy - slot("client_screen", 1))
+    }
+
+    /// Oracle is literal, not derived: every expected value is hand computed
+    /// from the published formula, so a sign flip or a swapped native/image
+    /// slot turns this red without opening a window.
+    #[test]
+    fn origin_map_pins_frame_client_offsets_and_pixel_translation() {
+        let scaled = origin_json(
+            CaptureFrame::Window,
+            &[100, 50, 900, 650],
+            &[108, 81, 892, 619],
+            (800, 600),
+            (400, 300),
+        );
+        assert_eq!(scaled.get("frame"), Some(&Value::from("window")));
+        assert_eq!(
+            scaled.get("frame_screen"),
+            Some(&serde_json::json!([100, 50]))
+        );
+        assert_eq!(
+            scaled.get("client_screen"),
+            Some(&serde_json::json!([108, 81]))
+        );
+        assert_eq!(
+            scaled.get("frame_to_client"),
+            Some(&serde_json::json!([-8, -31])),
+            "frame_to_client is frame minus client, signed"
+        );
+        assert_eq!(scaled.get("native"), Some(&serde_json::json!([800, 600])));
+        assert_eq!(scaled.get("image"), Some(&serde_json::json!([400, 300])));
+        assert_eq!(
+            client_pixel(&scaled, 100, 100),
+            (192, 169),
+            "2x scaled window: img(100,100) is screen(300,250) then client"
+        );
+
+        let unscaled = origin_json(
+            CaptureFrame::Client,
+            &[0, 0, 800, 600],
+            &[0, 0, 800, 600],
+            (800, 600),
+            (800, 600),
+        );
+        assert_eq!(unscaled.get("frame"), Some(&Value::from("client")));
+        assert_eq!(
+            unscaled.get("frame_to_client"),
+            Some(&serde_json::json!([0, 0]))
+        );
+        assert_eq!(
+            client_pixel(&unscaled, 10, 20),
+            (10, 20),
+            "unscaled client frame is already client space"
+        );
+
+        let negative = origin_json(
+            CaptureFrame::Window,
+            &[-1928, -71, -1288, 649],
+            &[-1920, -40, -1280, 640],
+            (640, 720),
+            (640, 720),
+        );
+        assert_eq!(
+            negative.get("frame_screen"),
+            Some(&serde_json::json!([-1928, -71]))
+        );
+        assert_eq!(
+            negative.get("client_screen"),
+            Some(&serde_json::json!([-1920, -40]))
+        );
+        assert_eq!(
+            negative.get("frame_to_client"),
+            Some(&serde_json::json!([-8, -31]))
+        );
+        assert_eq!(
+            client_pixel(&negative, 10, 20),
+            (2, -11),
+            "negative-screen origin: img(10,20) is client(2,-11)"
+        );
+    }
+
+    fn png_dims(b64: &str) -> (i64, i64) {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .expect("image block is base64");
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "png signature");
+        assert_eq!(&bytes[12..16], b"IHDR", "IHDR is the first chunk");
+        (
+            u32::from_be_bytes(bytes[16..20].try_into().unwrap()) as i64,
+            u32::from_be_bytes(bytes[20..24].try_into().unwrap()) as i64,
+        )
+    }
+
+    fn shot_outer(out: &str) -> Value {
+        let outer: Value = serde_json::from_str(out).expect("screenshot JSON");
+        assert_eq!(
+            outer["isError"],
+            Value::Bool(false),
+            "capture failed: {out}"
+        );
+        outer
+    }
+
+    /// Pins the published origin metadata to a real capture of the owned
+    /// offscreen fixture: frame/client origins, signed offset, native/image
+    /// slots, and the decoded PNG size, plus one pixel translated through the
+    /// OS mapping. Window capture only; no desktop grab, no ambient foreground.
+    #[test]
+    fn origin_map_owned_window_pins_capture_metadata_to_pixels() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::new();
+        let hwnd = f.hwnd_i64();
+        let dwm = crate::dwm_rect(f.hwnd()).0;
+        assert_eq!(dwm.len(), 4, "dwm rect must be readable");
+        let client = crate::target::client_rect_screen(hwnd).expect("client rect readable");
+        let args = |max_px: Option<i64>| ShotArgs {
+            display: -1,
+            region: None,
+            window: None,
+            max_px,
+            fmt: "png".to_string(),
+            quality: Some(80),
+            grid: false,
+            allow_crop_fallback: false,
+            elements: false,
+            target: Some(serde_json::json!({ "hwnd": hwnd })),
+            out: None,
+            privacy_masks: vec![],
+        };
+
+        let win = shot_outer(&screenshot_window_with_frame(
+            &args(None),
+            CaptureFrame::Window,
+        ));
+        let wsc = &win["structuredContent"];
+        let wo = &wsc["origin"];
+        assert_eq!(wo["frame"], Value::from("window"));
+        assert_eq!(wo["frame_screen"], serde_json::json!([dwm[0], dwm[1]]));
+        assert_eq!(
+            wo["client_screen"],
+            serde_json::json!([client[0], client[1]])
+        );
+        assert_eq!(
+            wo["frame_to_client"],
+            serde_json::json!([dwm[0] as i64 - client[0], dwm[1] as i64 - client[1]]),
+            "frame_to_client is the signed frame-minus-client origin"
+        );
+        assert_eq!(
+            wo["native"],
+            serde_json::json!([dwm[2] as i64 - dwm[0] as i64, dwm[3] as i64 - dwm[1] as i64]),
+            "native is the captured frame size"
+        );
+        let (dw, dh) = png_dims(win["content"][0]["data"].as_str().expect("png data"));
+        assert_eq!(
+            wo["image"],
+            serde_json::json!([dw, dh]),
+            "image names the decoded PNG"
+        );
+        assert_eq!(
+            wsc["capture"]["frame_rect"],
+            serde_json::json!([dwm[0], dwm[1], dwm[2], dwm[3]])
+        );
+        assert_eq!(wsc["captureMethod"], Value::from("printwindow"));
+        assert_eq!(
+            crate::target::screen_point_to_client(hwnd, dwm[0] as i64, dwm[1] as i64),
+            Some((dwm[0] as i64 - client[0], dwm[1] as i64 - client[1])),
+            "frame origin must map to the reported signed offset"
+        );
+
+        let cli = shot_outer(&screenshot_window_with_frame(
+            &args(Some(100)),
+            CaptureFrame::Client,
+        ));
+        let csc = &cli["structuredContent"];
+        let co = &csc["origin"];
+        let (cw, ch) = (client[2] - client[0], client[3] - client[1]);
+        assert_eq!(co["frame"], Value::from("client"));
+        assert_eq!(
+            co["frame_screen"],
+            serde_json::json!([client[0], client[1]])
+        );
+        assert_eq!(
+            co["client_screen"],
+            serde_json::json!([client[0], client[1]])
+        );
+        assert_eq!(co["frame_to_client"], serde_json::json!([0, 0]));
+        assert_eq!(
+            co["native"],
+            serde_json::json!([cw, ch]),
+            "native is the client frame size before scaling"
+        );
+        let (ciw, cih) = png_dims(cli["content"][0]["data"].as_str().expect("png data"));
+        assert_eq!(co["image"], serde_json::json!([ciw, cih]));
+        assert_eq!(csc["source"]["scaled"], Value::Bool(true));
+        assert_eq!(ciw.max(cih), 100, "max_px bounds the long edge");
+        assert_eq!(
+            csc["capture"]["frame_rect"],
+            serde_json::json!([client[0], client[1], client[2], client[3]])
+        );
+        let (px, py) = (10i64, 20i64);
+        let (nx, ny) = ((px * cw).div_euclid(ciw), (py * ch).div_euclid(cih));
+        assert_eq!(
+            crate::target::screen_point_to_client(hwnd, client[0] + nx, client[1] + ny),
+            Some((nx, ny)),
+            "image pixel through the published mapping lands on its client point"
+        );
+        println!(
+            "ORIGIN_OWNED_OK dwm={dwm:?} client={client:?} window_image={dw}x{dh} client_image={ciw}x{cih}"
+        );
+    }
+
     /// A desktop/region capture with elements:true names the FOREGROUND window
     /// the element block describes, so it cannot be mistaken for the image's
     /// window. The foreground is forced through the seam, never read ambient:
