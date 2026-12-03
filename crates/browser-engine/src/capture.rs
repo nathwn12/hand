@@ -894,15 +894,46 @@ async fn restore_metrics(browser: &Browser, prior: Option<&Value>) {
 /// media, an injected stylesheet) and restoration must not interleave with
 /// another capture's mutations.
 pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, String> {
-    let _serial = browser
+    capture_inner(browser, opts, None).await.map(|(cap, _)| cap)
+}
+
+/// Measure marks under the capture lock, at the same boundary as the shot.
+pub(crate) type AnnotatedMarks = (Vec<Value>, crate::browser::AnnotationSource);
+pub(crate) type MarkFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<AnnotatedMarks, String>> + Send + 'a>>;
+pub(crate) type MarkProbe<'a> = Box<dyn FnOnce() -> MarkFuture<'a> + Send + 'a>;
+
+/// A capture whose overlay is measured, drawn and removed inside the capture
+/// lock, immediately around the CDP shot it belongs to. Returns those marks
+/// with the bytes of that same sample.
+pub(crate) async fn capture_annotated<'a>(
+    browser: &'a Browser,
+    opts: &Options,
+    probe: MarkProbe<'a>,
+) -> Result<(Capture, Vec<Value>), String> {
+    let (cap, marks) = capture_inner(browser, opts, Some(probe)).await?;
+    Ok((cap, marks.unwrap_or_default()))
+}
+
+async fn capture_inner<'a>(
+    browser: &'a Browser,
+    opts: &Options,
+    probe: Option<MarkProbe<'a>>,
+) -> Result<(Capture, Option<Vec<Value>>), String> {
+    let serial = browser
         .capture_lock()
         .await
         .map_err(|e| format!("screenshot: {e}"))?;
     if !opts.deterministic {
-        let r = browser
-            .command("Page.captureScreenshot", shot_params(opts), true)
-            .await?;
-        return decode(&r, false, opts.format);
+        let (shot, marks, lock) = match probe {
+            Some(probe) => match probe().await {
+                Ok(sample) => shot_with_marks(browser, opts, Some(sample), false, serial).await,
+                Err(e) => (Err(e), None, Some(serial)),
+            },
+            None => shot_with_marks(browser, opts, None, false, serial).await,
+        };
+        drop(lock);
+        return Ok((shot?, marks));
     }
 
     let prior = browser.viewport_override().await;
@@ -980,9 +1011,13 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
         }
     }
     let live = live_metrics(browser).await;
-    let shot = browser
-        .command("Page.captureScreenshot", shot_params(opts), true)
-        .await;
+    let (shot, marks, lock) = match probe {
+        Some(probe) => match probe().await {
+            Ok(sample) => shot_with_marks(browser, opts, Some(sample), true, serial).await,
+            Err(e) => (Err(e), None, Some(serial)),
+        },
+        None => shot_with_marks(browser, opts, None, true, serial).await,
+    };
 
     restore_freeze(browser).await;
     if let Err(e) = browser.eval(&style_restore_js()).await {
@@ -1034,7 +1069,8 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
         }
     }
 
-    let mut cap = decode(&shot?, true, opts.format)?;
+    let _lock = lock;
+    let mut cap = shot?;
     cap.reduced_motion_emulated = media_emulated;
     cap.settled = settle_timeouts.is_empty();
     cap.settle_timeouts = settle_timeouts;
@@ -1050,7 +1086,212 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    Ok(cap)
+    Ok((cap, marks))
+}
+
+#[cfg(test)]
+pub(crate) static ANNOTATE_BARRIER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+pub(crate) static ANNOTATE_INJECTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+#[cfg(test)]
+pub(crate) static ANNOTATE_RELEASE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+#[cfg(test)]
+pub(crate) static ANNOTATE_REMOVE_BARRIER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+pub(crate) static ANNOTATE_REMOVE_ARMED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+#[cfg(test)]
+pub(crate) static ANNOTATE_REMOVE_RELEASE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+type SampleOutcome = (
+    Result<Capture, String>,
+    Option<Vec<Value>>,
+    Option<tokio::sync::OwnedMutexGuard<()>>,
+);
+
+fn stale_annotation(reason: &str) -> String {
+    crate::tools::typed_marker(
+        crate::tools::ToolCode::InvalidArgs,
+        crate::tools::ToolReason::SnapshotExpired,
+        &format!(
+            "screenshot: annotate=refs snapshot is stale ({reason}); re-snapshot with boxes:true"
+        ),
+    )
+}
+
+async fn shot_with_marks(
+    browser: &Browser,
+    opts: &Options,
+    sample: Option<AnnotatedMarks>,
+    deterministic: bool,
+    serial: tokio::sync::OwnedMutexGuard<()>,
+) -> SampleOutcome {
+    let Some((marks, source)) = sample else {
+        let r = browser
+            .command("Page.captureScreenshot", shot_params(opts), true)
+            .await;
+        let cap = r.and_then(|r| decode(&r, deterministic, opts.format));
+        return (cap, None, Some(serial));
+    };
+    let (session, target) = match browser.annotation_target_session().await {
+        Ok(binding) => binding,
+        Err(e) => return (Err(e), Some(marks), Some(serial)),
+    };
+    if target != source.target {
+        return (
+            Err(stale_annotation(
+                "the intended page changed before the overlay was drawn",
+            )),
+            Some(marks),
+            Some(serial),
+        );
+    }
+    let live_document = match browser
+        .eval_in_session(&session, "String(performance.timeOrigin)")
+        .await
+    {
+        Ok(v) => v.as_str().map(str::to_string).unwrap_or_default(),
+        Err(e) => {
+            return (
+                Err(format!(
+                    "screenshot: annotate=refs could not verify the document before drawing: {e}"
+                )),
+                Some(marks),
+                Some(serial),
+            )
+        }
+    };
+    if live_document != source.document {
+        return (
+            Err(stale_annotation(
+                "the document changed before the overlay was drawn",
+            )),
+            Some(marks),
+            Some(serial),
+        );
+    }
+    let token = annotate_token();
+    let mut guard = match browser
+        .annotate_guard(
+            session.clone(),
+            annotate_remove_js(&token, &source.document),
+            serial,
+        )
+        .await
+    {
+        Ok(guard) => guard,
+        Err(e) => return (Err(e), Some(marks), None),
+    };
+    let inject_js = annotate_inject_js(&marks, &token, &source.document);
+    if let Err(e) = browser.eval_in_session(&session, &inject_js).await {
+        let _ = guard.remove().await;
+        let lock = guard.finish();
+        return (
+            Err(format!(
+                "screenshot: annotate=refs could not draw the overlay: {e}"
+            )),
+            Some(marks),
+            lock,
+        );
+    }
+    #[cfg(test)]
+    if ANNOTATE_BARRIER.load(std::sync::atomic::Ordering::SeqCst) {
+        ANNOTATE_INJECTED.notify_waiters();
+        ANNOTATE_RELEASE.notified().await;
+    }
+    let shot = browser
+        .cdp_raw(
+            "Page.captureScreenshot",
+            shot_params(opts),
+            Some(session.clone()),
+        )
+        .await;
+    let cleanup = guard.remove().await;
+    let lock = guard.finish();
+    let cap = match shot {
+        Ok(r) => decode(&r, deterministic, opts.format),
+        Err(e) => Err(e),
+    };
+    let cap = match (cap, cleanup) {
+        (Ok(cap), Ok(())) => Ok(cap),
+        (Ok(_), Err(e)) => Err(format!(
+            "screenshot: could not remove the annotate overlay: {e}"
+        )),
+        (Err(e), _) => Err(e),
+    };
+    (cap, Some(marks), lock)
+}
+
+const ANNOTATE_REMOVE_JS: &str = r#"(() => {
+  const token = '__TOKEN__';
+  const doc = __DOC__;
+  for (const el of Array.from(document.querySelectorAll('[data-hand-marks-token]'))) {
+    if (el.dataset.handMarksToken === token && el.dataset.handMarksDoc === doc) el.remove();
+  }
+  return true;
+})()"#;
+
+const ANNOTATE_INJECT_JS: &str = r#"(() => {
+  const marks = __MARKS__;
+  const token = '__TOKEN__';
+  const expected = __DOC__;
+  if (String(performance.timeOrigin) !== expected) throw new Error('annotate: document changed before the overlay was drawn');
+  const doc = expected;
+  for (const el of Array.from(document.querySelectorAll('[data-hand-marks-token]'))) {
+    if (el.dataset.handMarksToken === token) el.remove();
+  }
+  let id = '__hand_marks';
+  if (document.getElementById(id)) id = '__hand_marks_' + token;
+  const root = document.createElement('div');
+  root.id = id;
+  root.dataset.handMarksToken = token;
+  root.dataset.handMarksDoc = doc;
+  Object.assign(root.style, {position:'fixed', inset:'0', pointerEvents:'none', zIndex:'2147483647'});
+  for (const m of marks) {
+    const box = document.createElement('div');
+    Object.assign(box.style, {position:'fixed', left:m.box.x + 'px', top:m.box.y + 'px',
+      width:m.box.w + 'px', height:m.box.h + 'px',
+      border:'2px solid #ff0000', boxSizing:'border-box'});
+    const badge = document.createElement('span');
+    badge.textContent = String(m.n);
+    badge.title = m.ref + ' ' + m.role + ' ' + m.name;
+    Object.assign(badge.style, {position:'absolute', left:'0', top:'0',
+      background:'#ff0000', color:'#ffffff', fontSize:'12px', lineHeight:'16px',
+      padding:'0 3px', fontFamily:'monospace'});
+    box.appendChild(badge);
+    root.appendChild(box);
+  }
+  document.documentElement.appendChild(root);
+  return marks.length;
+})()"#;
+
+fn annotate_token() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{nanos:x}{:x}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+fn document_json(document: &str) -> String {
+    serde_json::to_string(document).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+fn annotate_remove_js(token: &str, document: &str) -> String {
+    ANNOTATE_REMOVE_JS
+        .replace("__TOKEN__", token)
+        .replace("__DOC__", &document_json(document))
+}
+
+fn annotate_inject_js(marks: &[Value], token: &str, document: &str) -> String {
+    let data = serde_json::to_string(marks).unwrap_or_else(|_| "[]".to_string());
+    ANNOTATE_INJECT_JS
+        .replace("__TOKEN__", token)
+        .replace("__DOC__", &document_json(document))
+        .replace("__MARKS__", &data)
 }
 
 #[cfg(test)]

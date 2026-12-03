@@ -62,7 +62,7 @@ pub fn list() -> Value {
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}},
         {"name": "snapshot", "title": "Snapshot",
          "description": "Snapshot: one line per node with a stable ref (@eN, unique per snapshot), role/name/value, plus page text. Default is the real Accessibility tree of the page itself: open shadow roots are included, iframe content is NOT part of this tree (snapshot the frame with frame= to see inside it), and hidden/ignored subtrees are excluded. mode:\"legacy\" keeps the old DOM heuristic (the only path that stamps an attribute into the page); mode:\"text\" is text-only. frame=<CDP frameId> from targets scopes the snapshot to that iframe: a same-process frame is read on the page session, a mapped out-of-process frame (OOPIF) is read on its own session, and an OOPIF with no mapped session is a typed error rather than the page's tree. AX refs resolve by backend node id, so a shadow ref is actionable exactly like a light-DOM ref. Paging: pass the snapshotId from the offset:0 render with offset>0 (required; paging slices that render and never re-renders). context=<name> reads a page of that NAMED isolated browser context instead of the legacy page (the name from browser_context create/list): the reply names the context and the page targetId it read, and the legacy page, its selection and its refs are untouched. Without page=, a context holding exactly one page is read; a context holding several is a typed invalid_args/ambiguous_target listing every targetId, and an unknown context or page is a typed invalid_target/not_found that never falls back to the legacy page. Refs minted from a context page are read-only labels for that render: the legacy action tools still address the legacy page. mode:\"legacy\" and frame= are refused with context= (frame-scoped refs do not exist for context pages).",
-         "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["ax", "legacy", "text"]}, "frame": {"type": "string"}, "offset": {"type": "integer", "minimum": 0, "default": 0}, "snapshotId": {"type": "string", "description": "required when offset > 0: the id returned by the offset:0 render"}, "context": {"type": "string", "description": "read a page of this named isolated browser context instead of the legacy page"}, "page": {"type": "string", "description": "targetId of the context page to read; required when the context holds more than one page"}}, "additionalProperties": false},
+         "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["ax", "legacy", "text"]}, "boxes": {"type": "boolean", "default": false}, "frame": {"type": "string"}, "offset": {"type": "integer", "minimum": 0, "default": 0}, "snapshotId": {"type": "string", "description": "required when offset > 0: the id returned by the offset:0 render"}, "context": {"type": "string", "description": "read a page of this named isolated browser context instead of the legacy page"}, "page": {"type": "string", "description": "targetId of the context page to read; required when the context holds more than one page"}}, "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {
                 "url": {"type": "string"}, "title": {"type": "string"},
@@ -70,7 +70,9 @@ pub fn list() -> Value {
                 "nodes": {"type": "array", "items": {"type": "object",
                     "properties": {"ref": {"type": "string"}, "role": {"type": "string"},
                         "name": {"type": "string"}, "tag": {"type": "string"},
-                        "disabled": {"type": "boolean"}, "value": {"type": "string"}},
+                        "disabled": {"type": "boolean"}, "value": {"type": "string"},
+                        "box": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"}},
+                            "required": ["x", "y", "w", "h"], "additionalProperties": false}},
                     "required": ["ref", "role", "name", "tag", "disabled", "value"],
                     "additionalProperties": false}},
                 "snapshotId": {"type": "string"},
@@ -100,7 +102,8 @@ pub fn list() -> Value {
               "freeze": {"type": "boolean"},
               "waitForStable": {"type": "integer", "minimum": 0},
               "force": {"type": "boolean"},
-              "scale": {"type": "number", "minimum": 0.1, "maximum": 1}},
+              "scale": {"type": "number", "minimum": 0.1, "maximum": 1},
+              "annotate": {"type": "string", "enum": ["none", "refs"], "default": "none"}},
              "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"mimeType": {"type": "string"}, "format": {"type": "string"}, "bytes": {"type": "integer", "minimum": 0},
@@ -114,7 +117,13 @@ pub fn list() -> Value {
                 "freeze": {"type": "object"}, "freezeMode": {"type": "string"},
                 "fontsPending": {"type": "integer", "minimum": 0},
                  "motion": {"type": "array", "items": {"type": "string"}},
-                 "paused": {"type": "array", "items": {"type": "string"}}},
+                 "paused": {"type": "array", "items": {"type": "string"}},
+                 "marks": {"type": "array", "items": {"type": "object",
+                     "properties": {"n": {"type": "integer", "minimum": 1}, "ref": {"type": "string"},
+                         "role": {"type": "string"}, "name": {"type": "string"},
+                         "box": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"}},
+                             "required": ["x", "y", "w", "h"], "additionalProperties": false}},
+                     "required": ["n", "ref", "role", "name", "box"], "additionalProperties": false}}},
             "required": ["mimeType", "bytes"], "additionalProperties": false},
          "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}},
         {"name": "click", "title": "Click",
@@ -1174,7 +1183,15 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
             if let Err(e) = check_unknown(
                 "snapshot",
                 args,
-                &["mode", "frame", "offset", "snapshotId", "context", "page"],
+                &[
+                    "mode",
+                    "boxes",
+                    "frame",
+                    "offset",
+                    "snapshotId",
+                    "context",
+                    "page",
+                ],
             ) {
                 return e.envelope();
             }
@@ -1202,9 +1219,11 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 Ok(v) => v,
                 Err(e) => return e.envelope(),
             };
+            let boxes = args.get("boxes").and_then(|v| v.as_bool()).unwrap_or(false);
             tool_snapshot(
                 browser,
                 args.get("mode").and_then(|v| v.as_str()),
+                boxes,
                 args.get("frame").and_then(|v| v.as_str()),
                 offset,
                 args.get("snapshotId").and_then(|v| v.as_str()),
@@ -1232,6 +1251,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     "waitForStable",
                     "force",
                     "scale",
+                    "annotate",
                 ],
             ) {
                 return e.envelope();
@@ -1320,6 +1340,33 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 )
                 .envelope();
             }
+            let annotate = match args.get("annotate").and_then(|v| v.as_str()) {
+                None | Some("none") => false,
+                Some("refs") => {
+                    if full {
+                        return ToolErr::typed(
+                            "screenshot: annotate=refs is viewport-only".to_string(),
+                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "annotate"}),
+                        )
+                        .envelope();
+                    }
+                    if element.is_some() || args.get("clip").is_some_and(|v| !v.is_null()) {
+                        return ToolErr::typed(
+                            "screenshot: annotate=refs is viewport-only (element/clip framing is not annotated)".to_string(),
+                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "annotate"}),
+                        )
+                        .envelope();
+                    }
+                    true
+                }
+                Some(other) => {
+                    return ToolErr::typed(
+                        format!("screenshot: unknown 'annotate' '{other}' (none, refs)"),
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "annotate"}),
+                    )
+                    .envelope()
+                }
+            };
             let clip = match args.get("clip") {
                 None => None,
                 Some(v) => {
@@ -1358,6 +1405,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 wait_for_stable,
                 force,
                 scale,
+                annotate,
             )
             .await
         }
@@ -3084,14 +3132,18 @@ async fn frame_owner_hit_ok(
 /// what the snapshot already computed.
 /// One structured snapshot node from a rendered item.
 fn node_json(it: &Value) -> Value {
-    json!({
+    let mut node = json!({
         "ref": it.get("ref").and_then(|x| x.as_str()).unwrap_or(""),
         "role": it.get("role").and_then(|x| x.as_str()).unwrap_or(""),
         "name": it.get("name").and_then(|x| x.as_str()).unwrap_or(""),
         "tag": it.get("tag").and_then(|x| x.as_str()).unwrap_or(""),
         "disabled": it.get("disabled").and_then(|x| x.as_bool()).unwrap_or(false),
         "value": it.get("value").and_then(|x| x.as_str()).unwrap_or(""),
-    })
+    });
+    if let Some(box_value) = it.get("box").filter(|b| b.is_object()) {
+        node["box"] = box_value.clone();
+    }
+    node
 }
 
 /// Render one page of a snapshot at the unchanged 8000-char cap.
@@ -3113,6 +3165,7 @@ async fn emit_paged_snapshot(
     items: Vec<Value>,
     text: String,
     scope: &SnapScope,
+    annotation_source: Option<crate::browser::AnnotationSource>,
 ) -> Result<Value, ToolErr> {
     if offset > 0 && snapshot_id.is_none() {
         return Err(ToolErr::typed(
@@ -3156,6 +3209,7 @@ async fn emit_paged_snapshot(
             title,
             nodes: items.iter().map(node_json).collect(),
             start,
+            annotation_source,
         };
         browser.store_snapshot(c.clone()).await;
         c
@@ -3343,9 +3397,11 @@ struct SnapScope {
     target: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)] // one call = one snapshot; a param struct would add no check
 async fn tool_snapshot(
     browser: &Browser,
     mode: Option<&str>,
+    boxes: bool,
     frame: Option<&str>,
     offset: usize,
     snapshot_id: Option<&str>,
@@ -3413,6 +3469,7 @@ async fn tool_snapshot(
                 Vec::new(),
                 String::new(),
                 &scope,
+                None,
             )
             .await
         }
@@ -3429,12 +3486,21 @@ async fn tool_snapshot(
                 Vec::new(),
                 String::new(),
                 &scope,
+                None,
             )
             .await
         }
         Some("legacy") => tool_snapshot_legacy(browser, frame, offset, snapshot_id).await,
         Some("ax") | None => {
-            tool_snapshot_ax(browser, frame, offset, snapshot_id, page_ctx.as_ref()).await
+            tool_snapshot_ax(
+                browser,
+                boxes,
+                frame,
+                offset,
+                snapshot_id,
+                page_ctx.as_ref(),
+            )
+            .await
         }
         Some(other) => Err(ToolErr::typed(
             format!("snapshot: unknown mode '{other}' (want 'ax'|'legacy'|'text')"),
@@ -3586,6 +3652,7 @@ async fn tool_snapshot_legacy(
         items_owned,
         text,
         &SnapScope::default(),
+        None,
     )
     .await
 }
@@ -3612,6 +3679,14 @@ const ENRICH_FN: &str = r#"function(...rest) {
     return {tag: tag, disabled: !!el.disabled, value: rawVal.slice(0, 60), fullVal: rawVal, sens: sens, ph: String(ph || ""), eid: String(eid || ""), enm: String(enm || ""), selText: String(selText || ""), ty: String(ty || "").slice(0, 20)};
   });
 }"#;
+
+const BOX_FN: &str = "function(){const els=[this,...arguments];return els.map(el=>{const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height];});}";
+
+const ANNOTATE_BOX_FN: &str = "function(){const els=[this,...arguments];return els.map(el=>{\
+ if(!el||!el.isConnected||!el.ownerDocument||!el.ownerDocument.defaultView)return null;\
+ const cs=el.ownerDocument.defaultView.getComputedStyle(el);\
+ if(!cs||cs.display==='none'||cs.visibility!=='visible')return null;\
+ const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height];});}";
 
 /// Enrich resolved objects in chunks of 100, splitting a chunk the engine
 /// rejects. `Runtime.callFunctionOn` requires every argument to share the
@@ -3663,6 +3738,67 @@ async fn enrich_objects_in(browser: &Browser, session: Option<&str>, ids: &[Stri
         }
     }
     vals
+}
+
+/// Viewport CSS boxes (x, y, w, h) for resolved object ids, in input order.
+/// Chunked like `enrich_objects_in`: `Runtime.callFunctionOn` rejects a chunk
+/// that spans JavaScript worlds, so a rejected chunk halves instead of
+/// nulling its neighbours. A missing entry, a non-finite number or a
+/// zero-size box is `None` - never a fabricated 0,0,0,0.
+async fn viewport_boxes_in(
+    browser: &Browser,
+    session: Option<&str>,
+    ids: &[String],
+    measure_js: &str,
+) -> Vec<Option<(f64, f64, f64, f64)>> {
+    let mut vals: Vec<Option<(f64, f64, f64, f64)>> = vec![None; ids.len()];
+    let mut pending: Vec<(usize, usize)> = (0..ids.len())
+        .step_by(100)
+        .map(|s| (s, (ids.len() - s).min(100)))
+        .collect();
+    pending.reverse();
+    while let Some((start, len)) = pending.pop() {
+        let chunk = &ids[start..start + len];
+        let Some((receiver, rest)) = chunk.split_first() else {
+            continue;
+        };
+        let args: Vec<Value> = rest.iter().map(|id| json!({"objectId": id})).collect();
+        let got = browser
+            .call_function_on_in_session(
+                session,
+                json!({"objectId": receiver, "functionDeclaration": measure_js,
+                       "returnByValue": true, "arguments": args}),
+            )
+            .await
+            .ok()
+            .and_then(|v| v.get("result").and_then(|x| x.get("value")).cloned());
+        match got {
+            Some(Value::Array(a)) if a.len() == len => {
+                for (i, v) in a.into_iter().enumerate() {
+                    vals[start + i] = box_of(&v);
+                }
+            }
+            _ if len == 1 => {}
+            _ => {
+                let mid = len / 2;
+                pending.push((start + mid, len - mid));
+                pending.push((start, mid));
+            }
+        }
+    }
+    vals
+}
+
+fn box_of(v: &Value) -> Option<(f64, f64, f64, f64)> {
+    let a = v.as_array()?;
+    let x = a.first()?.as_f64()?;
+    let y = a.get(1)?.as_f64()?;
+    let w = a.get(2)?.as_f64()?;
+    let h = a.get(3)?.as_f64()?;
+    if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    Some((x, y, w, h))
 }
 
 /// Value reported when a node's live element could not be read at all. The
@@ -3963,6 +4099,327 @@ mod tests {
         );
     }
 
+    /// `boxes:true` measures the exact ref node: a rendered element gets its
+    /// viewport border box, a node with no layout box gets no `box` at all.
+    #[tokio::test]
+    async fn snapshot_boxes_returns_a_viewport_box_for_a_known_element_and_omits_a_detached_node() {
+        let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
+        let browser = crate::metrics::launch_and_navigate(
+            "data:text/html,<!doctype html><body style=\"margin:0\">\
+             <div role=img aria-label=boxed style=\"position:absolute;left:40px;top:25px;width:60px;height:30px\"></div>\
+             <img role=img aria-label=flat style=\"position:absolute;left:0;top:0;width:0;height:0\">",
+        )
+        .await;
+        let env = super::call("snapshot", &json!({"boxes": true}), &browser).await;
+        let _ = browser.close().await;
+        let sc = env
+            .get("structuredContent")
+            .cloned()
+            .expect("structuredContent");
+        let nodes = sc["nodes"].as_array().expect("nodes array");
+        let find = |name: &str| nodes.iter().find(|n| n["name"] == name).cloned();
+        let boxed = find("boxed").unwrap_or_else(|| panic!("no boxed node: {sc}"));
+        assert_eq!(boxed["box"]["x"], 40.0, "{boxed}");
+        assert_eq!(boxed["box"]["y"], 25.0, "{boxed}");
+        assert_eq!(boxed["box"]["w"], 60.0, "{boxed}");
+        assert_eq!(boxed["box"]["h"], 30.0, "{boxed}");
+        let flat = find("flat").unwrap_or_else(|| panic!("no flat node: {sc}"));
+        assert!(
+            flat.get("box").is_none(),
+            "a node with no layout box carries no box: {flat}"
+        );
+        let no_zero = nodes.iter().all(|n| match n.get("box") {
+            None => true,
+            Some(b) => b["w"].as_f64().unwrap_or(0.0) > 0.0 && b["h"].as_f64().unwrap_or(0.0) > 0.0,
+        });
+        assert!(no_zero, "no zero-size box is fabricated: {sc}");
+    }
+
+    #[tokio::test]
+    async fn screenshot_annotate_refs_requires_a_prior_boxed_snapshot() {
+        let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
+        let browser = crate::metrics::launch_and_navigate("data:text/html,<div>plain</div>").await;
+        let env = super::call("screenshot", &json!({"annotate": "refs"}), &browser).await;
+        let _ = browser.close().await;
+        assert_eq!(env["structuredContent"]["code"], "invalid_args", "{env}");
+        let prose = env["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            prose.contains("annotate=refs requires a prior snapshot({boxes:true})"),
+            "{prose}"
+        );
+    }
+
+    #[tokio::test]
+    async fn screenshot_annotate_refs_is_viewport_only() {
+        let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
+        let browser = crate::metrics::launch_and_navigate("data:text/html,<div>plain</div>").await;
+        let env = super::call(
+            "screenshot",
+            &json!({"annotate": "refs", "fullPage": true}),
+            &browser,
+        )
+        .await;
+        let _ = browser.close().await;
+        assert_eq!(env["structuredContent"]["code"], "invalid_args", "{env}");
+        let prose = env["content"][0]["text"].as_str().unwrap_or("");
+        assert!(prose.contains("annotate=refs is viewport-only"), "{prose}");
+    }
+
+    #[tokio::test]
+    async fn screenshot_annotate_refs_draws_marks_and_removes_the_overlay() {
+        let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
+        let browser = crate::metrics::launch_and_navigate(
+            "data:text/html,<!doctype html><body style=\"margin:0\">\
+             <div role=img aria-label=boxed style=\"position:absolute;left:40px;top:200px;width:60px;height:30px\"></div>\
+             <div style=\"height:2000px\"></div>",
+        )
+        .await;
+        let snap = super::call("snapshot", &json!({"boxes": true}), &browser).await;
+        assert!(snap.get("isError").is_none(), "{snap}");
+        let snap_nodes = snap["structuredContent"]["nodes"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{snap}"));
+        let boxed = snap_nodes
+            .iter()
+            .find(|n| n["name"] == "boxed")
+            .unwrap_or_else(|| panic!("no boxed node: {snap}"))
+            .clone();
+        assert_eq!(boxed["box"]["y"], 200.0, "{snap}");
+        let boxed_ref = boxed["ref"].as_str().expect("boxed ref").to_string();
+        let scrolled = browser
+            .eval("window.scrollTo(0, 120); window.scrollY")
+            .await;
+        assert_eq!(scrolled.ok().and_then(|v| v.as_f64()), Some(120.0));
+        let env = super::call("screenshot", &json!({"annotate": "refs"}), &browser).await;
+        assert!(env.get("isError").is_none(), "{env}");
+        let sc = &env["structuredContent"];
+        let marks = sc["marks"].as_array().unwrap_or_else(|| panic!("{env}"));
+        assert!(!marks.is_empty(), "{env}");
+        let mark = marks
+            .iter()
+            .find(|m| m["ref"] == boxed_ref.as_str())
+            .unwrap_or_else(|| panic!("no mark for {boxed_ref}: {env}"));
+        assert_eq!(mark["box"]["x"], 40.0, "{env}");
+        assert_eq!(mark["box"]["y"], 80.0, "{env}");
+        assert_eq!(mark["box"]["w"], 60.0, "{env}");
+        assert_eq!(mark["box"]["h"], 30.0, "{env}");
+        let plain = super::call("screenshot", &json!({}), &browser).await;
+        assert!(plain.get("isError").is_none(), "{plain}");
+        let image_data = |reply: &serde_json::Value| -> String {
+            reply["content"]
+                .as_array()
+                .and_then(|parts| {
+                    parts
+                        .iter()
+                        .find(|p| p["type"] == "image")
+                        .and_then(|p| p["data"].as_str())
+                })
+                .unwrap_or_else(|| panic!("no image part: {reply}"))
+                .to_string()
+        };
+        let annotated_b64 = image_data(&env);
+        let plain_b64 = image_data(&plain);
+        let point = |b: &serde_json::Value, dx: f64, dy: f64| {
+            [
+                b["x"].as_f64().unwrap_or(0.0) + dx,
+                b["y"].as_f64().unwrap_or(0.0) + dy,
+            ]
+        };
+        let live_border = point(&mark["box"], 1.0, 25.0);
+        let live_badge = point(&mark["box"], 3.0, 10.0);
+        let old_border = point(&boxed["box"], 1.0, 25.0);
+        let old_badge = point(&boxed["box"], 3.0, 10.0);
+        let points = json!([live_border, live_badge, old_border, old_badge]);
+        let probe = r#"(async () => {
+  const read = async (b64, pts) => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + b64;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    return {w: img.width, h: img.height,
+            px: pts.map((p) => Array.from(ctx.getImageData(p[0], p[1], 1, 1).data))};
+  };
+  return {plain: await read('__PLAIN__', __POINTS__),
+          annotated: await read('__ANNOTATED__', __POINTS__)};
+})()"#
+            .replace("__PLAIN__", &plain_b64)
+            .replace("__ANNOTATED__", &annotated_b64)
+            .replace("__POINTS__", &points.to_string());
+        let decoded = browser
+            .eval(&probe)
+            .await
+            .expect("both captures decode as PNG");
+        let pixel = |side: &str, i: usize| -> Vec<i64> {
+            decoded[side]["px"][i]
+                .as_array()
+                .unwrap_or_else(|| panic!("no pixel {side}[{i}]: {decoded}"))
+                .iter()
+                .map(|c| c.as_i64().unwrap_or(-1))
+                .collect()
+        };
+        assert!(
+            decoded["annotated"]["w"].as_i64().unwrap_or(0) > 0,
+            "{decoded}"
+        );
+        assert!(decoded["plain"]["w"].as_i64().unwrap_or(0) > 0, "{decoded}");
+        let live_border_px = pixel("annotated", 0);
+        let live_badge_px = pixel("annotated", 1);
+        let old_border_px = pixel("annotated", 2);
+        let old_badge_px = pixel("annotated", 3);
+        let plain_live_border_px = pixel("plain", 0);
+        let plain_live_badge_px = pixel("plain", 1);
+        let plain_old_border_px = pixel("plain", 2);
+        let plain_old_badge_px = pixel("plain", 3);
+        let is_red = |px: &[i64]| px.len() == 4 && px[0] >= 200 && px[1] <= 60 && px[2] <= 60;
+        assert!(
+            is_red(&live_border_px),
+            "live border pixel is not overlay red: {live_border_px:?}"
+        );
+        assert!(
+            is_red(&live_badge_px),
+            "live badge pixel is not overlay red: {live_badge_px:?}"
+        );
+        assert_ne!(
+            live_border_px, plain_live_border_px,
+            "live border pixel matches the unannotated capture"
+        );
+        assert_ne!(
+            live_badge_px, plain_live_badge_px,
+            "live badge pixel matches the unannotated capture"
+        );
+        assert_eq!(
+            old_border_px, plain_old_border_px,
+            "overlay leaked to the stale pre-scroll border position: {old_border_px:?}"
+        );
+        assert_eq!(
+            old_badge_px, plain_old_badge_px,
+            "overlay leaked to the stale pre-scroll badge position: {old_badge_px:?}"
+        );
+        let leftover = browser
+            .eval("document.getElementById('__hand_marks') === null")
+            .await;
+        let _ = browser.close().await;
+        assert_eq!(leftover.ok().and_then(|v| v.as_bool()), Some(true));
+    }
+
+    #[tokio::test]
+    async fn screenshot_annotate_refs_removes_the_overlay_when_capture_fails() {
+        let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
+        let browser = crate::metrics::launch_and_navigate(
+            "data:text/html,<!doctype html><body style=\"margin:0\">\
+             <div role=img aria-label=boxed style=\"position:absolute;left:10px;top:10px;width:50px;height:20px\"></div>\
+             <div id=t>0</div>\
+             <script>setInterval(()=>{document.getElementById('t').textContent=String(Math.random())},15)</script>",
+        )
+        .await;
+        let snap = super::call("snapshot", &json!({"boxes": true}), &browser).await;
+        assert!(snap.get("isError").is_none(), "{snap}");
+        let env = super::call(
+            "screenshot",
+            &json!({"annotate": "refs", "waitForStable": 50}),
+            &browser,
+        )
+        .await;
+        assert!(env.get("isError").is_some(), "{env}");
+        let leftover = browser
+            .eval("document.getElementById('__hand_marks') === null")
+            .await;
+        let _ = browser.close().await;
+        assert_eq!(leftover.ok().and_then(|v| v.as_bool()), Some(true));
+    }
+
+    #[tokio::test]
+    async fn screenshot_annotate_refs_cancellation_removes_the_overlay_and_holds_the_capture_lock()
+    {
+        let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
+        let browser = crate::metrics::launch_and_navigate(
+            "data:text/html,<!doctype html><body style=\"margin:0\">\
+             <div role=img aria-label=boxed style=\"position:absolute;left:30px;top:40px;width:50px;height:20px\"></div>",
+        )
+        .await;
+        let snap = super::call("snapshot", &json!({"boxes": true}), &browser).await;
+        assert!(snap.get("isError").is_none(), "{snap}");
+        crate::capture::ANNOTATE_BARRIER.store(true, std::sync::atomic::Ordering::SeqCst);
+        let injected = crate::capture::ANNOTATE_INJECTED.notified();
+        tokio::pin!(injected);
+        let args = json!({"annotate": "refs"});
+        let mut capture = Box::pin(super::call("screenshot", &args, &browser));
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                _ = &mut injected => {}
+                done = &mut capture => panic!("capture finished before the injection barrier: {done}"),
+            }
+        })
+        .await
+        .expect("injection barrier was reached");
+        drop(capture);
+        crate::capture::ANNOTATE_BARRIER.store(false, std::sync::atomic::Ordering::SeqCst);
+        let next = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            super::call("screenshot", &json!({}), &browser),
+        )
+        .await
+        .expect("the cancelled capture released the capture lock");
+        assert!(next.get("isError").is_none(), "{next}");
+        let leftover = browser
+            .eval("document.querySelectorAll('[data-hand-marks-token]').length")
+            .await;
+        let _ = browser.close().await;
+        assert_eq!(leftover.ok().and_then(|v| v.as_u64()), Some(0));
+    }
+
+    #[tokio::test]
+    async fn screenshot_annotate_refs_cancel_during_removal_still_removes_the_overlay() {
+        let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
+        let browser = crate::metrics::launch_and_navigate(
+            "data:text/html,<!doctype html><body style=\"margin:0\">\
+             <div role=img aria-label=boxed style=\"position:absolute;left:30px;top:40px;width:50px;height:20px\"></div>",
+        )
+        .await;
+        let snap = super::call("snapshot", &json!({"boxes": true}), &browser).await;
+        assert!(snap.get("isError").is_none(), "{snap}");
+        crate::capture::ANNOTATE_REMOVE_BARRIER.store(true, std::sync::atomic::Ordering::SeqCst);
+        let at_removal = crate::capture::ANNOTATE_REMOVE_ARMED.notified();
+        tokio::pin!(at_removal);
+        let args = json!({"annotate": "refs"});
+        let mut capture = Box::pin(super::call("screenshot", &args, &browser));
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                _ = &mut at_removal => {}
+                done = &mut capture => panic!("capture finished before the removal barrier: {done}"),
+            }
+        })
+        .await
+        .expect("removal barrier was reached");
+        let drawn = browser
+            .eval("document.querySelectorAll('[data-hand-marks-token]').length")
+            .await;
+        assert_eq!(
+            drawn.ok().and_then(|v| v.as_u64()),
+            Some(1),
+            "the overlay was not injected before removal"
+        );
+        drop(capture);
+        crate::capture::ANNOTATE_REMOVE_BARRIER.store(false, std::sync::atomic::Ordering::SeqCst);
+        crate::capture::ANNOTATE_REMOVE_RELEASE.notify_one();
+        let next = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            super::call("screenshot", &json!({}), &browser),
+        )
+        .await
+        .expect("the cancelled removal released the capture lock");
+        assert!(next.get("isError").is_none(), "{next}");
+        let leftover = browser
+            .eval("document.querySelectorAll('[data-hand-marks-token]').length")
+            .await;
+        let _ = browser.close().await;
+        assert_eq!(leftover.ok().and_then(|v| v.as_u64()), Some(0));
+    }
+
     /// The five interception actions must reach the implemented net module,
     /// not fall through to `network: unknown action`. With no live engine the
     /// four arming actions refuse at the engine boundary; `restore` is a typed
@@ -4078,6 +4535,7 @@ mod tests {
 /// surfaces the error instead of faked content.
 async fn tool_snapshot_ax(
     browser: &Browser,
+    boxes: bool,
     frame: Option<&str>,
     offset: usize,
     snapshot_id: Option<&str>,
@@ -4085,6 +4543,11 @@ async fn tool_snapshot_ax(
 ) -> Result<Value, ToolErr> {
     let _snap_guard = browser.lock_snapshot().await;
     let start = browser.ref_start();
+    let annotation_before = if boxes && frame.is_none() && page.is_none() {
+        read_annotation_source(browser).await.ok()
+    } else {
+        None
+    };
     let (tree, frame_session) = match page {
         // A context page owns its own session: its AX tree and every backend
         // id in it are read there, never on the legacy page session.
@@ -4280,6 +4743,15 @@ async fn tool_snapshot_ax(
             }
         }
     }
+    if boxes && page.is_none() {
+        let measured =
+            viewport_boxes_in(browser, frame_session.as_deref(), &object_ids, BOX_FN).await;
+        for (it, got) in items.iter_mut().zip(measured) {
+            if let Some((x, y, w, h)) = got {
+                it["box"] = json!({"x": x, "y": y, "w": w, "h": h});
+            }
+        }
+    }
     let (url, title, text) = match (page, frame) {
         (Some(cp), _) => {
             let pair = browser
@@ -4414,6 +4886,13 @@ async fn tool_snapshot_ax(
     if !text.is_empty() {
         text = format!("text: {text}");
     }
+    let annotation_source = match annotation_before {
+        Some(before) => read_annotation_source(browser)
+            .await
+            .ok()
+            .filter(|after| after == &before),
+        None => None,
+    };
     emit_paged_snapshot(
         browser,
         "ax",
@@ -4426,6 +4905,7 @@ async fn tool_snapshot_ax(
         items,
         text,
         &scope,
+        annotation_source,
     )
     .await
 }
@@ -4627,25 +5107,47 @@ const CAPTURE_STABILITY_ATTEMPTS: u64 = 3;
 /// Poll checksums until two consecutive frames agree or `ms` elapses. A page
 /// that never settles is a typed failure unless `force` asks for the last frame
 /// with an `unfrozen` verdict.
+async fn capture_sample(
+    browser: &Browser,
+    opts: &crate::capture::Options,
+    annotate: bool,
+) -> Result<(crate::capture::Capture, Option<Vec<Value>>), ToolErr> {
+    if !annotate {
+        return crate::capture::capture(browser, opts)
+            .await
+            .map(|cap| (cap, None))
+            .map_err(ToolErr::from);
+    }
+    crate::capture::capture_annotated(
+        browser,
+        opts,
+        Box::new(|| {
+            Box::pin(async move { annotate_marks(browser).await.map_err(annotate_error_string) })
+        }),
+    )
+    .await
+    .map(|(cap, marks)| (cap, Some(marks)))
+    .map_err(ToolErr::from)
+}
+
 async fn capture_until_stable(
     browser: &Browser,
     opts: &crate::capture::Options,
     ms: u64,
     force: bool,
-) -> Result<(crate::capture::Capture, Value), ToolErr> {
+    annotate: bool,
+) -> Result<(crate::capture::Capture, Value, Option<Vec<Value>>), ToolErr> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-    let mut last: Option<crate::capture::Capture> = None;
+    let mut last: Option<(crate::capture::Capture, Option<Vec<Value>>)> = None;
     loop {
-        let frame = crate::capture::capture(browser, opts)
-            .await
-            .map_err(ToolErr::from)?;
+        let frame = capture_sample(browser, opts, annotate).await?;
         if last
             .as_ref()
-            .is_some_and(|prev| prev.checksum == frame.checksum)
+            .is_some_and(|(prev, _)| prev.checksum == frame.0.checksum)
         {
             let verdict = json!({"verdict":"frozen","code":"frozen","mode":"stable-poll",
-                                 "checksum":frame.checksum.clone()});
-            return Ok((frame, verdict));
+                                 "checksum":frame.0.checksum.clone()});
+            return Ok((frame.0, verdict, frame.1));
         }
         last = Some(frame);
         if std::time::Instant::now() >= deadline {
@@ -4657,7 +5159,8 @@ async fn capture_until_stable(
                            "tool": "screenshot", "stability": verdict}),
                 ));
             }
-            return Ok((last.expect("a frame was captured"), verdict));
+            let (cap, marks) = last.expect("a frame was captured");
+            return Ok((cap, verdict, marks));
         }
     }
 }
@@ -4669,35 +5172,162 @@ async fn capture_until_stable(
 async fn capture_stable(
     browser: &Browser,
     opts: &crate::capture::Options,
-) -> Result<(crate::capture::Capture, Value), ToolErr> {
-    let first = crate::capture::capture(browser, opts)
-        .await
-        .map_err(ToolErr::from)?;
+    annotate: bool,
+) -> Result<(crate::capture::Capture, Value, Option<Vec<Value>>), ToolErr> {
+    let (first, first_marks) = capture_sample(browser, opts, annotate).await?;
     if opts.deterministic {
         return Ok((
             first,
             json!({"verdict":"frozen","code":"frozen","frames":1,"attempts":0,
                    "mode":"deterministic"}),
+            first_marks,
         ));
     }
     let mut held = first;
+    let mut held_marks = first_marks;
     let mut attempts = 0u64;
     loop {
         attempts += 1;
-        let next = crate::capture::capture(browser, opts)
-            .await
-            .map_err(ToolErr::from)?;
+        let (next, next_marks) = capture_sample(browser, opts, annotate).await?;
         if next.checksum == held.checksum {
             let verdict = json!({"verdict":"frozen","code":"frozen","frames":2,"attempts":attempts,
                                  "checksum":held.checksum.clone()});
-            return Ok((held, verdict));
+            return Ok((held, verdict, held_marks));
         }
         if attempts >= CAPTURE_STABILITY_ATTEMPTS {
             let verdict = json!({"verdict":"unfrozen","code":"unfrozen","frames":2,"attempts":attempts,
                                  "checksums":[held.checksum.clone(), next.checksum.clone()]});
-            return Ok((next, verdict));
+            return Ok((next, verdict, next_marks));
         }
         held = next;
+        held_marks = next_marks;
+    }
+}
+
+/// The top-level target and document currently in front of the page session.
+/// A boxed render records this pair; annotation compares it again at capture
+/// time, so a reload or navigation fails closed instead of drawing old refs.
+async fn read_annotation_source(
+    browser: &Browser,
+) -> Result<crate::browser::AnnotationSource, String> {
+    let target = browser
+        .active_target_id()
+        .await
+        .ok_or_else(|| "no active page target".to_string())?;
+    let document = browser
+        .eval("String(performance.timeOrigin)")
+        .await?
+        .as_str()
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "performance.timeOrigin returned no string".to_string())?;
+    Ok(crate::browser::AnnotationSource { target, document })
+}
+
+/// Numbered ref badges for the cached snapshot's boxed nodes. `n` is the
+/// injected order, `box` is the snapshot's viewport CSS box; a box outside the
+/// live viewport is not drawn. The precondition is a cached top-level render
+/// carrying at least one box and bound to the live target and document.
+async fn annotate_marks(
+    browser: &Browser,
+) -> Result<(Vec<Value>, crate::browser::AnnotationSource), ToolErr> {
+    let cached = browser.cached_snapshot().await;
+    let nodes = cached.as_ref().map(|c| c.nodes.clone()).unwrap_or_default();
+    let boxed = nodes
+        .iter()
+        .filter(|n| n.get("box").is_some_and(|b| b.is_object()))
+        .count();
+    if boxed == 0 {
+        return Err(ToolErr::typed(
+            "screenshot: annotate=refs requires a prior snapshot({boxes:true})".to_string(),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "annotate"}),
+        ));
+    }
+    let Some(source) = cached.and_then(|c| c.annotation_source) else {
+        return Err(ToolErr::typed(
+            "screenshot: annotate=refs requires a snapshot({boxes:true}) of the current top-level document; frame, context and legacy renders are not annotatable".to_string(),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "annotate"}),
+        ));
+    };
+    let live = read_annotation_source(browser).await.map_err(|e| {
+        ToolErr::fallback(format!(
+            "screenshot: annotate=refs could not verify the live page identity: {e}"
+        ))
+    })?;
+    if live != source {
+        return Err(ToolErr::typed(
+            "screenshot: annotate=refs snapshot is stale (the page or document changed since the boxed snapshot); re-snapshot with boxes:true".to_string(),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::SnapshotExpired.as_str(), "tool": "screenshot", "arg": "annotate"}),
+        ));
+    }
+    let (vw, vh, _) = browser.viewport_readback().await.map_err(|e| {
+        ToolErr::fallback(format!(
+            "screenshot: annotate=refs could not read the viewport: {e}"
+        ))
+    })?;
+    let mut candidates: Vec<(&Value, String)> = Vec::with_capacity(boxed);
+    for node in nodes.iter() {
+        let Some(b) = node.get("box") else { continue };
+        if !b.is_object() {
+            continue;
+        }
+        let Some(r) = node.get("ref").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if r.is_empty() {
+            continue;
+        }
+        candidates.push((node, r.to_string()));
+    }
+    let mut live: Vec<(&Value, String)> = Vec::with_capacity(candidates.len());
+    for (node, r) in candidates {
+        match resolve_ref_object(browser, "screenshot", &r).await {
+            Ok(Some(oid)) => live.push((node, oid)),
+            Ok(None) => {}
+            Err(e)
+                if e.sc.get("code").and_then(|c| c.as_str())
+                    == Some(ToolCode::StaleRef.as_str()) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let object_ids: Vec<String> = live.iter().map(|(_, oid)| oid.clone()).collect();
+    let measured = viewport_boxes_in(browser, None, &object_ids, ANNOTATE_BOX_FN).await;
+    let mut marks: Vec<Value> = Vec::with_capacity(live.len());
+    for ((node, _), got) in live.iter().zip(measured) {
+        let Some((x, y, w, h)) = got else { continue };
+        if x + w <= 0.0 || y + h <= 0.0 || x >= vw as f64 || y >= vh as f64 {
+            continue;
+        }
+        marks.push(json!({
+            "n": marks.len() + 1,
+            "ref": node.get("ref").and_then(|v| v.as_str()).unwrap_or(""),
+            "role": node.get("role").and_then(|v| v.as_str()).unwrap_or(""),
+            "name": node.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            "box": {"x": x, "y": y, "w": w, "h": h},
+        }));
+    }
+    let after = read_annotation_source(browser).await.map_err(|e| {
+        ToolErr::fallback(format!(
+            "screenshot: annotate=refs could not verify the live page identity: {e}"
+        ))
+    })?;
+    if after != source {
+        return Err(ToolErr::typed(
+            "screenshot: annotate=refs snapshot is stale (the page or document changed while measuring the marks); re-snapshot with boxes:true".to_string(),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::SnapshotExpired.as_str(), "tool": "screenshot", "arg": "annotate"}),
+        ));
+    }
+    Ok((marks, after))
+}
+
+fn annotate_error_string(e: ToolErr) -> String {
+    let code =
+        e.sc.get("code")
+            .and_then(|v| v.as_str())
+            .unwrap_or(ToolCode::Error.as_str());
+    match e.sc.get("reason").and_then(|v| v.as_str()) {
+        Some(reason) => format!("{TYPED_MARKER}{code}:{reason}: {}", e.prose),
+        None => e.prose,
     }
 }
 
@@ -4720,6 +5350,7 @@ pub(crate) async fn tool_screenshot(
     wait_for_stable: Option<u64>,
     force: bool,
     scale: f64,
+    annotate: bool,
 ) -> Result<Value, ToolErr> {
     match crate::browser::backend_caps() {
         Ok(crate::browser::BackendCaps::DomOnly) => {
@@ -4767,13 +5398,13 @@ pub(crate) async fn tool_screenshot(
         scale,
     };
     let captured = match wait_for_stable {
-        None => Box::pin(capture_stable(browser, &opts)).await,
-        Some(ms) => Box::pin(capture_until_stable(browser, &opts, ms, force)).await,
+        None => Box::pin(capture_stable(browser, &opts, annotate)).await,
+        Some(ms) => Box::pin(capture_until_stable(browser, &opts, ms, force, annotate)).await,
     };
     if freeze_active {
         crate::capture::restore_shot_freeze(browser).await;
     }
-    let (cap, stability) = captured?;
+    let (cap, stability, marks) = captured?;
     if let Some(before) = target_before {
         let after = browser.active_target_id().await;
         if after != before {
@@ -4807,6 +5438,9 @@ pub(crate) async fn tool_screenshot(
     }
     if let Some(p) = path {
         meta.insert("path".to_string(), json!(p));
+    }
+    if let Some(marks) = marks {
+        meta.insert("marks".to_string(), json!(marks));
     }
     if let Some(el) = element {
         meta.insert("element".to_string(), json!(el));

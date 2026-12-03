@@ -575,6 +575,15 @@ pub struct RefEntry {
     pub session: Option<String>,
 }
 
+/// The top-level target and document a boxed AX render measured, so
+/// `screenshot {annotate:"refs"}` can refuse refs minted by another page or by
+/// a document that has since been replaced (including a same-URL reload).
+#[derive(Clone, PartialEq)]
+pub struct AnnotationSource {
+    pub target: String,
+    pub document: String,
+}
+
 /// The last rendered snapshot, kept so `snapshot {offset}` can page through
 /// the SAME render (identical refs) instead of re-rendering into fresh refs.
 #[derive(Clone)]
@@ -592,6 +601,7 @@ pub struct SnapshotCache {
     pub title: String,
     pub nodes: Vec<Value>,
     pub start: usize,
+    pub annotation_source: Option<AnnotationSource>,
 }
 
 /// One page of a named isolated browser context, resolved for an explicit
@@ -641,6 +651,72 @@ impl Drop for DragInterceptGuard {
             .await;
         });
     }
+}
+
+/// Owns the capture lock for one annotated sample. A normal finish hands the
+/// lock back so the caller (deterministic restore) still runs under it; a
+/// dropped guard moves both the lock and a targeted removal into a detached
+/// task, so a cancelled capture cannot leave the overlay for the next sample.
+pub(crate) struct AnnotateOverlayGuard {
+    shared: Arc<Shared>,
+    session: String,
+    remove_js: String,
+    lock: Option<tokio::sync::OwnedMutexGuard<()>>,
+    done: bool,
+}
+
+impl AnnotateOverlayGuard {
+    pub(crate) async fn remove(&mut self) -> Result<(), String> {
+        let removed = remove_annotate_overlay(&self.shared, &self.session, &self.remove_js).await;
+        if removed.is_ok() {
+            self.done = true;
+        }
+        removed
+    }
+
+    pub(crate) fn finish(mut self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        self.done = true;
+        self.lock.take()
+    }
+}
+
+impl Drop for AnnotateOverlayGuard {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let shared = self.shared.clone();
+        let session = self.session.clone();
+        let remove_js = self.remove_js.clone();
+        let lock = self.lock.take();
+        tokio::spawn(async move {
+            let _lock = lock;
+            let _ = remove_annotate_overlay(&shared, &session, &remove_js).await;
+        });
+    }
+}
+
+const ANNOTATE_REMOVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn remove_annotate_overlay(
+    shared: &Arc<Shared>,
+    session: &str,
+    remove_js: &str,
+) -> Result<(), String> {
+    #[cfg(test)]
+    if crate::capture::ANNOTATE_REMOVE_BARRIER.load(std::sync::atomic::Ordering::SeqCst) {
+        crate::capture::ANNOTATE_REMOVE_ARMED.notify_waiters();
+        crate::capture::ANNOTATE_REMOVE_RELEASE.notified().await;
+    }
+    send_raw_with_timeout(
+        shared,
+        "Runtime.evaluate",
+        json!({"expression": remove_js, "returnByValue": true, "awaitPromise": true}),
+        Some(session.to_string()),
+        ANNOTATE_REMOVE_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
 }
 
 pub struct Browser {
@@ -1445,6 +1521,41 @@ impl Browser {
     pub async fn capture_lock(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
         let shared = self.shared().await?;
         Ok(shared.capture.clone().lock_owned().await)
+    }
+
+    /// Arm overlay cleanup for one annotated sample before the inject RPC.
+    /// The guard pins the explicit page session this sample drew on and takes
+    /// ownership of the capture lock, so cancellation transfers both to a
+    /// detached cleanup that never re-resolves the active page.
+    pub(crate) async fn annotate_guard(
+        &self,
+        session: String,
+        remove_js: String,
+        lock: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<AnnotateOverlayGuard, String> {
+        let shared = self.shared().await?;
+        Ok(AnnotateOverlayGuard {
+            shared,
+            session,
+            remove_js,
+            lock: Some(lock),
+            done: false,
+        })
+    }
+
+    /// Resolve one explicit page session and its target for an annotated
+    /// sample. Reuses the cached attach; only an engine with no page at all
+    /// creates one. Cleanup never calls this.
+    pub(crate) async fn annotation_target_session(&self) -> Result<(String, String), String> {
+        let shared = self.shared().await?;
+        let session = ensure_session(&shared).await?;
+        let target = shared
+            .target
+            .lock()
+            .await
+            .clone()
+            .ok_or_else(|| "screenshot: no active page target".to_string())?;
+        Ok((session, target))
     }
 
     /// Trusted main-frame pointer move: `Input.dispatchMouseEvent mouseMoved`
