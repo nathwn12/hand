@@ -295,13 +295,19 @@ export function tagReleaseDecision({ tag, version, cargoVersion, tagCommit, onMa
   return { action: 'publish', version, sourceCommit: commit, reason: `v${version} is absent from the registry` };
 }
 
-// Collect the injected facts for tagReleaseDecision. A tag push names the ref;
-// a dispatch re-run uses the current package version and its existing tag.
+// A tag push names the ref; a dispatch re-run uses the current package version.
+export function releaseTagFromRef(ref, version) {
+  const tag = typeof ref === 'string' && ref.startsWith('refs/tags/')
+    ? ref.slice('refs/tags/'.length)
+    : `v${version}`;
+  if (!/^v\d+\.\d+\.\d+$/.test(tag)) fail('identity', `release ref ${JSON.stringify(ref)} is not a vX.Y.Z tag`);
+  return tag;
+}
+
+// Collect the injected facts for tagReleaseDecision.
 function tagContext(headOverride) {
   const ref = process.env.GITHUB_REF ?? '';
-  const fromTag = ref.startsWith('refs/tags/');
-  const tag = fromTag ? ref.slice('refs/tags/'.length) : `v${pkg.version}`;
-  if (!/^v\d+\.\d+\.\d+$/.test(tag)) fail('identity', `release ref ${JSON.stringify(ref)} is not a vX.Y.Z tag`);
+  const tag = releaseTagFromRef(ref, pkg.version);
   const head = headOverride ?? step('identity', () => run('git', ['rev-parse', 'HEAD'])).toLowerCase();
   const lookup = step('identity', () => remoteTagCommit((args) => run('git', args), tag));
   let onMain = false;
@@ -314,7 +320,7 @@ function tagContext(headOverride) {
       onMain = false;
     }
   }
-  return { head, tagCommit: lookup.status === 'present' ? lookup.commit : null, onMain };
+  return { head, tag, tagCommit: lookup.status === 'present' ? lookup.commit : null, onMain };
 }
 
 function emitOutputs(fields) {
