@@ -1,6 +1,10 @@
 {
-  "$comment": "The token-compaction baseline is regenerated from the built server, so the published text is the floor: no schema additions or prose rewrites are declared. Any difference from the floor is drift and fails the gate. Regenerate with: node baseline/scripts/build-hand-catalog.mjs --serve <hand.exe> after re-capturing baseline/catalog/hand-token-compact.tools.json.",
-  "inputSchema": {},
+  "$comment": "The one place a legacy tool may differ by hand. `inputSchema` and `outputSchema` list dotted paths relative to the schema object, so a top-level property is 'properties.<name>': each listed path must be PRESENT in the candidate and is stripped before the structural comparison. The 0.6.3 viewport box is the only declared addition: browser_snapshot gains properties.boxes. outputSchema stays unpublished by hand, so no reply-schema allowance is declared. Any other difference from the floor is drift and fails the gate. Regenerate the floor with: node baseline/scripts/build-hand-catalog.mjs --serve <hand.exe> after re-capturing baseline/catalog/hand-token-compact.tools.json.",
+  "inputSchema": {
+    "browser_snapshot": [
+      "properties.boxes"
+    ]
+  },
   "metadata": {},
   "outputSchema": {},
   "version": 1

@@ -273,7 +273,7 @@ claims.
       `properties.selector`, `properties.freeze`, `properties.waitForStable`,
       `properties.force`, `properties.scale`; `browser_select`
       `properties.selector`, `anyOf`; `browser_snapshot` `properties.context`,
-      `properties.page`; `browser_type` `properties.selector`, `anyOf`;
+      `properties.page`, `properties.boxes`; `browser_type` `properties.selector`, `anyOf`;
       `browser_upload` `properties.selector`, `anyOf`; `browser_visual`
       `properties.frame`; `desktop_screenshot` `properties.privacyMasks`;
       `desktop_do` `properties.allow_cursor.description`,
@@ -475,6 +475,22 @@ claims.
     missing-path directions red through the real comparator and CLI, and is
     green on the declared set; `baseline/test/catalog.test.mjs` carries the
     same allowance in its synthetic candidate.
+
+19. **`browser_snapshot` reports viewport CSS boxes on request.** `boxes:true`
+    measures each rendered node's live element with `getBoundingClientRect()` in
+    the top-level page realm and adds `box:{x,y,w,h}` in viewport CSS pixels,
+    never page coordinates. A detached element, a node with no layout box or a
+    zero-size box carries no `box`; no `0,0,0,0` box is fabricated. The property
+    is bound to the default top-level AX render: `boxes:true` with `frame`,
+    `context` or `page`, with `mode:"legacy"` or `mode:"text"`, is a typed
+    `invalid_args` refusal rather than a frame-local or page-space box, and a
+    present non-boolean `boxes` is a typed error. A paged render reuses the
+    cached render's boxes instead of re-measuring. The property is a new addition
+    on a floor tool, so it is declared under `inputSchema` in
+    `baseline/declared-additions.json`; `outputSchema` stays unpublished by
+    hand, so no reply-schema allowance is declared. Proved by
+    `crates/browser-engine/src/tools.rs::snapshot_boxes_returns_a_viewport_box_for_a_known_element_and_omits_a_detached_node`
+    plus the scrolled-coordinate and typed-refusal cases in the same module.
 
 ## External CDP engines
 
