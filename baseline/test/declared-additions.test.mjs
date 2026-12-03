@@ -19,7 +19,12 @@ const rawFile = JSON.parse(readFileSync(DECLARED_ADDITIONS_PATH, "utf8"));
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
 function greenCandidate() {
-  return { tools: clone(handCatalog.tools) };
+  const candidate = { tools: clone(handCatalog.tools) };
+  for (const [name, paths] of Object.entries(rawFile.inputSchema)) {
+    const tool = candidate.tools.find((entry) => entry.name === name);
+    for (const path of paths) setPath(tool.inputSchema, path, { type: "boolean", default: false });
+  }
+  return candidate;
 }
 
 function setPath(root, dotted, value) {
@@ -54,13 +59,15 @@ function runCli(candidate) {
   }
 }
 
-test("the regenerated baseline declares no allowances and the comparator reads that file", () => {
+const SNAPSHOT_BOX_ALLOWANCE = { browser_snapshot: ["properties.boxes"] };
+
+test("the baseline declares exactly the snapshot box allowance and the comparator reads that file", () => {
   assert.equal(rawFile.version, 1, "the file is versioned");
   assert.deepEqual(Object.keys(rawFile).sort(), ["$comment", "inputSchema", "metadata", "outputSchema", "version"]);
-  assert.deepEqual(rawFile.inputSchema, {});
+  assert.deepEqual(rawFile.inputSchema, SNAPSHOT_BOX_ALLOWANCE);
   assert.deepEqual(rawFile.outputSchema, {});
   assert.deepEqual(rawFile.metadata, {});
-  assert.deepEqual(DECLARED_ADDITIONS.inputSchema, {});
+  assert.deepEqual(DECLARED_ADDITIONS.inputSchema, SNAPSHOT_BOX_ALLOWANCE);
   assert.deepEqual(DECLARED_ADDITIONS.outputSchema, {});
   assert.deepEqual(DECLARED_ADDITIONS.metadata.description, []);
   assert.deepEqual(DECLARED_ADDITIONS.metadata.rewrites, []);

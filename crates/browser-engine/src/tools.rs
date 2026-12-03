@@ -62,7 +62,7 @@ pub fn list() -> Value {
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}},
         {"name": "snapshot", "title": "Snapshot",
          "description": "Snapshot: one line per node with a stable ref (@eN, unique per snapshot), role/name/value, plus page text. Default is the real Accessibility tree of the page itself: open shadow roots are included, iframe content is NOT part of this tree (snapshot the frame with frame= to see inside it), and hidden/ignored subtrees are excluded. mode:\"legacy\" keeps the old DOM heuristic (the only path that stamps an attribute into the page); mode:\"text\" is text-only. frame=<CDP frameId> from targets scopes the snapshot to that iframe: a same-process frame is read on the page session, a mapped out-of-process frame (OOPIF) is read on its own session, and an OOPIF with no mapped session is a typed error rather than the page's tree. AX refs resolve by backend node id, so a shadow ref is actionable exactly like a light-DOM ref. Paging: pass the snapshotId from the offset:0 render with offset>0 (required; paging slices that render and never re-renders). context=<name> reads a page of that NAMED isolated browser context instead of the legacy page (the name from browser_context create/list): the reply names the context and the page targetId it read, and the legacy page, its selection and its refs are untouched. Without page=, a context holding exactly one page is read; a context holding several is a typed invalid_args/ambiguous_target listing every targetId, and an unknown context or page is a typed invalid_target/not_found that never falls back to the legacy page. Refs minted from a context page are read-only labels for that render: the legacy action tools still address the legacy page. mode:\"legacy\" and frame= are refused with context= (frame-scoped refs do not exist for context pages).",
-         "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["ax", "legacy", "text"]}, "frame": {"type": "string"}, "offset": {"type": "integer", "minimum": 0, "default": 0}, "snapshotId": {"type": "string", "description": "required when offset > 0: the id returned by the offset:0 render"}, "context": {"type": "string", "description": "read a page of this named isolated browser context instead of the legacy page"}, "page": {"type": "string", "description": "targetId of the context page to read; required when the context holds more than one page"}}, "additionalProperties": false},
+         "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["ax", "legacy", "text"]}, "boxes": {"type": "boolean", "default": false, "description": "measure viewport CSS boxes on the default top-level AX snapshot: box x/y are top-level viewport CSS pixels, not screenshot clip page space; refused with frame, context, page, legacy/text or offset > 0"}, "frame": {"type": "string"}, "offset": {"type": "integer", "minimum": 0, "default": 0}, "snapshotId": {"type": "string", "description": "required when offset > 0: the id returned by the offset:0 render"}, "context": {"type": "string", "description": "read a page of this named isolated browser context instead of the legacy page"}, "page": {"type": "string", "description": "targetId of the context page to read; required when the context holds more than one page"}}, "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {
                 "url": {"type": "string"}, "title": {"type": "string"},
@@ -70,7 +70,10 @@ pub fn list() -> Value {
                 "nodes": {"type": "array", "items": {"type": "object",
                     "properties": {"ref": {"type": "string"}, "role": {"type": "string"},
                         "name": {"type": "string"}, "tag": {"type": "string"},
-                        "disabled": {"type": "boolean"}, "value": {"type": "string"}},
+                        "disabled": {"type": "boolean"}, "value": {"type": "string"},
+                        "box": {"type": "object", "description": "top-level viewport CSS pixels; x/y are not screenshot clip page space",
+                            "properties": {"x": {"type": "number", "description": "viewport CSS x"}, "y": {"type": "number", "description": "viewport CSS y"}, "w": {"type": "number"}, "h": {"type": "number"}},
+                            "required": ["x", "y", "w", "h"], "additionalProperties": false}},
                     "required": ["ref", "role", "name", "tag", "disabled", "value"],
                     "additionalProperties": false}},
                 "snapshotId": {"type": "string"},
@@ -1174,7 +1177,15 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
             if let Err(e) = check_unknown(
                 "snapshot",
                 args,
-                &["mode", "frame", "offset", "snapshotId", "context", "page"],
+                &[
+                    "mode",
+                    "boxes",
+                    "frame",
+                    "offset",
+                    "snapshotId",
+                    "context",
+                    "page",
+                ],
             ) {
                 return e.envelope();
             }
@@ -1202,9 +1213,21 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 Ok(v) => v,
                 Err(e) => return e.envelope(),
             };
+            let boxes = match args.get("boxes") {
+                None => false,
+                Some(Value::Bool(v)) => *v,
+                Some(_) => {
+                    return ToolErr::typed(
+                        "snapshot: 'boxes' must be a boolean".to_string(),
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "boxes"}),
+                    )
+                    .envelope()
+                }
+            };
             tool_snapshot(
                 browser,
                 args.get("mode").and_then(|v| v.as_str()),
+                boxes,
                 args.get("frame").and_then(|v| v.as_str()),
                 offset,
                 args.get("snapshotId").and_then(|v| v.as_str()),
@@ -3084,14 +3107,18 @@ async fn frame_owner_hit_ok(
 /// what the snapshot already computed.
 /// One structured snapshot node from a rendered item.
 fn node_json(it: &Value) -> Value {
-    json!({
+    let mut node = json!({
         "ref": it.get("ref").and_then(|x| x.as_str()).unwrap_or(""),
         "role": it.get("role").and_then(|x| x.as_str()).unwrap_or(""),
         "name": it.get("name").and_then(|x| x.as_str()).unwrap_or(""),
         "tag": it.get("tag").and_then(|x| x.as_str()).unwrap_or(""),
         "disabled": it.get("disabled").and_then(|x| x.as_bool()).unwrap_or(false),
         "value": it.get("value").and_then(|x| x.as_str()).unwrap_or(""),
-    })
+    });
+    if let Some(box_value) = it.get("box").filter(|b| b.is_object()) {
+        node["box"] = box_value.clone();
+    }
+    node
 }
 
 /// Render one page of a snapshot at the unchanged 8000-char cap.
@@ -3343,9 +3370,11 @@ struct SnapScope {
     target: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn tool_snapshot(
     browser: &Browser,
     mode: Option<&str>,
+    boxes: bool,
     frame: Option<&str>,
     offset: usize,
     snapshot_id: Option<&str>,
@@ -3366,6 +3395,38 @@ async fn tool_snapshot(
                 .to_string(),
             json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "frame"}),
         ));
+    }
+    if boxes {
+        if matches!(mode, Some("legacy") | Some("text")) {
+            return Err(ToolErr::typed(
+                "snapshot: 'boxes' is only measured on the default AX snapshot; mode 'legacy' and mode 'text' do not report viewport boxes".to_string(),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "mode"}),
+            ));
+        }
+        if frame.is_some() {
+            return Err(ToolErr::typed(
+                "snapshot: 'boxes' is not measured for a frame-scoped snapshot; frame coordinates are not top-level viewport pixels".to_string(),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "frame"}),
+            ));
+        }
+        if page.is_some() {
+            return Err(ToolErr::typed(
+                "snapshot: 'boxes' is not measured for a named context page".to_string(),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "page"}),
+            ));
+        }
+        if context.is_some() {
+            return Err(ToolErr::typed(
+                "snapshot: 'boxes' is not measured for a named context page".to_string(),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "context"}),
+            ));
+        }
+        if offset > 0 {
+            return Err(ToolErr::typed(
+                "snapshot: 'boxes' with offset > 0 would re-measure a paged render; page the boxed snapshotId without 'boxes' instead".to_string(),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "offset"}),
+            ));
+        }
     }
     let page_ctx = match context {
         Some(name) => Some(
@@ -3434,7 +3495,15 @@ async fn tool_snapshot(
         }
         Some("legacy") => tool_snapshot_legacy(browser, frame, offset, snapshot_id).await,
         Some("ax") | None => {
-            tool_snapshot_ax(browser, frame, offset, snapshot_id, page_ctx.as_ref()).await
+            tool_snapshot_ax(
+                browser,
+                boxes,
+                frame,
+                offset,
+                snapshot_id,
+                page_ctx.as_ref(),
+            )
+            .await
         }
         Some(other) => Err(ToolErr::typed(
             format!("snapshot: unknown mode '{other}' (want 'ax'|'legacy'|'text')"),
@@ -3593,6 +3662,8 @@ async fn tool_snapshot_legacy(
 /// One `Runtime.callFunctionOn` body enriching up to 100 resolved objects in
 /// the receiver's world. Kept at module scope: `enrich_objects` splits a
 /// rejected chunk and re-runs this exact function on each sub-chunk.
+const BOX_FN: &str = "function(){const els=[this,...arguments];return els.map(el=>{const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height];});}";
+
 const ENRICH_FN: &str = r#"function(...rest) {
   const SENS = new Set(["current-password", "new-password", "cc-number", "cc-exp", "cc-csc", "one-time-code"]);
   const els = [this, ...rest];
@@ -3663,6 +3734,62 @@ async fn enrich_objects_in(browser: &Browser, session: Option<&str>, ids: &[Stri
         }
     }
     vals
+}
+
+async fn viewport_boxes_in(
+    browser: &Browser,
+    session: Option<&str>,
+    ids: &[String],
+    measure_js: &str,
+) -> Vec<Option<(f64, f64, f64, f64)>> {
+    let mut vals: Vec<Option<(f64, f64, f64, f64)>> = vec![None; ids.len()];
+    let mut pending: Vec<(usize, usize)> = (0..ids.len())
+        .step_by(100)
+        .map(|s| (s, (ids.len() - s).min(100)))
+        .collect();
+    pending.reverse();
+    while let Some((start, len)) = pending.pop() {
+        let chunk = &ids[start..start + len];
+        let Some((receiver, rest)) = chunk.split_first() else {
+            continue;
+        };
+        let args: Vec<Value> = rest.iter().map(|id| json!({"objectId": id})).collect();
+        let got = browser
+            .call_function_on_in_session(
+                session,
+                json!({"objectId": receiver, "functionDeclaration": measure_js,
+                       "returnByValue": true, "arguments": args}),
+            )
+            .await
+            .ok()
+            .and_then(|v| v.get("result").and_then(|x| x.get("value")).cloned());
+        match got {
+            Some(Value::Array(a)) if a.len() == len => {
+                for (i, v) in a.into_iter().enumerate() {
+                    vals[start + i] = box_of(&v);
+                }
+            }
+            _ if len == 1 => {}
+            _ => {
+                let mid = len / 2;
+                pending.push((start + mid, len - mid));
+                pending.push((start, mid));
+            }
+        }
+    }
+    vals
+}
+
+fn box_of(v: &Value) -> Option<(f64, f64, f64, f64)> {
+    let a = v.as_array()?;
+    let x = a.first()?.as_f64()?;
+    let y = a.get(1)?.as_f64()?;
+    let w = a.get(2)?.as_f64()?;
+    let h = a.get(3)?.as_f64()?;
+    if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    Some((x, y, w, h))
 }
 
 /// Value reported when a node's live element could not be read at all. The
@@ -3963,6 +4090,115 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn snapshot_boxes_returns_a_viewport_box_for_a_known_element_and_omits_a_detached_node() {
+        let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
+        let browser = crate::metrics::launch_and_navigate(
+            "data:text/html,<!doctype html><body style=\"margin:0\">\
+             <div role=img aria-label=boxed style=\"position:absolute;left:40px;top:25px;width:60px;height:30px\"></div>\
+             <img role=img aria-label=flat style=\"position:absolute;left:0;top:0;width:0;height:0\">",
+        )
+        .await;
+        let env = super::call("snapshot", &json!({"boxes": true}), &browser).await;
+        let _ = browser.close().await;
+        let sc = env
+            .get("structuredContent")
+            .cloned()
+            .expect("structuredContent");
+        let nodes = sc["nodes"].as_array().expect("nodes array");
+        let find = |name: &str| nodes.iter().find(|n| n["name"] == name).cloned();
+        let boxed = find("boxed").unwrap_or_else(|| panic!("no boxed node: {sc}"));
+        assert_eq!(boxed["box"]["x"], 40.0, "{boxed}");
+        assert_eq!(boxed["box"]["y"], 25.0, "{boxed}");
+        assert_eq!(boxed["box"]["w"], 60.0, "{boxed}");
+        assert_eq!(boxed["box"]["h"], 30.0, "{boxed}");
+        let flat = find("flat").unwrap_or_else(|| panic!("no flat node: {sc}"));
+        assert!(
+            flat.get("box").is_none(),
+            "a node with no layout box carries no box: {flat}"
+        );
+        let no_zero = nodes.iter().all(|n| match n.get("box") {
+            None => true,
+            Some(b) => b["w"].as_f64().unwrap_or(0.0) > 0.0 && b["h"].as_f64().unwrap_or(0.0) > 0.0,
+        });
+        assert!(no_zero, "no zero-size box is fabricated: {sc}");
+    }
+
+    #[tokio::test]
+    async fn snapshot_boxes_track_viewport_scroll_and_page_by_snapshot_id() {
+        let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
+        let browser = crate::metrics::launch_and_navigate(
+            "data:text/html,<!doctype html><body style=\"margin:0\">\
+             <div role=img aria-label=boxed style=\"position:absolute;left:10px;top:300px;width:20px;height:20px\"></div>\
+             <div style=\"height:3000px\"></div>",
+        )
+        .await;
+        let boxed_y = |env: &serde_json::Value| -> Option<f64> {
+            env["structuredContent"]["nodes"]
+                .as_array()?
+                .iter()
+                .find(|n| n["name"] == "boxed")?["box"]["y"]
+                .as_f64()
+        };
+        let before = super::call("snapshot", &json!({"boxes": true}), &browser).await;
+        assert!(before.get("isError").is_none(), "{before}");
+        let y_before = boxed_y(&before).expect("boxed y before scroll");
+        let id = before["structuredContent"]["snapshotId"]
+            .as_str()
+            .expect("snapshotId")
+            .to_string();
+        let paged = super::call(
+            "snapshot",
+            &json!({"snapshotId": id, "offset": 1}),
+            &browser,
+        )
+        .await;
+        assert!(paged.get("isError").is_none(), "{paged}");
+        let scrolled = browser
+            .eval("window.scrollTo(0, 120); window.scrollY")
+            .await;
+        assert_eq!(scrolled.ok().and_then(|v| v.as_f64()), Some(120.0));
+        let after = super::call("snapshot", &json!({"boxes": true}), &browser).await;
+        let _ = browser.close().await;
+        assert!(after.get("isError").is_none(), "{after}");
+        let y_after = boxed_y(&after).expect("boxed y after scroll");
+        assert_eq!(
+            y_before - y_after,
+            120.0,
+            "viewport y must move by the scroll delta: {before} -> {after}"
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_boxes_rejects_malformed_and_unsupported_scopes() {
+        let browser = crate::browser::Browser::new();
+        let cases = [
+            (json!({"boxes": "yes"}), "boxes"),
+            (json!({"boxes": null}), "boxes"),
+            (json!({"boxes": true, "mode": "legacy"}), "mode"),
+            (json!({"boxes": true, "mode": "text"}), "mode"),
+            (json!({"boxes": true, "frame": "f"}), "frame"),
+            (json!({"boxes": true, "context": "c"}), "context"),
+            (json!({"boxes": true, "context": "c", "page": "p"}), "page"),
+            (
+                json!({"boxes": true, "offset": 1, "snapshotId": "s"}),
+                "offset",
+            ),
+        ];
+        for (args, want) in cases {
+            let env = super::call("snapshot", &args, &browser).await;
+            assert_eq!(
+                env["structuredContent"]["code"], "invalid_args",
+                "{args}: {env}"
+            );
+            assert_eq!(
+                env["structuredContent"]["reason"], "bad_value",
+                "{args}: {env}"
+            );
+            assert_eq!(env["structuredContent"]["arg"], want, "{args}: {env}");
+        }
+    }
+
     /// The five interception actions must reach the implemented net module,
     /// not fall through to `network: unknown action`. With no live engine the
     /// four arming actions refuse at the engine boundary; `restore` is a typed
@@ -4078,6 +4314,7 @@ mod tests {
 /// surfaces the error instead of faked content.
 async fn tool_snapshot_ax(
     browser: &Browser,
+    boxes: bool,
     frame: Option<&str>,
     offset: usize,
     snapshot_id: Option<&str>,
@@ -4277,6 +4514,15 @@ async fn tool_snapshot_ax(
                 it["tag"] = json!(tag);
                 it["value"] = json!(value);
                 it["disabled"] = json!(ax_disabled || live_dis);
+            }
+        }
+    }
+    if boxes {
+        let measured =
+            viewport_boxes_in(browser, frame_session.as_deref(), &object_ids, BOX_FN).await;
+        for (it, got) in items.iter_mut().zip(measured) {
+            if let Some((x, y, w, h)) = got {
+                it["box"] = json!({"x": x, "y": y, "w": w, "h": h});
             }
         }
     }
