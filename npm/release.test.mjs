@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { statusConflicts, tagReleaseDecision } from "./release.mjs";
+import { releaseTagFromRef, statusConflicts, tagReleaseDecision } from "./release.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = dirname(HERE);
@@ -26,6 +26,19 @@ function facts(overrides = {}) {
     ...overrides,
   };
 }
+
+test("releaseTagFromRef reads the pushed tag, otherwise the package version", () => {
+  assert.equal(releaseTagFromRef("refs/tags/v0.6.5", "0.6.5"), "v0.6.5");
+  assert.equal(releaseTagFromRef("refs/heads/main", "0.6.5"), "v0.6.5");
+});
+
+test("a tag push with an absent registry publishes from the pushed tag", () => {
+  const tag = releaseTagFromRef("refs/tags/v0.6.5", "0.6.5");
+  const decision = tagReleaseDecision(facts({ tag, version: "0.6.5", cargoVersion: "0.6.5" }));
+  assert.equal(decision.action, "publish");
+  assert.equal(decision.version, "0.6.5");
+  assert.equal(decision.sourceCommit, SOURCE);
+});
 
 test("tag/version mismatch refuses before any build", () => {
   const npmMismatch = tagReleaseDecision(facts({ version: "1.2.4" }));

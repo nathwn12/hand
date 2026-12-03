@@ -3,7 +3,7 @@
 All notable changes to this project will be documented in this file.
 
 
-## [0.6.4] - 2026-12-03
+## [0.6.5] - 2026-12-03
 
 Snapshot can report the viewport CSS box of each rendered node, and desktop capture origin mapping gains a pixel-level regression. No tool name or default changed.
 
@@ -15,6 +15,7 @@ Snapshot can report the viewport CSS box of each rendered node, and desktop capt
 ### Fixed
 
 - `--status` no longer treats a not-yet-published tag as a contradiction, so the tag-triggered publish lane can run.
+- The decide job now resolves the release tag from the pushed ref instead of passing an undefined tag.
 
 ## [0.6.2] - 2026-12-01
 
