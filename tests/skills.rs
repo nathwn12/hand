@@ -194,22 +194,16 @@ fn resources_list_answers_with_embedded_skill_resources() {
     );
 }
 
-/// `initialize` negotiates the peer's supported version. A 2026-07-28 peer
-/// stays modern for the rest of the connection even without a per-request
-/// `_meta` marker; a legacy peer keeps the older, marker-free result shape.
+/// Basic > Statelessness: a protocol revision is declared per request, never
+/// inherited from an earlier initialize on the same connection.
 #[test]
-fn negotiated_modern_revision_marks_every_result() {
+fn modern_revision_is_per_request() {
     let mut s = Session::spawn();
-    assert_eq!(
-        s.request("ping", json!({}))["result"],
-        json!({}),
-        "a legacy peer keeps the empty ping result"
-    );
     assert!(
         s.request("tools/list", json!({}))["result"]
             .get("resultType")
             .is_none(),
-        "a legacy peer must not gain the modern marker"
+        "a legacy request keeps the marker-free result"
     );
 
     let init = s.request(
@@ -217,9 +211,18 @@ fn negotiated_modern_revision_marks_every_result() {
         json!({"protocolVersion": "2026-07-28", "capabilities": {},
                "clientInfo": {"name": "t", "version": "0"}}),
     );
-    assert_eq!(init["result"]["protocolVersion"], "2026-07-28");
-    assert_eq!(init["result"]["resultType"], "complete");
+    assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+    assert!(
+        s.request("tools/list", json!({}))["result"]
+            .get("resultType")
+            .is_none(),
+        "initialize must not make later requests modern"
+    );
 
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
     for method in [
         "ping",
         "tools/list",
@@ -227,7 +230,7 @@ fn negotiated_modern_revision_marks_every_result() {
         "skills/list",
         "resources/list",
     ] {
-        let resp = s.request(method, json!({}));
+        let resp = s.request(method, json!({"_meta": meta}));
         assert!(
             resp.get("error").is_none(),
             "{method} failed for a modern peer: {resp}"
@@ -237,7 +240,7 @@ fn negotiated_modern_revision_marks_every_result() {
             "{method} must carry resultType for a 2026-07-28 peer: {resp}"
         );
     }
-    let read = s.request("resources/read", json!({"uri": "skill://routing/SKILL.md"}));
+    let read = s.request("resources/read", json!({"uri": "skill://routing/SKILL.md", "_meta": meta}));
     assert_eq!(read["result"]["resultType"], "complete");
 }
 

@@ -123,27 +123,36 @@ modified or retired; no drop-in compatibility is claimed.
 ## Protocol surface
 
 - Transport: newline-delimited JSON-RPC 2.0 over stdio, the same framing both
-  engines use. LSP-style `Content-Length` framing is not implemented (neither
+  engines use. LSP-style Content-Length framing is not implemented (neither
   engine implements it); a client that sends it is not supported by this slice.
-- Versions: `2025-06-18`, `2025-11-25`, `2026-07-28`. `initialize` echoes a
-  supported requested version, else `2025-11-25`. An explicit per-request
-  version outside the set is refused `-32022` with the supported list.
-- Methods: `initialize`, `notifications/initialized`, `notifications/cancelled`,
-  `ping`, `tools/list`, `tools/call`, `server/discover`.
-- `resultType: "complete"` is added to `tools/list`, `tools/call` and
-  `server/discover` results for a 2026-07-28 peer, matching both engines.
-- Tool failures are results (`isError: true` + `structuredContent`) except where
-  the request itself is invalid: missing name is `-32602`, unknown method is
-  `-32601`, malformed frames are `-32700`/`-32600`, a reused in-flight desktop
-  request id is `-32600` with `data.reason: "duplicate_in_flight"`, and a
-  desktop worker fault outside the engine's own containment is `-32603`.
+- Versions: 2025-06-18, 2025-11-25, 2026-07-28. A 2026-07-28 request declares
+  its revision per request in params._meta with the required
+  io.modelcontextprotocol/clientCapabilities; a missing capability field is
+  -32602. initialize is the legacy handshake and always echoes 2025-11-25;
+  it never makes later requests modern (statelessness). An explicit per-request
+  version outside the set is refused -32022 with the supported list.
+- Methods: initialize, notifications/initialized, notifications/cancelled,
+  ping, tools/list, tools/call, server/discover, subscriptions/listen.
+- subscriptions/listen acknowledges first with
+  notifications/subscriptions/acknowledged carrying the request id in
+  _meta.io.modelcontextprotocol/subscriptionId. The granted filter is empty:
+  hand's catalog is static and no notification type is emitted without an
+  explicit request. Cancellation answers the stream id with a complete result.
+- resultType: "complete" is added to results for a 2026-07-28 peer, and every
+  result carries io.modelcontextprotocol/serverInfo in _meta, matching the
+  per-response protocol fields.
+- Tool failures are results (isError: true + structuredContent) except where
+  the request itself is invalid: missing name is -32602, unknown method is
+  -32601, malformed frames are -32700/-32600, a reused in-flight desktop
+  request id is -32600 with data.reason: "duplicate_in_flight", and a
+  desktop worker fault outside the engine's own containment is -32603.
 - Concurrency: 4 browser calls, 8 desktop jobs. An excess call is not started
-  and returns a typed `busy`/`concurrency_limit` tool result carrying
-  `inFlight`, `available`, `started: false` and `retry: "safe"`.
+  and returns a typed busy/concurrency_limit tool result carrying
+  inFlight, available, started: false and retry: "safe".
 - A timed-out or cancelled call is never described as stopped. Its answer
-  carries `stopped: false`, `outcome: "unknown"`, `retry: "unsafe"`,
-  `sideEffects: "may_still_land"` and the browser slot it still holds
-  (`slots.limit`, `slots.heldByThisCall`).
+  carries stopped: false, outcome: "unknown", retry: "unsafe",
+  sideEffects: "may_still_land" and the browser slot it still holds
+  (slots.limit, slots.heldByThisCall).
 
 ### Identity extension
 

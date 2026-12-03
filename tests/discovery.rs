@@ -67,18 +67,22 @@ const DESKTOP_TOOLS: [&str; 9] = [
 ];
 
 #[test]
-fn initialize_identifies_version_platform_and_both_engines() {
+fn discover_identifies_version_platform_and_both_engines() {
     let mut s = Session::spawn();
     let resp = s.request(
-        "initialize",
-        json!({"protocolVersion": "2025-11-25", "capabilities": {},
-               "clientInfo": {"name": "probe", "version": "0"}}),
+        "server/discover",
+        json!({"_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+        }}),
     );
-    let result = resp.get("result").expect("initialize result");
-    assert_eq!(
-        result.get("protocolVersion").and_then(|v| v.as_str()),
-        Some("2025-11-25")
-    );
+    let result = resp.get("result").expect("discover result");
+    assert_eq!(result["resultType"].as_str(), Some("complete"));
+    let versions = result["supportedVersions"].as_array().expect("supported versions");
+    assert!(versions.contains(&json!("2025-06-18")));
+    assert!(versions.contains(&json!("2025-11-25")));
+    assert!(versions.contains(&json!("2026-07-28")));
+
     let info = &result["serverInfo"];
     assert_eq!(info["name"].as_str(), Some("hand"));
     assert!(!info["version"].as_str().unwrap_or("").is_empty());
@@ -131,11 +135,7 @@ fn initialize_identifies_version_platform_and_both_engines() {
 fn instructions_index_every_catalog_tool_and_its_required_keys() {
     let mut s = Session::spawn();
     let tools = s.list_tools();
-    let resp = s.request(
-        "initialize",
-        json!({"protocolVersion": "2025-11-25", "capabilities": {},
-               "clientInfo": {"name": "probe", "version": "0"}}),
-    );
+    let resp = s.request("server/discover", json!({}));
     let text = resp["result"]["instructions"]
         .as_str()
         .expect("instructions");
@@ -479,10 +479,11 @@ fn tool_bodies_are_engine_bodies_under_the_prefix() {
 }
 
 #[test]
-fn ping_is_an_empty_result_and_unknown_methods_are_protocol_errors() {
+fn removed_ping_and_unknown_methods_are_protocol_errors() {
     let mut s = Session::spawn();
-    let pong = s.request("ping", json!({}));
-    assert_eq!(pong["result"], json!({}), "ping result must be {{}}");
+    let removed = s.request("ping", json!({}));
+    assert_eq!(removed["error"]["code"], json!(-32601));
+    assert!(removed.get("result").is_none());
 
     let missing = s.request("no/such/method", json!({}));
     assert_eq!(missing["error"]["code"], json!(-32601));
@@ -515,8 +516,8 @@ fn unknown_tool_is_a_typed_tool_error_and_the_session_survives() {
         "{text}"
     );
 
-    let pong = s.request("ping", json!({}));
-    assert_eq!(pong["result"], json!({}));
+    let still_serving = s.request("tools/list", json!({}));
+    assert!(still_serving["result"]["tools"].is_array());
 }
 
 #[test]
@@ -524,7 +525,8 @@ fn modern_peer_gets_result_type_and_a_bad_version_is_refused_before_dispatch() {
     let mut s = Session::spawn();
     let modern = s.request(
         "tools/list",
-        json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}),
+        json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}}}),
     );
     assert_eq!(modern["result"]["resultType"].as_str(), Some("complete"));
     assert_eq!(
@@ -560,7 +562,8 @@ fn modern_tools_list_and_discover_carry_cache_hints_and_legacy_does_not() {
 
     let modern = s.request(
         "tools/list",
-        json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}),
+        json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}}}),
     );
     assert_eq!(modern["result"]["resultType"].as_str(), Some("complete"));
     assert_eq!(modern["result"]["ttlMs"].as_u64(), Some(0));
@@ -568,7 +571,8 @@ fn modern_tools_list_and_discover_carry_cache_hints_and_legacy_does_not() {
 
     let discover = s.request(
         "server/discover",
-        json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}),
+        json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}}}),
     );
     assert_eq!(discover["result"]["resultType"].as_str(), Some("complete"));
     assert_eq!(discover["result"]["ttlMs"].as_u64(), Some(0));

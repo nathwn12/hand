@@ -28,7 +28,7 @@
 //! result is dropped, and nothing is written for that id, whatever the job's
 //! outcome (including a panic).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -185,7 +185,8 @@ fn instructions() -> String {
     text
 }
 
-/// One `initialize`/`server/discover` result.
+/// Legacy-only initialize result. 2026-07-28 removed the handshake; this is
+/// served only to a legacy-declaring peer so existing clients keep working.
 fn handshake_result(params: &Value) -> Value {
     let requested = params.get("protocolVersion").and_then(|v| v.as_str());
     let echo = requested
@@ -219,6 +220,7 @@ fn discover_result(modern: bool) -> Value {
         "instructions": instructions(),
         "resultType": "complete",
     });
+    add_server_meta(result.as_object_mut().expect("discover result is an object"));
     if modern {
         add_cache_hints(&mut result);
     }
@@ -244,6 +246,7 @@ fn tool_result_frame(id: &Value, mut body: Value, modern: bool) -> Value {
     if modern {
         if let Some(obj) = body.as_object_mut() {
             obj.insert("resultType".to_string(), json!("complete"));
+            add_server_meta(obj);
         }
     }
     result_frame(id, body)
@@ -393,10 +396,20 @@ fn meta_version(v: &Value) -> Option<Value> {
 /// Add the mandatory 2026-07-28 completion marker to a successful result.
 /// Earlier revisions keep their original body: the absent-means-complete
 /// bridge belongs to the client, not to us, and must not be preempted.
+/// Basic > Messages > per-response protocol fields: identify the server in
+/// every result's _meta so a stateless client never needs connection state.
+fn add_server_meta(obj: &mut serde_json::Map<String, Value>) {
+    let meta = obj.entry("_meta".to_string()).or_insert_with(|| json!({}));
+    if let Some(meta) = meta.as_object_mut() {
+        meta.insert("io.modelcontextprotocol/serverInfo".to_string(), server_info());
+    }
+}
+
 fn add_result_type(mut result: Value, modern: bool) -> Value {
     if modern {
         if let Some(obj) = result.as_object_mut() {
             obj.insert("resultType".to_string(), json!("complete"));
+            add_server_meta(obj);
         }
     }
     result
@@ -411,14 +424,15 @@ fn static_content_meta(result: &mut Value) {
         obj.insert("resultType".to_string(), json!("complete"));
         obj.insert("ttlMs".to_string(), json!(0));
         obj.insert("cacheScope".to_string(), json!("private"));
+        add_server_meta(obj);
     }
 }
 
-/// A request is modern when its `_meta` says so OR when `initialize` on this
-/// connection negotiated 2026-07-28. The second case is the one OpenCode uses.
-async fn modern_peer(state: &Arc<State>, requested: &Option<Value>) -> bool {
+/// A request is modern only when THIS request's _meta says so. Basic >
+/// Statelessness forbids deriving the revision from an earlier initialize
+/// on the same connection.
+fn modern_requested(requested: &Option<Value>) -> bool {
     requested.as_ref().and_then(|v| v.as_str()) == Some(MODERN)
-        || state.negotiated_version.lock().await.as_deref() == Some(MODERN)
 }
 
 struct BrowserCall {
@@ -608,10 +622,8 @@ struct State {
     browser_calls: Arc<Mutex<HashMap<String, Arc<BrowserCall>>>>,
     desktop_calls: Arc<Mutex<HashMap<String, Arc<DesktopCall>>>>,
     tasks: Mutex<Vec<WorkerTask>>,
-    /// Version `initialize` actually echoed on this connection. A modern peer
-    /// does not repeat its version in `_meta` on every later request, so the
-    /// negotiated value must decide which results carry modern fields.
-    negotiated_version: Arc<Mutex<Option<String>>>,
+    /// Open subscriptions/listen streams, keyed by the JSON-RPC request id.
+    subscriptions: Mutex<HashSet<String>>,
 }
 
 impl State {
@@ -628,7 +640,7 @@ impl State {
             browser_calls: Arc::new(Mutex::new(HashMap::new())),
             desktop_calls: Arc::new(Mutex::new(HashMap::new())),
             tasks: Mutex::new(Vec::new()),
-            negotiated_version: Arc::new(Mutex::new(None)),
+            subscriptions: Mutex::new(HashSet::new()),
         }
     }
 
@@ -918,25 +930,67 @@ async fn handle_frame(value: Value, state: &Arc<State>, tx: &mpsc::UnboundedSend
             return;
         }
     }
-    let mut modern = modern_peer(state, &requested).await;
+    // Basic > General fields: a 2026-07-28 request missing the required
+    // clientCapabilities in _meta is malformed (-32602). The check is per
+    // request: neither this connection's earlier requests nor an initialize
+    // can supply the field.
+    let modern = modern_requested(&requested);
+    if modern {
+        let has_capabilities = value
+            .get("params")
+            .and_then(|p| p.get("_meta"))
+            .and_then(|m| m.as_object())
+            .and_then(|m| m.get("io.modelcontextprotocol/clientCapabilities"))
+            .is_some_and(Value::is_object);
+        if !has_capabilities {
+            let _ = tx.send(error_frame_data(
+                &id,
+                -32602,
+                "Invalid params: a 2026-07-28 request requires io.modelcontextprotocol/clientCapabilities in params._meta",
+                json!({"missing": "io.modelcontextprotocol/clientCapabilities",
+                       "where": "params._meta"}),
+            ));
+            return;
+        }
+    }
 
     match method.as_str() {
         "initialize" => {
-            let params = value.get("params").cloned().unwrap_or(Value::Null);
-            let result = handshake_result(&params);
-            let echoed = result["protocolVersion"]
-                .as_str()
-                .unwrap_or(LATEST_LEGACY)
-                .to_string();
-            modern = echoed == MODERN;
-            *state.negotiated_version.lock().await = Some(echoed);
-            let _ = tx.send(result_frame(&id, add_result_type(result, modern)));
+            if modern {
+                // Changelog Major 1-2: the handshake is removed in 2026-07-28.
+                let _ = tx.send(error_frame(&id, -32601, "Method not found: initialize"));
+            } else {
+                let params = value.get("params").cloned().unwrap_or(Value::Null);
+                let result = handshake_result(&params);
+                let _ = tx.send(result_frame(&id, result));
+            }
+        }
+        "ping" => {
+            if modern {
+                // Changelog Major 5: ping is removed in 2026-07-28.
+                let _ = tx.send(error_frame(&id, -32601, "Method not found: ping"));
+            } else {
+                let _ = tx.send(result_frame(&id, json!({})));
+            }
         }
         "server/discover" => {
             let _ = tx.send(result_frame(&id, discover_result(modern)));
         }
-        "ping" => {
-            let _ = tx.send(result_frame(&id, add_result_type(json!({}), modern)));
+        "subscriptions/listen" => {
+            // Basic > Patterns > Subscriptions: acknowledge before any other
+            // message carrying this subscription id. hand's catalog is static,
+            // so no notification type is supported and the granted filter is
+            // empty; no unrequested type can ever be emitted.
+            state.subscriptions.lock().await.insert(id_key(&id));
+            let ack = json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/subscriptions/acknowledged",
+                "params": {
+                    "_meta": {"io.modelcontextprotocol/subscriptionId": id.clone()},
+                    "notifications": {}
+                }
+            });
+            let _ = tx.send(ack);
         }
         "tools/list" => {
             let mut result = catalog::combined_list();
@@ -997,6 +1051,16 @@ async fn handle_frame(value: Value, state: &Arc<State>, tx: &mpsc::UnboundedSend
 
 async fn cancel_call(id: &Value, state: &Arc<State>, tx: &mpsc::UnboundedSender<Value>) {
     let key = id_key(id);
+
+    if state.subscriptions.lock().await.remove(&key) {
+        let mut result = json!({
+            "resultType": "complete",
+            "_meta": {"io.modelcontextprotocol/subscriptionId": id.clone()}
+        });
+        add_server_meta(result.as_object_mut().expect("subscription result"));
+        let _ = tx.send(result_frame(id, result));
+        return;
+    }
 
     {
         let entry = state.desktop_calls.lock().await.get(&key).cloned();
@@ -1260,6 +1324,7 @@ fn adapt_desktop_frame(mut frame: Value, modern: bool) -> Value {
     if modern {
         if let Some(result) = frame.get_mut("result").and_then(|r| r.as_object_mut()) {
             result.insert("resultType".to_string(), json!("complete"));
+            add_server_meta(result);
         }
     }
     frame

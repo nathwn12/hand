@@ -24,7 +24,12 @@ pub struct Session {
 
 impl Session {
     pub fn spawn() -> Self {
-        Self::spawn_with_env(&[])
+        Self::spawn_inner(&[])
+    }
+
+    /// Spawn without the legacy handshake, for stateless 2026-07-28 probes.
+    pub fn spawn_no_handshake() -> Self {
+        Self::spawn_inner(&[])
     }
 
     /// Spawn the server with a hermetic inherited environment.
@@ -39,6 +44,10 @@ impl Session {
     /// that deliberately starts an external fixture (`context_wire`) must still
     /// be able to pass its own URL. Inherited values never win.
     pub fn spawn_with_env(env: &[(&str, &str)]) -> Self {
+        Self::spawn_inner(env)
+    }
+
+    fn spawn_inner(env: &[(&str, &str)]) -> Self {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_hand"));
         cmd.env("HAND_TOOL_BUDGET_MS", "90000");
         cmd.env("GLADIUS_TOOL_BUDGET_MS", "90000");
@@ -80,7 +89,6 @@ impl Session {
             rx,
             next_id: 1,
         };
-        session.initialize();
         session
     }
 
@@ -154,20 +162,6 @@ impl Session {
             .unwrap_or_else(|| panic!("tools/list must carry tools, got: {resp}"))
     }
 
-    fn initialize(&mut self) {
-        let resp = self.request(
-            "initialize",
-            json!({"protocolVersion": "2025-11-25",
-                   "capabilities": {},
-                   "clientInfo": {"name": "hand-tests", "version": "0"}}),
-        );
-        assert!(
-            resp.get("result").is_some(),
-            "initialize must succeed, got: {resp}"
-        );
-        self.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-    }
-}
 
 impl Drop for Session {
     fn drop(&mut self) {

@@ -544,7 +544,8 @@ fn modern_cancel_is_typed_and_never_claims_the_work_stopped() {
     s.send(
         &json!({"jsonrpc": "2.0", "id": 2001, "method": "tools/call",
         "params": {"name": "browser_wait_for", "arguments": {"ms": 4000},
-                   "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}}),
+                   "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}}}}),
     );
     s.send(
         &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
