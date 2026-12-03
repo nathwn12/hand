@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tagReleaseDecision } from "./release.mjs";
+import { statusConflicts, tagReleaseDecision } from "./release.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = dirname(HERE);
@@ -111,6 +111,36 @@ test("a tag push whose checkout disagrees with the remote tag refuses", () => {
   assert.match(decision.reason, /checkout/);
 });
 
+
+test("a tag ahead of the registry is the normal pre-publish state", () => {
+  const conflicts = statusConflicts({
+    version: "1.2.3",
+    registry: { status: "absent", reason: "registry returned 404" },
+    tag: { status: "present", commit: SOURCE },
+  });
+  assert.deepEqual(conflicts, []);
+});
+
+test("a published version from another commit is a conflict", () => {
+  const conflicts = statusConflicts({
+    version: "1.2.3",
+    registry: { status: "present", gitHead: SOURCE, version: "1.2.3" },
+    tag: { status: "present", commit: OTHER },
+  });
+  assert.equal(conflicts.length, 1);
+  assert.match(conflicts[0], /disagree/);
+});
+
+test("the closed historical identity stays exempt from the tag conflict", () => {
+  const pinned = { tagCommit: OTHER, sourceCommit: SOURCE };
+  const conflicts = statusConflicts({
+    version: "0.3.0",
+    registry: { status: "present", gitHead: SOURCE },
+    tag: { status: "present", commit: OTHER },
+    pinned,
+  });
+  assert.deepEqual(conflicts, []);
+});
 
 test("a Windows command shim is refused before the launcher is spawned", () => {
   const dir = mkdtempSync(join(tmpdir(), "hand-bin-cmd-"));

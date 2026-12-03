@@ -730,6 +730,17 @@ function npmTrustList() {
   return { status: 'bound', text };
 }
 
+// The closed historical identity is a disagreement by design, not a conflict.
+export function statusConflicts({ version, registry, tag, pinned }) {
+  const conflicts = [];
+  const historical = pinned && registry.status === 'present' && registry.gitHead === pinned.sourceCommit
+    && tag.status === 'present' && tag.commit === pinned.tagCommit;
+  if (!historical && registry.status === 'present' && tag.status === 'present' && registry.gitHead !== tag.commit) {
+    conflicts.push(`registry gitHead ${registry.gitHead} and tag v${version} ${tag.commit} disagree`);
+  }
+  return conflicts;
+}
+
 async function statusMode() {
   const user = npmUser();
   console.log(`status: npm user ${user ?? 'not logged in'} (npm whoami, no passkey)`);
@@ -746,17 +757,12 @@ async function statusMode() {
   else if (trust.status === 'bound') console.log(`status: trust: bound to ${GITHUB_REPO} ${WORKFLOW}`);
   else console.log(`status: trust: ${trust.status} — ${trust.reason}`);
 
-  const conflicts = [];
-  // The closed historical identity is a disagreement by design, not a conflict.
-  const pinned = HISTORICAL_RELEASE_IDENTITY[pkg.version];
-  const historical = pinned && registry.status === 'present' && registry.gitHead === pinned.sourceCommit
-    && tag.status === 'present' && tag.commit === pinned.tagCommit;
-  if (!historical && registry.status === 'present' && tag.status === 'present' && registry.gitHead !== tag.commit) {
-    conflicts.push(`registry gitHead ${registry.gitHead} and tag v${pkg.version} ${tag.commit} disagree`);
-  }
-  if (registry.status === 'absent' && tag.status === 'present') {
-    conflicts.push(`tag v${pkg.version} exists but the version is not on the registry`);
-  }
+  const conflicts = statusConflicts({
+    version: pkg.version,
+    registry,
+    tag,
+    pinned: HISTORICAL_RELEASE_IDENTITY[pkg.version],
+  });
   if (conflicts.length) fail('status', conflicts.join('; '));
   console.log('status: no contradictions');
 }
