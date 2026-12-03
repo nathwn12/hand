@@ -3,7 +3,7 @@
 All notable changes to this project will be documented in this file.
 
 
-## [0.6.3] - 2026-12-03
+## [0.6.4] - 2026-12-03
 
 Snapshot can report the viewport CSS box of each rendered node, and desktop capture origin mapping gains a pixel-level regression. No tool name or default changed.
 
@@ -11,6 +11,10 @@ Snapshot can report the viewport CSS box of each rendered node, and desktop capt
 
 - `browser_snapshot` accepts `boxes:true` on the default AX render of the top-level page: every node with a layout box carries `box` with `{x,y,w,h}` in viewport CSS pixels. A detached or zero-size node carries no `box`, and no `0,0,0,0` box is fabricated. `boxes:true` is refused as a typed `invalid_args` with `frame`, `context` or `page`, and with `mode:"legacy"` or `mode:"text"`, so a frame-local or page-space coordinate is never reported as a viewport box; a present non-boolean `boxes` is a typed error. A paged render reuses the cached render's boxes instead of re-measuring.
 - Desktop capture regression tests pin `origin` to a decoded image: frame and client origins, the signed `frame_to_client` offset, the native and image slots, and one image pixel translated back through the published mapping against an owned offscreen fixture. Test-only; the capture path is unchanged.
+
+### Fixed
+
+- `--status` no longer treats a not-yet-published tag as a contradiction, so the tag-triggered publish lane can run.
 
 ## [0.6.2] - 2026-12-01
 
