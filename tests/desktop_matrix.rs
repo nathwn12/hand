@@ -1410,11 +1410,6 @@ fn conf_hidden(
 
 #[test]
 fn click_lands_on_the_named_control() {
-    // A hosted CI session has no foreground input owner, so real clicks never reach the target.
-    if std::env::var_os("CI").is_some() {
-        println!("SKIP click_lands_on_the_named_control: headless CI cannot deliver real foreground clicks");
-        return;
-    }
     let _g = conf_serial();
     let app = ConfApp::launch_owner();
     let mut s = common::Session::spawn();
