@@ -193,7 +193,7 @@ fn handshake_result(params: &Value) -> Value {
         .unwrap_or(LATEST_LEGACY);
     json!({
         "protocolVersion": echo,
-        "capabilities": {"tools": {"listChanged": false}, "resources": {}, "extensions": {"io.modelcontextprotocol/skills": {}}},
+        "capabilities": {"tools": {"listChanged": false}, "resources": {}, "prompts": {"listChanged": false}, "extensions": {"io.modelcontextprotocol/skills": {}}},
         "serverInfo": server_info(),
         "instructions": instructions(),
     })
@@ -214,7 +214,7 @@ fn add_cache_hints(result: &mut Value) {
 fn discover_result(modern: bool) -> Value {
     let mut result = json!({
         "supportedVersions": SUPPORTED,
-        "capabilities": {"tools": {"listChanged": false}, "resources": {}, "extensions": {"io.modelcontextprotocol/skills": {}}},
+        "capabilities": {"tools": {"listChanged": false}, "resources": {}, "prompts": {"listChanged": false}, "extensions": {"io.modelcontextprotocol/skills": {}}},
         "serverInfo": server_info(),
         "instructions": instructions(),
         "resultType": "complete",
@@ -320,6 +320,24 @@ fn engine_failure_envelope(tool: &str, panicked: bool) -> Value {
         ),
         json!({"code": "error",
                "reason": if panicked { "engine_panic" } else { "engine_aborted" },
+               "tool": tool, "outcome": "unknown", "retry": "unsafe",
+               "sideEffects": "may_have_landed"}),
+    )
+}
+
+/// A desktop worker's task ended without a value: it panicked or was aborted.
+/// This is a valid call that failed at runtime, so the client gets the typed
+/// tool-result verdict, never a protocol error that looks like a bad request.
+fn desktop_worker_failure_envelope(tool: &str, panicked: bool) -> Value {
+    let what = if panicked { "panicked" } else { "was aborted" };
+    browser_engine::typed_error(
+        &format!(
+            "desktop_{tool}: the desktop worker task {what}; the call's outcome is UNKNOWN \
+             and nothing is retried. An action it had already sent may have landed: do not \
+             retry unless you can verify the state"
+        ),
+        json!({"code": "error",
+               "reason": if panicked { "desktop_worker_panic" } else { "desktop_worker_aborted" },
                "tool": tool, "outcome": "unknown", "retry": "unsafe",
                "sideEffects": "may_have_landed"}),
     )
@@ -596,6 +614,20 @@ fn test_stuck_desktop_ms() -> Option<u64> {
 #[cfg(not(debug_assertions))]
 fn test_stuck_desktop_ms() -> Option<u64> {
     None
+}
+
+/// Test-only hook (`HAND_TEST_HOOKS=1` AND `HAND_TEST_PANIC_DESKTOP=1` in a
+/// debug build): panic the desktop worker before it touches a window, so the
+/// framework-level failure path is exercised against a real engine call.
+#[cfg(debug_assertions)]
+fn test_panic_desktop() -> bool {
+    std::env::var("HAND_TEST_HOOKS").ok().as_deref() == Some("1")
+        && std::env::var("HAND_TEST_PANIC_DESKTOP").ok().as_deref() == Some("1")
+}
+
+#[cfg(not(debug_assertions))]
+fn test_panic_desktop() -> bool {
+    false
 }
 
 struct State {
@@ -973,6 +1005,22 @@ async fn handle_frame(value: Value, state: &Arc<State>, tx: &mpsc::UnboundedSend
                 }
             }
         }
+        "prompts/list" => {
+            let result = prompts_list_result();
+            let _ = tx.send(result_frame(&id, result));
+        }
+        "prompts/get" => {
+            let params = value.get("params").cloned().unwrap_or(Value::Null);
+            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            match prompts_get_result(name) {
+                Ok(result) => {
+                    let _ = tx.send(result_frame(&id, result));
+                }
+                Err(_) => {
+                    let _ = tx.send(error_frame(&id, -32602, "unknown prompt name"));
+                }
+            }
+        }
         "resources/list" => {
             let params = value.get("params").cloned().unwrap_or(Value::Null);
             let _ = tx.send(result_frame(&id, resources_list_result(&params)));
@@ -1200,12 +1248,16 @@ async fn dispatch_call(
             let desktop_calls = state.desktop_calls.clone();
             let tx = tx.clone();
             let stuck_ms = test_stuck_desktop_ms();
+            let panic_desktop = test_panic_desktop();
             let task = tokio::spawn(async move {
                 let _permit = permit;
                 let call_key = key.clone();
                 let worker_id = id.clone();
                 let result = tokio::task::spawn_blocking(move || {
                     let _active = ActiveDesktopJob::enter();
+                    if panic_desktop {
+                        panic!("TEST ONLY: debug hook panicking the desktop worker");
+                    }
                     if let Some(ms) = stuck_ms {
                         debug_eprintln!(
                             "[hand] TEST HOOK (debug build, HAND_TEST_HOOKS=1): blocking desktop \
@@ -1240,12 +1292,11 @@ async fn dispatch_call(
                             modern,
                         ));
                     }
-                    Err(_) => {
-                        let _ = tx.send(error_frame_data(
+                    Err(join) => {
+                        let _ = tx.send(tool_result_frame(
                             &id,
-                            -32603,
-                            "desktop worker failed; outcome unknown",
-                            json!({"outcome": "unknown", "retry": "unsafe"}),
+                            desktop_worker_failure_envelope(&tool, join.is_panic()),
+                            modern,
                         ));
                     }
                 }
@@ -1298,6 +1349,57 @@ fn skills_get_result(uri: &str) -> Result<Value, ()> {
         return Err(());
     }
     let mut result = json!({ "skill": built });
+    static_content_meta(&mut result);
+    Ok(result)
+}
+
+/// Standard MCP prompts mirror the embedded SKILL.md files. The skills
+/// extension stays available alongside them; both are build-time immutable.
+fn prompts_list_result() -> Value {
+    let mut result = json!({ "prompts": Vec::<Value>::new() });
+    static_content_meta(&mut result);
+    let Some(prompts) = result.get_mut("prompts").and_then(|p| p.as_array_mut()) else {
+        return result;
+    };
+    for name in skill_names() {
+        if let Some(skill) = build_skill(&name) {
+            let Some(description) = skill["frontmatter"]["description"].as_str() else {
+                continue;
+            };
+            prompts.push(json!({ "name": name, "description": description }));
+        }
+    }
+    prompts.sort_by(|a, b| {
+        a["name"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(b["name"].as_str().unwrap_or(""))
+    });
+    result
+}
+
+fn prompts_get_result(name: &str) -> Result<Value, ()> {
+    if name.is_empty() || name.contains("..") || name.contains('/') {
+        return Err(());
+    }
+    let skill = build_skill(name).ok_or(())?;
+    let description = skill["frontmatter"]["description"]
+        .as_str()
+        .ok_or(())?
+        .to_string();
+    let file = SKILL_FILES
+        .iter()
+        .find(|f| f.skill == name && f.rel == "SKILL.md")
+        .ok_or(())?;
+    let text = std::str::from_utf8(file.bytes).map_err(|_| ())?;
+    let mut result = json!({
+        "name": name,
+        "description": description,
+        "messages": [{
+            "role": "user",
+            "content": {"type": "text", "text": text}
+        }]
+    });
     static_content_meta(&mut result);
     Ok(result)
 }

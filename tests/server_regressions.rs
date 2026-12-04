@@ -958,6 +958,45 @@ fn a_stray_stuck_desktop_ms_without_the_hooks_key_is_ignored() {
     assert!(status.success(), "clean exit, got: {status}");
 }
 
+/// A desktop worker that dies before emitting a frame must still be answered
+/// as a tool result: a valid call failed at runtime, so the client needs the
+/// typed unknown/unsafe verdict, not a protocol error that looks like a bad
+/// request.
+#[cfg(debug_assertions)]
+#[test]
+fn a_panicking_desktop_worker_is_a_typed_tool_result() {
+    let _serial = serial();
+    let mut s =
+        RawSession::spawn_with_env(&[("HAND_TEST_HOOKS", "1"), ("HAND_TEST_PANIC_DESKTOP", "1")]);
+    s.initialize();
+    s.send(&json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call",
+                "params": {"name": "desktop_cursor", "arguments": {}}}));
+    let answer = s.recv_for(30, Duration::from_secs(10));
+    assert!(
+        answer.get("error").is_none(),
+        "a call that reached the worker is not a malformed request: {answer}"
+    );
+    assert_eq!(answer["result"]["isError"], json!(true), "frame: {answer}");
+    let detail = structured(&answer);
+    assert_eq!(detail["code"], json!("error"));
+    assert_eq!(detail["reason"], json!("desktop_worker_panic"));
+    assert_eq!(detail["tool"], json!("cursor"));
+    assert_eq!(detail["outcome"], json!("unknown"));
+    assert_eq!(detail["retry"], json!("unsafe"));
+    assert!(
+        text_of(&answer).contains("cursor"),
+        "the prose must name the tool: {}",
+        text_of(&answer)
+    );
+    assert!(
+        s.stdout.try_recv().is_err(),
+        "one answer per id, never a stray protocol frame"
+    );
+    s.close_stdin();
+    let status = s.wait_exit(Duration::from_secs(20));
+    assert!(status.success(), "clean exit, got: {status}");
+}
+
 /// A cancelled desktop id stays silent over the wire, whatever the job's
 /// outcome; the next id is unaffected.
 #[test]
