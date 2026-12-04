@@ -27,6 +27,79 @@ fn skills_extension_advertised() {
 }
 
 #[test]
+fn prompts_capability_advertised() {
+    let mut s = Session::spawn();
+    let resp = s.request(
+        "initialize",
+        json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}),
+    );
+    assert_eq!(
+        resp["result"]["capabilities"]["prompts"]["listChanged"],
+        json!(false),
+        "prompts must be advertised as a static capability: {resp}"
+    );
+}
+
+#[test]
+fn prompts_list_and_get_expose_the_skill_markdown() {
+    let mut s = Session::spawn();
+    let list = s.request("prompts/list", json!({}));
+    assert!(
+        list.get("error").is_none(),
+        "prompts/list must be implemented: {list}"
+    );
+    let listed = &list["result"];
+    assert_eq!(listed["resultType"], "complete");
+    assert_eq!(listed["ttlMs"], 0);
+    assert_eq!(listed["cacheScope"], "private");
+    let prompts = listed["prompts"].as_array().expect("prompts array");
+    let prompt = prompts
+        .iter()
+        .find(|p| p["name"] == "routing")
+        .expect("routing prompt");
+    assert!(
+        prompt["description"]
+            .as_str()
+            .is_some_and(|d| !d.is_empty()),
+        "a prompt needs a description: {prompt}"
+    );
+
+    let got = s.request("prompts/get", json!({"name": "routing"}));
+    assert!(
+        got.get("error").is_none(),
+        "prompts/get must answer a listed prompt: {got}"
+    );
+    let result = &got["result"];
+    assert_eq!(result["resultType"], "complete");
+    assert_eq!(result["ttlMs"], 0);
+    assert_eq!(result["cacheScope"], "private");
+    assert_eq!(
+        result["description"], prompt["description"],
+        "the prompt description matches the list entry"
+    );
+    let messages = result["messages"].as_array().expect("messages array");
+    assert_eq!(messages.len(), 1, "one user message: {result}");
+    assert_eq!(messages[0]["role"], json!("user"));
+    assert_eq!(messages[0]["content"]["type"], json!("text"));
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let bytes = fs::read(format!("{manifest}/skills/routing/SKILL.md")).expect("read skill");
+    assert_eq!(
+        messages[0]["content"]["text"].as_str().unwrap().as_bytes(),
+        bytes.as_slice(),
+        "the message text is the embedded SKILL.md, including frontmatter"
+    );
+}
+
+#[test]
+fn prompts_get_unknown_name_returns_a_protocol_error() {
+    let mut s = Session::spawn();
+    let bad = s.request("prompts/get", json!({"name": "does-not-exist"}));
+    assert_eq!(bad["error"]["code"], -32602, "frame: {bad}");
+    let empty = s.request("prompts/get", json!({}));
+    assert_eq!(empty["error"]["code"], -32602, "frame: {empty}");
+}
+
+#[test]
 fn skills_list_and_read() {
     let mut s = Session::spawn();
     let resp = s.request("skills/list", json!({}));
@@ -226,6 +299,7 @@ fn negotiated_modern_revision_marks_every_result() {
         "server/discover",
         "skills/list",
         "resources/list",
+        "prompts/list",
     ] {
         let resp = s.request(method, json!({}));
         assert!(
