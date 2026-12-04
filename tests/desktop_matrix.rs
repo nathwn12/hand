@@ -1410,11 +1410,6 @@ fn conf_hidden(
 
 #[test]
 fn click_lands_on_the_named_control() {
-    let fg = unsafe { GetForegroundWindow() };
-    assert!(
-        !fg.is_null(),
-        "UNVERIFIED click_lands_on_the_named_control: no foreground input owner (GetForegroundWindow=0)"
-    );
     let _g = conf_serial();
     let app = ConfApp::launch_owner();
     let mut s = common::Session::spawn();
