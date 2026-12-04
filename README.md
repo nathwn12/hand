@@ -46,34 +46,17 @@ The decision and the full call-site audit are in
 
 ## What changed in the latest update
 
-This update adds opt-in real keyboard input, a typed answer for windows with no
-native controls plus local OCR, and a capture path that names its frame and
-DPI. It costs 316,416 bytes in the release binary, 1,203 bytes in the
-`tools/list` frame and 2.97 ms in the launcher median. OCR has no number on
-this host: there is no Windows OCR language pack, so install one and retry
-`desktop_text`.
+Recent releases added opt-in real keyboard input, a typed `no_native_controls`
+answer plus local OCR in `desktop_text`, named capture frame and DPI, and
+viewport boxes on `browser_snapshot`. Defaults did not change: desktop input is
+posted, and nothing moves the pointer, takes focus or writes the clipboard
+without an explicit opt-in.
 
-- **Desktop input.** Posted delivery stays the default; opt-in real keyboard
-  names its delivery and verifies its effect. No before/after ms: the harness
-  times browser input, not desktop keyboard delivery. An app that ignores
-  posted messages becomes drivable when the caller opts in.
-- **Perception.** `desktop_elements` says `no_native_controls` instead of an
-  empty list; `desktop_text` returns rects in client and screen pixels plus a
-  z index. OCR timing is NOT MEASURED here (no language pack); install one and
-  rerun `desktop_text`. A canvas window no longer looks like an empty app.
-- **Capture.** Harness desktop screenshot 77.01 -> 77.13 ms on `explorer.exe`
-  (no change within noise); seam reproduction: occluded vs uncovered 0/110,398
-  pixels, unchanged second frame 243.5 -> 69.78 ms, frame and DPI named. A
-  crop or pixel diff now uses one stated frame, including when the window is
-  covered.
-- **Browser.** Warm navigate 20.63 -> 19.12 ms, snapshot 6.42 -> 5.17 ms,
-  screenshot 114.91 -> 106.77 ms; tools 44 -> 45. Warm inspection takes less
-  time per call while the catalog and binary grow by the amounts above.
-
-Method: 10 reps per harness row on the same Ryzen 7 5800X / Windows 11 Pro
-host, `node benchmarks/perf/run.mjs --exe <path> --reps 10 --json`; seam rows
-printed by `cargo test --test shot_frame -- --nocapture`. Full table and
-min/max: [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+Two caveats remain. `desktop_text` needs a Windows OCR language pack; this host
+has none, so install one and rerun the call. Real keyboard delivery into a
+third-party app has no measured before/after timing, so verify its effect with
+the call's `verify` diff. Full history is in [CHANGELOG.md](CHANGELOG.md) and
+timings in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ## Install
 
@@ -83,9 +66,9 @@ Add hand to OpenCode with its official MCP command:
 opencode mcp add hand -- npx -y hand-mcp
 ```
 
-The same command works on Windows, macOS and Linux: OpenCode spawns `npx` directly, so no `cmd /c` wrapper is needed. It writes the project config; pass `--global` to write the global config instead, or `--env key=value` to give the server an environment variable.
+hand is Windows x64 only; macOS and Linux cannot run this server. On Windows, OpenCode spawns `npx` directly, so no `cmd /c` wrapper is needed. The command writes the project config; pass `--global` to write the global config instead, or `--env key=value` to give the server an environment variable.
 
-Or edit the config yourself. The global config file is `%USERPROFILE%\.config\opencode\opencode.jsonc` on Windows and `~/.config/opencode/opencode.jsonc` on macOS and Linux. Path values also accept `{env:USERPROFILE}` / `{env:HOME}` — config syntax, not shell expansion.
+Or edit the config yourself. The global config file is `%USERPROFILE%\.config\opencode\opencode.jsonc`. Path values also accept `{env:USERPROFILE}` — config syntax, not shell expansion.
 
 ```jsonc
 {
@@ -104,7 +87,7 @@ The client spawns npx, which runs the bundled binary and speaks newline-delimite
 
 Verify the launcher with `npx -y hand-mcp --version`.
 
-From source: `cargo build --release`, then `hand doctor` proves the build, the pinned engines and the browser path.
+From source: `cargo build --release`, then `.\target\release\hand.exe doctor` proves the build, the pinned engines and the browser path.
 
 ## Browser, 36 tools
 
@@ -155,7 +138,7 @@ await desktop_do({ hwnd: windows[0].hwnd, action: "invoke", name: "Install" });
 
 hand serves 45 tools: 36 browser tools (25 mapped one-to-one from Gladius plus `browser_context`, `browser_wheel`, `browser_drag`, `browser_form`, `browser_download`, `browser_assert`, `browser_audit`, `browser_trace`, `browser_metrics`, `browser_run`, `browser_clipboard`) and 9 desktop tools (Puppet's 7 plus `desktop_record` and `desktop_text`). Names are prefixed, bodies are the pins'. A client migrating from either engine has a one-to-one mapping. Intentional differences, fifteen description rewrites and one property-description rewrite included, are declared in `baseline/declared-additions.json`; `tests/discovery.rs` asserts them against the committed floor and `baseline/scripts/compare-catalog.mjs` recaptures it independently. The 45 is the live hand catalog a user gets; the 32 in `baseline/hand-catalog.json` (`tools: 32`) is the pinned engine floor (25 Gladius browser + 7 Puppet desktop) that the comparison check diffs against.
 
-An earlier release added `selector` as an alias for `element`, a `void` flag on `browser_evaluate`, a generated parameter index in `initialize.instructions`, a 1440x900 owned-launch viewport echoed by navigate/snapshot/screenshot, screenshot `freeze`, `waitForStable`, `force` and `scale` with motion evidence and jpeg/webp `size`, and the `browser_run` ordered batch. `format`, `quality` and `fullPage` were already present before that; discovery was the gap. This release adds `browser_metrics`, `browser_clipboard`, opt-in trace video and `desktop_record`; see `CHANGELOG.md`. Known limits are named in `docs/CAPABILITIES.md`.
+Known limits are named in [docs/CAPABILITIES.md](docs/CAPABILITIES.md); release history is in [CHANGELOG.md](CHANGELOG.md).
 
 Engine versions and source pins live under `sources` in `baseline/pins.json` and in the table in `docs/COMPATIBILITY.md`; both engines are MIT, credited in `THIRD-PARTY-NOTICES.md`.
 
