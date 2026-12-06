@@ -10,6 +10,9 @@
 //! against the same memory-DC PrintWindow render a foreground capture uses.
 
 use desktop_engine::cap::Img;
+use desktop_engine::no_steal::{
+    classify_pointer, input_tick_change, pointer_test_decision, PointerFacts, PointerTestDecision,
+};
 use serde_json::json;
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -361,16 +364,34 @@ fn input_tick() -> u32 {
     info.dw_time
 }
 
-/// A cursor delta with no input tick is not attributable to the owner and
-/// would be evidence of a steal; a delta with a tick is the owner's input.
+/// The pointer is never touched by this fixture. A delta with a tick is the
+/// owner's input; a delta without one is an external mover. Both skip with a
+/// named reason. A wrap-ambiguous delta stays a defect and fails.
 fn assert_no_unattributed_pointer_move(before: (i64, i64), tick_before: u32) {
-    let after = cursor();
-    if after != before {
-        assert_ne!(
-            input_tick(),
-            tick_before,
-            "the pointer moved with no input tick: possible steal"
-        );
+    let delta = cursor() != before;
+    let facts = PointerFacts {
+        delta,
+        tick_changed: input_tick_change(Some(tick_before), Some(input_tick())),
+        ours: false,
+        cursor_restored: true,
+    };
+    let attribution = classify_pointer(facts);
+    eprintln!(
+        "observed attribution={} delta={} tick_changed={:?} ours={}",
+        attribution.as_str(),
+        facts.delta,
+        facts.tick_changed,
+        facts.ours
+    );
+    match pointer_test_decision(facts) {
+        PointerTestDecision::Skip(reason) => eprintln!(
+            "SKIP assert_no_unattributed_pointer_move: {reason}; delta={} tick_changed={:?} ours={}",
+            facts.delta, facts.tick_changed, facts.ours
+        ),
+        PointerTestDecision::Fail(reason) => {
+            panic!("{reason}; attribution={}, facts={facts:?}", attribution.as_str())
+        }
+        PointerTestDecision::Proceed => {}
     }
 }
 

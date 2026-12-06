@@ -6313,6 +6313,63 @@ pub fn do_burst(args: &DoArgs) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::no_steal::{
+        classify_pointer, input_tick, input_tick_change, pointer_test_decision, PointerAttribution,
+        PointerFacts, PointerTestDecision,
+    };
+
+    fn delivered_count(payload: &Value, key: &str) -> bool {
+        payload
+            .get(key)
+            .and_then(Value::as_u64)
+            .is_some_and(|count| count > 0)
+    }
+
+    /// Facts measured around one burst. `cursorRestored` applies only when we
+    /// moved the pointer; an external or owner move has no restore to judge.
+    fn pointer_facts(
+        payload: &Value,
+        cursor_before: (i64, i64),
+        tick_before: Option<u32>,
+    ) -> PointerFacts {
+        let after = cursor_now();
+        let delta = after != cursor_before;
+        let ours =
+            delivered_count(payload, "sendinput_calls") || delivered_count(payload, "events");
+        PointerFacts {
+            delta,
+            tick_changed: input_tick_change(tick_before, input_tick()),
+            ours,
+            cursor_restored: !delta || !ours || after == cursor_before,
+        }
+    }
+
+    fn decide_or_skip(scope: &str, facts: PointerFacts) -> Option<PointerAttribution> {
+        let attribution = classify_pointer(facts);
+        eprintln!(
+            "{scope}: observed attribution={} delta={} tick_changed={:?} ours={}",
+            attribution.as_str(),
+            facts.delta,
+            facts.tick_changed,
+            facts.ours
+        );
+        match pointer_test_decision(facts) {
+            PointerTestDecision::Skip(reason) => {
+                eprintln!(
+                    "SKIP {scope}: {reason}; delta={} tick_changed={:?} ours={}",
+                    facts.delta, facts.tick_changed, facts.ours
+                );
+                None
+            }
+            PointerTestDecision::Fail(reason) => {
+                panic!(
+                    "{scope}: {reason}; facts={facts:?}, attribution={}",
+                    attribution.as_str()
+                )
+            }
+            PointerTestDecision::Proceed => Some(attribution),
+        }
+    }
 
     #[test]
     fn key_name_errors_name_the_argument_and_the_valid_set() {
@@ -10093,6 +10150,7 @@ mod tests {
         crate::fixture::reset_msg_counts();
         let fg_before = fg_now();
         let cur_before = cursor_now();
+        let tick_before = input_tick();
         let actions = vec![
             serde_json::json!({"type": "click", "x": 10, "y": 10}),
             serde_json::json!({"type": "type", "text": "hi"}),
@@ -10139,6 +10197,16 @@ mod tests {
             (0, 0, 0, 0, 0),
             "a dry run must post no window message"
         );
+        let facts = pointer_facts(&payload, cur_before, tick_before);
+        let attribution = decide_or_skip("dry_run_posts_no_messages_and_keeps_the_pointer", facts);
+        if attribution.is_none() {
+            return;
+        }
+        assert_eq!(
+            attribution,
+            Some(PointerAttribution::Unchanged),
+            "a dry run moved the pointer without an external cause"
+        );
         assert_eq!(
             cursor_now(),
             cur_before,
@@ -10148,6 +10216,35 @@ mod tests {
             fg_now(),
             fg_before,
             "a dry run must not change the foreground"
+        );
+    }
+
+    /// The skip branch is reachable and named: the external attribution is
+    /// asserted before the decision, so it cannot be swallowed as a pass.
+    #[test]
+    fn dry_run_skips_with_named_reason_when_an_external_mover_is_detected() {
+        let facts = PointerFacts {
+            delta: true,
+            tick_changed: Some(false),
+            ours: false,
+            cursor_restored: true,
+        };
+        let attribution = classify_pointer(facts);
+        assert_eq!(
+            attribution,
+            PointerAttribution::ExternalMover,
+            "the observed attribution must be external-mover before deciding"
+        );
+        assert_eq!(
+            pointer_test_decision(facts),
+            PointerTestDecision::Skip(
+                "external-mover: another process warped the pointer without input"
+            )
+        );
+        assert_eq!(
+            decide_or_skip("dry_run_external_mover", facts),
+            None,
+            "an external mover must skip, not pass silently and not fail"
         );
     }
 

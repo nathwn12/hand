@@ -184,7 +184,7 @@ pub const LIMITS: &[(&str, &str)] = &[
     ),
     (
         "attribution",
-        "`foregroundUnchanged`/`cursorUnchanged` are raw before/after samples, not a verdict: the same payload's `noSteal` block carries the executable's import table (`bannedImports` must be empty; `optInImports` names the three writers linked for the opt-in paths), the `GetLastInputInfo` ticks around the call, and whether a new foreground belongs to this process or the locked target. A pointer or foreground delta with real input behind it is the owner's; a delta with no input is unattributable and must be read as a defect",
+        "`foregroundUnchanged`/`cursorUnchanged` are raw before/after samples, not a verdict: the same payload's `noSteal` block carries the executable's import table (`bannedImports` must be empty; `optInImports` names the three writers linked for the opt-in paths), the `GetLastInputInfo` ticks around the call, and whether a new foreground belongs to this process or the locked target. A pointer delta is classified from three facts: the sampled positions, the session-wide input tick, and whether this call delivered input. With no input from this call, a changed tick is the owner's and an unchanged tick is an external mover. `noSteal.pointer.cursorAttribution` reports `unchanged`, `ours`, `owner-input`, `external-mover` or `defect`, and `externalInput` means the move was not ours; the server does not identify which process moved the pointer",
     ),
     (
         "ime",

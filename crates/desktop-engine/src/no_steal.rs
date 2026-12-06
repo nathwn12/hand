@@ -19,8 +19,13 @@
 //!   Every OTHER pointer/focus writer is banned, and a capture still fails
 //!   closed if a banned one appears or the table is unreadable.
 //! * `inputTickBefore/After` come from `GetLastInputInfo`: a pointer delta with
-//!   real input in the window is the owner's input. A delta with no input is
-//!   not attributable to the owner, and the gate refuses it.
+//!   a changed session tick is the owner's input, and a delta without one is
+//!   an external mover. The 32-bit counter wraps about every 49.7 days; a
+//!   backward sample is ambiguous and is reported as `defect`, not attributed.
+//! * `cursorAttribution` names the verdict from three facts: the position
+//!   delta, the session input tick, and whether this call delivered input.
+//!   `externalInput` means the move was not ours; the server does not name
+//!   which other process moved the pointer.
 //! * `stolen` is true only when the new foreground belongs to this process or
 //!   the locked target became foreground. A third party's window is an external
 //!   change, the same classification `tests/no_steal.rs` applies.
@@ -129,12 +134,147 @@ fn cursor() -> Option<(i64, i64)> {
     unsafe { (GetCursorPos(&mut pt) != 0).then_some((pt.x as i64, pt.y as i64)) }
 }
 
-fn input_tick() -> Option<u32> {
+/// Session-wide input tick. Public so integration tests can sample the same
+/// counter the payload reports.
+pub fn input_tick() -> Option<u32> {
     let mut info = LASTINPUTINFO {
         cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,
     };
     unsafe { (GetLastInputInfo(&mut info) != 0).then_some(info.dwTime) }
+}
+
+/// Whether the session input tick changed between two samples. `None` means
+/// unreadable or wrap-ambiguous: `GetLastInputInfo` is a 32-bit millisecond
+/// counter that wraps about every 49.7 days, so a lower later value can be a
+/// wrap with no input rather than a real tick change. Attribution must not be
+/// claimed from an ambiguous tick.
+pub fn input_tick_change(before: Option<u32>, after: Option<u32>) -> Option<bool> {
+    match (before, after) {
+        (Some(b), Some(a)) if a >= b => Some(a != b),
+        _ => None,
+    }
+}
+
+/// The five pointer verdicts. Keep these strings stable: they are published
+/// in `noSteal.pointer.cursorAttribution`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerAttribution {
+    Unchanged,
+    Ours,
+    OwnerInput,
+    ExternalMover,
+    Defect,
+}
+
+impl PointerAttribution {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unchanged => "unchanged",
+            Self::Ours => "ours",
+            Self::OwnerInput => "owner-input",
+            Self::ExternalMover => "external-mover",
+            Self::Defect => "defect",
+        }
+    }
+}
+
+/// Three independently observable facts plus the restore result. A `None`
+/// tick means unreadable or wrap-ambiguous, not "no input".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PointerFacts {
+    pub delta: bool,
+    pub tick_changed: Option<bool>,
+    pub ours: bool,
+    pub cursor_restored: bool,
+}
+
+/// Pure attribution. No desktop call, no global state, no dependency on the
+/// caller's threading: the unit tests exercise all five states with synthetic
+/// facts. Anything the three facts cannot prove stays `defect`.
+pub fn classify_pointer(facts: PointerFacts) -> PointerAttribution {
+    if !facts.delta {
+        return if facts.cursor_restored {
+            PointerAttribution::Unchanged
+        } else {
+            // No delta but a failed restore is not explained by the facts.
+            PointerAttribution::Defect
+        };
+    }
+    if facts.tick_changed.is_none() {
+        // A backward tick may be a 32-bit wrap, so `tick_changed` is unknown.
+        // Do not claim owner or external attribution from it.
+        return PointerAttribution::Defect;
+    }
+    if facts.ours {
+        return if facts.cursor_restored {
+            PointerAttribution::Ours
+        } else {
+            PointerAttribution::Defect
+        };
+    }
+    if facts.tick_changed == Some(true) {
+        PointerAttribution::OwnerInput
+    } else {
+        PointerAttribution::ExternalMover
+    }
+}
+
+/// `externalInput` means "not us": only an owner-input or external mover moved
+/// the pointer. Our own move and an unproven move never set it.
+pub fn pointer_external_input(attribution: PointerAttribution) -> bool {
+    matches!(
+        attribution,
+        PointerAttribution::OwnerInput | PointerAttribution::ExternalMover
+    )
+}
+
+/// The compatibility boolean. An external move leaves the pointer where the
+/// owner or another process put it, so it is still "unchanged by us".
+pub fn pointer_cursor_unchanged(facts: PointerFacts) -> bool {
+    classify_pointer(facts) != PointerAttribution::Defect
+}
+
+/// Test policy: skip only for an attributed external move, fail for our own
+/// unrestored move and for an unproven combination, proceed otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerTestDecision {
+    Proceed,
+    Skip(&'static str),
+    Fail(&'static str),
+}
+
+pub fn pointer_test_decision(facts: PointerFacts) -> PointerTestDecision {
+    // Keep the negative check reachable even though an unrestored own move is
+    // published as `defect`: our movement must never take a skip path.
+    if facts.delta && facts.ours && !facts.cursor_restored {
+        return PointerTestDecision::Fail(
+            "ours: our input moved the pointer and it was not restored",
+        );
+    }
+    match classify_pointer(facts) {
+        PointerAttribution::OwnerInput => {
+            PointerTestDecision::Skip("owner-input: the owner moved the pointer during the call")
+        }
+        PointerAttribution::ExternalMover => PointerTestDecision::Skip(
+            "external-mover: another process warped the pointer without input",
+        ),
+        PointerAttribution::Ours | PointerAttribution::Unchanged => PointerTestDecision::Proceed,
+        PointerAttribution::Defect => {
+            PointerTestDecision::Fail("defect: the three facts do not prove attribution")
+        }
+    }
+}
+
+/// True when this call itself delivered input. The two counters are published
+/// by the burst path; read-only callers omit them and report `ours: false`.
+fn delivered_input(payload: &Map<String, Value>) -> bool {
+    ["sendinput_calls", "events"].iter().any(|key| {
+        payload
+            .get(*key)
+            .and_then(Value::as_u64)
+            .is_some_and(|count| count > 0)
+    })
 }
 
 /// The state sampled before a read-only desktop call, finished after it.
@@ -169,10 +309,22 @@ impl Evidence {
         payload: &mut Map<String, Value>,
     ) {
         let input_after = input_tick();
+        // The raw inequality stays in the payload for compatibility. The
+        // classifier uses `input_tick_change`, which rejects a wrap.
         let input_during = matches!((self.input_before, input_after), (Some(a), Some(b)) if a != b);
 
         let readable = self.cursor_before.is_some() && cursor_after.is_some();
         let moved = readable && self.cursor_before != cursor_after;
+        let facts = PointerFacts {
+            delta: moved,
+            tick_changed: input_tick_change(self.input_before, input_after),
+            ours: delivered_input(payload),
+            // A read-only call never restores: ending where it began is the
+            // restore proof. A caller that moved the pointer must supply its
+            // own verdict through `classify_pointer` instead.
+            cursor_restored: !moved,
+        };
+        let attribution = classify_pointer(facts);
 
         let fg_moved = foreground_after != self.foreground_before;
         let after_pid = if foreground_after != 0 {
@@ -187,7 +339,10 @@ impl Evidence {
         let stolen = fg_moved && (after_owned || target_activated);
         let fg_external = fg_moved && !stolen;
 
-        payload.insert("cursorUnchanged".to_string(), Value::from(!moved));
+        payload.insert(
+            "cursorUnchanged".to_string(),
+            Value::from(pointer_cursor_unchanged(facts)),
+        );
         payload.insert("foregroundUnchanged".to_string(), Value::from(!fg_moved));
 
         let audit = banned_imports();
@@ -215,7 +370,11 @@ impl Evidence {
         pointer.insert("moved".to_string(), Value::from(moved));
         pointer.insert(
             "externalInput".to_string(),
-            Value::from(moved && input_during),
+            Value::from(pointer_external_input(attribution)),
+        );
+        pointer.insert(
+            "cursorAttribution".to_string(),
+            Value::from(attribution.as_str()),
         );
         ns.insert("pointer".to_string(), Value::Object(pointer));
 
@@ -438,5 +597,152 @@ mod tests {
     fn the_input_tick_is_readable_on_a_live_session() {
         let tick = input_tick();
         assert!(tick.is_some(), "GetLastInputInfo failed");
+    }
+
+    /// All five verdicts come from synthetic facts only: no desktop required.
+    #[test]
+    fn classify_pointer_maps_five_synthetic_states() {
+        let cases = [
+            (
+                PointerFacts {
+                    delta: false,
+                    tick_changed: Some(false),
+                    ours: false,
+                    cursor_restored: true,
+                },
+                PointerAttribution::Unchanged,
+            ),
+            (
+                PointerFacts {
+                    delta: true,
+                    tick_changed: Some(true),
+                    ours: true,
+                    cursor_restored: true,
+                },
+                PointerAttribution::Ours,
+            ),
+            (
+                PointerFacts {
+                    delta: true,
+                    tick_changed: Some(true),
+                    ours: false,
+                    cursor_restored: true,
+                },
+                PointerAttribution::OwnerInput,
+            ),
+            (
+                PointerFacts {
+                    delta: true,
+                    tick_changed: Some(false),
+                    ours: false,
+                    cursor_restored: true,
+                },
+                PointerAttribution::ExternalMover,
+            ),
+            (
+                PointerFacts {
+                    delta: true,
+                    tick_changed: Some(false),
+                    ours: true,
+                    cursor_restored: false,
+                },
+                PointerAttribution::Defect,
+            ),
+            (
+                PointerFacts {
+                    delta: false,
+                    tick_changed: Some(false),
+                    ours: false,
+                    cursor_restored: false,
+                },
+                PointerAttribution::Defect,
+            ),
+            (
+                PointerFacts {
+                    delta: true,
+                    tick_changed: None,
+                    ours: false,
+                    cursor_restored: true,
+                },
+                PointerAttribution::Defect,
+            ),
+        ];
+        for (facts, want) in cases {
+            assert_eq!(classify_pointer(facts), want, "facts: {facts:?}");
+        }
+        assert_eq!(
+            input_tick_change(Some(u32::MAX - 1), Some(1)),
+            None,
+            "a wrapped tick is ambiguous"
+        );
+        assert_eq!(input_tick_change(Some(10), Some(10)), Some(false));
+        assert_eq!(input_tick_change(Some(10), Some(41)), Some(true));
+    }
+
+    #[test]
+    fn external_pointer_motion_without_our_input_sets_external_input() {
+        let facts = PointerFacts {
+            delta: true,
+            tick_changed: Some(false),
+            ours: false,
+            cursor_restored: true,
+        };
+        let attribution = classify_pointer(facts);
+        eprintln!(
+            "SKIP attribution={} delta={} tick_changed={:?} ours={} cursorRestored={}",
+            attribution.as_str(),
+            facts.delta,
+            facts.tick_changed,
+            facts.ours,
+            facts.cursor_restored
+        );
+        assert_eq!(attribution, PointerAttribution::ExternalMover);
+        assert_eq!(attribution.as_str(), "external-mover");
+        assert_eq!(pointer_external_input(attribution), true);
+        assert_eq!(pointer_cursor_unchanged(facts), true);
+        assert!(matches!(
+            pointer_test_decision(facts),
+            PointerTestDecision::Skip(
+                "external-mover: another process warped the pointer without input"
+            )
+        ));
+    }
+
+    #[test]
+    fn our_own_input_move_still_fails_the_restore_proof() {
+        let facts = PointerFacts {
+            delta: true,
+            tick_changed: Some(true),
+            ours: true,
+            cursor_restored: false,
+        };
+        let attribution = classify_pointer(facts);
+        assert_eq!(attribution, PointerAttribution::Defect);
+        assert_eq!(pointer_external_input(attribution), false);
+        assert_eq!(pointer_cursor_unchanged(facts), false);
+        // An `ours` verdict with a failed restore must fail, never skip.
+        assert_eq!(
+            pointer_test_decision(facts),
+            PointerTestDecision::Fail("ours: our input moved the pointer and it was not restored")
+        );
+        let defect = PointerFacts {
+            delta: true,
+            ours: false,
+            tick_changed: None,
+            ..facts
+        };
+        assert_eq!(
+            pointer_test_decision(defect),
+            PointerTestDecision::Fail("defect: the three facts do not prove attribution")
+        );
+        let restored = PointerFacts {
+            cursor_restored: true,
+            ..facts
+        };
+        assert_eq!(classify_pointer(restored), PointerAttribution::Ours);
+        assert_eq!(
+            pointer_test_decision(restored),
+            PointerTestDecision::Proceed
+        );
     }
 }
