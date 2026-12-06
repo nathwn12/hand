@@ -829,13 +829,13 @@ pub fn uia_element_list(hwnd: HWND, max_depth: i64, offset: usize) -> Result<Uia
     )?
 }
 
+/// One uncapped walk: accepted entries, truncated flag, depth-capped flag.
+pub type ElementWalk = (Vec<Map<String, Value>>, bool, bool);
+
 /// Whole tree in one pass, uncapped: accepted entries, truncated and
 /// depth-capped flags. Filtered discovery pages this result in memory rather
 /// than re-walking the tree for every 200-entry page.
-pub fn uia_element_walk_all(
-    hwnd: HWND,
-    max_depth: i64,
-) -> Result<(Vec<Map<String, Value>>, bool, bool), String> {
+pub fn uia_element_walk_all(hwnd: HWND, max_depth: i64) -> Result<ElementWalk, String> {
     let h = hwnd as i64;
     crate::deadline::bound(
         crate::deadline::Family::Uia,

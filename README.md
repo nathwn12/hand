@@ -92,13 +92,13 @@ Build from source with `cargo build --release`. Check the build with `.\target\r
 
 MCP defines a stdio transport. The client launches the server as a child process, writes newline-delimited JSON-RPC to stdin, and reads JSON-RPC from stdout. hand follows that contract. It speaks newline-delimited JSON-RPC 2.0 on stdio, and stdout carries protocol frames only. Any host that can spawn a local stdio server can run hand on Windows x64.
 
-The blocks below use the pinned launcher `npx -y hand-mcp@0.6.6 mcp`. Verify it first:
+The blocks below use the launcher `npx -y hand-mcp mcp`. Verify it first:
 
 ```sh
 npx -y hand-mcp --version
 ```
 
-#### Claude Desktop
+### Claude Desktop
 
 File: `%APPDATA%\Claude\claude_desktop_config.json`
 
@@ -107,7 +107,7 @@ File: `%APPDATA%\Claude\claude_desktop_config.json`
   "mcpServers": {
     "hand": {
       "command": "npx",
-      "args": ["-y", "hand-mcp@0.6.6", "mcp"]
+      "args": ["-y", "hand-mcp", "mcp"]
     }
   }
 }
@@ -120,7 +120,7 @@ Restart Claude Desktop after editing the file.
 CLI:
 
 ```sh
-claude mcp add --transport stdio hand -- npx -y hand-mcp@0.6.6 mcp
+claude mcp add --transport stdio hand -- npx -y hand-mcp mcp
 ```
 
 Project config, at `.mcp.json` in the project root:
@@ -130,7 +130,7 @@ Project config, at `.mcp.json` in the project root:
   "mcpServers": {
     "hand": {
       "command": "npx",
-      "args": ["-y", "hand-mcp@0.6.6", "mcp"]
+      "args": ["-y", "hand-mcp", "mcp"]
     }
   }
 }
@@ -145,7 +145,7 @@ File: `~/.codex/config.toml`. Use `.codex/config.toml` in a trusted project for 
 ```toml
 [mcp_servers.hand]
 command = "npx"
-args = ["-y", "hand-mcp@0.6.6", "mcp"]
+args = ["-y", "hand-mcp", "mcp"]
 ```
 
 Codex shares this config across the CLI, the IDE extension, and the ChatGPT desktop app.
@@ -160,7 +160,7 @@ File: workspace-root `.mcp.json`, or `~/.copilot/mcp-config.json` for all worksp
     "hand": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "hand-mcp@0.6.6", "mcp"]
+      "args": ["-y", "hand-mcp", "mcp"]
     }
   }
 }
@@ -213,7 +213,7 @@ Read [PRIVACY.md](PRIVACY.md) for the data list, local storage paths, recipients
 
 ## Compatibility, limits, and releasing
 
-- Windows 10 or 11, x64. Node 22.14.0 or newer runs the launcher. Rust 1.95 builds the source.
+- Windows 10 or 11, x64. Node 22.14 or newer runs the launcher. Rust 1.95 builds the source.
 - The first browser start downloads Chrome for Testing, about 205 MB, from Google storage. Later starts reuse the cache.
 - WebP screenshot `size` parsing is implemented but has not been checked against a live capture. Screenshot byte size has no fixed target.
 - Attached external browsers survive a clean detach. A restore cut at the EOF drain bound is unverified.

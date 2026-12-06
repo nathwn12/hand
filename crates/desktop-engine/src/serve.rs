@@ -2420,7 +2420,7 @@ mod tests {
         for e in els {
             let o = e.as_object().expect("entry");
             let fields: Vec<&str> = o.keys().map(String::as_str).collect();
-            let expected: Vec<&str> = crate::shot::COMPACT_ELEMENT_KEYS.iter().copied().collect();
+            let expected: Vec<&str> = crate::shot::COMPACT_ELEMENT_KEYS.to_vec();
             assert_eq!(fields, expected, "compact entry fields changed: {fields:?}");
             assert!(!o.contains_key("win"), "compact must omit win");
             assert!(!o.contains_key("hwnd"), "compact must omit hwnd");
@@ -2470,7 +2470,7 @@ mod tests {
                 .as_array()
                 .expect("elements")
                 .iter()
-                .any(|e| e["auto_id"] == Value::from(aid.clone())),
+                .any(|e| e["auto_id"].as_str() == Some(aid.as_str())),
             "auto_id query must match case-insensitively: {by_aid}"
         );
         let none = elements_payload(&elements_args(&[
@@ -2563,7 +2563,7 @@ mod tests {
             .as_array()
             .expect("elements")
             .iter()
-            .find(|e| e["name"] == Value::from("OK"))
+            .find(|e| e["name"].as_str() == Some("OK"))
             .expect("fixture must list OK");
         let fp = ok["fp"].as_str().expect("fp").to_string();
         let selectors = [
