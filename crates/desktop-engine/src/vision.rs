@@ -5,7 +5,11 @@
 //! or from a flat bitmap's unobservable stacking order.
 
 use serde_json::{json, Map, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+// Process-wide and never reset; callers read deltas around one tool call.
+pub static OCR_ENGINE_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// One OCR word in frame pixels. Windows.Media.Ocr reports a word's
 /// BoundingRect in DIPs of the decoded software bitmap; a PNG without DPI
@@ -84,6 +88,7 @@ pub fn ocr_png(png: &[u8]) -> Result<Vec<Word>, OcrUnavailable> {
     if r(langs.Size())? == 0 {
         return Err(OcrUnavailable::NoLanguage);
     }
+    OCR_ENGINE_COUNT.fetch_add(1, Ordering::Relaxed);
     let engine = r(OcrEngine::TryCreateFromUserProfileLanguages())?;
     let stream = r(InMemoryRandomAccessStream::new())?;
     let writer = r(DataWriter::CreateDataWriter(&stream))?;

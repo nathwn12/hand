@@ -1613,6 +1613,18 @@ pub fn call_tool(id: Value, id_key: &str, params: Value) -> Option<Value> {
     serve::hand_call(id, id_key, params)
 }
 
+/// Point-in-time locator counters. Values accumulate per process; callers subtract.
+pub fn baseline_snapshot() -> Value {
+    use std::sync::atomic::Ordering::Relaxed;
+    serde_json::json!({
+        "walk_count": uia::WALK_COUNT.load(Relaxed),
+        "walk_ns": uia::WALK_NS.load(Relaxed),
+        "expect_fp_refusal_count": burst::EXPECT_FP_REFUSAL_COUNT.load(Relaxed),
+        "ambiguous_refusal_count": burst::AMBIGUOUS_REFUSAL_COUNT.load(Relaxed),
+        "ocr_engine_count": vision::OCR_ENGINE_COUNT.load(Relaxed),
+    })
+}
+
 /// Publish the cancellation token for a call before it is handed to a worker
 /// thread. A cancel that arrives before execution is not lost: the worker
 /// reuses this token instead of registering a fresh one.

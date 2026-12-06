@@ -16,6 +16,7 @@ use crate::{
 };
 use base64::Engine as _;
 use serde_json::{Map, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
@@ -28,6 +29,10 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+// Process-wide and never reset; callers read deltas around one tool call.
+pub static EXPECT_FP_REFUSAL_COUNT: AtomicU64 = AtomicU64::new(0);
+pub static AMBIGUOUS_REFUSAL_COUNT: AtomicU64 = AtomicU64::new(0);
 
 const M_WHEEL: u32 = 0x0800;
 const M_HWHEEL: u32 = 0x1000;
@@ -2251,6 +2256,15 @@ type MatchOut = (
     Option<Vec<Map<String, Value>>>,
 );
 
+fn resolution_label(mcands: &Option<Vec<Map<String, Value>>>) -> &'static str {
+    if mcands.is_some() {
+        AMBIGUOUS_REFUSAL_COUNT.fetch_add(1, Ordering::Relaxed);
+        "ambiguous"
+    } else {
+        "not-found"
+    }
+}
+
 /// `focus_window`'s legacy `title`/`hwnd` arguments resolved to the SAME
 /// `TargetLock` every other verb uses. A bare hwnd is a recyclable handle:
 /// `IsWindow` on it can be true for a *different* window than the caller
@@ -2337,6 +2351,7 @@ fn colliding_selector_refusal(
     }
     let collisions = same.len();
     let candidates: Vec<Map<String, Value>> = same.into_iter().map(element_public).collect();
+    EXPECT_FP_REFUSAL_COUNT.fetch_add(1, Ordering::Relaxed);
     Some((
         None,
         Some(format!(
@@ -2598,6 +2613,7 @@ fn check_expect_fp(
         if !required {
             return None;
         }
+        EXPECT_FP_REFUSAL_COUNT.fetch_add(1, Ordering::Relaxed);
         return Some(FpRefusal {
             code: EXPECT_FP_REQUIRED,
             resolution: "expect_fp_required",
@@ -2611,6 +2627,7 @@ fn check_expect_fp(
     if got == want {
         return None;
     }
+    EXPECT_FP_REFUSAL_COUNT.fetch_add(1, Ordering::Relaxed);
     Some(FpRefusal {
         code: "stale_ref",
         resolution: "stale",
@@ -4262,11 +4279,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("error".to_string(), Value::from(me));
                         d.insert(
                             "resolution".to_string(),
-                            Value::from(if mcands.is_some() {
-                                "ambiguous"
-                            } else {
-                                "not-found"
-                            }),
+                            Value::from(resolution_label(&mcands)),
                         );
                         if let Some(c) = mcands {
                             d.insert(
@@ -4387,11 +4400,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("error".to_string(), Value::from(me));
                     d.insert(
                         "resolution".to_string(),
-                        Value::from(if mcands.is_some() {
-                            "ambiguous"
-                        } else {
-                            "not-found"
-                        }),
+                        Value::from(resolution_label(&mcands)),
                     );
                     if let Some(c) = mcands {
                         d.insert(
@@ -4614,11 +4623,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("error".to_string(), Value::from(me));
                         d.insert(
                             "resolution".to_string(),
-                            Value::from(if mcands.is_some() {
-                                "ambiguous"
-                            } else {
-                                "not-found"
-                            }),
+                            Value::from(resolution_label(&mcands)),
                         );
                         if let Some(c) = mcands {
                             d.insert(
@@ -5464,11 +5469,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("error".to_string(), Value::from(me));
                     d.insert(
                         "resolution".to_string(),
-                        Value::from(if mcands.is_some() {
-                            "ambiguous"
-                        } else {
-                            "not-found"
-                        }),
+                        Value::from(resolution_label(&mcands)),
                     );
                     if let Some(c) = mcands {
                         d.insert(
@@ -5695,11 +5696,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("error".to_string(), Value::from(me));
                         d.insert(
                             "resolution".to_string(),
-                            Value::from(if mcands.is_some() {
-                                "ambiguous"
-                            } else {
-                                "not-found"
-                            }),
+                            Value::from(resolution_label(&mcands)),
                         );
                         if let Some(c) = mcands {
                             d.insert(
