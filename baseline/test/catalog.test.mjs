@@ -262,14 +262,26 @@ test("a duplicate tool name is rejected", () => {
   assert.deepEqual(report.duplicateNames.candidate, [candidate.tools[0].name]);
 });
 
-test("a rewritten description is always drift: none are declared in the compact baseline", () => {
+test("an undeclared description rewrite is drift; declared rewrites are allowances", () => {
   const candidate = prefixed();
   const navigate = candidate.tools.find((tool) => tool.name === "browser_navigate");
   navigate.description = "Go somewhere";
   const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
-  assert.equal(report.ok, false, "a description is pinned exactly like a schema");
+  assert.equal(report.ok, false, "a description is pinned unless its rewrite is declared");
   assert.deepEqual(report.metadataDrift.map((entry) => `${entry.tool} ${entry.kind}`), ["browser_navigate description"]);
-  assert.deepEqual(DECLARED_ADDITIONS.metadata.description, []);
+  assert.ok(
+    DECLARED_ADDITIONS.metadata.description.length > 0,
+    "a declared description rewrite exists",
+  );
+  assert.ok(
+    !DECLARED_ADDITIONS.metadata.description.includes("browser_navigate"),
+    "browser_navigate must stay undeclared for this negative case",
+  );
+  assert.deepEqual(
+    report.declaredAdditions.filter((entry) => entry.kind === "metadata.description").map((entry) => entry.tool).sort(),
+    [...DECLARED_ADDITIONS.metadata.description].sort(),
+    "every declared description rewrite is an allowance, never drift",
+  );
 });
 
 test("a title difference is always a failure", () => {

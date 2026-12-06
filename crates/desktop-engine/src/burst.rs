@@ -2069,13 +2069,24 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
             ),
             None => ("name".to_string(), elem_s.trim().to_string()),
         };
-        if !["name", "auto_id", "autoid", "automationid", "id", "path"].contains(&ekind.as_str()) {
+        if ![
+            "name",
+            "auto_id",
+            "autoid",
+            "automationid",
+            "id",
+            "path",
+            "ref",
+            "key",
+        ]
+        .contains(&ekind.as_str())
+        {
             return wf_done(
                 t0,
                 false,
                 false,
                 Some(format!(
-                    "unknown element selector kind \"{ekind}\" (want name:|auto_id:|path:)"
+                    "unknown element selector kind \"{ekind}\" (want name:|auto_id:|path:|ref:|key:)"
                 )),
             );
         }
@@ -2304,6 +2315,39 @@ fn element_public(e: &Map<String, Value>) -> Map<String, Value> {
     m
 }
 
+/// Both snapshot-local selectors are positional: key ordinals are per-walk
+/// and ref paths are raw child indices. When the fresh walk holds the same
+/// fingerprint twice, neither names one control and expect_fp accepts either,
+/// so refuse with candidates instead of retargeting silently.
+fn colliding_selector_refusal(
+    entries: &[Map<String, Value>],
+    selector: &str,
+    kind: &str,
+    fp: &str,
+) -> Option<MatchOut> {
+    if fp.is_empty() {
+        return None;
+    }
+    let same: Vec<&Map<String, Value>> = entries
+        .iter()
+        .filter(|e| entry_str(e, "fp") == fp)
+        .collect();
+    if same.len() < 2 {
+        return None;
+    }
+    let collisions = same.len();
+    let candidates: Vec<Map<String, Value>> = same.into_iter().map(element_public).collect();
+    Some((
+        None,
+        Some(format!(
+            "ambiguous {kind} \"{selector}\": fingerprint {fp} occurs {collisions} times in \
+             this fresh walk. {kind}: is snapshot-local and cannot name one control; fp is \
+             identity, not position, so expect_fp cannot disambiguate identical controls. Use \
+             a selector that matches one control (name:, auto_id: or path:). Nothing was sent."
+        )),
+        Some(candidates),
+    ))
+}
 fn match_element(
     entries: &[Map<String, Value>],
     spec: Option<&Value>,
@@ -2358,11 +2402,37 @@ fn match_element(
         } else {
             exact
         }
+    } else if kind == "ref" || kind == "key" {
+        let keys = crate::shot::element_keys(entries);
+        let fp = if kind == "key" {
+            val.split('#').next().unwrap_or("").to_string()
+        } else {
+            entries
+                .iter()
+                .find(|e| entry_str(e, "ref") == val)
+                .map(|e| entry_str(e, "fp").to_string())
+                .unwrap_or_default()
+        };
+        if let Some(refusal) = colliding_selector_refusal(entries, &s, &kind, &fp) {
+            return refusal;
+        }
+        entries
+            .iter()
+            .zip(keys.iter())
+            .filter(|(e, k)| {
+                if kind == "ref" {
+                    entry_str(e, "ref") == val
+                } else {
+                    k.as_str() == val
+                }
+            })
+            .map(|(e, _)| e.clone())
+            .collect()
     } else {
         return (
             None,
             Some(format!(
-                "unknown element selector kind \"{kind}\" (want name:|auto_id:|path:)"
+                "unknown element selector kind \"{kind}\" (want name:|auto_id:|path:|ref:|key:)"
             )),
             None,
         );
@@ -7164,6 +7234,70 @@ mod tests {
     }
 
     #[test]
+    fn ref_selector_resolves_under_dry_run_with_expect_fp() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg) = fixture_bg();
+        let _ = fx.hwnd();
+        let (r, _, fp) = live_ok_ref_key_fp(fx.hwnd());
+        let element = format!("ref:{r}");
+        let actions =
+            vec![serde_json::json!({"type": "invoke", "element": element, "expect_fp": fp})];
+        let (_, first) = burst_bg(&actions, &bg, true);
+        assert_eq!(first.get("ok"), Some(&Value::from(true)), "{first:?}");
+        assert_eq!(
+            first.get("resolution").and_then(|v| v.as_str()),
+            Some("found"),
+            "{first:?}"
+        );
+    }
+
+    #[test]
+    fn key_selector_resolves_under_dry_run_with_expect_fp() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg) = fixture_bg();
+        let _ = fx.hwnd();
+        let (_, key, fp) = live_ok_ref_key_fp(fx.hwnd());
+        let element = format!("key:{key}");
+        let actions =
+            vec![serde_json::json!({"type": "invoke", "element": element, "expect_fp": fp})];
+        let (_, first) = burst_bg(&actions, &bg, true);
+        assert_eq!(first.get("ok"), Some(&Value::from(true)), "{first:?}");
+        assert_eq!(
+            first.get("resolution").and_then(|v| v.as_str()),
+            Some("found"),
+            "{first:?}"
+        );
+    }
+
+    #[test]
+    fn key_selector_with_wrong_expect_fp_is_still_stale() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg) = fixture_bg();
+        let _ = fx.hwnd();
+        let (_, key, fp) = live_ok_ref_key_fp(fx.hwnd());
+        let wrong = if fp == "0".repeat(16) {
+            "1".repeat(16)
+        } else {
+            "0".repeat(16)
+        };
+        let element = format!("key:{key}");
+        let actions =
+            vec![serde_json::json!({"type": "invoke", "element": element, "expect_fp": wrong})];
+        let (_, first) = burst_bg(&actions, &bg, true);
+        assert_eq!(first.get("ok"), Some(&Value::from(false)), "{first:?}");
+        assert_eq!(
+            first.get("code").and_then(|v| v.as_str()),
+            Some("stale_ref"),
+            "{first:?}"
+        );
+        assert_eq!(
+            first.get("resolution").and_then(|v| v.as_str()),
+            Some("stale"),
+            "{first:?}"
+        );
+    }
+
+    #[test]
     fn scroll_wheel_flag_data_and_bounds() {
         assert_eq!(scroll_wheel("v", 1), Ok((M_WHEEL, 120)));
         assert_eq!(scroll_wheel("v", -3), Ok((M_WHEEL, (-360i32) as u32)));
@@ -8109,7 +8243,7 @@ mod tests {
         );
         let mut b = Map::new();
         b.insert("kind".to_string(), Value::from("element"));
-        b.insert("element".to_string(), Value::from("ref:12.3"));
+        b.insert("element".to_string(), Value::from("bogus:12.3"));
         b.insert("timeout_ms".to_string(), Value::from(0));
         let r2 = wait_for(&b, &t0);
         assert_eq!(r2.get("ok"), Some(&Value::from(false)));
@@ -8118,7 +8252,7 @@ mod tests {
                 .and_then(|e| e.as_str())
                 .unwrap_or("")
                 .contains("unknown element selector kind"),
-            "ref: must be rejected, got: {r2:?}"
+            "an unknown kind must be rejected, got: {r2:?}"
         );
         let mut c = Map::new();
         c.insert("kind".to_string(), Value::from("element"));
@@ -8235,33 +8369,201 @@ mod tests {
         m.insert("invokable".to_string(), Value::from(true));
         m.insert("path".to_string(), Value::from(path));
         m.insert("ref".to_string(), Value::from(format!("{win}.{path}")));
+        m.insert(
+            "fp".to_string(),
+            Value::from(crate::shot::element_fp("Button", name, "", true)),
+        );
         m
     }
 
     #[test]
-    fn ref_selector_rejected_names_accepted_forms() {
+    fn ref_selector_resolves_the_exact_enumeration_ref() {
         let _g = crate::fixture::desktop();
         let entries = vec![
             ref_entry(199210, "0", "Cancel"),
             ref_entry(199210, "0.3.1", "OK"),
         ];
-        for bad in ["ref:199210.0.3.1", "ref:199210.0.9", "ref:abc", "ref:"] {
-            let (hit, err, _) = match_element(&entries, Some(&Value::from(bad)), None);
-            assert!(hit.is_none(), "{bad} must not resolve");
-            let e = err.expect("ref selector must be rejected, never silent");
-            assert!(
-                e.contains("unknown element selector kind"),
-                "ref selector needs the unknown-kind shape, got: {e}"
-            );
-            assert!(
-                e.contains("(want name:|auto_id:|path:)"),
-                "rejection must name the accepted forms, got: {e}"
-            );
-            assert!(
-                !e.contains("ref:"),
-                "rejection must not advertise a ref: selector, got: {e}"
+        let (hit, err, _) = match_element(&entries, Some(&Value::from("ref:199210.0.3.1")), None);
+        assert!(err.is_none(), "ref must resolve without an error: {err:?}");
+        assert_eq!(
+            hit.expect("ref hit").get("name").and_then(Value::as_str),
+            Some("OK")
+        );
+        let (miss, err, _) = match_element(&entries, Some(&Value::from("ref:199210.0.9")), None);
+        assert!(miss.is_none());
+        assert!(
+            err.as_deref()
+                .expect("a missing ref must be typed")
+                .contains("no element matching"),
+            "missing ref must be a not-found error, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn key_selector_resolves_unique_fingerprints() {
+        let _g = crate::fixture::desktop();
+        let mut ok = ref_entry(199210, "0", "OK");
+        ok.insert("fp".to_string(), Value::from("deadbeefdeadbeef"));
+        let entries = vec![ok, ref_entry(199210, "0.3.1", "Cancel")];
+        let keys = crate::shot::element_keys(&entries);
+        assert_eq!(keys[0], "deadbeefdeadbeef#0");
+        for (i, key) in keys.iter().enumerate() {
+            let (hit, err, _) =
+                match_element(&entries, Some(&Value::from(format!("key:{key}"))), None);
+            assert!(err.is_none(), "{key} must resolve: {err:?}");
+            assert_eq!(
+                hit.expect("key hit").get("path").and_then(Value::as_str),
+                Some(entries[i]["path"].as_str().unwrap())
             );
         }
+        let (miss, err, _) =
+            match_element(&entries, Some(&Value::from("key:deadbeefdeadbeef#9")), None);
+        assert!(miss.is_none());
+        assert!(
+            err.as_deref()
+                .expect("a missing key must be typed")
+                .contains("no element matching"),
+            "missing key must be a not-found error, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn key_selector_refuses_when_a_duplicate_is_inserted_before_the_target() {
+        let _g = crate::fixture::desktop();
+        let fp = "deadbeefdeadbeef";
+        let mut before = vec![
+            ref_entry(199210, "0", "OK"),
+            ref_entry(199210, "0.3.1", "OK"),
+        ];
+        for e in &mut before {
+            e.insert("fp".to_string(), Value::from(fp));
+        }
+        let old_key = crate::shot::element_keys(&before)[1].clone();
+        // Insert an identical control earlier: the target shifts to a new
+        // path and its old ordinal now names the inserted control.
+        let mut after = vec![
+            ref_entry(199210, "0", "OK"),
+            ref_entry(199210, "0.1", "OK"),
+            ref_entry(199210, "0.3.1", "OK"),
+        ];
+        for e in &mut after {
+            e.insert("fp".to_string(), Value::from(fp));
+        }
+        let (hit, err, cands) =
+            match_element(&after, Some(&Value::from(format!("key:{old_key}"))), None);
+        assert!(
+            hit.is_none(),
+            "an old key must never silently retarget: {hit:?}"
+        );
+        let e = err.expect("a shifted fp must be rejected explicitly");
+        assert!(e.contains("ambiguous key"), "{e}");
+        assert!(cands.is_some(), "the refusal must carry candidates: {e}");
+    }
+
+    #[test]
+    fn ref_selector_refuses_when_a_duplicate_is_inserted_before_the_target() {
+        let _g = crate::fixture::desktop();
+        let fp = "deadbeefdeadbeef";
+        let snapshot_ref = ref_entry(199210, "0.3.1", "OK");
+        let old_ref = entry_str(&snapshot_ref, "ref").to_string();
+        // One identical control is inserted ahead of the one the snapshot
+        // named: the ref path now names the inserted control while expect_fp
+        // would accept either. The fresh walk must refuse, not retarget.
+        let mut after = vec![
+            ref_entry(199210, "0", "OK"),
+            ref_entry(199210, "0.1", "OK"),
+            ref_entry(199210, "0.3.1", "OK"),
+        ];
+        for e in &mut after {
+            e.insert("fp".to_string(), Value::from(fp));
+        }
+        let (hit, err, cands) =
+            match_element(&after, Some(&Value::from(format!("ref:{old_ref}"))), None);
+        assert!(hit.is_none(), "a shifted ref must never retarget: {hit:?}");
+        let e = err.expect("a duplicated fingerprint must be rejected explicitly");
+        assert!(e.contains("ambiguous ref"), "{e}");
+        assert!(
+            !e.contains("only stable selector"),
+            "ref is positional, not a stable identity: {e}"
+        );
+        assert!(
+            !e.contains("pass index"),
+            "index is not consulted before a collision refusal: {e}"
+        );
+        assert_eq!(
+            cands
+                .expect("collision refusal must carry candidates")
+                .len(),
+            3,
+            "all colliding controls must be named: {e}"
+        );
+    }
+
+    #[test]
+    fn keys_from_paged_and_depth_limited_walks_resolve_in_the_full_walk() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg) = fixture_bg();
+        let hwnd = fx.hwnd();
+        for (depth, offset) in [(crate::UIA_DEPTH_LIMIT, 1usize), (1i64, 0usize)] {
+            let page = crate::shot::element_model(hwnd, depth, offset);
+            let keys = crate::shot::element_keys(&page.entries);
+            let (key, fp) = page
+                .entries
+                .iter()
+                .zip(keys.iter())
+                .find(|(e, _)| entry_str(e, "role") == "Button" && entry_str(e, "name") == "OK")
+                .map(|(e, k)| (k.clone(), entry_str(e, "fp")))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "walk depth={depth} offset={offset} must list OK: {:?}",
+                        page.entries
+                    )
+                });
+            let element = format!("key:{key}");
+            let actions =
+                vec![serde_json::json!({"type": "invoke", "element": element, "expect_fp": fp})];
+            let (_, first) = burst_bg(&actions, &bg, true);
+            assert_eq!(
+                first.get("ok"),
+                Some(&Value::from(true)),
+                "depth={depth} offset={offset}: {first:?}"
+            );
+            assert_eq!(
+                first.get("resolution").and_then(Value::as_str),
+                Some("found"),
+                "depth={depth} offset={offset}: {first:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_selectors_keep_their_precedence_and_matching_rules() {
+        let _g = crate::fixture::desktop();
+        let mut ok = ref_entry(199210, "0.3.1", "OK");
+        ok.insert("auto_id".to_string(), Value::from("100"));
+        let entries = vec![ref_entry(199210, "0", "Cancel"), ok];
+        for (selector, want) in [
+            ("name:OK", "OK"),
+            ("name:o", "OK"),
+            ("auto_id:100", "OK"),
+            ("path:0.3.1", "OK"),
+        ] {
+            let (hit, err, _) = match_element(&entries, Some(&Value::from(selector)), None);
+            assert!(err.is_none(), "{selector} must resolve: {err:?}");
+            assert_eq!(
+                hit.expect(selector).get("name").and_then(Value::as_str),
+                Some(want)
+            );
+        }
+        let unknown = "bogus:OK";
+        let (hit, err, _) = match_element(&entries, Some(&Value::from(unknown)), None);
+        assert!(hit.is_none());
+        let e = err.expect("an unknown kind must stay typed");
+        assert!(e.contains("unknown element selector kind"), "got: {e}");
+        assert!(
+            e.contains("(want name:|auto_id:|path:|ref:|key:)"),
+            "the error must name every accepted form, got: {e}"
+        );
     }
 
     fn burst_bg(actions: &[Value], bg: &str, dry_run: bool) -> (String, Map<String, Value>) {
@@ -8334,7 +8636,7 @@ mod tests {
     }
 
     #[test]
-    fn set_value_ref_rejected_like_invoke() {
+    fn set_value_ref_still_refused_on_owner_desktop() {
         let _g = crate::fixture::desktop();
         let (fx, bg) = fixture_bg();
         let _ = fx.hwnd();
@@ -8377,6 +8679,17 @@ mod tests {
             .find(|e| entry_str(e, key) == want)
             .map(|e| entry_str(e, "fp"))
             .unwrap_or_else(|| panic!("the walk must list {key}:{want}"))
+    }
+
+    fn live_ok_ref_key_fp(hwnd: HWND) -> (String, String, String) {
+        let m = element_model(hwnd, crate::UIA_DEPTH_LIMIT, 0);
+        let keys = crate::shot::element_keys(&m.entries);
+        m.entries
+            .iter()
+            .zip(keys.iter())
+            .find(|(e, _)| entry_str(e, "role") == "Button" && entry_str(e, "name") == "OK")
+            .map(|(e, k)| (entry_str(e, "ref"), k.clone(), entry_str(e, "fp")))
+            .unwrap_or_else(|| panic!("the walk must list the OK button"))
     }
 
     fn edit_paths() -> (crate::fixture::Fixture, String, String, String) {

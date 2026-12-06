@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+/// Filtered list has matches, but this `offset` starts past its last entry.
+pub const ELEMENT_PAGE_PAST_END: &str = "page_past_end";
+
 /// The pixel frame one capture samples. Window is the DWM frame bounds
 /// (title bar + borders, what PrintWindow and DXGI already produce); Client
 /// is the client area only. A capture picks exactly one and names it.
@@ -596,9 +599,9 @@ fn role_of_class(cls: &str) -> &str {
 /// past the returned page).
 type ElementPage = (Vec<Map<String, Value>>, bool, Option<usize>);
 
-fn win32_element_list(hwnd: HWND, offset: usize) -> Result<ElementPage, String> {
+fn win32_element_walk(hwnd: HWND, offset: usize, cap: usize) -> Result<ElementPage, String> {
     let kids = enum_child_windows(hwnd)?;
-    let mut pager = crate::uia::Pager::new(offset, ELEMENT_CAP);
+    let mut pager = crate::uia::Pager::new(offset, cap);
     let mut entries: Vec<Map<String, Value>> = Vec::new();
     for (i, h) in kids.iter().enumerate() {
         let name = unsafe { win_text(*h) };
@@ -658,6 +661,10 @@ fn win32_element_list(hwnd: HWND, offset: usize) -> Result<ElementPage, String> 
     Ok((entries, truncated, next_offset))
 }
 
+fn win32_element_list(hwnd: HWND, offset: usize) -> Result<ElementPage, String> {
+    win32_element_walk(hwnd, offset, ELEMENT_CAP)
+}
+
 pub struct ElementModel {
     pub entries: Vec<Map<String, Value>>,
     pub truncated: bool,
@@ -697,6 +704,60 @@ pub fn element_fp(role: &str, name: &str, auto_id: &str, invokable: bool) -> Str
         h = h.wrapping_mul(0x100000001b3);
     }
     format!("{h:016x}")
+}
+
+fn entry_text<'a>(entry: &'a Map<String, Value>, field: &str) -> &'a str {
+    entry.get(field).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Ordinals count only earlier entries with the same fp in the same walk, so
+/// identical controls get distinct keys without changing fp itself.
+pub fn element_keys(entries: &[Map<String, Value>]) -> Vec<String> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    entries
+        .iter()
+        .map(|entry| {
+            let fp = entry_text(entry, "fp");
+            let ordinal = seen.entry(fp.to_string()).or_insert(0);
+            let key = format!("{fp}#{ordinal}");
+            *ordinal += 1;
+            key
+        })
+        .collect()
+}
+
+pub fn attach_element_keys(entries: &mut [Map<String, Value>]) {
+    let keys = element_keys(entries);
+    for (entry, key) in entries.iter_mut().zip(keys) {
+        entry.insert("key".to_string(), Value::from(key));
+    }
+}
+
+/// One filter predicate shared by the walk-time filter and its vector form.
+/// An omitted or empty string is no filter: callers pass "" for "unset".
+pub fn entry_matches(entry: &Map<String, Value>, query: Option<&str>, role: Option<&str>) -> bool {
+    let query = query.filter(|s| !s.is_empty()).map(str::to_lowercase);
+    let role = role.filter(|s| !s.is_empty()).map(str::to_lowercase);
+    query.as_ref().is_none_or(|q| {
+        entry_text(entry, "name").to_lowercase().contains(q)
+            || entry_text(entry, "auto_id").to_lowercase().contains(q)
+    }) && role
+        .as_ref()
+        .is_none_or(|r| entry_text(entry, "role").to_lowercase() == *r)
+}
+
+pub fn filter_element_entries(
+    entries: Vec<Map<String, Value>>,
+    query: Option<&str>,
+    role: Option<&str>,
+) -> Vec<Map<String, Value>> {
+    if query.is_none_or(|s| s.is_empty()) && role.is_none_or(|s| s.is_empty()) {
+        return entries;
+    }
+    entries
+        .into_iter()
+        .filter(|entry| entry_matches(entry, query, role))
+        .collect()
 }
 
 pub fn element_model(hwnd: HWND, max_depth: i64, offset: usize) -> ElementModel {
@@ -779,10 +840,146 @@ pub fn element_model(hwnd: HWND, max_depth: i64, offset: usize) -> ElementModel 
     }
 }
 
+/// One uncapped UIA walk, then the Win32 fallback when it yields nothing.
+/// Filtered discovery pages this result in memory: re-calling `element_model`
+/// per 200-entry page would revisit every tree node for each page.
+fn all_elements_model(hwnd: HWND, max_depth: i64) -> ElementModel {
+    let uia_avail = crate::uia::uia_available();
+    let mut uia_error: Option<String> = None;
+    match crate::uia::uia_element_walk_all(hwnd, max_depth) {
+        Ok((entries, truncated, dcapped)) if !entries.is_empty() => {
+            let mut detail = Map::new();
+            detail.insert("uia_available".to_string(), Value::from(true));
+            detail.insert("uia_error".to_string(), Value::Null);
+            detail.insert("fallback".to_string(), Value::Null);
+            detail.insert("empty".to_string(), Value::from(false));
+            detail.insert("depth_capped".to_string(), Value::from(dcapped));
+            detail.insert("depth_limit".to_string(), Value::from(max_depth));
+            return ElementModel {
+                entries,
+                truncated,
+                backend: "uia".to_string(),
+                detail,
+                next_offset: None,
+            };
+        }
+        Ok((_, _, dcapped)) => {
+            let _ = dcapped;
+        }
+        Err(e) => uia_error = Some(e),
+    }
+    let mut detail = Map::new();
+    detail.insert("uia_available".to_string(), Value::from(uia_avail));
+    detail.insert(
+        "uia_error".to_string(),
+        uia_error.clone().map(Value::from).unwrap_or(Value::Null),
+    );
+    detail.insert("fallback".to_string(), Value::from("win32"));
+    detail.insert("depth_capped".to_string(), Value::from(false));
+    detail.insert("depth_limit".to_string(), Value::from(max_depth));
+    match win32_element_walk(hwnd, 0, usize::MAX) {
+        Err(e) => {
+            detail.insert("empty".to_string(), Value::from(true));
+            detail.insert(
+                "empty_reason".to_string(),
+                Value::from(format!("win32 fallback failed: {e}")),
+            );
+            ElementModel {
+                entries: vec![],
+                truncated: false,
+                backend: "win32".to_string(),
+                detail,
+                next_offset: None,
+            }
+        }
+        Ok((entries, truncated, _)) if entries.is_empty() => {
+            let reason = format!(
+                "UIA yielded no entries{} and the win32 fallback found no children",
+                uia_error.map(|s| format!(" ({s})")).unwrap_or_default()
+            );
+            detail.insert("empty".to_string(), Value::from(true));
+            detail.insert("empty_reason".to_string(), Value::from(reason));
+            ElementModel {
+                entries: vec![],
+                truncated,
+                backend: "win32".to_string(),
+                detail,
+                next_offset: None,
+            }
+        }
+        Ok((entries, truncated, _)) => {
+            detail.insert("empty".to_string(), Value::from(false));
+            ElementModel {
+                entries,
+                truncated,
+                backend: "win32".to_string(),
+                detail,
+                next_offset: None,
+            }
+        }
+    }
+}
+
+/// Page an in-memory entry list. `next_offset` is the first entry of the
+/// following page, or None when no entry remains past this one.
+pub fn page_entries(
+    entries: Vec<Map<String, Value>>,
+    offset: usize,
+) -> (Vec<Map<String, Value>>, Option<usize>) {
+    let total = entries.len();
+    let page = entries.into_iter().skip(offset).take(ELEMENT_CAP).collect();
+    let next = (total > offset.saturating_add(ELEMENT_CAP)).then_some(offset + ELEMENT_CAP);
+    (page, next)
+}
+
+/// Filter after one walk and before the 200-entry page. A match on a later
+/// raw page stays discoverable; no match is `no_matching_elements` and an
+/// offset past the filtered end is `page_past_end`, neither of which means
+/// "the window has no controls".
+pub fn element_model_matching(
+    hwnd: HWND,
+    max_depth: i64,
+    offset: usize,
+    query: Option<&str>,
+    role: Option<&str>,
+) -> ElementModel {
+    let mut model = all_elements_model(hwnd, max_depth);
+    let raw_count = model.entries.len();
+    model.entries = filter_element_entries(std::mem::take(&mut model.entries), query, role);
+    let total = model.entries.len();
+    let (entries, next_offset) = page_entries(std::mem::take(&mut model.entries), offset);
+    model.entries = entries;
+    model.next_offset = next_offset;
+    model.truncated = model.truncated || next_offset.is_some();
+    if raw_count > 0 && total == 0 {
+        model
+            .detail
+            .insert("no_matching_elements".to_string(), Value::from(true));
+        model.detail.insert("empty".to_string(), Value::from(true));
+        model.detail.insert(
+            "empty_reason".to_string(),
+            Value::from("no_matching_elements"),
+        );
+    } else {
+        model
+            .detail
+            .insert("empty".to_string(), Value::from(model.entries.is_empty()));
+        if total > 0 && model.entries.is_empty() {
+            model
+                .detail
+                .insert("page_past_end".to_string(), Value::from(true));
+            model.detail.insert(
+                "empty_reason".to_string(),
+                Value::from(ELEMENT_PAGE_PAST_END),
+            );
+        }
+    }
+    model
+}
 /// Compact default per-entry shape for the standalone `elements` tool:
 /// everything except the raw `win` (and `hwnd` on the Win32 fallback)
 /// identifiers, which `detail=true` retains.
-pub const COMPACT_ELEMENT_KEYS: [&str; 9] = [
+pub const COMPACT_ELEMENT_KEYS: [&str; 10] = [
     "ref",
     "role",
     "name",
@@ -792,6 +989,7 @@ pub const COMPACT_ELEMENT_KEYS: [&str; 9] = [
     "invokable",
     "path",
     "fp",
+    "key",
 ];
 
 /// Project one full walk entry to the compact default shape.
@@ -922,10 +1120,9 @@ mod tests {
         e.insert("path".to_string(), Value::from("3"));
         e.insert("hwnd".to_string(), Value::from(199340));
         e.insert("ref".to_string(), Value::from("199210.3"));
-        e.insert(
-            "fp".to_string(),
-            Value::from(element_fp("Button", "OK", "2", true)),
-        );
+        let fp = element_fp("Button", "OK", "2", true);
+        e.insert("fp".to_string(), Value::from(fp.clone()));
+        e.insert("key".to_string(), Value::from(format!("{fp}#0")));
         e
     }
 
@@ -965,12 +1162,177 @@ mod tests {
                 "offscreen",
                 "invokable",
                 "path",
-                "fp"
+                "fp",
+                "key"
             ],
             "compact default must carry exactly the documented keys, got: {keys:?}"
         );
         assert!(!c.contains_key("win"), "compact must omit win");
         assert!(!c.contains_key("hwnd"), "compact must omit hwnd");
+    }
+
+    fn synthetic_entry(role: &str, name: &str, aid: &str, path: &str) -> Map<String, Value> {
+        let fp = element_fp(role, name, aid, true);
+        let mut e = Map::new();
+        e.insert("ref".to_string(), Value::from(format!("42.{path}")));
+        e.insert("role".to_string(), Value::from(role));
+        e.insert("name".to_string(), Value::from(name));
+        e.insert("auto_id".to_string(), Value::from(aid));
+        e.insert("path".to_string(), Value::from(path));
+        e.insert("fp".to_string(), Value::from(fp));
+        e
+    }
+
+    fn paths(entries: &[Map<String, Value>]) -> Vec<&str> {
+        entries.iter().map(|e| entry_text(e, "path")).collect()
+    }
+
+    #[test]
+    fn page_entries_pages_the_200_entry_boundary_in_memory() {
+        let entries: Vec<Map<String, Value>> = (0..250)
+            .map(|i| synthetic_entry("Button", &format!("OK{i}"), "", &i.to_string()))
+            .collect();
+        let (first, next) = page_entries(entries.clone(), 0);
+        assert_eq!(first.len(), 200, "first page is the full cap");
+        assert_eq!(
+            next,
+            Some(200),
+            "next_offset is the first entry of page two"
+        );
+        assert_eq!(entry_text(&first[0], "name"), "OK0");
+        assert_eq!(entry_text(&first[199], "name"), "OK199");
+        let (second, next) = page_entries(entries.clone(), 200);
+        assert_eq!(second.len(), 50, "the boundary page holds the remainder");
+        assert_eq!(next, None, "no page follows a short boundary page");
+        assert_eq!(entry_text(&second[0], "name"), "OK200");
+        let (past, next) = page_entries(entries, 250);
+        assert!(past.is_empty(), "an offset at the end returns no entries");
+        assert_eq!(next, None, "no continuation past the last entry");
+    }
+
+    #[test]
+    fn element_keys_distinguish_duplicate_fingerprints() {
+        let fp = element_fp("Button", "OK", "", true);
+        let entries = vec![
+            synthetic_entry("Button", "OK", "", "0"),
+            synthetic_entry("Edit", "", "100", "1"),
+            synthetic_entry("Button", "OK", "", "2"),
+        ];
+        let keys = element_keys(&entries);
+        assert_eq!(keys[0], format!("{fp}#0"));
+        assert_eq!(keys[2], format!("{fp}#1"));
+        let unique: std::collections::HashSet<&str> = keys.iter().map(String::as_str).collect();
+        assert_eq!(
+            unique.len(),
+            entries.len(),
+            "every key must be unique, got: {keys:?}"
+        );
+        assert_eq!(
+            keys,
+            element_keys(&entries),
+            "the same walk order must produce the same keys"
+        );
+    }
+
+    #[test]
+    fn attach_element_keys_leaves_existing_fields_untouched() {
+        let mut entries = vec![
+            synthetic_entry("Button", "OK", "", "0"),
+            synthetic_entry("Button", "OK", "", "2"),
+        ];
+        let before: Vec<Map<String, Value>> = entries.clone();
+        attach_element_keys(&mut entries);
+        for (entry, original) in entries.iter().zip(before.iter()) {
+            for (field, value) in original {
+                assert_eq!(
+                    entry.get(field),
+                    Some(value),
+                    "{field} changed while attaching key"
+                );
+            }
+        }
+        assert_ne!(
+            entry_text(&entries[0], "key"),
+            entry_text(&entries[1], "key")
+        );
+    }
+
+    #[test]
+    fn filter_element_entries_without_arguments_is_identity() {
+        let entries = vec![
+            synthetic_entry("Button", "OK", "", "0"),
+            synthetic_entry("Edit", "", "100", "1"),
+        ];
+        assert_eq!(
+            filter_element_entries(entries.clone(), None, None),
+            entries,
+            "omitting both filters must return the walk unchanged"
+        );
+    }
+
+    #[test]
+    fn filter_element_entries_query_matches_name_and_auto_id_case_insensitively() {
+        let entries = vec![
+            synthetic_entry("Button", "OK", "", "0"),
+            synthetic_entry("Edit", "", "EditBox100", "1"),
+            synthetic_entry("Static", "Cancel", "999", "2"),
+        ];
+        assert_eq!(
+            paths(&filter_element_entries(entries.clone(), Some("oK"), None)),
+            vec!["0"]
+        );
+        assert_eq!(
+            paths(&filter_element_entries(
+                entries.clone(),
+                Some("editbox"),
+                None
+            )),
+            vec!["1"]
+        );
+        assert!(filter_element_entries(entries, Some("nothing"), None).is_empty());
+    }
+
+    #[test]
+    fn filter_element_entries_role_matches_control_type_case_insensitively() {
+        let entries = vec![
+            synthetic_entry("Button", "OK", "", "0"),
+            synthetic_entry("Edit", "", "100", "1"),
+        ];
+        assert_eq!(
+            paths(&filter_element_entries(entries.clone(), None, Some("eDiT"))),
+            vec!["1"]
+        );
+        assert!(
+            filter_element_entries(entries, None, Some("edi")).is_empty(),
+            "role must match the whole control type, not a substring"
+        );
+    }
+
+    #[test]
+    fn filter_element_entries_combines_query_and_role() {
+        let entries = vec![
+            synthetic_entry("Button", "OK", "", "0"),
+            synthetic_entry("Button", "Cancel", "", "1"),
+            synthetic_entry("Edit", "OK", "100", "2"),
+        ];
+        assert_eq!(
+            paths(&filter_element_entries(entries, Some("ok"), Some("Button"))),
+            vec!["0"]
+        );
+    }
+    #[test]
+    fn filter_element_entries_treats_empty_strings_as_no_filter() {
+        let entries = vec![
+            synthetic_entry("Button", "OK", "", "0"),
+            synthetic_entry("Edit", "", "100", "1"),
+        ];
+        for (query, role) in [(Some(""), None), (None, Some("")), (Some(""), Some(""))] {
+            assert_eq!(
+                filter_element_entries(entries.clone(), query, role),
+                entries,
+                "empty query/role must mean no filter: {query:?} {role:?}"
+            );
+        }
     }
 
     #[test]

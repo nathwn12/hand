@@ -814,8 +814,27 @@ pub fn uia_element_list(hwnd: HWND, max_depth: i64, offset: usize) -> Result<Uia
         "uia_element_list",
         move || {
             let (entries, _, truncated, depth_capped, next_offset) =
-                walk_page(h as HWND, max_depth, offset)?;
+                walk_page(h as HWND, max_depth, offset, ELEMENT_CAP)?;
             Ok((entries, truncated, depth_capped, next_offset))
+        },
+    )?
+}
+
+/// Whole tree in one pass, uncapped: accepted entries, truncated and
+/// depth-capped flags. Filtered discovery pages this result in memory rather
+/// than re-walking the tree for every 200-entry page.
+pub fn uia_element_walk_all(
+    hwnd: HWND,
+    max_depth: i64,
+) -> Result<(Vec<Map<String, Value>>, bool, bool), String> {
+    let h = hwnd as i64;
+    crate::deadline::bound(
+        crate::deadline::Family::Uia,
+        "uia_element_walk_all",
+        move || {
+            let (entries, _, truncated, depth_capped, _) =
+                walk_page(h as HWND, max_depth, 0, usize::MAX)?;
+            Ok((entries, truncated, depth_capped))
         },
     )?
 }
@@ -827,12 +846,12 @@ pub fn uia_element_list(hwnd: HWND, max_depth: i64, offset: usize) -> Result<Uia
 pub fn uia_walk_probe(hwnd: HWND, max_depth: i64) -> Result<(usize, i64), String> {
     let h = hwnd as i64;
     crate::deadline::bound(crate::deadline::Family::Uia, "uia_walk_probe", move || {
-        let (_, visited, _, _, _) = walk_page(h as HWND, max_depth, 0)?;
+        let (_, visited, _, _, _) = walk_page(h as HWND, max_depth, 0, ELEMENT_CAP)?;
         Ok((visited, max_depth))
     })?
 }
 
-fn walk_page(hwnd: HWND, max_depth: i64, offset: usize) -> Result<WalkPage, String> {
+fn walk_page(hwnd: HWND, max_depth: i64, offset: usize, cap: usize) -> Result<WalkPage, String> {
     let auto = automation()?;
     let root = element_from_handle(&auto, hwnd)
         .map_err(|hr| format!("UIA ControlFromHandle failed: {}", crate::hr_text(hr)))?;
@@ -841,7 +860,7 @@ fn walk_page(hwnd: HWND, max_depth: i64, offset: usize) -> Result<WalkPage, Stri
     let win = hwnd as i64;
     let mut w = Walk {
         entries: Vec::new(),
-        pager: Pager::new(offset, ELEMENT_CAP),
+        pager: Pager::new(offset, cap),
         depth_capped: false,
         win,
         walker,
