@@ -2258,6 +2258,8 @@ type MatchOut = (
 
 fn resolution_label(mcands: &Option<Vec<Map<String, Value>>>) -> &'static str {
     if mcands.is_some() {
+        // Every ambiguous emit resolves through this function exactly once; the collision
+        // and multi-hit paths only build candidates, so no other site may count them.
         AMBIGUOUS_REFUSAL_COUNT.fetch_add(1, Ordering::Relaxed);
         "ambiguous"
     } else {
@@ -2349,6 +2351,7 @@ fn colliding_selector_refusal(
     if same.len() < 2 {
         return None;
     }
+    // One walk assigns each control one path/ref, so equal-fp entries are distinct controls.
     let collisions = same.len();
     let candidates: Vec<Map<String, Value>> = same.into_iter().map(element_public).collect();
     EXPECT_FP_REFUSAL_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -8494,6 +8497,95 @@ mod tests {
             3,
             "all colliding controls must be named: {e}"
         );
+    }
+
+    // Production emits one resolution label per MatchOut; mirror that call
+    // so the delta measures the counter change caused by that one emission.
+    fn emit_label_delta(out: &MatchOut) -> u64 {
+        let before = AMBIGUOUS_REFUSAL_COUNT.load(Ordering::Relaxed);
+        let label = resolution_label(&out.2);
+        let delta = AMBIGUOUS_REFUSAL_COUNT.load(Ordering::Relaxed) - before;
+        assert_eq!(
+            label,
+            if out.2.is_some() {
+                "ambiguous"
+            } else {
+                "not-found"
+            }
+        );
+        delta
+    }
+
+    #[test]
+    fn ambiguous_counter_counts_each_emitted_ambiguous_refusal_once() {
+        let _g = crate::fixture::desktop();
+        let fp = "deadbeefdeadbeef";
+        let mut colliding = vec![ref_entry(199210, "0", "OK"), ref_entry(199210, "0.1", "OK")];
+        for e in &mut colliding {
+            e.insert("fp".to_string(), Value::from(fp));
+        }
+        // ref:/key: collisions return early from colliding_selector_refusal;
+        // their label is still emitted once by resolution_label.
+        let key_selector = format!("key:{fp}#0");
+        for selector in ["ref:199210.0.1", key_selector.as_str()] {
+            let out = match_element(&colliding, Some(&Value::from(selector)), None);
+            assert_eq!(
+                emit_label_delta(&out),
+                1,
+                "{selector} collision must count once"
+            );
+            assert!(
+                out.1.as_deref().is_some_and(|e| e.contains("ambiguous")),
+                "{selector} must be an ambiguous refusal: {:?}",
+                out.1
+            );
+            assert!(out.2.is_some(), "{selector} must carry candidates");
+        }
+
+        // name:/auto_id:/path: multi-hit refusals never enter the collision path.
+        let mut by_name = vec![ref_entry(199210, "0", "OK"), ref_entry(199210, "1", "OK")];
+        by_name[1].insert("auto_id".to_string(), Value::from("100"));
+        let mut by_id = vec![
+            ref_entry(199210, "0", "OK"),
+            ref_entry(199210, "1", "Cancel"),
+        ];
+        for e in &mut by_id {
+            e.insert("auto_id".to_string(), Value::from("100"));
+        }
+        let by_path = vec![
+            ref_entry(199210, "0.3.1", "OK"),
+            ref_entry(199211, "0.3.1", "Cancel"),
+        ];
+        for (selector, entries) in [
+            ("name:OK", &by_name),
+            ("auto_id:100", &by_id),
+            ("path:0.3.1", &by_path),
+        ] {
+            let out = match_element(entries, Some(&Value::from(selector)), None);
+            assert_eq!(
+                emit_label_delta(&out),
+                1,
+                "{selector} multi-hit must count once"
+            );
+            assert!(
+                out.1
+                    .as_deref()
+                    .is_some_and(|e| e.contains("ambiguous element")),
+                "{selector} must be an ambiguous refusal: {:?}",
+                out.1
+            );
+            assert!(out.2.is_some(), "{selector} must carry candidates");
+        }
+
+        // Not-found and unique hits emit no ambiguous label, so they do not count.
+        for selector in ["name:Nope", "name:Cancel"] {
+            let out = match_element(&by_id, Some(&Value::from(selector)), None);
+            assert_eq!(
+                emit_label_delta(&out),
+                0,
+                "{selector} must not count as ambiguous"
+            );
+        }
     }
 
     #[test]

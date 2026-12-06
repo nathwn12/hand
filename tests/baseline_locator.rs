@@ -12,6 +12,7 @@ mod baseline_layout {
 }
 
 use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -322,6 +323,62 @@ fn aggregate(samples: &[Sample], metric: &str) -> Value {
     Value::Object(m)
 }
 
+#[derive(Default)]
+struct KeyCheck {
+    empty: usize,
+    malformed: usize,
+    duplicate: usize,
+    non_sequential: usize,
+    valid: HashSet<String>,
+}
+
+/// Keys are `fp#ordinal`, where the ordinal counts earlier entries with the
+/// same fp in walk order. A valid key therefore binds the entry's own fp to
+/// the next integer for that fp, with no leading zero, sign, or skipped step.
+fn validate_keys(entries: &[&Value]) -> KeyCheck {
+    let mut check = KeyCheck::default();
+    let mut next_ordinal: HashMap<&str, usize> = HashMap::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for entry in entries {
+        let fp = entry["fp"].as_str().unwrap_or("");
+        let Some(key) = entry["key"].as_str() else {
+            check.empty += 1;
+            continue;
+        };
+        if key.is_empty() {
+            check.empty += 1;
+            continue;
+        }
+        let Some((key_fp, ordinal_text)) = key.split_once('#') else {
+            check.malformed += 1;
+            continue;
+        };
+        let digits_ok = !ordinal_text.is_empty()
+            && ordinal_text.bytes().all(|b| b.is_ascii_digit())
+            && (ordinal_text == "0" || !ordinal_text.starts_with('0'));
+        let ordinal = digits_ok
+            .then(|| ordinal_text.parse::<usize>().ok())
+            .flatten();
+        if fp.is_empty() || key_fp != fp || ordinal.is_none() {
+            check.malformed += 1;
+            continue;
+        }
+        if !seen.insert(key) {
+            check.duplicate += 1;
+            continue;
+        }
+        let ordinal = ordinal.expect("digits_ok");
+        let expected = *next_ordinal.get(fp).unwrap_or(&0);
+        if ordinal != expected {
+            check.non_sequential += 1;
+            continue;
+        }
+        next_ordinal.insert(fp, expected + 1);
+        check.valid.insert(key.to_string());
+    }
+    check
+}
+
 fn intended_entries(p: &Value) -> Vec<&Value> {
     p["elements"]
         .as_array()
@@ -339,9 +396,15 @@ fn intended_entries(p: &Value) -> Vec<&Value> {
 struct Acceptance {
     dpi: u32,
     backend: String,
+    empty: Option<bool>,
     raw_entries: usize,
     count: usize,
     correct_targets: usize,
+    duplicate_id_count: usize,
+    empty_key_count: usize,
+    malformed_key_count: usize,
+    duplicate_key_count: usize,
+    non_sequential_key_count: usize,
     query_ok: usize,
     role_button: usize,
     past_end_reason: Option<String>,
@@ -355,13 +418,23 @@ fn acceptance(main: &Fixture) -> Acceptance {
     assert!(p["empty"].is_boolean(), "empty field missing");
 
     let intended = intended_entries(&p);
+    // Validate every intended entry: the id loop below skips duplicate-id
+    // entries, but their keys are still emitted and must satisfy the invariant.
+    let key_check = validate_keys(&intended);
     let mut correct = 0usize;
-    for e in &intended {
-        let id_ok = e["auto_id"]
-            .as_str()
-            .and_then(|s| s.parse::<i32>().ok())
-            .is_some_and(|n| (1..=20).contains(&n));
-        if id_ok && e["key"].as_str().is_some_and(|k| !k.is_empty()) {
+    let mut duplicate_id_count = 0usize;
+    for id in 1..=20 {
+        let id_text = id.to_string();
+        let hits: Vec<&&Value> = intended
+            .iter()
+            .filter(|e| e["auto_id"].as_str() == Some(id_text.as_str()))
+            .collect();
+        if hits.len() != 1 {
+            duplicate_id_count += 1;
+            continue;
+        }
+        let key = hits[0]["key"].as_str().unwrap_or("");
+        if key_check.valid.contains(key) {
             correct += 1;
         }
     }
@@ -394,32 +467,56 @@ fn acceptance(main: &Fixture) -> Acceptance {
     Acceptance {
         dpi: dpi_of(main.hwnd),
         backend,
+        empty: p["empty"].as_bool(),
         raw_entries: raw.len(),
         count: intended.len(),
         correct_targets: correct,
+        duplicate_id_count,
+        empty_key_count: key_check.empty,
+        malformed_key_count: key_check.malformed,
+        duplicate_key_count: key_check.duplicate,
+        non_sequential_key_count: key_check.non_sequential,
         query_ok: qa.len(),
         role_button: ra.len(),
         past_end_reason,
     }
 }
 
-fn ambiguity_args(amb: &Fixture) -> Value {
+fn ambiguity_args(amb: &Fixture) -> (Value, KeyCheck) {
     let (frame, _) = call("elements", json!({ "hwnd": amb.hwnd, "max_depth": 1 }));
     let p = payload(&frame);
-    let oks: Vec<&Value> = p["elements"]
+    let entries: Vec<&Value> = p["elements"]
         .as_array()
         .expect("ambiguity elements array")
         .iter()
+        .collect();
+    let key_check = validate_keys(&entries);
+    let oks: Vec<&Value> = entries
+        .iter()
+        .copied()
         .filter(|e| e["name"].as_str() == Some("OK"))
         .collect();
     assert_eq!(oks.len(), 2, "ambiguity variant needs two OK buttons");
     let fp = oks[0]["fp"].as_str().expect("fp").to_string();
     assert_eq!(oks[1]["fp"].as_str(), Some(fp.as_str()), "duplicate fp");
+    let mut ok_keys: Vec<String> = oks
+        .iter()
+        .map(|e| e["key"].as_str().unwrap_or("").to_string())
+        .collect();
+    ok_keys.sort();
+    assert_eq!(
+        ok_keys,
+        vec![format!("{fp}#0"), format!("{fp}#1")],
+        "the duplicate OK pair needs two distinct sequential keys"
+    );
     let element = format!("ref:{}", oks[0]["ref"].as_str().expect("ref"));
-    json!({
-        "target": { "hwnd": amb.hwnd },
-        "actions": [{ "type": "click", "element": element, "expect_fp": fp }]
-    })
+    (
+        json!({
+            "target": { "hwnd": amb.hwnd },
+            "actions": [{ "type": "click", "element": element, "expect_fp": fp }]
+        }),
+        key_check,
+    )
 }
 
 struct Measurement {
@@ -609,7 +706,7 @@ fn baseline_locator_emits_deltas_and_timing() {
     let main = Fixture::start(&exe, None);
     let amb = Fixture::start(&exe, Some("ambiguous"));
     let acc = acceptance(&main);
-    let args_do = ambiguity_args(&amb);
+    let (args_do, amb_key_check) = ambiguity_args(&amb);
     let mut rounds = Vec::new();
     for round in 1..=ROUNDS {
         rounds.push(measure(&main, &amb, &args_do, acc.dpi, round));
@@ -650,6 +747,61 @@ fn baseline_locator_emits_deltas_and_timing() {
         fail_reasons.push(format!(
             "correct_targets {}/20 is below 19",
             acc.correct_targets
+        ));
+    }
+    if acc.duplicate_id_count > 0 {
+        fail_reasons.push(format!(
+            "{} auto_id value(s) do not have exactly one entry",
+            acc.duplicate_id_count
+        ));
+    }
+    if acc.empty_key_count > 0 {
+        fail_reasons.push(format!("{} snapshot key(s) are empty", acc.empty_key_count));
+    }
+    if acc.malformed_key_count > 0 {
+        fail_reasons.push(format!(
+            "{} snapshot key(s) are not fingerprint#ordinal",
+            acc.malformed_key_count
+        ));
+    }
+    if acc.duplicate_key_count > 0 {
+        fail_reasons.push(format!(
+            "{} snapshot key(s) are duplicated",
+            acc.duplicate_key_count
+        ));
+    }
+    if acc.non_sequential_key_count > 0 {
+        fail_reasons.push(format!(
+            "{} snapshot key(s) are not sequential fp#ordinal",
+            acc.non_sequential_key_count
+        ));
+    }
+    if amb_key_check.empty > 0
+        || amb_key_check.malformed > 0
+        || amb_key_check.duplicate > 0
+        || amb_key_check.non_sequential > 0
+    {
+        fail_reasons.push(format!(
+            "ambiguity snapshot keys: {} empty, {} malformed, {} duplicate, {} non-sequential",
+            amb_key_check.empty,
+            amb_key_check.malformed,
+            amb_key_check.duplicate,
+            amb_key_check.non_sequential
+        ));
+    }
+    if acc.empty != Some(false) {
+        fail_reasons.push(format!("empty is {:?}, must be false", acc.empty));
+    }
+    if acc.query_ok != 6 {
+        fail_reasons.push(format!("query_ok {} must be 6", acc.query_ok));
+    }
+    if acc.role_button != 6 {
+        fail_reasons.push(format!("role_button {} must be 6", acc.role_button));
+    }
+    if acc.past_end_reason.as_deref() != Some("page_past_end") {
+        fail_reasons.push(format!(
+            "past_end_reason {:?} must be page_past_end",
+            acc.past_end_reason
         ));
     }
     if expect_fp_refusal_count < 1 {
@@ -704,6 +856,16 @@ fn baseline_locator_emits_deltas_and_timing() {
         "query_ok": acc.query_ok,
         "role_button": acc.role_button,
         "past_end_reason": acc.past_end_reason,
+        "empty": acc.empty,
+        "duplicate_id_count": acc.duplicate_id_count,
+        "empty_key_count": acc.empty_key_count,
+        "malformed_key_count": acc.malformed_key_count,
+        "duplicate_key_count": acc.duplicate_key_count,
+        "non_sequential_key_count": acc.non_sequential_key_count,
+        "ambiguity_empty_key_count": amb_key_check.empty,
+        "ambiguity_malformed_key_count": amb_key_check.malformed,
+        "ambiguity_duplicate_key_count": amb_key_check.duplicate,
+        "ambiguity_non_sequential_key_count": amb_key_check.non_sequential,
         "dpi": acc.dpi,
         "walk_count_one_fraction": walk_one_fraction,
         "expect_fp_refusal_count": expect_fp_refusal_count,
@@ -713,6 +875,12 @@ fn baseline_locator_emits_deltas_and_timing() {
         "cross_run": cross.iter().map(CrossRun::row).collect::<Vec<Value>>()
     });
     emit(&row);
+    // PASS and INCONCLUSIVE are both expected here: INCONCLUSIVE reports
+    // owner input or timing jitter, not a gate failure. FAIL always fails.
+    assert!(
+        verdict == "PASS" || verdict == "INCONCLUSIVE",
+        "baseline acceptance failed: {reasons:?}"
+    );
     if verdict == "PASS" {
         emit(&json!({
             "kind": "summary",
