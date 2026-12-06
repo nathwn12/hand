@@ -2,6 +2,8 @@
 /bin
 npm/hand.exe
 npm/chromium-manifest.json
+npm/PRIVACY.md
+npm/THIRD-PARTY-NOTICES.md
 benchmarks/modern-web/report-*.json
 benchmarks/engines/report-*.json
 /.worktrees/

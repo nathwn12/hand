@@ -41,6 +41,8 @@
     "hand.exe",
     "chromium-manifest.json",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "PRIVACY.md",
+    "THIRD-PARTY-NOTICES.md"
   ]
 }

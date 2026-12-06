@@ -2,8 +2,8 @@
 //!
 //! One connection owns:
 //! - a lazy browser engine (Gladius's `Browser`: it launches the owned
-//!   `chrome-headless-shell` on first command, or attaches to the explicit
-//!   `GLADIUS_CDP_URL` engine);
+//!   full Chrome for Testing 158.0.8127.36 (`chrome-win64/chrome.exe`) on first
+//!   command, or attaches to the explicit `GLADIUS_CDP_URL` engine);
 //! - the Windows desktop engine (Puppet's UIA/background path), which reads
 //!   or acts only on an explicitly selected window and never touches the
 //!   foreground window, the physical pointer or the clipboard.
