@@ -379,6 +379,130 @@ fn validate_keys(entries: &[&Value]) -> KeyCheck {
     check
 }
 
+#[cfg(test)]
+mod validate_keys_tests {
+    use super::{validate_keys, KeyCheck};
+    use serde_json::{json, Value};
+
+    fn keyed(fp: &str, key: &str) -> Value {
+        json!({ "fp": fp, "key": key })
+    }
+
+    fn check(entries: &[Value]) -> KeyCheck {
+        let refs: Vec<&Value> = entries.iter().collect();
+        validate_keys(&refs)
+    }
+
+    fn assert_counters(
+        c: &KeyCheck,
+        empty: usize,
+        malformed: usize,
+        duplicate: usize,
+        non_sequential: usize,
+    ) {
+        assert_eq!(c.empty, empty, "empty counter");
+        assert_eq!(c.malformed, malformed, "malformed counter");
+        assert_eq!(c.duplicate, duplicate, "duplicate counter");
+        assert_eq!(c.non_sequential, non_sequential, "non_sequential counter");
+    }
+
+    fn assert_valid(c: &KeyCheck, keys: &[&str]) {
+        for key in keys {
+            assert!(c.valid.contains(*key), "missing accepted key {key}");
+        }
+        assert_eq!(c.valid.len(), keys.len(), "unexpected accepted keys");
+    }
+
+    #[test]
+    fn validate_keys_accepts_one_entry() {
+        let c = check(&[keyed("fp", "fp#0")]);
+        assert_valid(&c, &["fp#0"]);
+        assert_counters(&c, 0, 0, 0, 0);
+    }
+
+    /// The third ordinal of one fp is `fp#2`, not a skipped step.
+    #[test]
+    fn validate_keys_accepts_three_sequential_ordinals_including_fp2() {
+        let c = check(&[
+            keyed("fp", "fp#0"),
+            keyed("fp", "fp#1"),
+            keyed("fp", "fp#2"),
+        ]);
+        assert_valid(&c, &["fp#0", "fp#1", "fp#2"]);
+        assert_counters(&c, 0, 0, 0, 0);
+    }
+
+    #[test]
+    fn validate_keys_accepts_distinct_fps_from_zero() {
+        let c = check(&[keyed("a", "a#0"), keyed("b", "b#0"), keyed("c", "c#0")]);
+        assert_valid(&c, &["a#0", "b#0", "c#0"]);
+        assert_counters(&c, 0, 0, 0, 0);
+    }
+
+    #[test]
+    fn validate_keys_rejects_missing_hash() {
+        let c = check(&[keyed("fp", "fp0")]);
+        assert_valid(&c, &[]);
+        assert_counters(&c, 0, 1, 0, 0);
+    }
+
+    #[test]
+    fn validate_keys_rejects_empty_fp() {
+        let c = check(&[keyed("fp", "#0")]);
+        assert_valid(&c, &[]);
+        assert_counters(&c, 0, 1, 0, 0);
+    }
+
+    #[test]
+    fn validate_keys_rejects_leading_zero() {
+        let c = check(&[keyed("fp", "fp#007")]);
+        assert_valid(&c, &[]);
+        assert_counters(&c, 0, 1, 0, 0);
+    }
+
+    #[test]
+    fn validate_keys_rejects_negative_ordinal() {
+        let c = check(&[keyed("fp", "fp#-1")]);
+        assert_valid(&c, &[]);
+        assert_counters(&c, 0, 1, 0, 0);
+    }
+
+    #[test]
+    fn validate_keys_rejects_non_numeric_ordinal() {
+        let c = check(&[keyed("fp", "fp#x")]);
+        assert_valid(&c, &[]);
+        assert_counters(&c, 0, 1, 0, 0);
+    }
+
+    #[test]
+    fn validate_keys_rejects_fp_mismatch() {
+        let c = check(&[keyed("fp", "other#0")]);
+        assert_valid(&c, &[]);
+        assert_counters(&c, 0, 1, 0, 0);
+    }
+
+    #[test]
+    fn validate_keys_rejects_duplicate_key() {
+        let c = check(&[keyed("fp", "fp#0"), keyed("fp", "fp#0")]);
+        assert_valid(&c, &["fp#0"]);
+        assert_counters(&c, 0, 0, 1, 0);
+    }
+
+    #[test]
+    fn validate_keys_rejects_skipped_ordinal() {
+        let c = check(&[keyed("fp", "fp#0"), keyed("fp", "fp#2")]);
+        assert_valid(&c, &["fp#0"]);
+        assert_counters(&c, 0, 0, 0, 1);
+    }
+
+    #[test]
+    fn validate_keys_rejects_out_of_order_ordinals() {
+        let c = check(&[keyed("fp", "fp#1"), keyed("fp", "fp#0")]);
+        assert_valid(&c, &["fp#0"]);
+        assert_counters(&c, 0, 0, 0, 1);
+    }
+}
+
 fn intended_entries(p: &Value) -> Vec<&Value> {
     p["elements"]
         .as_array()
@@ -490,6 +614,11 @@ fn ambiguity_args(amb: &Fixture) -> (Value, KeyCheck) {
         .expect("ambiguity elements array")
         .iter()
         .collect();
+    assert_eq!(
+        entries.len(),
+        21,
+        "ambiguity snapshot must emit 21 elements"
+    );
     let key_check = validate_keys(&entries);
     let oks: Vec<&Value> = entries
         .iter()
