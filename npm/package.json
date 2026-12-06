@@ -1,6 +1,6 @@
 {
   "name": "hand-mcp",
-  "version": "0.6.6",
+  "version": "0.6.7",
   "description": "The MCP server that sees and touches both the browser and Windows desktop.",
   "keywords": [
     "mcp",
@@ -41,6 +41,8 @@
     "hand.exe",
     "chromium-manifest.json",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "PRIVACY.md",
+    "THIRD-PARTY-NOTICES.md"
   ]
 }

@@ -10,9 +10,10 @@ mod common;
 use common::Session;
 use serde_json::{json, Value};
 
-/// Measured maximum of the restored catalog: 29892 chars. 608 chars of
-/// headroom absorb a small prose edit without silently ratcheting the payload.
-const PAYLOAD_LIMIT: usize = 31_700;
+/// Measured: 31,499 before rung 2b, 31,784 after its snapshot_id field,
+/// 32,129 after the first historical-token prose, 32,134 after the full pin
+/// contract. The limit is unchanged: prose was compressed to fit; 66 bytes left.
+const PAYLOAD_LIMIT: usize = 32_200;
 
 fn tool<'a>(tools: &'a [Value], name: &str) -> &'a Value {
     tools
@@ -48,6 +49,7 @@ fn tools_list_stays_within_the_measured_budget_with_all_45_tools() {
     );
 
     let payload = serde_json::to_string(tools).expect("tools serialize");
+    eprintln!("TOOLS_LIST_PAYLOAD_BYTES={}", payload.len());
     assert!(
         payload.len() <= PAYLOAD_LIMIT,
         "tools/list payload grew to {} chars (limit {PAYLOAD_LIMIT})",

@@ -34,8 +34,4 @@ Same license text and same integration-seam note as above.
 
 ## Chromium
 
-The owned browser artifact is `chrome-headless-shell`, provisioned separately
-and not redistributed in this repository. Its version and zip digest are pinned
-by `crates/browser-engine/scripts/chromium-manifest.json`; the local artifact
-is verified against that pin before a live browser claim. Chromium is licensed
-under its own terms (BSD-style and additional notices), not MIT.
+The owned browser artifact is full Chrome for Testing 158.0.8127.36 (`chrome-win64/chrome.exe`), provisioned separately and not redistributed in this repository. Its version and zip digest are pinned by `crates/browser-engine/scripts/chromium-manifest.json`; the local artifact is verified against that pin before a live browser claim. Chromium is licensed under its own terms (BSD-style and additional notices), not MIT.

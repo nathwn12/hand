@@ -4,71 +4,70 @@
 
 <h1 align="center">hand</h1>
 
-<p align="center"><strong>The MCP server that can see and touch both the browser and Windows.</strong></p>
+<p align="center"><strong>One MCP server for the browser and the Windows desktop.</strong></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/hand-mcp"><img src="https://img.shields.io/npm/v/hand-mcp" alt="npm version"></a>
-  <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="platform">
+  <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64">
   <img src="https://img.shields.io/badge/tools-45-brightgreen" alt="45 tools">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT">
+  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
 </p>
 
-One stdio connection. One Rust binary. Two domains.
+hand is one Rust binary on one stdio connection. It serves 45 tools: 36 browser tools and 9 desktop tools. It runs on Windows 10 or 11, x64.
 
-- **Browser**: headless Chrome over CDP. Navigate, snapshot, click, type, screenshot, inspect, test.
-- **Desktop**: Windows apps through UI Automation and Win32. Name a window, click its buttons, type into it, screenshot it.
+The browser domain drives headless Chrome over CDP. The desktop domain reads Windows through UI Automation and Win32. Both domains share one MCP session.
 
-An agent can test your web app in the morning and drive its native installer in the afternoon. Same server, same session, no second toolchain.
+## What hand can see and do
 
-## Why hand
+Every tool below needs a caller. hand does not capture, read, or send anything on a timer.
 
-Most agent tooling makes you choose: a browser MCP *or* a desktop MCP. hand is both, and every action is evidence-based.
+### Browser: 36 tools
 
-- **No pointer steal by default.** A desktop action posts to the chosen window. By default nothing moves, no clipboard is written and no window is focused, so the machine stays usable while the agent works. Each is an explicit per-call opt-in: `desktop_do` with `allow_cursor:true` moves the real pointer after a point guard and restores it, `allow_clipboard:true` writes the real clipboard with optional restore, and `allow_foreground:true` focuses a window; `desktop_window` needs `allow_foreground:true` for `focus` or `maximize`.
-- **Evidence, not vibes.** Every capture reports the backend, the window it matched, whether the frame was blank or stale, and whether the foreground window and cursor stayed put.
-- **Refusals that say why.** Typed error codes beside the prose. Cancellation and budget answer `outcome: unknown, retry: unsafe` instead of implying the work stopped.
-- **Code-mode ready.** Every tool carries an output schema, so a code-mode host builds a typed API. A healthy run writes nothing to the terminal; diagnostics open only with `HAND_DEBUG=1`.
-- **One server binary.** It ships in the npm tarball; on a fresh machine the first `mcp` start downloads the pinned Chrome for Testing from Google, verifies it and caches it for later runs. No Python sidecar.
+- Navigate and inspect: `browser_navigate`, `browser_snapshot`, `browser_targets`, `browser_tabs`, `browser_viewport`, `browser_dialog`, `browser_history`. Snapshots return stable `@eN` references. References die on navigation. A stale reference fails with a typed error.
+- Act: `browser_click` (left, right, middle, double), `browser_type`, `browser_hover`, `browser_select`, `browser_key`, `browser_upload`, `browser_wheel`, `browser_drag`, `browser_form`. Each action reports what it resolved.
+- Read: `browser_evaluate`, `browser_console`, `browser_fetch_text`, `browser_storage`. `browser_fetch_text` is a plain HTTP GET that the caller names. `browser_storage` reads cookies and web storage when called.
+- Capture network: `browser_network` reads a CDP ring capped at 500 entries with `get`, `drain`, and `clear`. It also intercepts traffic with `route`, `mock`, `abort`, `offline`, and `restore`. Rules are scoped per context and removed at teardown.
+- Prove: `browser_assert_layout`, `browser_layout`, `browser_visual`, `browser_assert`, `browser_audit`, `browser_screenshot`. `browser_assert` covers `dom`, `text`, `url`, `ax`, and `network`. `browser_audit` measures four checks per viewport. It is not a full WCAG audit or a screen-reader verdict. Screenshots cover the whole page, one element, or a clip, in png, jpeg, or webp.
+- Save artifacts: `browser_download` writes to a caller-supplied absolute directory and reports SHA-256 and MIME. `browser_trace` writes a HAR 1.2 bundle, deterministic step PNGs, and an optional MJPEG AVI from a CDP screencast. `redact[]` replaces literal strings and counts each one. It does not detect secrets.
+- Measure and batch: `browser_metrics` reports measured timings and Web Vitals. Missing values stay `null` with a reason. `browser_run` runs an ordered batch with per-step evidence.
+- Isolate and reach the protocol: `browser_context` creates named browser contexts with separate storage jars. `browser_cdp` sends a raw CDP call. `browser_clipboard` reads page clipboard text up to 1 MiB and writes text only with `allow_clipboard:true`. A write replaces the owner's Windows clipboard. hand calls no Windows clipboard API itself.
+- Wait and close: `browser_wait_for`, `browser_close`.
 
-## Non-steal policy
+hand drives headless Chrome over CDP through its browser tools. Extension loading is not a published capability.
 
-hand must be provably non-invasive on the desktop the owner sits at. One line
-per surface, with the check that proves it:
+### Desktop: 9 tools
 
-- **Mouse.** No SetCursorPos or SendInput without `allow_cursor`; each point is guarded before and again at injection, and `cursor_restore` puts the pointer back. Proved by `tests/non_steal_guard.rs` and `tests/posted_delivery.rs`.
-- **Keyboard.** Posted delivery is the default. SendInput requires `allow_foreground`, a locked target and a foreground check at the instant of injection; a stale lock refuses `target_not_foreground` and injects nothing. Proved by the `sendinput_target_ok` and flush re-guard unit tests and `tests/posted_delivery.rs`.
-- **Clipboard.** Reads are explicit actions; writes require `allow_clipboard` and are ledgered with optional restore. No capture or window path opens the clipboard. Proved by `tests/non_steal_guard.rs`.
-- **Window.** Move, resize, minimize, restore, close and topmost act only on the locked target with `SWP_NOACTIVATE` or `SW_SHOWMINNOACTIVE`; only explicit `allow_foreground` focus or maximize activates, with `focus_guard` restoring the entry window. Capture changes neither focus nor z order. Proved by `tests/non_steal_guard.rs` and `tests/capture_background.rs`.
-- **Attention.** No flash, sound, message box, popup or visible fixture on the owner's screen. Capture uses a PrintWindow memory DC on a private desktop fixture. Proved by `tests/non_steal_guard.rs` and `tests/capture_background.rs`.
+- `desktop_list_windows`: read-only hwnd, pid, exe, title, class, rects, dpi, and flags. An elevated window is flagged as UIPI-blocked.
+- `desktop_elements`: UI Automation tree with stable fingerprints and 200-entry pages.
+- `desktop_text`: local OCR for a window with no native controls. It probes UIA first. It needs a Windows OCR language pack. It returns word boxes, centre points, client and screen rects, dpi, and measured time.
+- `desktop_do`: ordered actions on one locked window. Element mutation needs an expected fingerprint. Real pointer, focus, and clipboard writes need explicit flags.
+- `desktop_window`: move, resize, minimize, restore, topmost, and close. `focus` and `maximize` need `allow_foreground:true`.
+- `desktop_screenshot`, `desktop_diff`: capture and compare windows with blank and stale detection.
+- `desktop_cursor`: read-only pointer position.
+- `desktop_record`: record one targeted window to a playable MJPEG AVI. It does not activate the window, move the pointer, or touch the clipboard.
 
-The decision and the full call-site audit are in
-[ADR-0006](adr/0006-no-steal-contract.yaml).
+## Defaults and non-capabilities
 
-## What changed in the latest update
-
-Recent releases added opt-in real keyboard input, a typed `no_native_controls`
-answer plus local OCR in `desktop_text`, named capture frame and DPI, and
-viewport boxes on `browser_snapshot`. Defaults did not change: desktop input is
-posted, and nothing moves the pointer, takes focus or writes the clipboard
-without an explicit opt-in.
-
-Two caveats remain. `desktop_text` needs a Windows OCR language pack; this host
-has none, so install one and rerun the call. Real keyboard delivery into a
-third-party app has no measured before/after timing, so verify its effect with
-the call's `verify` diff. Full history is in [CHANGELOG.md](CHANGELOG.md) and
-timings in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+- Desktop input is posted by default. hand does not move the pointer, take focus, or write the clipboard without an opt-in.
+- `desktop_do` uses `allow_cursor`, `allow_foreground`, and `allow_clipboard`. `desktop_window` uses `allow_foreground` for focus and maximize. A point outside the locked target is refused as `point_not_target`.
+- Clipboard reads return text. Do not put secrets on the clipboard before a read. Blind clipboard and file transfer are goals, not current behavior.
+- hand has no credential tool, payment tool, or UAC bypass. Do not pass credentials or payment data in tool arguments. Named challenges and consent steps are not bypassed. Elevated windows are not escalated. Secure-desktop capture is unverified.
+- hand has no anti-cheat detection or bypass. Desktop input is posted by default, and real foreground input needs `allow_foreground`.
+- hand has no telemetry or upload path. Outbound traffic comes from caller-named URLs, the pinned Chrome download, and an optional external CDP endpoint named by `GLADIUS_CDP_URL`. The host agent decides what to send to a model provider.
+- hand does not detect secrets in page content or screenshots. Supply `redact[]` literals and mask rects yourself.
+- One process serves both domains. Crash isolation between domains does not exist.
+- macOS and Linux are not supported. Global install is not supported. The server belongs in the client's process tree.
+- This is experimental, pre-release software. Interfaces may change.
 
 ## Install
 
-Add hand to OpenCode with its official MCP command:
+Use the OpenCode command:
 
 ```sh
 opencode mcp add hand -- npx -y hand-mcp
 ```
 
-hand is Windows x64 only; macOS and Linux cannot run this server. On Windows, OpenCode spawns `npx` directly, so no `cmd /c` wrapper is needed. The command writes the project config; pass `--global` to write the global config instead, or `--env key=value` to give the server an environment variable.
-
-Or edit the config yourself. The global config file is `%USERPROFILE%\.config\opencode\opencode.jsonc`. Path values also accept `{env:USERPROFILE}` — config syntax, not shell expansion.
+Or write the config yourself. The global OpenCode config is `%USERPROFILE%\.config\opencode\opencode.jsonc`.
 
 ```jsonc
 {
@@ -83,117 +82,155 @@ Or edit the config yourself. The global config file is `%USERPROFILE%\.config\op
 }
 ```
 
-The client spawns npx, which runs the bundled binary and speaks newline-delimited JSON-RPC 2.0 on stdio. stdout carries protocol frames only; diagnostics go to stderr. A global install is not supported on purpose; the server belongs in the client's process tree.
+The client spawns npx. npx runs the bundled binary. The server speaks newline-delimited JSON-RPC 2.0 on stdio. stdout carries protocol frames only. stderr carries diagnostics.
 
-Verify the launcher with `npx -y hand-mcp --version`.
+Check the launcher with `npx -y hand-mcp --version`.
 
-From source: `cargo build --release`, then `.\target\release\hand.exe doctor` proves the build, the pinned engines and the browser path.
+Build from source with `cargo build --release`. Check the build with `.\target\release\hand.exe doctor`.
 
-## Browser, 36 tools
+## Works with any MCP host
 
-`browser_snapshot` returns stable `@eN` references. Every action returns `resolved`, so a stale ref fails typed instead of clicking the wrong thing.
+MCP defines a stdio transport. The client launches the server as a child process, writes newline-delimited JSON-RPC to stdin, and reads JSON-RPC from stdout. hand follows that contract. It speaks newline-delimited JSON-RPC 2.0 on stdio, and stdout carries protocol frames only. Any host that can spawn a local stdio server can run hand on Windows x64.
 
-- Navigate and inspect: `browser_navigate`, `browser_snapshot`, `browser_targets`, `browser_tabs`, `browser_viewport`, `browser_dialog`, `browser_history`
-- Act: `browser_click` (left, right, middle, double), `browser_type`, `browser_hover`, `browser_select`, `browser_key`, `browser_upload`, `browser_wheel`, `browser_drag`, `browser_form` (ordered form batches)
-- Prove: `browser_assert_layout`, `browser_layout`, `browser_visual`, `browser_assert` (dom, text, url, ax, network), `browser_audit` (1..12 caller-supplied viewport widths, WCAG contrast evidence), `browser_screenshot` (whole page, one element, or a clip; png, jpeg, webp)
-- Read: `browser_evaluate`, `browser_console`, `browser_network`, `browser_fetch_text`, `browser_storage` (cookies and web storage)
-- Download: `browser_download` (caller directory, SHA-256, MIME, cancel cleanup)
-- Record: `browser_trace` (opt-in HAR over the live network log plus step screenshots, literal counted redaction, into a caller-supplied absolute directory; optional MJPEG AVI video from a CDP screencast, written at a constant frame rate with late and tail slots repeating the previous frame, reported as `capturedFrames` and `paddedFrames` in the manifest, no external encoder)
-- Measure: `browser_metrics` (measured page timings and Web Vitals; an unmeasured entry is null with a reason, never a fabricated zero)
-- Batch: `browser_run` (ordered tool batch)
-- Clipboard: `browser_clipboard` reads or writes the clipboard through the page's `navigator.clipboard`, which in Chromium is the Windows clipboard; a write replaces the owner's clipboard text and requires `allow_clipboard:true`; hand calls no Windows clipboard API itself.
-- Isolate: `browser_context` (named, separate cookie and storage jars)
-- Reach the protocol: `browser_cdp`
-- Wait and close: `browser_wait_for`, `browser_close`
+The blocks below use the launcher `npx -y hand-mcp mcp`. Verify it first:
 
-Headless extension testing works out of the box: load an unpacked extension into the owned Chromium, drive its popup, read the console.
-
-## Desktop, 9 tools
-
-- `desktop_list_windows`: every top-level window with hwnd, pid, rect, dpi, foreground and elevated flags
-- `desktop_window`: move, resize, minimize, restore, topmost, close; never steals focus by default: `focus` and `maximize` are explicit per-call opt-ins via `allow_foreground:true` (real `SetForegroundWindow` / `SW_MAXIMIZE`)
-- `desktop_elements`: UI Automation tree with stable fingerprints
-- `desktop_text`: local OCR for a window with no native controls; text boxes
-  carry rects in client and screen pixels plus a z index (needs a Windows OCR
-  language pack; this host has none)
-- `desktop_do`: invoke, set value, click, type on an element
-- `desktop_screenshot`, `desktop_diff`: capture and compare, with blank and stale detection
-- `desktop_cursor`: where the pointer actually is
-- `desktop_record`: record one targeted window to a playable MJPEG AVI, without activating the window, moving the pointer or touching the clipboard; `duration_ms` 250..15000, `fps` 1..15, `max_px` 160..1280 and `quality` 1..100 are clamped and reported
-
-## One session, both domains
-
-```js
-// code mode: a typed call per schema
-await browser_navigate({ url: "http://localhost:3000" });
-const snap = await browser_snapshot();
-await browser_click({ ref: "@e12", button: "left" });
-await browser_screenshot({ format: "png", fullPage: true });
-
-const windows = await desktop_list_windows();
-await desktop_do({ hwnd: windows[0].hwnd, action: "invoke", name: "Install" });
+```sh
+npx -y hand-mcp --version
 ```
 
-## Compatibility
+### Claude Desktop
 
-hand serves 45 tools: 36 browser tools (25 mapped one-to-one from Gladius plus `browser_context`, `browser_wheel`, `browser_drag`, `browser_form`, `browser_download`, `browser_assert`, `browser_audit`, `browser_trace`, `browser_metrics`, `browser_run`, `browser_clipboard`) and 9 desktop tools (Puppet's 7 plus `desktop_record` and `desktop_text`). Names are prefixed, bodies are the pins'. A client migrating from either engine has a one-to-one mapping. Intentional differences, fifteen description rewrites and one property-description rewrite included, are declared in `baseline/declared-additions.json`; `tests/discovery.rs` asserts them against the committed floor and `baseline/scripts/compare-catalog.mjs` recaptures it independently. The 45 is the live hand catalog a user gets; the 32 in `baseline/hand-catalog.json` (`tools: 32`) is the pinned engine floor (25 Gladius browser + 7 Puppet desktop) that the comparison check diffs against.
+File: `%APPDATA%\Claude\claude_desktop_config.json`
 
-Known limits are named in [docs/CAPABILITIES.md](docs/CAPABILITIES.md); release history is in [CHANGELOG.md](CHANGELOG.md).
+```json
+{
+  "mcpServers": {
+    "hand": {
+      "command": "npx",
+      "args": ["-y", "hand-mcp", "mcp"]
+    }
+  }
+}
+```
 
-Engine versions and source pins live under `sources` in `baseline/pins.json` and in the table in `docs/COMPATIBILITY.md`; both engines are MIT, credited in `THIRD-PARTY-NOTICES.md`.
+Restart Claude Desktop after editing the file.
 
-## Compared
+#### Claude Code
 
-| | hand | Playwright MCP | Chrome DevTools MCP |
-| --- | --- | --- | --- |
-| Browser automation | yes | yes | yes |
-| Windows desktop control | yes | no | no |
-| One connection for both | yes | - | - |
-| No pointer steal | yes | - | - |
-| Single Rust binary | yes | no | no |
+CLI:
 
-## Configure it
+```sh
+claude mcp add --transport stdio hand -- npx -y hand-mcp mcp
+```
 
-No flag serves MCP: `hand` with no argument is `hand mcp`. The other subcommands are `doctor`, `--version` and `--help`.
+Project config, at `.mcp.json` in the project root:
+
+```json
+{
+  "mcpServers": {
+    "hand": {
+      "command": "npx",
+      "args": ["-y", "hand-mcp", "mcp"]
+    }
+  }
+}
+```
+
+The `--` separator keeps `-y` and `mcp` in the server argv. Claude Code asks for approval before it uses a project-scoped server.
+
+#### OpenAI Codex
+
+File: `~/.codex/config.toml`. Use `.codex/config.toml` in a trusted project for project scope.
+
+```toml
+[mcp_servers.hand]
+command = "npx"
+args = ["-y", "hand-mcp", "mcp"]
+```
+
+Codex shares this config across the CLI, the IDE extension, and the ChatGPT desktop app.
+
+#### VS Code Copilot
+
+File: workspace-root `.mcp.json`, or `~/.copilot/mcp-config.json` for all workspaces. The workspace-root `.mcp.json` location is Experimental and may need `chat.mcp.workspaceRootConfig.enabled`.
+
+```json
+{
+  "mcpServers": {
+    "hand": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "hand-mcp", "mcp"]
+    }
+  }
+}
+```
+
+Set `type` to `stdio` for a command in this host format.
+
+> **Read this before you file an issue.**
+> We verified these config shapes against the official docs for each host. We did not test hand on those hosts.
+> hand runs on Windows 10 and 11 x64 only.
+> Environment variable syntax differs by host. Use the `env` shape that the host documents.
+> The first `mcp` start downloads the pinned Chrome for Testing, about 205 MB, then verifies its SHA-256 and caches it.
+> No telemetry or external upload happens by default. Privacy details are in [PRIVACY.md](PRIVACY.md). The current repo states the rule in `docs/SPEC.md`.
+
+Hosts not verified here: Cursor, Windsurf, Cline, Zed, Continue, and JetBrains AI Assistant. Their config is unknown for this pass. Check each host's own docs before you copy a block into it.
+
+## Configuration
+
+`hand` with no argument means `hand mcp`. The subcommands are `mcp`, `doctor`, `--version`, `-V`, and `version`.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `GLADIUS_CDP_URL` | unset | Attach to an engine you already run instead of launching one. hand does not launch, kill or sweep it, and closes only pages it created. |
-| `HAND_DEBUG` | unset | Print engine diagnostics to stderr. Off by default: a healthy run is silent. |
+| `GLADIUS_CDP_URL` | unset | Attach to an engine you already run. hand does not launch, kill, or sweep it. hand closes only pages it created. |
+| `GLADIUS_CHROMIUM` | unset | Use an existing `chrome.exe` instead of the pinned cache copy. |
+| `HAND_SKIP_PROVISION` | unset | Skip launcher auto-provisioning. Set it to `1` only when a browser is already present. |
+| `HAND_DEBUG` | unset | Print engine diagnostics to stderr. Off by default. A healthy run is silent. |
 
-With no override, `browser_*` launches the pinned Chrome-for-Testing `chrome.exe` from the per-user cache under `gladius/chromium/<pin>` on first use, in a private temporary profile, attached to a kill-on-close job.
+Without an override, the owned browser is the pinned full Chrome for Testing build, version 158.0.8127.36, at `chrome-win64/chrome.exe`. The launcher downloads it on first use and verifies SHA-256. `chrome-headless-shell` is an opt-in fallback through `GLADIUS_CHROMIUM`. It is not the default.
 
-## Requirements
+## Evidence and verification
 
-- Windows 10/11 x64. The desktop domain is Win32 and UI Automation; there is no other platform.
-- An MCP client that speaks stdio.
-- The first browser call provisions the pinned Chrome-for-Testing browser; later runs reuse it. Rust is needed to build, not to run.
-
-## Development
+Receipts, their dates, and their limits live in [docs/CAPABILITIES.md](docs/CAPABILITIES.md). Re-run them on the tree you ship.
 
 ```powershell
-cargo test                                  # hand end-to-end suite
-cargo test -p browser-engine                # vendored Gladius unit tests
-cargo test -p desktop-engine -- --skip live_ # vendored Puppet unit tests
+cargo test
+cargo test -p browser-engine
+cargo test -p desktop-engine -- --skip live_
 node baseline/scripts/compare-catalog.mjs --serve target\debug\hand.exe --baseline hand
-node npm/release.mjs --check                # packaged artifact, from its own bytes
+node fixtures/run-tasks.mjs
+node npm/release.mjs --check
 ```
 
-The live browser test starts a loopback fixture and drives inspect, act and verify; the desktop test enumerates real windows and inspects one read-only while the foreground window and pointer stay put. Vendored engine sources are MIT, pinned and listed in `THIRD-PARTY-NOTICES.md`.
+A cancelled or budget-expired call answers `outcome: unknown, retry: unsafe`. That reply does not claim the action stopped. Verification is separate from delivery.
 
-## Status
+## Data handling
 
-**Experimental**: pre-release; interfaces may change.
+hand runs locally. It keeps no account, no analytics SDK, and no hand-operated collection endpoint. Page content, screenshots, OCR text, window titles, and logs can contain private data. Those values go to the MCP client that spawned hand. What the host sends to a model provider is outside hand.
 
-Three commits in this history carried the local harness seed: `a0bdbe5`, `3295432` and `f1013fa`. They remain reachable objects. Leaving them was deliberate: they contain no secret, and a copy of the seed is kept in the harness archive. The seed files stopped being tracked at `f08da64`.
+Read [PRIVACY.md](PRIVACY.md) for the data list, local storage paths, recipients, retention, and controls.
+
+## Compatibility, limits, and releasing
+
+- Windows 10 or 11, x64. Node 22.14 or newer runs the launcher. Rust 1.95 builds the source.
+- The first browser start downloads Chrome for Testing, about 205 MB, from Google storage. Later starts reuse the cache.
+- WebP screenshot `size` parsing is implemented but has not been checked against a live capture. Screenshot byte size has no fixed target.
+- Attached external browsers survive a clean detach. A restore cut at the EOF drain bound is unverified.
+- Engine pins and source versions are in `baseline/pins.json` and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+- Release history is in [CHANGELOG.md](CHANGELOG.md). The release process is in [docs/RELEASING.md](docs/RELEASING.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE). Vendored engines and Chromium notices are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Links
 
 - [Issues](https://github.com/nathwn12/hand/issues)
 - [Releases](https://github.com/nathwn12/hand/releases)
-- [Releasing](docs/RELEASING.md)
 - [Capabilities](docs/CAPABILITIES.md)
 - [Compatibility](docs/COMPATIBILITY.md)
+- [Privacy](PRIVACY.md)
 - [Third-party notices](THIRD-PARTY-NOTICES.md)
 - [MIT](LICENSE)
 

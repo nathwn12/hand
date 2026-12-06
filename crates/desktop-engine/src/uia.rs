@@ -29,6 +29,8 @@
 use crate::ELEMENT_CAP;
 use serde_json::{Map, Value};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 use windows_sys::core::{GUID, HRESULT};
 use windows_sys::Win32::Foundation::{SysAllocStringLen, SysFreeString, HWND, RECT};
 use windows_sys::Win32::System::Com::{
@@ -39,6 +41,13 @@ use windows_sys::Win32::UI::Accessibility::{
     UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId,
     UIA_ValuePatternId,
 };
+
+/// Process-wide and never reset. Counts `walk_page` calls only; callers read deltas.
+pub static WALK_COUNT: AtomicU64 = AtomicU64::new(0);
+/// Process-wide and never reset. Counts `resolve_path_el` child visits only.
+/// These COM walks do not enter `walk_page` and are invisible to `WALK_COUNT`.
+pub static PATH_WALK_COUNT: AtomicU64 = AtomicU64::new(0);
+pub static WALK_NS: AtomicU64 = AtomicU64::new(0);
 
 const IID_IUIAUTOMATION: GUID = GUID::from_u128(0x30cbe57d_d9d0_452a_ab13_7ac5ac4825ee);
 const IID_INVOKE_PATTERN: GUID = GUID::from_u128(0xfb377fbe_8ea6_46d5_9c73_6499642d3059);
@@ -814,8 +823,27 @@ pub fn uia_element_list(hwnd: HWND, max_depth: i64, offset: usize) -> Result<Uia
         "uia_element_list",
         move || {
             let (entries, _, truncated, depth_capped, next_offset) =
-                walk_page(h as HWND, max_depth, offset)?;
+                walk_page(h as HWND, max_depth, offset, ELEMENT_CAP)?;
             Ok((entries, truncated, depth_capped, next_offset))
+        },
+    )?
+}
+
+/// One uncapped walk: accepted entries, truncated flag, depth-capped flag.
+pub type ElementWalk = (Vec<Map<String, Value>>, bool, bool);
+
+/// Whole tree in one pass, uncapped: accepted entries, truncated and
+/// depth-capped flags. Filtered discovery pages this result in memory rather
+/// than re-walking the tree for every 200-entry page.
+pub fn uia_element_walk_all(hwnd: HWND, max_depth: i64) -> Result<ElementWalk, String> {
+    let h = hwnd as i64;
+    crate::deadline::bound(
+        crate::deadline::Family::Uia,
+        "uia_element_walk_all",
+        move || {
+            let (entries, _, truncated, depth_capped, _) =
+                walk_page(h as HWND, max_depth, 0, usize::MAX)?;
+            Ok((entries, truncated, depth_capped))
         },
     )?
 }
@@ -827,12 +855,14 @@ pub fn uia_element_list(hwnd: HWND, max_depth: i64, offset: usize) -> Result<Uia
 pub fn uia_walk_probe(hwnd: HWND, max_depth: i64) -> Result<(usize, i64), String> {
     let h = hwnd as i64;
     crate::deadline::bound(crate::deadline::Family::Uia, "uia_walk_probe", move || {
-        let (_, visited, _, _, _) = walk_page(h as HWND, max_depth, 0)?;
+        let (_, visited, _, _, _) = walk_page(h as HWND, max_depth, 0, ELEMENT_CAP)?;
         Ok((visited, max_depth))
     })?
 }
 
-fn walk_page(hwnd: HWND, max_depth: i64, offset: usize) -> Result<WalkPage, String> {
+fn walk_page(hwnd: HWND, max_depth: i64, offset: usize, cap: usize) -> Result<WalkPage, String> {
+    WALK_COUNT.fetch_add(1, Ordering::Relaxed);
+    let started = Instant::now();
     let auto = automation()?;
     let root = element_from_handle(&auto, hwnd)
         .map_err(|hr| format!("UIA ControlFromHandle failed: {}", crate::hr_text(hr)))?;
@@ -841,7 +871,7 @@ fn walk_page(hwnd: HWND, max_depth: i64, offset: usize) -> Result<WalkPage, Stri
     let win = hwnd as i64;
     let mut w = Walk {
         entries: Vec::new(),
-        pager: Pager::new(offset, ELEMENT_CAP),
+        pager: Pager::new(offset, cap),
         depth_capped: false,
         win,
         walker,
@@ -849,6 +879,7 @@ fn walk_page(hwnd: HWND, max_depth: i64, offset: usize) -> Result<WalkPage, Stri
         visited: 0,
     };
     w.walk(&root, "", 0);
+    WALK_NS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     Ok((
         w.entries,
         w.visited,
@@ -897,6 +928,7 @@ fn uia_is_enabled_inner(hwnd: HWND, path: &str) -> Result<bool, String> {
 fn resolve_path_el(walker: &Iface, mut el: Iface, path: &str) -> Result<Iface, String> {
     if !path.is_empty() {
         for seg in path.split('.') {
+            PATH_WALK_COUNT.fetch_add(1, Ordering::Relaxed);
             let kids = raw_children(walker, &el);
             let idx: i64 = match seg.trim().parse() {
                 Ok(n) => n,

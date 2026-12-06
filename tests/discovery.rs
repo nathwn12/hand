@@ -158,6 +158,75 @@ fn instructions_index_every_catalog_tool_and_its_required_keys() {
     }
 }
 
+/// The locator additions are a published contract, not a raw `tools/call`
+/// implementation detail. `tools/list` declares query/role and documents key
+/// and the 200-entry page; `initialize.instructions` derives its parameter
+/// line for desktop_elements from that same published schema.
+#[test]
+fn elements_contract_is_published_in_tools_list_and_instructions() {
+    let mut s = Session::spawn();
+    let tools = s.list_tools();
+    let t = tool(&tools, "desktop_elements");
+    let props = t["inputSchema"]["properties"]
+        .as_object()
+        .expect("desktop_elements inputSchema.properties");
+    for name in ["query", "role"] {
+        let p = props
+            .get(name)
+            .unwrap_or_else(|| panic!("desktop_elements must publish {name}: {t:?}"));
+        // compact_schema folds a two-variant anyOf[type] into one type[] array.
+        let types: Vec<&str> = if let Some(variants) = p["anyOf"].as_array() {
+            variants.iter().filter_map(|v| v["type"].as_str()).collect()
+        } else {
+            p["type"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect()
+        };
+        assert!(
+            types.contains(&"string") && types.contains(&"null"),
+            "{name} must be a nullable string in the published schema: {p}"
+        );
+    }
+    let d = t["description"].as_str().expect("compact description");
+    for needle in [
+        "query",
+        "role",
+        "key",
+        "{fp}#{ordinal}",
+        "200-entry",
+        "no_matching_elements",
+        "page_past_end",
+        "ref:",
+        "desktop_do",
+    ] {
+        assert!(
+            d.contains(needle),
+            "desktop_elements description must name {needle:?}: {d}"
+        );
+    }
+    let resp = s.request(
+        "initialize",
+        json!({"protocolVersion": "2025-11-25", "capabilities": {},
+               "clientInfo": {"name": "probe", "version": "0"}}),
+    );
+    let text = resp["result"]["instructions"]
+        .as_str()
+        .expect("instructions");
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("desktop_elements:"))
+        .unwrap_or_else(|| panic!("instructions omit desktop_elements: {text}"));
+    for key in ["query", "role"] {
+        assert!(
+            line.contains(key),
+            "instructions must index {key} for desktop_elements: {line}"
+        );
+    }
+}
+
 #[test]
 fn catalog_is_the_floor_plus_hand_additions() {
     let mut s = Session::spawn();

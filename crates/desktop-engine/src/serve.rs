@@ -6,7 +6,7 @@ use crate::schemas::{
     TOOL_SCREENSHOT, TOOL_WINDOW,
 };
 use crate::screen::{dispatch_screenshot, ShotArgs};
-use crate::shot::{compact_entry, element_model, elements_object};
+use crate::shot::{compact_entry, elements_object};
 use crate::winop::{do_cursor, do_window, WinArgs};
 use crate::{
     check_no_extra, coerce_int, coerce_str, display_monitors, err_result_text, missing_arg,
@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 /// Local perception schema, defined here rather than in the pinned
 /// schemas.rs because it is a hand addition, not a Puppet tool body.
-pub const TOOL_TEXT: &str = r#"{"name":"text","title":"Text","annotations":{"title":"Text","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"description":"Local OCR and perception for a canvas-drawn window with no native controls.\nProbes the UIA tree first; a window exposing native controls is refused with one cause and one next_action (use desktop_elements). Refuses a minimized window, a failed capture, or a missing OCR language pack the same way.\nReturns text words with box/centre/confidence, lines and blocks, layout classes each with the evidence rule that earned them, client x/y/w/h plus the same rect in screen px and the window dpi, z (null with a reason when paint order is unobservable), the pixel grid and measured capture/OCR/total ms. Confidence is a named pixel heuristic: Windows.Media.Ocr exposes no per-word score. Read-only: no focus, no input, no network.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"title":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},"hwnd":{"anyOf":[{"type":"integer"},{"type":"null"}],"default":null},"max_depth":{"type":"integer","minimum":1,"maximum":32,"default":8},"target":{"anyOf":[{"type":"object","additionalProperties":false,"properties":{"hwnd":{"type":"integer"},"pid":{"type":"integer"},"exe":{"type":"string"},"appId":{"type":"string"},"titleContains":{"type":"string"},"className":{"type":"string"}}},{"type":"string"},{"type":"null"}],"default":null}}}}"#;
+pub const TOOL_TEXT: &str = r#"{"name":"text","title":"Text","annotations":{"title":"Text","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"description":"Local OCR and perception for a canvas-drawn window with no native controls.\nProbes the UIA tree first; a window exposing native controls is refused with one cause and one next_action (use desktop_elements). Refuses a minimized window, a failed capture, or a missing OCR language pack the same way.\nReturns text words with box/centre/confidence, lines and blocks, layout classes each with the evidence rule that earned them, client x/y/w/h plus the same rect in screen px and the window dpi, z (null with a reason when paint order is unobservable), the pixel grid and measured capture/OCR/total ms. Confidence is a named pixel heuristic: Windows.Media.Ocr exposes no per-word score. Read-only: no focus, no input, no network. Optional snapshot_id pins a historical UIA probe (2 s expiry, cap 4); omit it, or pass a cross-window, cross-depth, stale-generation or expired id: those ids miss silently and walk fresh. The caller asserts no change since issue: this process's desktop_do retires ids, window identity is revalidated on hits, and ids are unique per process. No detection of external changes, typing, animation, background updates or a do from another process; a stale id returns stale data. The response names the id used, or 0 when the probe failed.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"title":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},"hwnd":{"anyOf":[{"type":"integer"},{"type":"null"}],"default":null},"max_depth":{"type":"integer","minimum":1,"maximum":32,"default":8},"snapshot_id":{"anyOf":[{"type":"integer"},{"type":"null"}],"default":null},"target":{"anyOf":[{"type":"object","additionalProperties":false,"properties":{"hwnd":{"type":"integer"},"pid":{"type":"integer"},"exe":{"type":"string"},"appId":{"type":"string"},"titleContains":{"type":"string"},"className":{"type":"string"}}},{"type":"string"},{"type":"null"}],"default":null}}}}"#;
 
 /// Worker pool: four workers drain `tools/call` jobs so one long call
 /// (a 60s `wait`, a 300s `wait_for`, a 60s settle) never blocks `ping`,
@@ -251,7 +251,17 @@ fn call_elements(args: &Map<String, Value>) -> String {
     check_no_extra(
         args,
         &mut errs,
-        &["title", "hwnd", "detail", "max_depth", "offset", "target"],
+        &[
+            "title",
+            "hwnd",
+            "detail",
+            "max_depth",
+            "offset",
+            "target",
+            "query",
+            "role",
+            "snapshot_id",
+        ],
     );
     let title = opt_str(args, &mut errs, "title");
     let hwnd = opt_int(args, &mut errs, "hwnd");
@@ -259,16 +269,22 @@ fn call_elements(args: &Map<String, Value>) -> String {
     let detail = req_bool(args, &mut errs, "detail");
     let max_depth = req_int(args, &mut errs, "max_depth", 8);
     let offset = req_int(args, &mut errs, "offset", 0);
+    let query = opt_str(args, &mut errs, "query");
+    let role = opt_str(args, &mut errs, "role");
+    let snapshot_id = opt_int(args, &mut errs, "snapshot_id");
     if !errs.is_empty() {
         return err_result_text(&verr_text("elements", &errs));
     }
-    let (t, h, tg, d, md, off) = (
+    let (t, h, tg, d, md, off, q, r, sid) = (
         title.unwrap(),
         hwnd.unwrap(),
         target.unwrap(),
         detail.unwrap(),
         max_depth.unwrap(),
         offset.unwrap(),
+        query.unwrap(),
+        role.unwrap(),
+        snapshot_id.unwrap().filter(|v| *v > 0).map(|v| v as u64),
     );
     if !(1..=32).contains(&md) {
         let mut payload = Map::new();
@@ -329,7 +345,19 @@ fn call_elements(args: &Map<String, Value>) -> String {
         payload.insert("error".to_string(), Value::from(e));
         return wrapped_text(&py_dumps(&Value::Object(payload)));
     }
-    let model = element_model(hwnd_r.unwrap(), md, off as usize);
+    // detail=true reads live text per entry, so it must not reuse a memo
+    // tree: a stale structure with live text can name the wrong control.
+    // `_lease` holds the shared memo read gate until this reply body is
+    // built; a concurrent `do` cannot retire the served generation first.
+    let (mut model, snapshot_out, _lease) = crate::shot::read_model(
+        hwnd_r.unwrap(),
+        md,
+        off as usize,
+        q.as_deref(),
+        r.as_deref(),
+        if d { None } else { sid },
+    );
+    crate::shot::attach_element_keys(&mut model.entries);
     let entries: Vec<Value> = if d {
         model
             .entries
@@ -356,14 +384,14 @@ fn call_elements(args: &Map<String, Value>) -> String {
             .map(Value::Object)
             .collect()
     };
-    let o = elements_object(
+    let mut o = elements_object(
         &model.backend,
         model.truncated,
         entries,
         &model.detail,
         model.next_offset,
     );
-    let mut o = o;
+    o.insert("snapshot_id".to_string(), Value::from(snapshot_out));
     // A canvas-drawn window yields an empty list that reads like "no elements".
     // Make it typed: the agent must see why, and the depth/count actually tried.
     if o.get("elements")
@@ -376,9 +404,23 @@ fn call_elements(args: &Map<String, Value>) -> String {
             .is_some_and(|s| s.starts_with("win32 fallback failed"))
     {
         let probe = crate::uia::uia_walk_probe(hwnd_r.unwrap(), md);
+        let reason = if model
+            .detail
+            .get("no_matching_elements")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            "no_matching_elements"
+        } else if model.detail.get("empty_reason").and_then(Value::as_str)
+            == Some(crate::shot::ELEMENT_PAGE_PAST_END)
+        {
+            crate::shot::ELEMENT_PAGE_PAST_END
+        } else {
+            "no_native_controls"
+        };
         let mut e = Map::new();
         e.insert("empty".to_string(), Value::from(true));
-        e.insert("reason".to_string(), Value::from("no_native_controls"));
+        e.insert("reason".to_string(), Value::from(reason));
         e.insert(
             "depth".to_string(),
             probe
@@ -397,10 +439,7 @@ fn call_elements(args: &Map<String, Value>) -> String {
             e.insert("count_reason".to_string(), Value::from("uia_probe_failed"));
         }
         o.insert("elements".to_string(), Value::Object(e));
-        o.insert(
-            "empty_reason".to_string(),
-            Value::from("no_native_controls"),
-        );
+        o.insert("empty_reason".to_string(), Value::from(reason));
     }
     if let Some(l) = &locked {
         o.insert("targetLocked".to_string(), Value::from(l.hwnd));
@@ -422,11 +461,24 @@ fn call_elements(args: &Map<String, Value>) -> String {
 }
 
 fn text_refusal(code: &str, error: String, next_action: &str) -> String {
+    text_refusal_with_snapshot(code, error, next_action, None)
+}
+
+/// Refusal carrying the id of the read snapshot that produced the probe.
+fn text_refusal_with_snapshot(
+    code: &str,
+    error: String,
+    next_action: &str,
+    snapshot_id: Option<u64>,
+) -> String {
     let mut p = Map::new();
     p.insert("ok".to_string(), Value::from(false));
     p.insert("code".to_string(), Value::from(code));
     p.insert("error".to_string(), Value::from(error));
     p.insert("next_action".to_string(), Value::from(next_action));
+    if let Some(id) = snapshot_id {
+        p.insert("snapshot_id".to_string(), Value::from(id));
+    }
     wrapped_text(&py_dumps(&Value::Object(p)))
 }
 
@@ -443,19 +495,25 @@ fn call_text(args: &Map<String, Value>) -> String {
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cur_before) != 0 }
             .then_some((cur_before.x as i64, cur_before.y as i64));
     let evidence = crate::no_steal::Evidence::begin(fg_before, cursor_before);
-    check_no_extra(args, &mut errs, &["title", "hwnd", "max_depth", "target"]);
+    check_no_extra(
+        args,
+        &mut errs,
+        &["title", "hwnd", "max_depth", "target", "snapshot_id"],
+    );
     let title = opt_str(args, &mut errs, "title");
     let hwnd = opt_int(args, &mut errs, "hwnd");
     let target = opt_target(args, &mut errs);
     let max_depth = req_int(args, &mut errs, "max_depth", 8);
+    let snapshot_id = opt_int(args, &mut errs, "snapshot_id");
     if !errs.is_empty() {
         return err_result_text(&verr_text("text", &errs));
     }
-    let (t, h, tg, md) = (
+    let (t, h, tg, md, sid) = (
         title.unwrap(),
         hwnd.unwrap(),
         target.unwrap(),
         max_depth.unwrap(),
+        snapshot_id.unwrap().filter(|v| *v > 0).map(|v| v as u64),
     );
     if !(1..=32).contains(&md) {
         return text_refusal(
@@ -518,15 +576,17 @@ fn call_text(args: &Map<String, Value>) -> String {
             "Restore it with desktop_window restore, then retry desktop_text.",
         );
     }
-    let model = crate::shot::element_model(hwnd, md, 0);
+    // Keep the read gate until every refusal/success body below is built.
+    let (model, snapshot_out, _lease) = crate::shot::read_model(hwnd, md, 0, None, None, sid);
     if !model.entries.is_empty() {
-        return text_refusal(
+        return text_refusal_with_snapshot(
             "native_controls_present",
             format!(
                 "This window exposes {} native controls, so OCR is reserved for canvas-drawn windows with no native controls.",
                 model.entries.len()
             ),
             "Use desktop_elements to inspect this window's native controls.",
+            Some(snapshot_out),
         );
     }
 
@@ -544,11 +604,12 @@ fn call_text(args: &Map<String, Value>) -> String {
             && windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut p1) != 0
     };
     if !mapped || p1.x <= p0.x || p1.y <= p0.y {
-        return text_refusal(
+        return text_refusal_with_snapshot(
             "capture_failed",
             "The target client rectangle could not be resolved, so no frame can be captured."
                 .to_string(),
             "Retry desktop_text; if the window moved, list windows and pass a fresh target.",
+            Some(snapshot_out),
         );
     }
     let source = [p0.x, p0.y, p1.x - p0.x, p1.y - p0.y];
@@ -558,28 +619,31 @@ fn call_text(args: &Map<String, Value>) -> String {
     let img = match img {
         Ok(v) => v,
         Err(e) => {
-            return text_refusal(
+            return text_refusal_with_snapshot(
                 "capture_failed",
                 format!("The target frame could not be captured: {e}."),
                 "Retry desktop_text; if the window is elevated, check it with desktop_screenshot first.",
+                Some(snapshot_out),
             )
         }
     };
     if crate::cap::max_channel_of(&img) < crate::cap::BLANK_THRESHOLD {
-        return text_refusal(
+        return text_refusal_with_snapshot(
             "blank_frame",
             "The captured frame is blank, so it carries no text to recognise.".to_string(),
             "Retry desktop_text; if it stays blank, use desktop_screenshot to check the capture path.",
+            Some(snapshot_out),
         );
     }
     let capture_ms = capture_started.elapsed().as_millis();
     let png = match crate::cap::encode_png(&img) {
         Ok(v) => v,
         Err(e) => {
-            return text_refusal(
+            return text_refusal_with_snapshot(
                 "capture_failed",
                 format!("The captured frame could not be encoded for OCR: {e}."),
                 "Retry desktop_text; the same frame is available through desktop_screenshot.",
+                Some(snapshot_out),
             )
         }
     };
@@ -588,7 +652,7 @@ fn call_text(args: &Map<String, Value>) -> String {
         Ok(v) => v,
         Err(u) => {
             let (code, cause, next) = u.cause_and_next();
-            return text_refusal(code, cause, next);
+            return text_refusal_with_snapshot(code, cause, next, Some(snapshot_out));
         }
     };
     let ocr_ms = ocr_started.elapsed().as_millis();
@@ -602,6 +666,7 @@ fn call_text(args: &Map<String, Value>) -> String {
         capture_ms,
         ocr_ms,
     });
+    o.insert("snapshot_id".to_string(), Value::from(snapshot_out));
     o.insert(
         "source".to_string(),
         Value::from(source.iter().map(|v| Value::from(*v)).collect::<Vec<_>>()),
@@ -935,7 +1000,7 @@ fn call_do(args: &Map<String, Value>) -> String {
     if actions.as_ref().is_some_and(|v| v.is_empty()) {
         return empty_burst_refusal();
     }
-    do_burst(&crate::burst::DoArgs {
+    let out = do_burst(&crate::burst::DoArgs {
         actions: &actions.unwrap(),
         background: background.unwrap(),
         background_args: background_args.unwrap(),
@@ -949,7 +1014,11 @@ fn call_do(args: &Map<String, Value>) -> String {
         allow_clipboard: allow_clipboard.unwrap(),
         restore_clipboard: restore_clipboard.unwrap(),
         cursor_restore: cursor_restore.unwrap(),
-    })
+    });
+    // Any completed burst retires read snapshots, including a dry run or a
+    // partial failure: those calls may still have observed live tree state.
+    crate::shot::retire_snapshots();
+    out
 }
 
 /// `target`: object | selector string | null. The SHAPE is validated here
@@ -2281,6 +2350,286 @@ mod tests {
         );
         crate::fixture::check_foreground_left_clean(hwnd, fg_before, "elements");
         println!("ELEMENTS_COMPACT_FIXTURE_JSON={payload}");
+    }
+
+    #[test]
+    fn elements_without_filter_arguments_keeps_existing_shape_and_fields() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::new();
+        let hwnd = f.hwnd() as i64;
+        let plain = elements_args(&[("hwnd", Value::from(hwnd))]);
+        let nulls = elements_args(&[
+            ("hwnd", Value::from(hwnd)),
+            ("query", Value::Null),
+            ("role", Value::Null),
+        ]);
+        let payload = elements_payload(&plain);
+        let with_nulls = elements_payload(&nulls);
+        for field in [
+            "backend",
+            "truncated",
+            "rect_space",
+            "elements",
+            "uia_available",
+            "uia_error",
+            "fallback",
+            "empty",
+            "depth_capped",
+            "depth_limit",
+            "next_offset",
+        ] {
+            assert_eq!(
+                payload[field], with_nulls[field],
+                "omitting {field}'s new filter arguments must not change its content"
+            );
+        }
+        let top: Vec<&str> = payload
+            .as_object()
+            .expect("payload object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            top,
+            vec![
+                "backend",
+                "truncated",
+                "rect_space",
+                "elements",
+                "uia_available",
+                "uia_error",
+                "fallback",
+                "empty",
+                "depth_capped",
+                "depth_limit",
+                "next_offset",
+                "snapshot_id",
+                "targetLocked",
+                "cursorUnchanged",
+                "foregroundUnchanged",
+                "noSteal",
+            ],
+            "the top-level shape must not change: {top:?}"
+        );
+        assert!(
+            payload["snapshot_id"].is_u64(),
+            "snapshot_id must be an integer when present: {payload:?}"
+        );
+        let els = payload["elements"].as_array().expect("elements");
+        assert!(!els.is_empty(), "the fixture must list controls");
+        for e in els {
+            let o = e.as_object().expect("entry");
+            let fields: Vec<&str> = o.keys().map(String::as_str).collect();
+            let expected: Vec<&str> = crate::shot::COMPACT_ELEMENT_KEYS.to_vec();
+            assert_eq!(fields, expected, "compact entry fields changed: {fields:?}");
+            assert!(!o.contains_key("win"), "compact must omit win");
+            assert!(!o.contains_key("hwnd"), "compact must omit hwnd");
+            let fp = o["fp"].as_str().expect("fp");
+            let key = o["key"].as_str().expect("key");
+            assert!(
+                key.starts_with(&format!("{fp}#")),
+                "key must start with fp: {o:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn elements_query_filters_name_and_auto_id_case_insensitively() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::new();
+        let hwnd = f.hwnd() as i64;
+        let all = elements_payload(&elements_args(&[("hwnd", Value::from(hwnd))]));
+        let by_name = elements_payload(&elements_args(&[
+            ("hwnd", Value::from(hwnd)),
+            ("query", Value::from("oK")),
+        ]));
+        let names: Vec<&str> = by_name["elements"]
+            .as_array()
+            .expect("elements")
+            .iter()
+            .map(|e| e["name"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            names,
+            vec!["OK"],
+            "name query must be a case-insensitive substring: {by_name}"
+        );
+        let aid = all["elements"]
+            .as_array()
+            .expect("elements")
+            .iter()
+            .find_map(|e| e["auto_id"].as_str().filter(|s| !s.is_empty()))
+            .expect("fixture must expose an auto_id")
+            .to_string();
+        let by_aid = elements_payload(&elements_args(&[
+            ("hwnd", Value::from(hwnd)),
+            ("query", Value::from(aid.to_uppercase())),
+        ]));
+        assert!(
+            by_aid["elements"]
+                .as_array()
+                .expect("elements")
+                .iter()
+                .any(|e| e["auto_id"].as_str() == Some(aid.as_str())),
+            "auto_id query must match case-insensitively: {by_aid}"
+        );
+        let none = elements_payload(&elements_args(&[
+            ("hwnd", Value::from(hwnd)),
+            ("query", Value::from("no-such-control-zz")),
+        ]));
+        assert_eq!(
+            none["elements"]["reason"],
+            Value::from("no_matching_elements")
+        );
+        assert_eq!(none["elements"]["empty"], Value::from(true));
+        assert_eq!(none["empty_reason"], Value::from("no_matching_elements"));
+    }
+
+    #[test]
+    fn elements_role_filters_the_control_type_case_insensitively() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::new();
+        let hwnd = f.hwnd() as i64;
+        let edits = elements_payload(&elements_args(&[
+            ("hwnd", Value::from(hwnd)),
+            ("role", Value::from("eDiT")),
+        ]));
+        let els = edits["elements"].as_array().expect("elements");
+        assert!(!els.is_empty(), "the fixture must expose Edit controls");
+        assert!(
+            els.iter().all(|e| e["role"]
+                .as_str()
+                .unwrap_or("")
+                .eq_ignore_ascii_case("edit")),
+            "role filter must return only that control type: {edits}"
+        );
+        let both = elements_payload(&elements_args(&[
+            ("hwnd", Value::from(hwnd)),
+            ("query", Value::from("OK")),
+            ("role", Value::from("button")),
+        ]));
+        let els = both["elements"].as_array().expect("elements");
+        assert_eq!(els.len(), 1, "query and role compose: {both}");
+        assert_eq!(els[0]["name"], Value::from("OK"));
+    }
+
+    /// The production `tools/call` frame, not a direct `call_elements` call:
+    /// the new arguments must work through the wrapper the MCP server uses,
+    /// and a filter miss must be a reason callers can branch on.
+    #[test]
+    fn tools_call_frame_filters_and_reports_filter_miss() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::new();
+        let hwnd = f.hwnd() as i64;
+        let id = Value::from(7701);
+        let call = |args: Value| {
+            let params = serde_json::json!({"name": "elements", "arguments": args});
+            let frame = hand_call(id.clone(), &id.to_string(), params).expect("tools/call reply");
+            frame["result"]["structuredContent"]
+                .as_object()
+                .expect("structuredContent object")
+                .clone()
+        };
+        let hit = call(serde_json::json!({"hwnd": hwnd, "query": "oK", "role": "bUtToN"}));
+        let els = hit["elements"].as_array().expect("elements");
+        assert_eq!(els.len(), 1, "query and role compose: {hit:?}");
+        assert_eq!(els[0]["name"], Value::from("OK"));
+        assert!(
+            els[0].get("key").and_then(Value::as_str).is_some(),
+            "a compact entry must carry key: {els:?}"
+        );
+        let miss = call(serde_json::json!({"hwnd": hwnd, "query": "no-such-control-zz"}));
+        assert_eq!(
+            miss["elements"]["reason"],
+            Value::from("no_matching_elements")
+        );
+        assert_eq!(miss["empty_reason"], Value::from("no_matching_elements"));
+        let blank = call(serde_json::json!({"hwnd": hwnd, "query": "", "role": ""}));
+        let plain = call(serde_json::json!({"hwnd": hwnd}));
+        assert_eq!(
+            blank["elements"], plain["elements"],
+            "empty query/role must mean no filter: {blank:?} vs {plain:?}"
+        );
+    }
+    /// The compact `key` and `ref` must resolve through the real tools/call
+    /// frame, not only through a direct `match_element` unit call.
+    #[test]
+    fn tools_call_frame_resolves_ref_and_key_selectors() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::new();
+        let hwnd = f.hwnd() as i64;
+        let payload = elements_payload(&elements_args(&[("hwnd", Value::from(hwnd))]));
+        let ok = payload["elements"]
+            .as_array()
+            .expect("elements")
+            .iter()
+            .find(|e| e["name"].as_str() == Some("OK"))
+            .expect("fixture must list OK");
+        let fp = ok["fp"].as_str().expect("fp").to_string();
+        let selectors = [
+            format!("ref:{}", ok["ref"].as_str().expect("ref")),
+            format!("key:{}", ok["key"].as_str().expect("key")),
+        ];
+        for selector in selectors {
+            let id = Value::from(7702);
+            let params = serde_json::json!({
+                "name": "do",
+                "arguments": {
+                    "dry_run": true,
+                    "target": {"hwnd": hwnd},
+                    "actions": [{"type": "invoke", "element": selector, "expect_fp": fp}]
+                }
+            });
+            let frame = hand_call(id.clone(), &id.to_string(), params).expect("tools/call reply");
+            let result = &frame["result"]["structuredContent"]["results"][0];
+            assert_eq!(
+                result["resolution"],
+                Value::from("found"),
+                "{selector} must resolve through tools/call: {frame}"
+            );
+            assert_eq!(result["ok"], Value::from(true), "{selector}: {frame}");
+        }
+    }
+
+    #[test]
+    fn tools_call_frame_reports_paging_past_the_filtered_end() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::new();
+        let hwnd = f.hwnd() as i64;
+        let id = Value::from(7703);
+        let params = serde_json::json!({
+            "name": "elements",
+            "arguments": {"hwnd": hwnd, "query": "OK", "offset": 1}
+        });
+        let frame = hand_call(id.clone(), &id.to_string(), params).expect("tools/call reply");
+        let payload = &frame["result"]["structuredContent"];
+        assert_eq!(payload["elements"]["empty"], Value::from(true));
+        assert_eq!(
+            payload["elements"]["reason"],
+            Value::from("page_past_end"),
+            "an offset past a matched list is not no_native_controls: {frame}"
+        );
+        assert_eq!(payload["empty_reason"], Value::from("page_past_end"));
+    }
+
+    #[test]
+    fn elements_keys_are_unique_on_a_live_walk() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::new();
+        let hwnd = f.hwnd() as i64;
+        let payload = elements_payload(&elements_args(&[
+            ("hwnd", Value::from(hwnd)),
+            ("detail", Value::from(true)),
+        ]));
+        let els = payload["elements"].as_array().expect("elements");
+        let mut keys = std::collections::HashSet::new();
+        for e in els {
+            let key = e["key"].as_str().expect("detail entry must carry key");
+            assert!(
+                keys.insert(key),
+                "keys must be unique, duplicate {key}: {payload}"
+            );
+        }
     }
 
     /// A matched control with no on-screen rectangle is reported as
