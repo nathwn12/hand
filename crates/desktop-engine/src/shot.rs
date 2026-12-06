@@ -10,9 +10,10 @@ use crate::{
 };
 use serde_json::{Map, Value};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -665,6 +666,7 @@ fn win32_element_list(hwnd: HWND, offset: usize) -> Result<ElementPage, String> 
     win32_element_walk(hwnd, offset, ELEMENT_CAP)
 }
 
+#[derive(Clone)]
 pub struct ElementModel {
     pub entries: Vec<Map<String, Value>>,
     pub truncated: bool,
@@ -975,6 +977,219 @@ pub fn element_model_matching(
         }
     }
     model
+}
+/// Process-wide mutation generation. A completed `do` increments it, which
+/// retires every read snapshot issued under the previous generation.
+pub static MUTATION_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Process-wide monotonic snapshot ids. Ids are never reused in one process.
+static SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Bound on simultaneous stored read snapshots; the oldest is evicted first.
+const MEMO_CAP: usize = 4;
+/// Eviction-only TTL. An unexpired entry says nothing about tree currency.
+const MEMO_EVICT_AFTER: Duration = Duration::from_secs(2);
+
+struct MemoEntry {
+    id: u64,
+    hwnd: i64,
+    max_depth: i64,
+    generation: u64,
+    stored: Instant,
+    /// The whole uncapped walk, shared with read leases. Filters and paging
+    /// are applied per read without deep-cloning the memo on a hit.
+    model: Arc<ElementModel>,
+}
+
+static READ_MEMO: LazyLock<Mutex<VecDeque<MemoEntry>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+fn memo_lock() -> std::sync::MutexGuard<'static, VecDeque<MemoEntry>> {
+    READ_MEMO.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Shared read gate held from snapshot resolution until the reply is built.
+/// `retire_snapshots` takes it exclusively, so a `do` cannot advance the
+/// generation or clear the memo under a served reply. Reads share the gate.
+static REPLY_GATE: RwLock<()> = RwLock::new(());
+
+/// Lease returned by `read_model`. The caller keeps it alive until the reply
+/// body exists; dropping it releases the shared gate for a pending retire.
+pub struct ReadLease(#[allow(dead_code)] RwLockReadGuard<'static, ()>);
+
+/// Retire every stored snapshot. Called after a `do` has run; a timed-out
+/// walk never stores an entry, so it has nothing to retire.
+pub fn retire_snapshots() {
+    // Exclusive gate: wait for every in-flight read reply before retiring.
+    let _gate = REPLY_GATE.write().unwrap_or_else(|e| e.into_inner());
+    MUTATION_GENERATION.fetch_add(1, Ordering::Relaxed);
+    memo_lock().clear();
+}
+
+fn memo_lookup(id: u64, hwnd: i64, max_depth: i64, generation: u64) -> Option<Arc<ElementModel>> {
+    let mut memo = memo_lock();
+    // Expiry only removes memory. It is never a freshness condition.
+    memo.retain(|s| s.stored.elapsed() < MEMO_EVICT_AFTER);
+    let pos = memo.iter().position(|s| {
+        s.id == id && s.hwnd == hwnd && s.max_depth == max_depth && s.generation == generation
+    })?;
+    // A hit refreshes recency: TTL runs from last use, and the entry moves
+    // to the back so a hot id is not evicted by insertion order.
+    memo[pos].stored = Instant::now();
+    let hit = memo.remove(pos).expect("position came from iter");
+    let model = Arc::clone(&hit.model);
+    memo.push_back(hit);
+    Some(model)
+}
+
+fn memo_store(hwnd: i64, max_depth: i64, generation: u64, model: Arc<ElementModel>) -> u64 {
+    let mut memo = memo_lock();
+    memo.retain(|s| s.stored.elapsed() < MEMO_EVICT_AFTER);
+    while memo.len() >= MEMO_CAP {
+        memo.pop_front();
+    }
+    let id = SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    memo.push_back(MemoEntry {
+        id,
+        hwnd,
+        max_depth,
+        generation,
+        stored: Instant::now(),
+        model,
+    });
+    id
+}
+
+/// A walk error is never stored as a snapshot. UIA errors (including
+/// `uia_timeout`) set `uia_error`; a failed Win32 fallback leaves that null
+/// but sets `empty_reason` to the `win32 fallback failed` prefix. Both mean
+/// the model build failed, so neither may back a reusable id.
+fn has_walk_error(model: &ElementModel) -> bool {
+    model.detail.get("uia_error").is_some_and(|v| !v.is_null())
+        || model
+            .detail
+            .get("empty_reason")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.starts_with("win32 fallback failed"))
+}
+
+/// Store a successful model and issue its reusable id. A failed build
+/// issues 0 and leaves the memo untouched; the next successful build is
+/// free to store. This is the single store decision, so it is testable
+/// without forcing an OS-level UIA or Win32 failure.
+fn store_snapshot(hwnd: i64, max_depth: i64, generation: u64, model: Arc<ElementModel>) -> u64 {
+    if has_walk_error(&model) {
+        return 0;
+    }
+    memo_store(hwnd, max_depth, generation, model)
+}
+
+/// Apply the per-call view to one whole-tree model. Filter, page and key
+/// attachment stay in the same order as the unpinned paths, so `fp#ordinal`
+/// is byte-for-byte identical to a fresh walk of the same tree.
+fn view_model(
+    whole: &ElementModel,
+    offset: usize,
+    query: Option<&str>,
+    role: Option<&str>,
+) -> ElementModel {
+    let filtering = query.is_some_and(|s| !s.is_empty()) || role.is_some_and(|s| !s.is_empty());
+    let raw_count = whole.entries.len();
+    let mut entries = whole.entries.clone();
+    if filtering {
+        entries = filter_element_entries(entries, query, role);
+    }
+    let total = entries.len();
+    let (entries, next_offset) = page_entries(entries, offset);
+    let mut model = ElementModel {
+        entries,
+        truncated: whole.truncated,
+        backend: whole.backend.clone(),
+        detail: whole.detail.clone(),
+        next_offset,
+    };
+    // Unfiltered reads must match `element_model` byte-for-byte: its pager
+    // sets `truncated` when a full 200-entry page is collected, while
+    // `next_offset` needs an accepted entry past that page. A whole-tree
+    // walk has no page cap, so reproduce both flags here.
+    model.truncated = if filtering {
+        model.truncated || next_offset.is_some()
+    } else {
+        model.truncated || total >= offset.saturating_add(ELEMENT_CAP)
+    };
+    if filtering && raw_count > 0 && total == 0 {
+        model
+            .detail
+            .insert("no_matching_elements".to_string(), Value::from(true));
+        model.detail.insert("empty".to_string(), Value::from(true));
+        model.detail.insert(
+            "empty_reason".to_string(),
+            Value::from("no_matching_elements"),
+        );
+    } else {
+        model
+            .detail
+            .insert("empty".to_string(), Value::from(model.entries.is_empty()));
+        if filtering && total > 0 && model.entries.is_empty() {
+            model
+                .detail
+                .insert("page_past_end".to_string(), Value::from(true));
+            model.detail.insert(
+                "empty_reason".to_string(),
+                Value::from(ELEMENT_PAGE_PAST_END),
+            );
+        } else if !filtering && total > 0 && model.entries.is_empty() {
+            // Match `element_model`: a failed UIA walk adds its error suffix
+            // to the reason the Win32 fallback then reported.
+            let suffix = whole
+                .detail
+                .get("uia_error")
+                .and_then(Value::as_str)
+                .map(|e| format!(" ({e})"))
+                .unwrap_or_default();
+            model.detail.insert(
+                "empty_reason".to_string(),
+                Value::from(format!(
+                    "UIA yielded no entries{suffix} and the win32 fallback found no children"
+                )),
+            );
+        }
+    }
+    model
+}
+
+/// Read-path locator with an explicitly pinned snapshot. Omit `snapshot_id`
+/// and the call always walks fresh; callers needing live text must omit it.
+/// A hit accepts two conditions: the caller named an id issued for this hwnd
+/// and depth, and this process's mutation generation still matches. The shared
+/// read lease is held from resolution until the caller builds the reply, so a
+/// `do` cannot retire the generation beneath a served hit. Acceptance is not
+/// proof of tree currency: external edits, typing, animation, background
+/// updates and another process's `do` are invisible. `query`, `role` and
+/// `offset` are view parameters, never key fields. A failed build issues id
+/// 0; a hit echoes the accepted id.
+pub fn read_model(
+    hwnd: HWND,
+    max_depth: i64,
+    offset: usize,
+    query: Option<&str>,
+    role: Option<&str>,
+    snapshot_id: Option<u64>,
+) -> (ElementModel, u64, ReadLease) {
+    // One shared read gate for the whole resolution-to-reply window. A retire
+    // takes the write gate, so generation cannot advance while this lease is
+    // alive. Reads share the gate and never queue behind one another.
+    let lease = ReadLease(REPLY_GATE.read().unwrap_or_else(|e| e.into_inner()));
+    let generation = MUTATION_GENERATION.load(Ordering::Relaxed);
+    if let Some(id) = snapshot_id {
+        if let Some(whole) = memo_lookup(id, hwnd as i64, max_depth, generation) {
+            return (view_model(&whole, offset, query, role), id, lease);
+        }
+    }
+    let whole = Arc::new(all_elements_model(hwnd, max_depth));
+    let model = view_model(&whole, offset, query, role);
+    let id = store_snapshot(hwnd as i64, max_depth, generation, whole);
+    (model, id, lease)
 }
 /// Compact default per-entry shape for the standalone `elements` tool:
 /// everything except the raw `win` (and `hwnd` on the Win32 fallback)
@@ -1747,6 +1962,106 @@ mod tests {
         assert!(
             walk.contains("element_fp(&role, &name, &aid, inv)"),
             "the element walk must hash exactly role/name/auto_id/invokable"
+        );
+    }
+
+    #[test]
+    fn failed_win32_fallback_stores_nothing_and_the_next_build_stores() {
+        // The failed branch leaves uia_error null and sets empty_reason to
+        // the win32 prefix. It must be classified as a failed build.
+        let mut failed = ElementModel {
+            entries: vec![],
+            truncated: false,
+            backend: "win32".to_string(),
+            detail: Map::new(),
+            next_offset: None,
+        };
+        failed.detail.insert("uia_error".to_string(), Value::Null);
+        failed.detail.insert("empty".to_string(), Value::from(true));
+        failed.detail.insert(
+            "empty_reason".to_string(),
+            Value::from("win32 fallback failed: access denied"),
+        );
+        assert!(has_walk_error(&failed));
+        let gen = u64::MAX - 7;
+        assert_eq!(
+            store_snapshot(99991, 1, gen, Arc::new(failed)),
+            0,
+            "a failed build issues no reusable id"
+        );
+        assert!(
+            memo_lock().iter().all(|s| s.generation != gen),
+            "a failed build must store no snapshot under this generation"
+        );
+
+        let mut good = ElementModel {
+            entries: vec![full_win32_entry()],
+            truncated: false,
+            backend: "win32".to_string(),
+            detail: test_detail(false),
+            next_offset: None,
+        };
+        good.detail.insert("uia_error".to_string(), Value::Null);
+        let id = store_snapshot(99991, 1, gen, Arc::new(good));
+        assert!(id > 0, "the next successful build must issue an id");
+        assert!(
+            memo_lookup(id, 99991, 1, gen).is_some(),
+            "the next build must store a reusable snapshot"
+        );
+    }
+
+    #[test]
+    fn unfiltered_view_keeps_the_legacy_pager_flags_at_199_200_and_201() {
+        for (count, truncated, next_offset) in [
+            (199usize, false, None),
+            (200, true, None),
+            (201, true, Some(200usize)),
+        ] {
+            let whole = ElementModel {
+                entries: (0..count)
+                    .map(|i| synthetic_entry("Button", &format!("OK{i}"), "", &i.to_string()))
+                    .collect(),
+                truncated: false,
+                backend: "uia".to_string(),
+                detail: Map::new(),
+                next_offset: None,
+            };
+            let model = view_model(&whole, 0, None, None);
+            assert_eq!(model.entries.len(), count.min(ELEMENT_CAP), "count {count}");
+            assert_eq!(model.truncated, truncated, "truncated at {count}");
+            assert_eq!(model.next_offset, next_offset, "next_offset at {count}");
+        }
+        let whole = ElementModel {
+            entries: vec![synthetic_entry("Button", "OK", "", "0")],
+            truncated: false,
+            backend: "uia".to_string(),
+            detail: Map::new(),
+            next_offset: None,
+        };
+        let past = view_model(&whole, 200, None, None);
+        assert!(past.entries.is_empty(), "offset past the end is empty");
+        assert_eq!(
+            past.detail.get("empty_reason").and_then(Value::as_str),
+            Some("UIA yielded no entries and the win32 fallback found no children"),
+            "an unfiltered past-end page must keep the legacy reason"
+        );
+
+        // On a UIA-error path the legacy reason carries the error suffix.
+        let mut errored = ElementModel {
+            entries: vec![synthetic_entry("Button", "OK", "", "0")],
+            truncated: false,
+            backend: "win32".to_string(),
+            detail: Map::new(),
+            next_offset: None,
+        };
+        errored
+            .detail
+            .insert("uia_error".to_string(), Value::from("uia failed"));
+        let past_err = view_model(&errored, 200, None, None);
+        assert_eq!(
+            past_err.detail.get("empty_reason").and_then(Value::as_str),
+            Some("UIA yielded no entries (uia failed) and the win32 fallback found no children"),
+            "the past-end reason must carry the UIA error suffix"
         );
     }
 }

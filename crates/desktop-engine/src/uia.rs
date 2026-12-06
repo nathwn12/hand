@@ -42,8 +42,11 @@ use windows_sys::Win32::UI::Accessibility::{
     UIA_ValuePatternId,
 };
 
-// Process-wide and never reset; callers read deltas around one tool call.
+/// Process-wide and never reset. Counts `walk_page` calls only; callers read deltas.
 pub static WALK_COUNT: AtomicU64 = AtomicU64::new(0);
+/// Process-wide and never reset. Counts `resolve_path_el` child visits only.
+/// These COM walks do not enter `walk_page` and are invisible to `WALK_COUNT`.
+pub static PATH_WALK_COUNT: AtomicU64 = AtomicU64::new(0);
 pub static WALK_NS: AtomicU64 = AtomicU64::new(0);
 
 const IID_IUIAUTOMATION: GUID = GUID::from_u128(0x30cbe57d_d9d0_452a_ab13_7ac5ac4825ee);
@@ -925,6 +928,7 @@ fn uia_is_enabled_inner(hwnd: HWND, path: &str) -> Result<bool, String> {
 fn resolve_path_el(walker: &Iface, mut el: Iface, path: &str) -> Result<Iface, String> {
     if !path.is_empty() {
         for seg in path.split('.') {
+            PATH_WALK_COUNT.fetch_add(1, Ordering::Relaxed);
             let kids = raw_children(walker, &el);
             let idx: i64 = match seg.trim().parse() {
                 Ok(n) => n,

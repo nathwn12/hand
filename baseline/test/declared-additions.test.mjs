@@ -72,7 +72,7 @@ function runCli(candidate) {
 
 const DECLARED_INPUT_SCHEMA = {
   browser_snapshot: ["properties.boxes"],
-  desktop_elements: ["properties.query", "properties.role"],
+  desktop_elements: ["properties.query", "properties.role", "properties.snapshot_id"],
 };
 const DECLARED_DESCRIPTIONS = ["desktop_elements"];
 

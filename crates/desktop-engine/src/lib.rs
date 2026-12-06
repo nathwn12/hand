@@ -1614,10 +1614,13 @@ pub fn call_tool(id: Value, id_key: &str, params: Value) -> Option<Value> {
 }
 
 /// Point-in-time locator counters. Values accumulate per process; callers subtract.
+/// `walk_count` counts `walk_page` calls only. `path_walk_count` counts the
+/// separate `resolve_path_el` child visits, which never enter `walk_page`.
 pub fn baseline_snapshot() -> Value {
     use std::sync::atomic::Ordering::Relaxed;
     serde_json::json!({
         "walk_count": uia::WALK_COUNT.load(Relaxed),
+        "path_walk_count": uia::PATH_WALK_COUNT.load(Relaxed),
         "walk_ns": uia::WALK_NS.load(Relaxed),
         "expect_fp_refusal_count": burst::EXPECT_FP_REFUSAL_COUNT.load(Relaxed),
         "ambiguous_refusal_count": burst::AMBIGUOUS_REFUSAL_COUNT.load(Relaxed),

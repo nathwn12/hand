@@ -652,6 +652,14 @@ struct Measurement {
     samples: Vec<Sample>,
     cursor_changes: usize,
     foreground_changes: usize,
+    flows: Vec<u64>,
+}
+
+fn sorted_unique(causes: &[String]) -> Vec<String> {
+    let mut out = causes.to_vec();
+    out.sort();
+    out.dedup();
+    out
 }
 
 fn measure(main: &Fixture, amb: &Fixture, args_do: &Value, dpi: u32, round: usize) -> Measurement {
@@ -689,12 +697,30 @@ fn measure(main: &Fixture, amb: &Fixture, args_do: &Value, dpi: u32, round: usiz
     let mut all = Vec::new();
     let mut cursor_changes = 0usize;
     let mut foreground_changes = 0usize;
-    for (command, case, args, locate, target) in cases {
-        for rep in 0..WARMUPS + REPS {
+    let mut flows = Vec::new();
+    // A plain read can legitimately refuse before any snapshot is built
+    // (target lock or revalidation). Count both paths so the id contract is
+    // proved on successes and the refusal cause is stated on the other path.
+    let mut plain_success_ids = 0usize;
+    let mut plain_refusals: Vec<String> = Vec::new();
+    // Decisions run rep-major: the pinned id is used by the very next calls,
+    // before a `do` retires it and before the four-entry memo can evict it.
+    let mut pinned: Option<u64> = None;
+    for rep in 0..WARMUPS + REPS {
+        let mut case_walks = Vec::new();
+        for (command, case, case_args, locate, target) in &cases {
+            let mut args = case_args.clone();
+            if *case != "plain" && *case != "ambiguity" {
+                if let Some(id) = pinned {
+                    args.as_object_mut()
+                        .expect("case args are an object")
+                        .insert("snapshot_id".to_string(), Value::from(id));
+                }
+            }
             let fg_before = foreground_now();
             let cur_before = cursor_now();
             let before = snap();
-            let (frame, total_ms) = call(command, args.clone());
+            let (frame, total_ms) = call(command, args);
             let after = snap();
             if foreground_now() != fg_before {
                 foreground_changes += 1;
@@ -703,8 +729,40 @@ fn measure(main: &Fixture, amb: &Fixture, args_do: &Value, dpi: u32, round: usiz
                 cursor_changes += 1;
             }
             let p = payload(&frame);
-            let matched = locate && p["elements"].as_array().is_some_and(|a| !a.is_empty());
+            let matched = *locate && p["elements"].as_array().is_some_and(|a| !a.is_empty());
             let delta_walk = delta(&before, &after, "walk_count");
+            case_walks.push(delta_walk);
+            if *case == "plain" {
+                match p.get("snapshot_id") {
+                    Some(id) => {
+                        assert!(
+                            id.is_u64() && id.as_u64().unwrap_or(0) > 0,
+                            "a successful plain read must carry a positive integer snapshot_id: {p}"
+                        );
+                        pinned = id.as_u64();
+                        plain_success_ids += 1;
+                    }
+                    None => {
+                        // Early refusals return an error body with no walk and
+                        // no id. Only the two documented pre-read causes count.
+                        let code = p.get("code").and_then(Value::as_str);
+                        let error = p.get("error").and_then(Value::as_str);
+                        assert_eq!(
+                            p.get("ok").and_then(Value::as_bool),
+                            Some(false),
+                            "a plain read without snapshot_id must be a typed refusal: {p}"
+                        );
+                        let cause = if code == Some("target_gone") {
+                            "target_gone".to_string()
+                        } else if error.is_some_and(|e| e.starts_with("bad_window:")) {
+                            "bad_window".to_string()
+                        } else {
+                            panic!("plain read refused without snapshot_id for an unclassified cause: {p}");
+                        };
+                        plain_refusals.push(cause);
+                    }
+                }
+            }
             let delta_ns = delta(&before, &after, "walk_ns");
             let walk_ms = if delta_walk == 0 {
                 0.0
@@ -726,25 +784,51 @@ fn measure(main: &Fixture, amb: &Fixture, args_do: &Value, dpi: u32, round: usiz
                 ambiguous_refusal_count: delta(&before, &after, "ambiguous_refusal_count"),
                 ocr_engine_count: delta(&before, &after, "ocr_engine_count"),
                 time_to_target_ms: matched.then_some(total_ms),
-                target_hwnd: target,
+                target_hwnd: *target,
             };
             if rep >= WARMUPS {
                 emit(&s.row());
                 all.push(s);
             }
         }
+        assert_eq!(case_walks.len(), 5, "flow needs five decisions per rep");
+        if rep >= WARMUPS {
+            let flow_walks_total: u64 = case_walks.iter().sum();
+            emit(&json!({
+                "kind": "flow",
+                "round": round,
+                "rep": rep,
+                "flow_walks": flow_walks_total,
+                "case_walks": case_walks
+            }));
+            flows.push(flow_walks_total);
+        }
+    }
+    for (command, case, _, locate, _) in &cases {
         for metric in ["walk_ms", "total_ms", "time_to_target_ms"] {
-            if metric == "time_to_target_ms" && !locate {
+            if metric == "time_to_target_ms" && !*locate {
                 continue;
             }
             let rows: Vec<Sample> = all
                 .iter()
-                .filter(|s| s.command == command && s.case == case)
+                .filter(|s| s.command == *command && s.case == *case)
                 .cloned()
                 .collect();
             emit(&aggregate(&rows, metric));
         }
     }
+    assert!(
+        plain_success_ids > 0,
+        "round {round}: every plain read refused ({:?}); the integer snapshot_id contract was never exercised",
+        plain_refusals
+    );
+    emit(&json!({
+        "kind": "plain_id_contract",
+        "round": round,
+        "successes": plain_success_ids,
+        "refusals": plain_refusals.len(),
+        "refusal_causes": sorted_unique(&plain_refusals)
+    }));
     emit(&json!({
         "kind": "watch",
         "round": round,
@@ -755,6 +839,7 @@ fn measure(main: &Fixture, amb: &Fixture, args_do: &Value, dpi: u32, round: usiz
         samples: all,
         cursor_changes,
         foreground_changes,
+        flows,
     }
 }
 
@@ -827,6 +912,18 @@ fn min_count(samples: &[&Sample], key: fn(&Sample) -> u64) -> u64 {
     samples.iter().map(|s| key(s)).min().unwrap_or(0)
 }
 
+/// p95 of one flow metric over >=100 reps x 2 rounds. This uses floor(n*0.95);
+/// the latency `percentile` helper uses ceil(n*0.95)-1, which selects a
+/// different rank at n=200. The difference is deliberate: flow counts are
+/// integer, and the reported min/max bound the value.
+fn p95_u64(values: &[u64]) -> u64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    assert!(!sorted.is_empty(), "no flow samples");
+    let idx = ((sorted.len() as f64 * 0.95).floor() as usize).min(sorted.len() - 1);
+    sorted[idx]
+}
+
 #[test]
 fn baseline_locator_emits_deltas_and_timing() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -852,8 +949,30 @@ fn baseline_locator_emits_deltas_and_timing() {
 
     let elements: Vec<&Sample> = samples.iter().filter(|s| s.command == "elements").collect();
     assert!(!elements.is_empty(), "no elements samples");
-    let one_walk = elements.iter().filter(|s| s.walk_count == 1).count();
-    let walk_one_fraction = one_walk as f64 / elements.len() as f64;
+    // Pinned query/role reads legitimately show zero walks. The 95% gate
+    // applies to the snapshot-creating call only.
+    let snapshot_creators: Vec<&Sample> = elements
+        .iter()
+        .copied()
+        .filter(|s| s.case == "plain")
+        .collect();
+    assert!(
+        !snapshot_creators.is_empty(),
+        "no snapshot-creating samples"
+    );
+    let one_walk = snapshot_creators
+        .iter()
+        .filter(|s| s.walk_count == 1)
+        .count();
+    let walk_one_fraction = one_walk as f64 / snapshot_creators.len() as f64;
+    let flows: Vec<u64> = rounds
+        .iter()
+        .flat_map(|m| m.flows.iter().copied())
+        .collect();
+    assert_eq!(flows.len(), ROUNDS * REPS, "missing flow rows");
+    let flow_walks = p95_u64(&flows);
+    let flow_walks_min = *flows.iter().min().unwrap();
+    let flow_walks_max = *flows.iter().max().unwrap();
     let do_samples: Vec<&Sample> = samples.iter().filter(|s| s.command == "do").collect();
     assert!(!do_samples.is_empty(), "no do samples");
     let expect_fp_refusal_count = min_count(&do_samples, |s| s.expect_fp_refusal_count);
@@ -997,6 +1116,9 @@ fn baseline_locator_emits_deltas_and_timing() {
         "ambiguity_non_sequential_key_count": amb_key_check.non_sequential,
         "dpi": acc.dpi,
         "walk_count_one_fraction": walk_one_fraction,
+        "flow_walks": flow_walks,
+        "flow_walks_min": flow_walks_min,
+        "flow_walks_max": flow_walks_max,
         "expect_fp_refusal_count": expect_fp_refusal_count,
         "ambiguous_refusal_count": ambiguous_refusal_count,
         "cursor_changes": cursor_changes,

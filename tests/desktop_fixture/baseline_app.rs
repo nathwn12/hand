@@ -63,6 +63,7 @@ unsafe extern "system" {
     ) -> Handle;
     fn ShowWindow(hwnd: Handle, cmd: i32) -> i32;
     fn SetWindowTextW(hwnd: Handle, text: *const u16) -> i32;
+    fn GetDlgItem(hwnd: Handle, id: i32) -> Handle;
     fn GetMessageW(msg: *mut Msg, hwnd: Handle, min: u32, max: u32) -> i32;
     fn TranslateMessage(msg: *const Msg) -> i32;
     fn DispatchMessageW(msg: *const Msg) -> isize;
@@ -79,12 +80,26 @@ const SW_SHOWNOACTIVATE: i32 = 4;
 const IDC_ARROW: usize = 32512;
 const COLOR_WINDOW: usize = 5;
 const WM_CLOSE: u32 = 0x0010;
+const WM_KEYDOWN: u32 = 0x0100;
+/// Child id 15 is a STATIC control with a readable UIA name. A posted
+/// WM_KEYDOWN from desktop_do or from a test renames it: a same-process do
+/// retires the pinned id, while an external post leaves the pin stale.
+const MUTATION_CONTROL_ID: i32 = 15;
+const MUTATED_TEXT: &str = "Static-15-MUTATED";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 unsafe extern "system" fn wndproc(hwnd: Handle, msg: u32, w: usize, l: isize) -> isize {
+    if msg == WM_KEYDOWN {
+        let child = GetDlgItem(hwnd, MUTATION_CONTROL_ID);
+        if !child.is_null() {
+            let text = wide(MUTATED_TEXT);
+            SetWindowTextW(child, text.as_ptr());
+        }
+        return 0;
+    }
     if msg == WM_CLOSE {
         DestroyWindow(hwnd);
         PostQuitMessage(0);

@@ -1,12 +1,13 @@
 {
-  "$comment": "The one place a legacy tool may differ by hand. `inputSchema` and `outputSchema` list dotted paths relative to the schema object, so a top-level property is 'properties.<name>': each listed path must be PRESENT in the candidate and is stripped before the structural comparison. Declared additions: browser_snapshot gains properties.boxes (0.6.3 viewport box); desktop_elements gains properties.query and properties.role and rewrites its compact description to publish those filters, the key field, the paging constraint, ref:/key: as desktop_do selectors and the duplicate-fingerprint refusal. outputSchema stays unpublished by hand, so no reply-schema allowance is declared. Any other difference from the floor is drift and fails the gate. Regenerate the floor with: node baseline/scripts/build-hand-catalog.mjs --serve <hand.exe> after re-capturing baseline/catalog/hand-token-compact.tools.json.",
+  "$comment": "The one place a legacy tool may differ by hand. `inputSchema` and `outputSchema` list dotted paths relative to the schema object, so a top-level property is 'properties.<name>': each listed path must be PRESENT in the candidate and is stripped before the structural comparison. Declared additions: browser_snapshot gains properties.boxes (0.6.3 viewport box); desktop_elements gains properties.query, properties.role and properties.snapshot_id (a pinned historical read tree) and rewrites its compact description to publish those filters, the key field, the paging constraint, ref:/key: as desktop_do selectors and the duplicate-fingerprint refusal. outputSchema stays unpublished by hand, so no reply-schema allowance is declared. Any other difference from the floor is drift and fails the gate. Regenerate the floor with: node baseline/scripts/build-hand-catalog.mjs --serve <hand.exe> after re-capturing baseline/catalog/hand-token-compact.tools.json.",
   "inputSchema": {
     "browser_snapshot": [
       "properties.boxes"
     ],
     "desktop_elements": [
       "properties.query",
-      "properties.role"
+      "properties.role",
+      "properties.snapshot_id"
     ]
   },
   "metadata": {
