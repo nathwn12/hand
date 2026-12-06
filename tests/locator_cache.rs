@@ -445,8 +445,14 @@ fn failed_model_build_stores_no_snapshot_and_the_next_read_walks() {
     // An unusable hwnd makes the model build fail. read_model must issue no
     // reusable id; the OS-level win32-fallback-failure branch is covered by
     // the shot.rs unit test on the store decision itself.
-    let (failed, failed_id, _lease) =
-        desktop_engine::shot::read_model(1 as *mut c_void, 1, 0, None, None, None);
+    let (failed, failed_id, _lease) = desktop_engine::shot::read_model(
+        std::ptr::without_provenance_mut(1),
+        1,
+        0,
+        None,
+        None,
+        None,
+    );
     assert!(failed.entries.is_empty(), "a failed build has no entries");
     assert_eq!(failed_id, 0, "a failed build must not advertise an id");
 
