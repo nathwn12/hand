@@ -72,6 +72,7 @@ function runCli(candidate) {
 
 const DECLARED_INPUT_SCHEMA = {
   browser_snapshot: ["properties.boxes"],
+  desktop_screenshot: ["properties.frame"],
   desktop_elements: ["properties.query", "properties.role", "properties.snapshot_id"],
 };
 const DECLARED_DESCRIPTIONS = ["desktop_elements"];
@@ -98,6 +99,7 @@ test("the floor itself passes the real CLI, exit 0", () => {
       "browser_snapshot inputSchema",
       "desktop_elements inputSchema",
       "desktop_elements metadata.description",
+      "desktop_screenshot inputSchema",
     ],
   );
   const cli = runCli(candidate);
@@ -105,7 +107,7 @@ test("the floor itself passes the real CLI, exit 0", () => {
   assert.match(cli.stdout, /^PASS hand baseline: 32 baseline tools vs 32 candidate tools/m);
   assert.match(cli.stdout, /metadata {3}0 title\/description difference\(s\) \(strict: on\)/);
   assert.match(cli.stdout, /rewrites {3}0 property description rewrite\(s\) applied/);
-  assert.match(cli.stdout, /declared {3}3 addition group\(s\) allowed by baseline\/declared-additions.json:/);
+  assert.match(cli.stdout, /declared {3}4 addition group\(s\) allowed by baseline\/declared-additions.json:/);
 });
 
 test("every declared addition is required, not merely permitted", () => {
