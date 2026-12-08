@@ -146,6 +146,17 @@ These are not implemented, not exercised, or not safe to claim from this slice.
   `clipboard_set` writes real `CF_UNICODETEXT` only with `allow_clipboard:true`
   and `restore_clipboard:true` restores the previous text. A desktop clipboard
   write is still an explicit opt-in, never a default.
+- Human desktop verbs: `paste` sets the clipboard only with
+  `allow_clipboard:true` and a `text` field, then posts Ctrl+V to the locked
+  target text control (or named element); without `text` it posts Ctrl+V of
+  the current clipboard. `hover` posts one `WM_MOUSEMOVE` at x/y or an
+  element centre, with no cursor move and no activation. A click with
+  `count>=2` sends `WM_LBUTTONDBLCLK` as the second click (right/middle:
+  `WM_RBUTTONDBLCLK`/`WM_MBUTTONDBLCLK`), not a repeated down. An element
+  click with `button` other than `left` or `count` other than 1 never fires
+  the UIA pattern; it posts at the element centre, and the receipt names
+  `click_path: pattern|posted` so a posted fallback cannot be mistaken for
+  an invoke.
 - Occluded capture is receipted (PrintWindow, byte-identical to the
   unoccluded frame); a minimized window returns the typed
   `window_minimized` and restores. The secure-desktop and elevated cases

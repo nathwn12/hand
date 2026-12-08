@@ -399,6 +399,22 @@ impl Gate {
                     Ok(Delivery::Foreground)
                 }
             }
+            "hover" => {
+                if self.has_target {
+                    Ok(Delivery::Posted)
+                } else if has_element {
+                    Err(target_refusal("hover on an element"))
+                } else {
+                    Err(no_cursor_policy("hover x/y"))
+                }
+            }
+            "paste" => {
+                if self.has_target {
+                    Ok(Delivery::Posted)
+                } else {
+                    Err(target_refusal("paste"))
+                }
+            }
             "clipboard_set" if self.allow_clipboard => Ok(Delivery::None),
             "clipboard_set" => Err(no_clipboard_policy("clipboard_set")),
             _ => Ok(Delivery::None),
@@ -416,6 +432,34 @@ mod tests {
 
     fn code(r: Result<Delivery, GateError>) -> Option<&'static str> {
         r.err().map(|e| e.code)
+    }
+
+    #[test]
+    fn hover_and_paste_need_a_locked_target() {
+        let no_target = g(false, false, false);
+        assert_eq!(
+            code(no_target.decide("hover", true, false)),
+            Some(NO_CURSOR_POLICY)
+        );
+        assert_eq!(
+            code(no_target.decide("hover", false, true)),
+            Some(TARGET_REQUIRED)
+        );
+        assert_eq!(
+            code(no_target.decide("paste", false, false)),
+            Some(TARGET_REQUIRED)
+        );
+        let locked = g(true, false, false);
+        assert_eq!(locked.decide("hover", true, false), Ok(Delivery::Posted));
+        assert_eq!(locked.decide("hover", false, true), Ok(Delivery::Posted));
+        assert_eq!(locked.decide("paste", false, false), Ok(Delivery::Posted));
+        let cursor = g(true, false, true);
+        assert_eq!(
+            cursor.decide("hover", true, false),
+            Ok(Delivery::Posted),
+            "hover never moves the real pointer"
+        );
+        println!("GATE_HOVER_PASTE_OK");
     }
 
     #[test]

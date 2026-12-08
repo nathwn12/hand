@@ -1331,6 +1331,22 @@ fn bg_buttons(btn: &str) -> Option<(u32, u32, u64)> {
     }
 }
 
+fn posted_click_messages(btn: &str, count: i64) -> Option<Vec<(u32, u64)>> {
+    let (dn, up, held) = bg_buttons(btn)?;
+    let dbl = dn + 2;
+    let mut out = Vec::new();
+    for i in 0..count.max(1) {
+        out.push((if i == 1 { dbl } else { dn }, held));
+        out.push((up, 0));
+    }
+    Some(out)
+}
+
+fn element_click_needs_posted(a: &Map<String, Value>) -> bool {
+    let count = opt_py_int(a, "count", 1).unwrap_or(0);
+    bg_btn_name(a) != "left" || count != 1
+}
+
 fn bg_btn_name(a: &Map<String, Value>) -> String {
     match a.get("button") {
         None => "left".to_string(),
@@ -1354,15 +1370,25 @@ fn bg_execute(
 ) -> (bool, Option<String>, i64) {
     let typ = a.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let hover = matches!(a.get("hover"), Some(v) if py_truthy(v));
+    if typ == "hover" {
+        let (cx, cy) = match bg_point(hwnd, a, client_coords) {
+            Ok(p) => p,
+            Err(e) => return (false, Some(e), 0),
+        };
+        if !bg_post(hwnd, 0x0200, 0, bg_lparam(cx, cy)) {
+            return (false, Some(BG_POST_FAILED.to_string()), 0);
+        }
+        return (true, None, 1);
+    }
     if typ == "click" {
         let btn = bg_btn_name(a);
-        let Some((dn, up, held)) = bg_buttons(&btn) else {
+        if bg_buttons(&btn).is_none() {
             return (
                 false,
                 Some(format!("unknown button \"{}\"", bg_btn_raw(a))),
                 0,
             );
-        };
+        }
         if !a.contains_key("x") || !a.contains_key("y") {
             return (false, Some("click needs x and y".to_string()), 0);
         }
@@ -1389,12 +1415,9 @@ fn bg_execute(
             }
             n += 1;
         }
-        for _ in 0..count {
-            if !bg_post(hwnd, dn, held, lp) {
-                return (false, Some(BG_POST_FAILED.to_string()), n);
-            }
-            n += 1;
-            if !bg_post(hwnd, up, 0, lp) {
+        let plan = posted_click_messages(&btn, count).unwrap_or_default();
+        for (msg, w) in plan {
+            if !bg_post(hwnd, msg, w, lp) {
                 return (false, Some(BG_POST_FAILED.to_string()), n);
             }
             n += 1;
@@ -2949,7 +2972,7 @@ fn uipi_targets_for_action(typ: &str, a: &Map<String, Value>) -> Vec<i64> {
         }
     };
     match typ {
-        "click" | "down" | "up" => match (a.get("x"), a.get("y")) {
+        "click" | "down" | "up" | "hover" => match (a.get("x"), a.get("y")) {
             (Some(xv), Some(yv)) => {
                 if let (Ok(x), Ok(y)) = (py_int(xv), py_int(yv)) {
                     push_opt(window_at(x, y));
@@ -2982,7 +3005,7 @@ fn uipi_targets_for_action(typ: &str, a: &Map<String, Value>) -> Vec<i64> {
                 }
             }
         },
-        "type" | "key" | "hotkey" => {
+        "type" | "key" | "hotkey" | "paste" => {
             let f = fg_now();
             if f != 0 {
                 out.push(f);
@@ -4019,10 +4042,10 @@ pub fn do_burst(args: &DoArgs) -> String {
                 gate_delivery,
                 crate::gate::Delivery::Cursor | crate::gate::Delivery::Foreground
             )
-            && ((matches!(typ, "click" | "down" | "up" | "move" | "drag")
+            && ((matches!(typ, "click" | "down" | "up" | "move" | "drag" | "hover")
                 || keyboard_postable
                 || (typ == "scroll" && !has_scroll_element))
-                && !(has_element && matches!(typ, "type" | "click")));
+                && !(has_element && matches!(typ, "type" | "click" | "hover")));
         let selected_delivery = if gate_delivery == crate::gate::Delivery::Cursor {
             "sendinput"
         } else if gate_delivery == crate::gate::Delivery::Foreground {
@@ -4108,7 +4131,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     m.insert("posted".to_string(), Value::from(0));
                     m.insert("dry_run".to_string(), Value::from(true));
                     m.insert("note".to_string(), Value::from(BG_NOTE));
-                    if typ == "click" {
+                    if typ == "click" || typ == "hover" {
                         if let Ok(point) = bg_point(bg_hwnd.unwrap_or(0), ad, target_lock.is_some())
                         {
                             echo_point(&mut m, point);
@@ -4137,7 +4160,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                 );
                 m.insert("posted".to_string(), Value::from(n_b));
                 m.insert("note".to_string(), Value::from(BG_NOTE));
-                if typ == "click" {
+                if typ == "click" || typ == "hover" {
                     m.insert("delivered".to_string(), Value::from("posted"));
                     m.insert("effect".to_string(), Value::from("unverified"));
                     if let Ok(point) = bg_point(target, ad, target_lock.is_some()) {
@@ -4168,6 +4191,103 @@ pub fn do_burst(args: &DoArgs) -> String {
                 m.insert("code".to_string(), Value::from(e.code));
                 m.insert("error".to_string(), Value::from(e.text()));
                 return Ok(Some(m));
+            }
+            if typ == "hover" && has_element {
+                let (_, ferr) = st.flush();
+                if let Some(fe) = ferr {
+                    fail_since_flush(&mut st.results, &mut st.marked, &fe, st.flush_uipi);
+                } else {
+                    st.marked.clear();
+                }
+                let mut d = base_entry(i, &typ_v, false, 0.0);
+                let sel = py_str(ad.get("element").unwrap_or(&Value::Null));
+                let Some(tgt) = bg_hwnd else {
+                    d.insert(
+                        "code".to_string(),
+                        Value::from(crate::gate::TARGET_REQUIRED),
+                    );
+                    d.insert("error".to_string(), Value::from("target_required: hover on an element needs a locked target window; nothing was sent"));
+                    d.insert("via".to_string(), Value::from("none"));
+                    d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    return Ok(Some(d));
+                };
+                if let Some(msg) = uipi_refusal(tgt) {
+                    d.insert("error".to_string(), Value::from(msg));
+                    d.insert("blocked_by_uipi".to_string(), Value::from(true));
+                    d.insert("resolution".to_string(), Value::from("uipi_blocked"));
+                    d.insert("via".to_string(), Value::from("none"));
+                    d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    return Ok(Some(d));
+                }
+                let model = element_model(tgt as HWND, crate::UIA_DEPTH_LIMIT, 0);
+                d.insert("backend".to_string(), Value::from(model.backend.clone()));
+                let (entry, merr, mcands) =
+                    match_element(&model.entries, ad.get("element"), ad.get("index"));
+                if let Some(me) = merr {
+                    d.insert("error".to_string(), Value::from(me));
+                    d.insert(
+                        "resolution".to_string(),
+                        Value::from(resolution_label(&mcands)),
+                    );
+                    if let Some(c) = mcands {
+                        d.insert(
+                            "candidates".to_string(),
+                            Value::from(c.into_iter().map(Value::Object).collect::<Vec<_>>()),
+                        );
+                    }
+                    d.insert("via".to_string(), Value::from("none"));
+                    d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    return Ok(Some(d));
+                }
+                let entry = entry.unwrap();
+                if let Some(se) = check_expect_fp(ad, &entry, &sel, false) {
+                    d.insert("code".to_string(), Value::from(se.code));
+                    d.insert("error".to_string(), Value::from(se.text));
+                    d.insert("resolution".to_string(), Value::from(se.resolution));
+                    d.insert("via".to_string(), Value::from("none"));
+                    d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    return Ok(Some(d));
+                }
+                d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
+                d.insert("resolution".to_string(), Value::from("found"));
+                match element_centre_client(tgt, &entry) {
+                    Ok((cx, cy)) => {
+                        echo_point(&mut d, (cx, cy));
+                        d.insert("via".to_string(), Value::from("posted-hover"));
+                        d.insert("delivered".to_string(), Value::from("posted"));
+                        d.insert("effect".to_string(), Value::from("unverified"));
+                        if dry_run {
+                            d.insert("ok".to_string(), Value::from(true));
+                            d.insert("posted".to_string(), Value::from(0));
+                        } else if bg_post(tgt, 0x0200, 0, bg_lparam(cx, cy)) {
+                            d.insert("ok".to_string(), Value::from(true));
+                            d.insert("posted".to_string(), Value::from(1));
+                            posted_total += 1;
+                        } else {
+                            d.insert("error".to_string(), Value::from(BG_POST_FAILED));
+                            d.insert("posted".to_string(), Value::from(0));
+                        }
+                    }
+                    Err(r) => {
+                        d.insert("via".to_string(), Value::from("none"));
+                        d.insert("delivered".to_string(), Value::from("none"));
+                        d.insert("effect".to_string(), Value::from("unverified"));
+                        d.insert(
+                            "code".to_string(),
+                            Value::from(if r == RectRefusal::Offscreen {
+                                crate::gate::OFFSCREEN_ELEMENT
+                            } else {
+                                crate::gate::BACKGROUND_UNAVAILABLE
+                            }),
+                        );
+                        d.insert(
+                            "error".to_string(),
+                            Value::from(rect_refusal_message(&entry, r)),
+                        );
+                    }
+                }
+                d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                return Ok(Some(d));
             }
             if typ == "click" && !has_element {
                 let e = crate::gate::no_cursor_policy("click x/y");
@@ -4448,12 +4568,18 @@ pub fn do_burst(args: &DoArgs) -> String {
                             return Ok(Some(d));
                         }
                     }
+                    let dry_via = if model.backend == "uia" && !element_click_needs_posted(ad) {
+                        "uia-pattern"
+                    } else {
+                        "posted-click"
+                    };
+                    d.insert("via".to_string(), Value::from(dry_via));
                     d.insert(
-                        "via".to_string(),
-                        Value::from(if model.backend == "uia" {
-                            "uia-pattern"
+                        "click_path".to_string(),
+                        Value::from(if dry_via == "uia-pattern" {
+                            "pattern"
                         } else {
-                            "posted-click"
+                            "posted"
                         }),
                     );
                     d.insert("ok".to_string(), Value::from(true));
@@ -4461,15 +4587,18 @@ pub fn do_burst(args: &DoArgs) -> String {
                     return Ok(Some(d));
                 }
                 let mut via = "posted-click".to_string();
+                let needs_posted = element_click_needs_posted(ad);
+                let mut click_path = "posted";
                 let mut ok_v = false;
                 let mut verr: Option<String> = None;
                 let mut delivered = "none";
                 let mut effect = "unverified";
                 let path = entry_str(&entry, "path");
-                if model.backend == "uia" {
+                if model.backend == "uia" && !needs_posted {
                     let (ok_a, via_a, err_a) = crate::uia::uia_activate(tgt, &path);
                     if ok_a {
                         ok_v = true;
+                        click_path = "pattern";
                         via = via_a;
                         delivered = "uia";
                         let pre = element_state(tgt, &path);
@@ -4532,6 +4661,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         Err(r) => {
                             d.insert("ok".to_string(), Value::from(false));
                             d.insert("via".to_string(), Value::from("none"));
+                            d.insert("click_path".to_string(), Value::from("none"));
                             d.insert("delivered".to_string(), Value::from("none"));
                             d.insert("effect".to_string(), Value::from("unverified"));
                             d.insert(
@@ -4554,6 +4684,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                 d.insert("ok".to_string(), Value::from(ok_v));
                 d.insert("via".to_string(), Value::from(via));
                 d.insert("delivered".to_string(), Value::from(delivered));
+                d.insert("click_path".to_string(), Value::from(click_path));
                 d.insert("effect".to_string(), Value::from(effect));
                 if !ok_v {
                     if let Some(e) = verr {
@@ -5291,6 +5422,184 @@ pub fn do_burst(args: &DoArgs) -> String {
                 }
                 let before = before.expect("verify:true captured before");
                 apply_pixel_verify(&mut d, tgt, &before);
+                return Ok(Some(d));
+            }
+            if typ == "paste" {
+                let text_opt: Option<String> = match ad.get("text") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(py_str(v)),
+                };
+                if text_opt.is_some() && !args.allow_clipboard {
+                    let e = crate::gate::no_clipboard_policy("paste");
+                    let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                    m.insert("code".to_string(), Value::from(e.code));
+                    m.insert("error".to_string(), Value::from(e.text()));
+                    if dry_run {
+                        m.insert("dry_run".to_string(), Value::from(true));
+                    }
+                    return Ok(Some(m));
+                }
+                let Some(lock) = target_lock.as_ref() else {
+                    let e = crate::gate::GateError {
+                        code: crate::gate::TARGET_REQUIRED,
+                        message: "paste needs an explicit target window; this server never falls back to the foreground window. Nothing was sent.".to_string(),
+                    };
+                    let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                    d.insert("code".to_string(), Value::from(e.code));
+                    d.insert("error".to_string(), Value::from(e.text()));
+                    return Ok(Some(d));
+                };
+                let tgt = lock.hwnd;
+                if let Some(msg) = uipi_refusal(tgt) {
+                    let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                    d.insert("error".to_string(), Value::from(msg));
+                    d.insert("blocked_by_uipi".to_string(), Value::from(true));
+                    return Ok(Some(d));
+                }
+                let mut dest = bg_text_target(tgt);
+                let mut element_pub: Option<Value> = None;
+                if has_element {
+                    let (_, ferr) = st.flush();
+                    if let Some(fe) = ferr {
+                        fail_since_flush(&mut st.results, &mut st.marked, &fe, st.flush_uipi);
+                    } else {
+                        st.marked.clear();
+                    }
+                    let sel = py_str(ad.get("element").unwrap_or(&Value::Null));
+                    let model = element_model(tgt as HWND, crate::UIA_DEPTH_LIMIT, 0);
+                    let (entry, merr, mcands) =
+                        match_element(&model.entries, ad.get("element"), ad.get("index"));
+                    if let Some(me) = merr {
+                        let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                        d.insert("error".to_string(), Value::from(me));
+                        d.insert(
+                            "resolution".to_string(),
+                            Value::from(resolution_label(&mcands)),
+                        );
+                        if let Some(c) = mcands {
+                            d.insert(
+                                "candidates".to_string(),
+                                Value::from(c.into_iter().map(Value::Object).collect::<Vec<_>>()),
+                            );
+                        }
+                        d.insert("via".to_string(), Value::from("none"));
+                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        return Ok(Some(d));
+                    }
+                    let entry = entry.unwrap();
+                    if let Some(se) = check_expect_fp(
+                        ad,
+                        &entry,
+                        &sel,
+                        !crate::gate::uia_text_permitted(private_desktop),
+                    ) {
+                        let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                        d.insert("code".to_string(), Value::from(se.code));
+                        d.insert("error".to_string(), Value::from(se.text));
+                        d.insert("resolution".to_string(), Value::from(se.resolution));
+                        d.insert("via".to_string(), Value::from("none"));
+                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        return Ok(Some(d));
+                    }
+                    element_pub = Some(Value::Object(element_pub_full(&entry)));
+                    if let Some(h) = entry
+                        .get("hwnd")
+                        .and_then(|v| v.as_i64())
+                        .filter(|h| *h != 0 && *h != tgt)
+                    {
+                        dest = h;
+                    }
+                }
+                if dry_run {
+                    let mut d = base_entry(i, &typ_v, true, elapsed_ms(&t0));
+                    d.insert("dry_run".to_string(), Value::from(true));
+                    d.insert("delivered".to_string(), Value::from("posted"));
+                    d.insert("delivery".to_string(), Value::from("posted"));
+                    d.insert("via".to_string(), Value::from("clipboard-ctrl-v"));
+                    d.insert("effect".to_string(), Value::from("unverified"));
+                    d.insert("posted".to_string(), Value::from(0));
+                    if let Some(text) = &text_opt {
+                        d.insert(
+                            "text_chars".to_string(),
+                            Value::from(text.chars().count() as i64),
+                        );
+                    }
+                    if let Some(ep) = element_pub {
+                        d.insert("element".to_string(), ep);
+                        d.insert("resolution".to_string(), Value::from("found"));
+                    }
+                    return Ok(Some(d));
+                }
+                let mut bytes_opt: Option<usize> = None;
+                if let Some(text) = &text_opt {
+                    if let Err(e) = check_clip_len(text.chars().count()) {
+                        let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                        m.insert("code".to_string(), Value::from("too_large"));
+                        m.insert("error".to_string(), Value::from(format!("too_large: {e}")));
+                        return Ok(Some(m));
+                    }
+                    if let Err(e) = clip.before_write() {
+                        let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                        m.insert("code".to_string(), Value::from("clipboard_unavailable"));
+                        m.insert("error".to_string(), Value::from(e.text()));
+                        return Ok(Some(m));
+                    }
+                    match clipboard_set_text(text) {
+                        Ok((bytes, _attempts)) => {
+                            clip.wrote(bytes);
+                            bytes_opt = Some(bytes);
+                        }
+                        Err(e) => {
+                            let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                            m.insert("code".to_string(), Value::from("clipboard_unavailable"));
+                            m.insert("error".to_string(), Value::from(e.text()));
+                            return Ok(Some(m));
+                        }
+                    }
+                }
+                let ctrl_down = posted_key_downs(&KeyCode::Vk(0x11, false));
+                let v_down = posted_key_downs(&KeyCode::Vk(0x56, false));
+                let v_up = posted_key_ups(&KeyCode::Vk(0x56, false));
+                let ctrl_up = posted_key_ups(&KeyCode::Vk(0x11, false));
+                let mut posted = 0i64;
+                let mut failed = false;
+                for (msg, w, l) in ctrl_down
+                    .iter()
+                    .chain(v_down.iter())
+                    .chain(v_up.iter())
+                    .chain(ctrl_up.iter())
+                {
+                    if !bg_post(dest, *msg, *w, *l) {
+                        failed = true;
+                        break;
+                    }
+                    posted += 1;
+                }
+                let mut d = base_entry(i, &typ_v, !failed, elapsed_ms(&t0));
+                d.insert("delivered".to_string(), Value::from("posted"));
+                d.insert("delivery".to_string(), Value::from("posted"));
+                d.insert("via".to_string(), Value::from("clipboard-ctrl-v"));
+                d.insert("effect".to_string(), Value::from("unverified"));
+                d.insert("posted".to_string(), Value::from(posted));
+                if let Some(text) = &text_opt {
+                    d.insert(
+                        "text_chars".to_string(),
+                        Value::from(text.chars().count() as i64),
+                    );
+                }
+                if let Some(bytes) = bytes_opt {
+                    d.insert("bytes".to_string(), Value::from(bytes as i64));
+                }
+                if let Some(ep) = element_pub {
+                    d.insert("element".to_string(), ep);
+                    d.insert("resolution".to_string(), Value::from("found"));
+                }
+                if failed {
+                    d.insert(
+                        "error".to_string(),
+                        Value::from("PostMessage failed: the target did not accept the paste"),
+                    );
+                }
                 return Ok(Some(d));
             }
             if typ == "clipboard_set" {
@@ -9572,6 +9881,146 @@ mod tests {
             1,
             "one hover move, not a journey"
         );
+    }
+    #[test]
+    fn posted_click_plan_emits_dblclk_on_second_click() {
+        let left2 = posted_click_messages("left", 2).expect("left plan");
+        assert_eq!(
+            left2,
+            vec![(0x0201, 0x0001), (0x0202, 0), (0x0203, 0x0001), (0x0202, 0)]
+        );
+        let right2 = posted_click_messages("right", 2).expect("right plan");
+        assert_eq!(right2[2], (0x0206, 0x0002));
+        let mid2 = posted_click_messages("middle", 2).expect("middle plan");
+        assert_eq!(mid2[2], (0x0209, 0x0010));
+        let left1 = posted_click_messages("left", 1).expect("single");
+        assert_eq!(left1, vec![(0x0201, 0x0001), (0x0202, 0)]);
+        let left3 = posted_click_messages("left", 3).expect("triple");
+        assert_eq!(left3[4], (0x0201, 0x0001));
+        assert!(posted_click_messages("bogus", 1).is_none());
+        println!("POSTED_CLICK_PLAN_OK dblclk=0x0203");
+    }
+
+    #[test]
+    fn element_click_needs_posted_unless_single_left() {
+        let m = |v: Value| v.as_object().unwrap().clone();
+        assert!(!element_click_needs_posted(&m(
+            serde_json::json!({"button": "left", "count": 1})
+        )));
+        assert!(!element_click_needs_posted(&m(serde_json::json!({}))));
+        assert!(element_click_needs_posted(&m(
+            serde_json::json!({"button": "right"})
+        )));
+        assert!(element_click_needs_posted(&m(
+            serde_json::json!({"button": "middle"})
+        )));
+        assert!(element_click_needs_posted(&m(
+            serde_json::json!({"count": 2})
+        )));
+        assert!(element_click_needs_posted(&m(
+            serde_json::json!({"button": "bogus"})
+        )));
+        println!("ELEMENT_CLICK_POSTED_DECISION_OK");
+    }
+
+    #[test]
+    fn live_element_right_click_posts_instead_of_invoking() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::private();
+        let hwnd = fx.hwnd_i64();
+        let (_reference, _key, fp) = live_ok_ref_key_fp(fx.hwnd());
+        crate::fixture::reset_events();
+        let actions = vec![serde_json::json!({
+            "type": "click", "element": "name:OK", "button": "right", "expect_fp": fp
+        })];
+        let out = do_burst(&DoArgs {
+            target: Some(serde_json::json!({ "hwnd": hwnd })),
+            ..DoArgs::new(&actions)
+        });
+        let payload = sc(&out);
+        let r = &payload["results"][0];
+        assert_eq!(r["via"], Value::from("posted-click"), "{r}");
+        assert_eq!(r["click_path"], Value::from("posted"), "{r}");
+        assert_eq!(r["delivered"], Value::from("posted"), "{r}");
+        assert!(
+            wait_until(|| {
+                crate::fixture::events().iter().any(|e| matches!(e, crate::fixture::FixtureEvent::Click { button, .. } if button == "right"))
+            }),
+            "the fixture must receive a right-button down, got: {:?}",
+            crate::fixture::events()
+        );
+        println!("ELEMENT_RIGHT_CLICK_POSTED_OK");
+    }
+
+    #[test]
+    fn live_double_click_posts_one_dblclk_not_two_downs() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::private();
+        let hwnd = fx.hwnd_i64();
+        crate::fixture::reset_msg_counts();
+        let actions = vec![serde_json::json!({"type": "click", "x": 5, "y": 5, "count": 2})];
+        let out = do_burst(&DoArgs {
+            target: Some(serde_json::json!({ "hwnd": hwnd })),
+            ..DoArgs::new(&actions)
+        });
+        assert_eq!(sc(&out)["results"][0]["ok"], Value::from(true));
+        assert!(wait_until(|| crate::fixture::msg_counts().1 >= 2));
+        let (down, up, ..) = crate::fixture::msg_counts();
+        assert_eq!(
+            (down, up),
+            (1, 2),
+            "second click is DBLCLK, not a second LBUTTONDOWN"
+        );
+        println!("DOUBLE_CLICK_POSTED_OK down={down} up={up}");
+    }
+
+    #[test]
+    fn live_hover_action_posts_one_mousemove() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::private();
+        let hwnd = fx.hwnd_i64();
+        crate::fixture::reset_msg_counts();
+        let actions = vec![serde_json::json!({"type": "hover", "x": 5, "y": 5})];
+        let out = do_burst(&DoArgs {
+            target: Some(serde_json::json!({ "hwnd": hwnd })),
+            ..DoArgs::new(&actions)
+        });
+        let payload = sc(&out);
+        let r = &payload["results"][0];
+        assert_eq!(r["ok"], Value::from(true), "{r}");
+        assert_eq!(r["posted"], Value::from(1), "{r}");
+        assert!(wait_until(|| crate::fixture::msg_counts().2 >= 1));
+        let (down, up, mov, ..) = crate::fixture::msg_counts();
+        assert_eq!(
+            (down, up, mov),
+            (0, 0, 1),
+            "hover posts one move and no button"
+        );
+        println!("HOVER_ACTION_OK posted=1");
+    }
+
+    #[test]
+    fn live_paste_without_text_posts_ctrl_v_to_the_edit() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::private();
+        let hwnd = fx.hwnd_i64();
+        crate::fixture::reset_swallowed_keys(fx.edit());
+        let actions = vec![serde_json::json!({"type": "paste"})];
+        let out = do_burst(&DoArgs {
+            target: Some(serde_json::json!({ "hwnd": hwnd })),
+            ..DoArgs::new(&actions)
+        });
+        let payload = sc(&out);
+        let r = &payload["results"][0];
+        assert_eq!(r["ok"], Value::from(true), "{r}");
+        assert_eq!(r["via"], Value::from("clipboard-ctrl-v"), "{r}");
+        assert_eq!(r["posted"], Value::from(4), "{r}");
+        assert!(
+            wait_until(|| crate::fixture::swallowed_key_count(fx.edit()) >= 2),
+            "Ctrl+V must reach the EDIT (guard counts swallowed keys), got {}",
+            crate::fixture::swallowed_key_count(fx.edit())
+        );
+        println!("PASTE_CTRL_V_OK");
     }
 
     /// LIVE: drag is down/move/up at exact points; scroll is one wheel
