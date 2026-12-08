@@ -289,9 +289,13 @@ fn el_bstr(el: &Iface, index: usize) -> String {
 }
 
 fn el_rect(el: &Iface) -> Vec<i64> {
+    el_rect_at(el, IDX_BOUNDING_RECT)
+}
+
+fn el_rect_at(el: &Iface, index: usize) -> Vec<i64> {
     unsafe {
         type GR = unsafe extern "system" fn(*mut c_void, *mut RECT) -> HRESULT;
-        let f: GR = el.slot(IDX_BOUNDING_RECT);
+        let f: GR = el.slot(index);
         let mut rc = RECT {
             left: 0,
             top: 0,
@@ -311,9 +315,13 @@ fn el_rect(el: &Iface) -> Vec<i64> {
 }
 
 fn el_control_type(el: &Iface) -> Option<i32> {
+    el_i32_at(el, IDX_CONTROL_TYPE)
+}
+
+fn el_i32_at(el: &Iface, index: usize) -> Option<i32> {
     unsafe {
         type Gct = unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT;
-        let f: Gct = el.slot(IDX_CONTROL_TYPE);
+        let f: Gct = el.slot(index);
         let mut ct: i32 = 0;
         if f(el.0, &mut ct) != 0 {
             None
@@ -651,6 +659,155 @@ fn raw_children(walker: &Iface, el: &Iface) -> Vec<Iface> {
         }
     }
     out
+}
+
+
+enum Source<'a> {
+    Raw { walker: &'a Iface },
+    Cached { walker: &'a Iface, request: &'a Iface },
+}
+
+fn create_cache_request(auto: &Iface) -> Result<Iface, HRESULT> {
+    unsafe {
+        type Ccr = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
+        let f: Ccr = auto.slot(IDX_CREATE_CACHE_REQUEST);
+        let mut out: *mut c_void = std::ptr::null_mut();
+        let hr = f(auto.0, &mut out);
+        adopt_out(out, hr)
+    }
+}
+
+fn request_call(request: &Iface, index: usize, id: i32) -> Result<(), HRESULT> {
+    unsafe {
+        type F = unsafe extern "system" fn(*mut c_void, i32) -> HRESULT;
+        let f: F = request.slot(index);
+        let hr = f(request.0, id);
+        if hr == 0 { Ok(()) } else { Err(hr) }
+    }
+}
+
+fn build_cache_request(auto: &Iface) -> Result<Iface, HRESULT> {
+    let r = create_cache_request(auto)?;
+    for id in [
+        UIA_BOUNDING_RECTANGLE_PROPERTY_ID,
+        UIA_CONTROL_TYPE_PROPERTY_ID,
+        UIA_NAME_PROPERTY_ID,
+        UIA_IS_ENABLED_PROPERTY_ID,
+        UIA_AUTOMATION_ID_PROPERTY_ID,
+        UIA_IS_OFFSCREEN_PROPERTY_ID,
+    ] {
+        request_call(&r, IDX_ADD_PROPERTY, id)?;
+    }
+    for id in [
+        UIA_InvokePatternId,
+        UIA_SelectionItemPatternId,
+        UIA_TogglePatternId,
+        UIA_ValuePatternId,
+        UIA_RangeValuePatternId,
+        UIA_ScrollPatternId,
+        UIA_ExpandCollapsePatternId,
+    ] {
+        request_call(&r, IDX_ADD_PATTERN, id)?;
+    }
+    request_call(&r, IDX_SET_AUTOMATION_ELEMENT_MODE, AUTOMATION_ELEMENT_MODE_FULL)?;
+    Ok(r)
+}
+
+fn cached_tree_walker(auto: &Iface) -> Result<Iface, HRESULT> {
+    unsafe {
+        type Ctc = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
+        let f: Ctc = auto.slot(IDX_CREATE_TRUE_CONDITION);
+        let mut cond: *mut c_void = std::ptr::null_mut();
+        let hr = f(auto.0, &mut cond);
+        let cond = adopt_out(cond, hr)?;
+        type Ctw = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT;
+        let f: Ctw = auto.slot(IDX_CREATE_TREE_WALKER);
+        let mut out: *mut c_void = std::ptr::null_mut();
+        let hr = f(auto.0, cond.0, &mut out);
+        adopt_out(out, hr)
+    }
+}
+
+fn cached_child(walker: &Iface, request: &Iface, index: usize, el: &Iface) -> Result<Iface, HRESULT> {
+    unsafe {
+        type WC = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT;
+        let f: WC = walker.slot(index);
+        let mut out: *mut c_void = std::ptr::null_mut();
+        let hr = f(walker.0, el.0, request.0, &mut out);
+        adopt_out(out, hr)
+    }
+}
+
+fn cached_children(walker: &Iface, request: &Iface, el: &Iface) -> Vec<Iface> {
+    let mut out = Vec::new();
+    let first = match cached_child(walker, request, IDX_FIRST_CHILD_BUILD_CACHE, el) {
+        Ok(e) => e,
+        Err(_) => return out,
+    };
+    let mut cur = first;
+    for _ in 0..100000 {
+        let next = cached_child(walker, request, IDX_NEXT_SIBLING_BUILD_CACHE, &cur);
+        out.push(cur);
+        match next {
+            Ok(nxt) => cur = nxt,
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+fn children(source: &Source, el: &Iface) -> Vec<Iface> {
+    match source {
+        Source::Raw { walker } => raw_children(walker, el),
+        Source::Cached { walker, request } => cached_children(walker, request, el),
+    }
+}
+
+fn source_name(source: &Source, el: &Iface) -> String {
+    match source {
+        Source::Raw { .. } => el_bstr(el, IDX_NAME),
+        Source::Cached { .. } => el_bstr(el, IDX_CACHED_NAME),
+    }
+}
+
+fn source_aid(source: &Source, el: &Iface) -> String {
+    match source {
+        Source::Raw { .. } => el_bstr(el, IDX_AUTOMATION_ID),
+        Source::Cached { .. } => el_bstr(el, IDX_CACHED_AUTOMATION_ID),
+    }
+}
+
+fn source_control_type(source: &Source, el: &Iface) -> Option<i32> {
+    match source {
+        Source::Raw { .. } => el_i32_at(el, IDX_CONTROL_TYPE),
+        Source::Cached { .. } => el_i32_at(el, IDX_CACHED_CONTROL_TYPE),
+    }
+}
+
+fn source_rect(source: &Source, el: &Iface) -> Vec<i64> {
+    match source {
+        Source::Raw { .. } => el_rect_at(el, IDX_BOUNDING_RECT),
+        Source::Cached { .. } => el_rect_at(el, IDX_CACHED_BOUNDING_RECT),
+    }
+}
+
+fn source_invokable(source: &Source, el: &Iface) -> bool {
+    match source {
+        Source::Raw { .. } => el_invokable(el),
+        Source::Cached { .. } => [UIA_InvokePatternId, UIA_SelectionItemPatternId, UIA_TogglePatternId]
+            .iter()
+            .any(|id| el_get_pattern_at(el, IDX_GET_CACHED_PATTERN, *id).is_ok()),
+    }
+}
+
+fn el_get_pattern_at(el: &Iface, index: usize, pattern_id: i32) -> Result<Iface, HRESULT> {
+    unsafe {
+        type GP = unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> HRESULT;
+        let f: GP = el.slot(index);
+        let mut out: *mut c_void = std::ptr::null_mut();
+        let hr = f(el.0, pattern_id, &mut out);
+        adopt_out(out, hr)
+    }
 }
 
 fn el_name(el: &Iface) -> String {
