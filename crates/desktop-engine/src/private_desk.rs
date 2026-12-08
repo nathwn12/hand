@@ -139,9 +139,7 @@ unsafe fn set_focus(hwnd: HWND) -> Option<HWND> {
         return None;
     }
     let symbol = b"SetFocus\0";
-    let Some(address) = GetProcAddress(module, symbol.as_ptr()) else {
-        return None;
-    };
+    let address = GetProcAddress(module, symbol.as_ptr())?;
     let call: SetFocusFn = std::mem::transmute(address);
     Some(call(hwnd))
 }

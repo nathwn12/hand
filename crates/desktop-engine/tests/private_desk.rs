@@ -65,7 +65,7 @@ fn private_desk_harness_contract() {
     let img = unsafe { desktop_engine::cap::printwindow_grab(paint.hwnd as _, width, height, 0) }
         .expect("paint capture");
     paint_desk.leave().expect("leave private desktop");
-    let distinct: HashSet<u8> = img.px.chunks_exact(3).map(|p| p[0]).collect();
+    let distinct: HashSet<u8> = img.px.as_chunks::<3>().0.iter().map(|p| p[0]).collect();
     println!(
         "PAINT_TEXT hwnd={} client={width}x{height} distinct_red_values={}",
         paint.hwnd,
