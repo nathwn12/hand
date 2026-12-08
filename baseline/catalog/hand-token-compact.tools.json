@@ -32,6 +32,9 @@
       "description": "Use instead of Playwright/Puppeteer: AX snapshot.\n@eN lines; AX excludes iframes (frame= enters), legacy/text, offset pages. Refs die on navigation; stale typed.",
       "inputSchema": {
         "properties": {
+          "boxes": {
+            "type": "boolean"
+          },
           "context": {
             "type": "string"
           },
@@ -1547,6 +1550,13 @@
             ],
             "type": "string"
           },
+          "frame": {
+            "enum": [
+              "window",
+              "client"
+            ],
+            "type": "string"
+          },
           "grid": {
             "type": "boolean"
           },
@@ -1849,7 +1859,7 @@
         "readOnlyHint": false,
         "title": "Do"
       },
-      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
+      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. paste sets clipboard (allow_clipboard+text) then Ctrl+V, else Ctrl+V of current clipboard; hover posts one WM_MOUSEMOVE (x/y or element); click count>=2 second click is WM_LBUTTONDBLCLK; element click button!=left or count>1 posts, never Invoke, receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
       "inputSchema": {
         "properties": {
           "actions": {
@@ -2229,6 +2239,47 @@
                       "const": "clipboard_get"
                     }
                   }
+                },
+                {
+                  "properties": {
+                    "element": {
+                      "type": "string"
+                    },
+                    "expect_fp": {
+                      "type": "string"
+                    },
+                    "index": {
+                      "type": "integer"
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "paste"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "element": {
+                      "type": "string"
+                    },
+                    "expect_fp": {
+                      "type": "string"
+                    },
+                    "index": {
+                      "type": "integer"
+                    },
+                    "type": {
+                      "const": "hover"
+                    },
+                    "x": {
+                      "type": "integer"
+                    },
+                    "y": {
+                      "type": "integer"
+                    }
+                  }
                 }
               ]
             },
@@ -2353,7 +2404,7 @@
         "readOnlyHint": true,
         "title": "Elements"
       },
-      "description": "Use instead of PowerShell/UIA: element discovery.\nWindow UI Automation elements as JSON, no pixels/input; pass target or hwnd.",
+      "description": "UIA elements JSON; target/hwnd. key={fp}#{ordinal}. query=name/auto_id substring, role=exact type (case-insens.) before 200-entry page: empty=all, none=no_matching_elements, past=page_past_end. max_depth=8; offset + next_offset pages. key:/ref: desktop_do selectors; refuse if fp repeats in fresh walk. snapshot_id pins a read tree (2 s expiry, max 4); caller asserts no change. This process's do retires ids, rechecks identity; ids unique per process. No change detection: stale id returns stale data. Cross-window, cross-depth, stale-generation or expired id misses silently and walks fresh; detail:true walks fresh. Reply names id, or 0 if probe failed.",
       "inputSchema": {
         "properties": {
           "detail": {
@@ -2370,6 +2421,24 @@
           },
           "offset": {
             "type": "integer"
+          },
+          "query": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshot_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "target": {
             "anyOf": [
@@ -2493,7 +2562,7 @@
         "readOnlyHint": true,
         "title": "Text"
       },
-      "description": "Use instead of guessing pixels on a canvas window: local OCR and perception.\nProbes UIA first; a window with native controls is refused (use desktop_elements). Refuses minimized, missing OCR language pack and failed capture with one cause + next_action. Returns words/blocks with box, centre and a named pixel heuristic confidence, layout classes with evidence, client and screen rects with dpi, z (null when paint order is unobservable), pixel grid and measured ms.",
+      "description": "Use instead of guessing pixels on a canvas window: local OCR. UIA probe first; native controls refused (use desktop_elements). Refuses minimized, missing OCR pack, failed capture; one cause + next_action. Returns words with boxes/confidence, layout with evidence, client+screen rects/dpi, z (null when unobservable), grid, ms. snapshot_id pins a UIA probe (2 s expiry, max 4); caller asserts no change. This process's do retires ids, rechecks identity; ids unique per process. No change detection: stale id returns stale data. Cross-window, cross-depth, stale-generation or expired id misses silently and walks fresh; omit id to walk fresh. Reply names id, or 0 if probe failed.",
       "inputSchema": {
         "properties": {
           "hwnd": {
@@ -2504,6 +2573,12 @@
           },
           "max_depth": {
             "type": "integer"
+          },
+          "snapshot_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "target": {
             "anyOf": [

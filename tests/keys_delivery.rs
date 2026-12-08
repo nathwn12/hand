@@ -165,3 +165,50 @@ fn posted_is_the_default_delivery_even_with_allow_foreground_opted_in() {
     assert_eq!(first(&payload)["delivery"], Value::from("none"));
     assert_eq!(payload["foregroundUnchanged"], Value::from(true));
 }
+
+#[test]
+fn published_schema_declares_paste_hover_and_dblclick() {
+    let published: Value = serde_json::from_str(desktop_engine::schemas::TOOL_DO).unwrap();
+    let desc = published["description"].as_str().unwrap_or_default();
+    for phrase in ["WM_LBUTTONDBLCLK", "paste", "hover"] {
+        assert!(
+            desc.contains(phrase),
+            "description missing {phrase}: {desc}"
+        );
+    }
+    let actions = &published["inputSchema"]["properties"]["actions"]["items"]["oneOf"];
+    let verbs: Vec<&str> = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["properties"]["type"]["const"].as_str())
+        .collect();
+    for verb in ["paste", "hover"] {
+        assert!(verbs.contains(&verb), "missing {verb} in {verbs:?}");
+    }
+    let paste = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["properties"]["type"]["const"] == json!("paste"))
+        .unwrap();
+    for prop in ["text", "element", "index", "expect_fp"] {
+        assert!(
+            paste["properties"].get(prop).is_some(),
+            "paste missing {prop}: {paste}"
+        );
+    }
+    let hover = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["properties"]["type"]["const"] == json!("hover"))
+        .unwrap();
+    for prop in ["x", "y", "element", "index", "expect_fp"] {
+        assert!(
+            hover["properties"].get(prop).is_some(),
+            "hover missing {prop}: {hover}"
+        );
+    }
+    println!("SCHEMA_PASTE_HOVER_OK verbs={}", verbs.len());
+}

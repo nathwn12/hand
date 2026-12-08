@@ -9,9 +9,9 @@
   },
   "live": {
     "capture": {
-      "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
-      "executableSha256": "sha256:1b6b2122a3333be1333c395b44a4ccdb532689158335786f0f6739b06e592eba",
-      "reportedVersion": "hand 0.6.1 (327a327118cf5feb9a956290a091cd9a777ae8d3-dirty; release)"
+      "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\floorbuild\\release\\hand.exe",
+      "executableSha256": "sha256:ae10299e3be09393be2a5bbb1b7affd9223487a5049a6f49c67effcb44c26427",
+      "reportedVersion": "hand 0.6.7 (f7852ae771d8273b8fd842213ca8ccea09805e51; release)"
     },
     "extra": [
       "browser_assert",
@@ -79,7 +79,7 @@
     "toolCount": 45
   },
   "notes": [
-    "live: 45 tools published by Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe; the floor is 32",
+    "live: 45 tools published by Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\floorbuild\\release\\hand.exe; the floor is 32",
     "live: beyond the 32-tool floor: browser_assert, browser_audit, browser_clipboard, browser_context, browser_download, browser_drag, browser_form, browser_metrics, browser_run, browser_trace, browser_wheel, desktop_record, desktop_text"
   ],
   "provenance": {
@@ -224,6 +224,9 @@
       "domain": "browser",
       "inputSchema": {
         "properties": {
+          "boxes": {
+            "type": "boolean"
+          },
           "context": {
             "type": "string"
           },
@@ -253,7 +256,7 @@
       "legacyName": "snapshot",
       "name": "browser_snapshot",
       "schemaHash": {
-        "input": "sha256:7e7b73a71f0893084afded13cce47d102eb5cff01dfc011dcc8b23047a93e33e",
+        "input": "sha256:44a752756d0e852dfa225538bb9943c92faf7cc4712ded4ce7733addbf017248",
         "output": null
       },
       "source": "gladius"
@@ -1333,6 +1336,13 @@
             ],
             "type": "string"
           },
+          "frame": {
+            "enum": [
+              "window",
+              "client"
+            ],
+            "type": "string"
+          },
           "grid": {
             "type": "boolean"
           },
@@ -1443,7 +1453,7 @@
       "legacyName": "screenshot",
       "name": "desktop_screenshot",
       "schemaHash": {
-        "input": "sha256:e48d50b86c8f22395b5d427ead88456b56faaed3dd4020cd7f21b716b7419a49",
+        "input": "sha256:4597402f3c307784c49efdf8920624fb7dad3be64561d81b6142e2a339eda294",
         "output": null
       },
       "source": "puppet"
@@ -1662,7 +1672,7 @@
         "readOnlyHint": false,
         "title": "Do"
       },
-      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
+      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. paste sets clipboard (allow_clipboard+text) then Ctrl+V, else Ctrl+V of current clipboard; hover posts one WM_MOUSEMOVE (x/y or element); click count>=2 second click is WM_LBUTTONDBLCLK; element click button!=left or count>1 posts, never Invoke, receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
       "domain": "desktop",
       "inputSchema": {
         "properties": {
@@ -2043,6 +2053,47 @@
                       "const": "clipboard_get"
                     }
                   }
+                },
+                {
+                  "properties": {
+                    "element": {
+                      "type": "string"
+                    },
+                    "expect_fp": {
+                      "type": "string"
+                    },
+                    "index": {
+                      "type": "integer"
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "paste"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "element": {
+                      "type": "string"
+                    },
+                    "expect_fp": {
+                      "type": "string"
+                    },
+                    "index": {
+                      "type": "integer"
+                    },
+                    "type": {
+                      "const": "hover"
+                    },
+                    "x": {
+                      "type": "integer"
+                    },
+                    "y": {
+                      "type": "integer"
+                    }
+                  }
                 }
               ]
             },
@@ -2145,7 +2196,7 @@
       "legacyName": "do",
       "name": "desktop_do",
       "schemaHash": {
-        "input": "sha256:ac5a5937132ce3e36227146fceedd6032f988cfabe9d1cc813029a78e4ffc623",
+        "input": "sha256:3ffcaf716e071d1ba15678a7d31e42570dfa0ca6ee83a991780324f219110457",
         "output": null
       },
       "source": "puppet"
@@ -2180,7 +2231,7 @@
         "readOnlyHint": true,
         "title": "Elements"
       },
-      "description": "Use instead of PowerShell/UIA: element discovery.\nWindow UI Automation elements as JSON, no pixels/input; pass target or hwnd.",
+      "description": "UIA elements JSON; target/hwnd. key={fp}#{ordinal}. query=name/auto_id substring, role=exact type (case-insens.) before 200-entry page: empty=all, none=no_matching_elements, past=page_past_end. max_depth=8; offset + next_offset pages. key:/ref: desktop_do selectors; refuse if fp repeats in fresh walk. snapshot_id pins a read tree (2 s expiry, max 4); caller asserts no change. This process's do retires ids, rechecks identity; ids unique per process. No change detection: stale id returns stale data. Cross-window, cross-depth, stale-generation or expired id misses silently and walks fresh; detail:true walks fresh. Reply names id, or 0 if probe failed.",
       "domain": "desktop",
       "inputSchema": {
         "properties": {
@@ -2198,6 +2249,24 @@
           },
           "offset": {
             "type": "integer"
+          },
+          "query": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshot_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "target": {
             "anyOf": [
@@ -2243,7 +2312,7 @@
       "legacyName": "elements",
       "name": "desktop_elements",
       "schemaHash": {
-        "input": "sha256:45d9bf936d7aacee2f024ff2081f20a89e410b404280cb59ccca12fd31b136c3",
+        "input": "sha256:b7019c385545675e01f8123cd5b25c1593959eb9745f9e24d9056a7731d289f0",
         "output": null
       },
       "source": "puppet"
