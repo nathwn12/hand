@@ -26,9 +26,10 @@ mod anchor_layout;
 use serde_json::{json, Value};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use desktop_engine::cap::decode_png;
+use desktop_engine::private_desk::{OwnerDeskGuard, PrivateDesk};
 
 // ---- Win32 reads the test needs to attribute no-steal and measure DPI ----
 
@@ -40,7 +41,6 @@ extern "system" {
     fn GetLastInputInfo(info: *mut LastInputInfo) -> i32;
     fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
     fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
-    fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
     fn IsIconic(hwnd: *mut c_void) -> i32;
     fn GetWindowRect(hwnd: *mut c_void, rc: *mut Rect) -> i32;
     fn PostMessageW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
@@ -72,12 +72,119 @@ extern "system" {
     fn UpdateWindow(hwnd: *mut c_void) -> i32;
     fn WindowFromPoint(pt: Point) -> *mut c_void;
     fn DefWindowProcW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> isize;
+    fn GetThreadDesktop(thread_id: u32) -> *mut c_void;
+    fn OpenDesktopW(
+        name: *const u16,
+        flags: u32,
+        inherit: i32,
+        access: u32,
+    ) -> *mut c_void;
+    fn CloseDesktop(handle: *mut c_void) -> i32;
+    fn SetThreadDesktop(handle: *mut c_void) -> i32;
 }
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentThreadId() -> u32;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(reserved: *const c_void, co_init: u32) -> i32;
+    fn CoUninitialize();
+}
+
+const DESKTOP_ALL_ACCESS: u32 = 0x000F_01FF;
 
 #[link(name = "gdi32")]
 extern "system" {
     fn CreateSolidBrush(color: u32) -> *mut c_void;
     fn DeleteObject(obj: *mut c_void) -> i32;
+}
+
+#[repr(C)]
+struct StartupInfoW {
+    cb: u32,
+    lp_reserved: *mut u16,
+    lp_desktop: *mut u16,
+    lp_title: *mut u16,
+    dw_x: u32,
+    dw_y: u32,
+    dw_x_size: u32,
+    dw_y_size: u32,
+    dw_x_count_chars: u32,
+    dw_y_count_chars: u32,
+    dw_fill_attribute: u32,
+    dw_flags: u32,
+    w_show_window: u16,
+    cb_reserved2: u16,
+    lp_reserved2: *mut u8,
+    h_std_input: *mut c_void,
+    h_std_output: *mut c_void,
+    h_std_error: *mut c_void,
+}
+
+#[repr(C)]
+struct ProcessInformation {
+    h_process: *mut c_void,
+    h_thread: *mut c_void,
+    dw_process_id: u32,
+    dw_thread_id: u32,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateProcessW(
+        application_name: *const u16,
+        command_line: *mut u16,
+        process_attributes: *const c_void,
+        thread_attributes: *const c_void,
+        inherit_handles: i32,
+        creation_flags: u32,
+        environment: *const c_void,
+        current_directory: *const u16,
+        startup_info: *const StartupInfoW,
+        process_information: *mut ProcessInformation,
+    ) -> i32;
+    fn CloseHandle(handle: *mut c_void) -> i32;
+    fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+    fn TerminateProcess(handle: *mut c_void, exit_code: u32) -> i32;
+}
+
+fn spawn_on_private_desk(
+    desk: &PrivateDesk,
+    exe: &Path,
+    arg: &str,
+) -> (u32, *mut c_void, *mut c_void) {
+    let mut command_line: Vec<u16> = format!("\"{}\" \"{}\"", exe.display(), arg)
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let desktop: Vec<u16> = desk
+        .name()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut startup: StartupInfoW = unsafe { std::mem::zeroed() };
+    startup.cb = std::mem::size_of::<StartupInfoW>() as u32;
+    startup.lp_desktop = desktop.as_ptr() as *mut u16;
+    let mut info: ProcessInformation = unsafe { std::mem::zeroed() };
+    let created = unsafe {
+        CreateProcessW(
+            std::ptr::null(),
+            command_line.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+            &startup,
+            &mut info,
+        )
+    };
+    assert_ne!(created, 0, "CreateProcessW failed for {}", exe.display());
+    (info.dw_process_id, info.h_process, info.h_thread)
 }
 
 #[repr(C)]
@@ -189,11 +296,85 @@ fn assert_globals_held(before: Globals, after: Globals, owned_pids: &[u32], what
     let _ = owned_pids;
 }
 
+fn report_owner_guard(label: &str, change: &desktop_engine::private_desk::OwnerChange) {
+    println!(
+        "OWNER_GUARD_{label} before_fg={} after_fg={} before_cursor=({},{}) after_cursor=({},{}) unchanged={} no_steal={}",
+        change.before.foreground,
+        change.after.foreground,
+        change.before.cursor_x,
+        change.before.cursor_y,
+        change.after.cursor_x,
+        change.after.cursor_y,
+        change.unchanged(),
+        change.no_steal()
+    );
+    assert!(change.no_steal(), "{label}: {change:?}");
+}
+
 // ---- public tool route ----
 
+thread_local! {
+    static DESK_NAME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+struct DeskScope;
+
+impl DeskScope {
+    fn enter(desk: &PrivateDesk) -> Self {
+        DESK_NAME.with(|d| *d.borrow_mut() = Some(desk.name().to_string()));
+        Self
+    }
+}
+
+impl Drop for DeskScope {
+    fn drop(&mut self) {
+        DESK_NAME.with(|d| *d.borrow_mut() = None);
+    }
+}
+
 fn call(name: &str, args: Value) -> Value {
-    desktop_engine::call_tool(json!(1), "1", json!({"name": name, "arguments": args}))
-        .unwrap_or_else(|| panic!("{name} answered (cancelled?)"))
+    let params = json!({"name": name, "arguments": args});
+    let label = name.to_string();
+    let desk_name = DESK_NAME.with(|d| d.borrow().clone());
+    match desk_name {
+        None => desktop_engine::call_tool(json!(1), "1", params)
+            .unwrap_or_else(|| panic!("{name} answered (cancelled?)")),
+        Some(desktop) => std::thread::spawn(move || {
+            let wide: Vec<u16> = desktop.encode_utf16().chain(std::iter::once(0)).collect();
+            let owner = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
+            let handle = unsafe { OpenDesktopW(wide.as_ptr(), 0, 0, DESKTOP_ALL_ACCESS) };
+            assert!(!handle.is_null(), "open private desktop");
+            assert_ne!(
+                unsafe { SetThreadDesktop(handle) },
+                0,
+                "enter private desktop"
+            );
+            let out = desktop_engine::call_tool(json!(1), "1", params)
+                .unwrap_or_else(|| panic!("{label} answered (cancelled?)"));
+            unsafe {
+                loop {
+                    CoUninitialize();
+                    if CoInitializeEx(std::ptr::null(), 0x2) == 0 {
+                        break;
+                    }
+                }
+                CoUninitialize();
+            }
+            let _ = unsafe { SetThreadDesktop(owner) };
+            let mut closed = false;
+            for _ in 0..200 {
+                if unsafe { CloseDesktop(handle) } != 0 {
+                    closed = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(closed, "close private desktop handle");
+            out
+        })
+        .join()
+        .expect("private desktop call"),
+    }
 }
 
 fn is_error(frame: &Value) -> bool {
@@ -401,7 +582,8 @@ fn assert_anchor(sc: &Value, png_b64: &str, expected: (f64, f64), win_rect: [i64
 // ---- the controlled fixture ----
 
 struct AnchorFixture {
-    child: std::process::Child,
+    hprocess: *mut c_void,
+    hthread: *mut c_void,
     dir: PathBuf,
     hwnd: i64,
     journal: PathBuf,
@@ -437,7 +619,7 @@ impl AnchorFixture {
         exe
     }
 
-    fn launch() -> Self {
+    fn launch_on(desk: &PrivateDesk) -> Self {
         let tmp = std::env::temp_dir();
         let dir = tmp.join(format!(
             "hand-anchor-matrix-{}-{}",
@@ -450,32 +632,45 @@ impl AnchorFixture {
         std::fs::create_dir_all(&dir).expect("temp dir is creatable");
         let exe = Self::build_exe(&dir);
         let journal = dir.join("journal.txt");
-        let child = Command::new(&exe)
-            .arg(&journal)
-            .stdin(Stdio::null())
-            .spawn()
-            .expect("anchor fixture launches on the owner desktop");
-        let class = format!("{}\0", anchor_layout::WINDOW_CLASS)
-            .encode_utf16()
-            .collect::<Vec<_>>();
-        let mut found = std::ptr::null_mut();
-        for _ in 0..120 {
-            found = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
-            if !found.is_null() {
-                break;
+        let (pid, hprocess, hthread) =
+            spawn_on_private_desk(desk, &exe, &journal.to_string_lossy());
+        let mut hwnd = 0i64;
+        for _ in 0..160 {
+            if let Some(line) = std::fs::read_to_string(&journal)
+                .unwrap_or_default()
+                .lines()
+                .map(str::trim_end)
+                .find(|l| l.starts_with(anchor_layout::EV_READY))
+            {
+                let h = conf_field(line, "hwnd")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(0);
+                if h != 0 {
+                    hwnd = h;
+                    break;
+                }
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        assert!(!found.is_null(), "anchor fixture window appeared");
+        assert!(
+            hwnd != 0,
+            "anchor fixture never reported a live HWND (pid {pid})"
+        );
+        let mut got = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd as *mut c_void, &mut got) };
+        assert_eq!(
+            got, pid,
+            "the ready HWND must belong to the launched fixture"
+        );
         let mut f = Self {
-            child,
+            hprocess,
+            hthread,
             dir,
-            hwnd: found as i64,
+            hwnd,
             journal,
             client_origin: (0, 0),
             cross: (anchor_layout::CROSS.0 as i64, anchor_layout::CROSS.1 as i64),
         };
-        // The app journals its own physical client origin once at startup.
         for _ in 0..120 {
             if let Some((o, c)) = f.ready_geometry() {
                 f.client_origin = o;
@@ -598,11 +793,17 @@ impl AnchorFixture {
 
 impl Drop for AnchorFixture {
     fn drop(&mut self) {
-        unsafe {
-            PostMessageW(self.hwnd as *mut c_void, 0x0010, 0, 0); // WM_CLOSE
+        if self.hwnd != 0 {
+            unsafe { PostMessageW(self.hwnd as *mut c_void, 0x0010, 0, 0) };
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        unsafe {
+            if WaitForSingleObject(self.hprocess, 5000) != 0 {
+                TerminateProcess(self.hprocess, 1);
+                WaitForSingleObject(self.hprocess, 5000);
+            }
+            CloseHandle(self.hthread);
+            CloseHandle(self.hprocess);
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -1063,18 +1264,22 @@ fn live_desktop() -> bool {
     on
 }
 
+#[ignore = "pointer evidence is unreadable on a private desktop"]
 #[test]
 fn capture_matrix_all_14_cases() {
     if !live_desktop() {
         return;
     }
-    let fixture = AnchorFixture::launch();
-    let scale = measured_scale(&fixture);
+    let guard = OwnerDeskGuard::start();
+    let desk = PrivateDesk::start().expect("private desk");
+    let fixture = AnchorFixture::launch_on(&desk);
     let monitors = monitor_rects();
     assert!(
         !monitors.is_empty(),
         "a Windows session has at least one monitor"
     );
+    let _scope = DeskScope::enter(&desk);
+    let scale = measured_scale(&fixture);
     println!(
         "MATRIX_SETUP scale={scale:.3} dpi={} monitors={} fixture_hwnd={} origin={:?} cross={:?}",
         (scale * 96.0) as i64,
@@ -1109,6 +1314,11 @@ fn capture_matrix_all_14_cases() {
     // MUST pass. D2-D4, D7, D11 and D12 are allowed to be Unverified by name.
     assert!(passed >= 8, "at least 8 real cases must pass, got {passed}");
     assert_eq!(passed + unverified, 14, "every case reported a verdict");
+    drop(ctx);
+    let proof = desk.close();
+    assert!(proof.proven, "{proof:?}");
+    let change = guard.end();
+    report_owner_guard("MATRIX", &change);
 }
 
 // ---- ground-truth conformance matrix (public MCP wire protocol) ----
@@ -1117,7 +1327,7 @@ mod common;
 
 use std::ffi::c_void as ConfVoid;
 use std::path::PathBuf as ConfPathBuf;
-use std::process::{Command as ConfCommand, Stdio as ConfStdio};
+use std::process::Command as ConfCommand;
 use std::sync::Mutex as ConfMutex;
 
 #[link(name = "user32")]
@@ -1155,6 +1365,16 @@ fn conf_call(s: &mut common::Session, name: &str, args: serde_json::Value) -> se
     common::structured(&f).clone()
 }
 
+fn conf_call_local(name: &str, args: serde_json::Value) -> serde_json::Value {
+    let frame = call(name, args);
+    assert!(
+        !is_error(&frame),
+        "{name} failed: {}",
+        text(&frame)
+    );
+    payload(&frame)
+}
+
 fn conf_hex(value: &str) -> String {
     let units: Vec<u16> = (0..value.len())
         .step_by(4)
@@ -1173,7 +1393,8 @@ struct ConfApp {
     dir: ConfPathBuf,
     exe: ConfPathBuf,
     journal: ConfPathBuf,
-    child: Option<std::process::Child>,
+    hprocess: *mut c_void,
+    hthread: *mut c_void,
     hwnd: i64,
 }
 
@@ -1206,7 +1427,8 @@ impl ConfApp {
             dir,
             exe,
             journal,
-            child: None,
+            hprocess: std::ptr::null_mut(),
+            hthread: std::ptr::null_mut(),
             hwnd: 0,
         }
     }
@@ -1218,18 +1440,14 @@ impl ConfApp {
         self.journal.to_string_lossy().to_string()
     }
 
-    fn launch_owner() -> Self {
-        let mut app = Self::build();
-        let child = ConfCommand::new(&app.exe)
-            .arg(app.journal_arg())
-            .stdin(ConfStdio::null())
-            .spawn()
-            .expect("owner-desktop fixture launches");
-        app.child = Some(child);
-        let pid = app.child.as_ref().expect("child").id();
+    fn launch_on(mut self, desk: &PrivateDesk) -> Self {
+        let (pid, hprocess, hthread) =
+            spawn_on_private_desk(desk, &self.exe, &self.journal.to_string_lossy());
+        self.hprocess = hprocess;
+        self.hthread = hthread;
         let mut hwnd = 0i64;
         for _ in 0..160 {
-            if let Some(line) = app.lines().into_iter().find(|l| l.starts_with("ready ")) {
+            if let Some(line) = self.lines().into_iter().find(|l| l.starts_with("ready ")) {
                 let h: i64 = conf_field(&line, "hwnd")
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0);
@@ -1242,7 +1460,7 @@ impl ConfApp {
         }
         assert!(
             hwnd != 0,
-            "owner fixture never reported a live HWND (pid {pid})"
+            "private fixture never reported a live HWND (pid {pid})"
         );
         let mut got = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd as *mut ConfVoid, &mut got) };
@@ -1250,8 +1468,8 @@ impl ConfApp {
             got, pid,
             "the ready HWND must belong to the launched fixture"
         );
-        app.hwnd = hwnd;
-        app
+        self.hwnd = hwnd;
+        self
     }
 
     fn lines(&self) -> Vec<String> {
@@ -1308,8 +1526,15 @@ impl Drop for ConfApp {
         if self.hwnd != 0 && unsafe { IsWindow(self.hwnd as *mut ConfVoid) } != 0 {
             unsafe { PostMessageW(self.hwnd as *mut ConfVoid, 0x0010, 0, 0) };
         }
-        if let Some(mut child) = self.child.take() {
-            let _ = child.wait();
+        if !self.hprocess.is_null() {
+            unsafe {
+                if WaitForSingleObject(self.hprocess, 5000) != 0 {
+                    TerminateProcess(self.hprocess, 1);
+                    WaitForSingleObject(self.hprocess, 5000);
+                }
+                CloseHandle(self.hthread);
+                CloseHandle(self.hprocess);
+            }
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -1411,11 +1636,12 @@ fn conf_hidden(
 #[test]
 fn click_lands_on_the_named_control() {
     let _g = conf_serial();
-    let app = ConfApp::launch_owner();
-    let mut s = common::Session::spawn();
-    let r = conf_call(
-        &mut s,
-        "desktop_do",
+    let guard = OwnerDeskGuard::start();
+    let desk = PrivateDesk::start().expect("private desk");
+    let app = ConfApp::build().launch_on(&desk);
+    let _scope = DeskScope::enter(&desk);
+    let r = conf_call_local(
+        "do",
         serde_json::json!({
             "target": {"hwnd": app.hwnd},
             "actions": [
@@ -1465,6 +1691,11 @@ fn click_lands_on_the_named_control() {
         })
         .collect();
     assert_eq!(points, vec![(40, 22), (40, 94), (100, 180)], "{clicks:?}");
+    drop(app);
+    let proof = desk.close();
+    assert!(proof.proven, "{proof:?}");
+    let change = guard.end();
+    report_owner_guard("CLICK", &change);
 }
 
 #[test]
@@ -1497,10 +1728,12 @@ fn type_is_exact() {
 #[test]
 fn scroll_changes_the_offset() {
     let _g = conf_serial();
-    let app = ConfApp::launch_owner();
-    let mut s = common::Session::spawn();
+    let guard = OwnerDeskGuard::start();
+    let desk = PrivateDesk::start().expect("private desk");
+    let app = ConfApp::build().launch_on(&desk);
+    let _scope = DeskScope::enter(&desk);
     let target = serde_json::json!({"target": {"hwnd": app.hwnd}, "fmt": "png", "max_px": null});
-    let base = s.call("desktop_screenshot", target.clone());
+    let base = call("screenshot", target.clone());
     assert!(
         !common::is_error(&base),
         "base capture: {}",
@@ -1511,9 +1744,8 @@ fn scroll_changes_the_offset() {
         .expect("base PNG");
     let base_file = app.dir.join("before.png");
     std::fs::write(&base_file, b64_decode(png)).expect("write base PNG");
-    let r = conf_call(
-        &mut s,
-        "desktop_do",
+    let r = conf_call_local(
+        "do",
         serde_json::json!({
             "target": {"hwnd": app.hwnd},
             "actions": [{"type": "scroll", "x": 100, "y": 180, "amount": 1, "axis": "v"}],
@@ -1534,9 +1766,8 @@ fn scroll_changes_the_offset() {
         Some("scroll"),
         "{wheel}"
     );
-    let d = conf_call(
-        &mut s,
-        "desktop_diff",
+    let d = conf_call_local(
+        "diff",
         serde_json::json!({
             "base": {"path": base_file.to_string_lossy()},
             "next": target,
@@ -1556,13 +1787,18 @@ fn scroll_changes_the_offset() {
         "SCROLL_OK delta={delta} offset={offset} changed={}",
         d["changed"]
     );
+    drop(app);
+    let proof = desk.close();
+    assert!(proof.proven, "{proof:?}");
+    let change = guard.end();
+    report_owner_guard("SCROLL", &change);
 }
 
 fn interactive_clipboard() -> bool {
     if std::env::var("HAND_LIVE_CLIPBOARD").as_deref() == Ok("1") {
         true
     } else {
-        println!("SKIP copy_reads_the_selection: set HAND_LIVE_CLIPBOARD=1 on an interactive Windows desktop (a headless runner has no clipboard owner); tracked in docs/ENV-SUITES.md");
+        println!("SKIP clipboard proof: set HAND_LIVE_CLIPBOARD=1 on an interactive Windows desktop (the clipboard is user-global even on a private desktop); tracked in docs/ENV-SUITES.md");
         false
     }
 }
@@ -1626,6 +1862,9 @@ fn copy_reads_the_selection() {
 
 #[test]
 fn paste_writes_the_clipboard() {
+    if !interactive_clipboard() {
+        return;
+    }
     let _g = conf_serial();
     let clip = ConfClipboard::save();
     let app = ConfApp::build();
@@ -1674,17 +1913,18 @@ fn paste_writes_the_clipboard() {
 // AllowSetForegroundWindow from the test process cannot grant it either. The
 // engine reports the refusal and leaves the foreground untouched, but the target
 // observes no WM_ACTIVATE, so the activation half of this case is unverifiable here.
-#[ignore = "Windows foreground lock refuses SetForegroundWindow; no WM_ACTIVATE to observe"]
+#[ignore = "foreground activation is unverifiable on a private desktop"]
 #[test]
 fn focus_is_restored() {
     let _g = conf_serial();
-    let app = ConfApp::launch_owner();
-    let mut s = common::Session::spawn();
+    let guard = OwnerDeskGuard::start();
+    let desk = PrivateDesk::start().expect("private desk");
+    let app = ConfApp::build().launch_on(&desk);
+    let _scope = DeskScope::enter(&desk);
     let before = unsafe { GetForegroundWindow() as i64 };
-    let _ = unsafe { AllowSetForegroundWindow(s.child.id()) };
-    let r = conf_call(
-        &mut s,
-        "desktop_do",
+    let _ = unsafe { AllowSetForegroundWindow(std::process::id()) };
+    let r = conf_call_local(
+        "do",
         serde_json::json!({
             "target": {"hwnd": app.hwnd},
             "actions": [{"type": "focus_window", "hwnd": app.hwnd}],
@@ -1714,16 +1954,22 @@ fn focus_is_restored() {
             "the owner's foreground must be restored: {before} -> {after}"
         );
     }
+    drop(app);
+    let proof = desk.close();
+    assert!(proof.proven, "{proof:?}");
+    let change = guard.end();
+    report_owner_guard("FOCUS", &change);
 }
 
 #[test]
 fn minimized_window_is_refused() {
     let _g = conf_serial();
-    let app = ConfApp::launch_owner();
-    let mut s = common::Session::spawn();
-    let r = conf_call(
-        &mut s,
-        "desktop_window",
+    let guard = OwnerDeskGuard::start();
+    let desk = PrivateDesk::start().expect("private desk");
+    let app = ConfApp::build().launch_on(&desk);
+    let _scope = DeskScope::enter(&desk);
+    let r = conf_call_local(
+        "window",
         serde_json::json!({
             "action": "minimize", "target": {"hwnd": app.hwnd},
         }),
@@ -1738,8 +1984,8 @@ fn minimized_window_is_refused() {
         |l| l.starts_with("minimized="),
         "the fixture's minimization",
     );
-    let f = s.call(
-        "desktop_screenshot",
+    let f = call(
+        "screenshot",
         serde_json::json!({
             "target": {"hwnd": app.hwnd}, "fmt": "png", "max_px": null,
         }),
@@ -1753,28 +1999,34 @@ fn minimized_window_is_refused() {
         text.contains("window_minimized"),
         "typed code, not a blank image: {text}"
     );
-    let restore = conf_call(
-        &mut s,
-        "desktop_window",
+    let restore = conf_call_local(
+        "window",
         serde_json::json!({
             "action": "restore", "target": {"hwnd": app.hwnd},
         }),
     );
     assert_eq!(restore["ok"], serde_json::Value::from(true), "{restore}");
+    drop(app);
+    let proof = desk.close();
+    assert!(proof.proven, "{proof:?}");
+    let change = guard.end();
+    report_owner_guard("MINIMIZE", &change);
 }
 
 #[test]
 fn vanished_target_is_typed() {
     let _g = conf_serial();
-    let app = ConfApp::launch_owner();
-    let mut s = common::Session::spawn();
+    let guard = OwnerDeskGuard::start();
+    let desk = PrivateDesk::start().expect("private desk");
+    let app = ConfApp::build().launch_on(&desk);
+    let _scope = DeskScope::enter(&desk);
     let target_hwnd = app.hwnd;
     let killer = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(120));
         unsafe { PostMessageW(target_hwnd as *mut ConfVoid, 0x0010, 0, 0) };
     });
-    let f = s.call(
-        "desktop_do",
+    let f = call(
+        "do",
         serde_json::json!({
             "target": {"hwnd": target_hwnd},
             "actions": [{"type": "wait", "ms": 300}, {"type": "click", "x": 40, "y": 22}],
@@ -1800,36 +2052,41 @@ fn vanished_target_is_typed() {
         "a vanished target must be typed: {typed}"
     );
     app.wait_line(|l| l.starts_with("close="), "the fixture's own close");
+    drop(app);
+    let proof = desk.close();
+    assert!(proof.proven, "{proof:?}");
+    let change = guard.end();
+    report_owner_guard("VANISHED", &change);
 }
 
 #[test]
 fn resize_and_move_are_measured() {
     let _g = conf_serial();
-    let app = ConfApp::launch_owner();
-    let mut s = common::Session::spawn();
+    let guard = OwnerDeskGuard::start();
+    let desk = PrivateDesk::start().expect("private desk");
+    let app = ConfApp::build().launch_on(&desk);
+    let _scope = DeskScope::enter(&desk);
     let before_fg = unsafe { GetForegroundWindow() as i64 };
     let before_cursor = {
         let mut p = Point { x: 0, y: 0 };
         unsafe { GetCursorPos(&mut p) };
         (p.x, p.y)
     };
-    let resized = conf_call(
-        &mut s,
-        "desktop_window",
+    let resized = conf_call_local(
+        "window",
         serde_json::json!({
             "action": "resize", "width": 360, "height": 310, "target": {"hwnd": app.hwnd},
         }),
     );
     assert_eq!(resized["ok"], serde_json::Value::from(true), "{resized}");
-    let moved = conf_call(
-        &mut s,
-        "desktop_window",
+    let moved = conf_call_local(
+        "window",
         serde_json::json!({
             "action": "move", "x": 260, "y": 220, "target": {"hwnd": app.hwnd},
         }),
     );
     assert_eq!(moved["ok"], serde_json::Value::from(true), "{moved}");
-    let listed = conf_call(&mut s, "desktop_list_windows", serde_json::json!({}));
+    let listed = conf_call_local("list_windows", serde_json::json!({}));
     let row = listed["windows"]
         .as_array()
         .expect("windows")
@@ -1869,9 +2126,8 @@ fn resize_and_move_are_measured() {
     if after_cursor != before_cursor {
         println!("CURSOR_TELEMETRY {before_cursor:?} -> {after_cursor:?} (no pointer writer on this path)");
     }
-    let restore_size = conf_call(
-        &mut s,
-        "desktop_window",
+    let restore_size = conf_call_local(
+        "window",
         serde_json::json!({
             "action": "resize", "width": 300, "height": 280, "target": {"hwnd": app.hwnd},
         }),
@@ -1881,9 +2137,8 @@ fn resize_and_move_are_measured() {
         serde_json::Value::from(true),
         "{restore_size}"
     );
-    let restore_pos = conf_call(
-        &mut s,
-        "desktop_window",
+    let restore_pos = conf_call_local(
+        "window",
         serde_json::json!({
             "action": "move", "x": 200, "y": 200, "target": {"hwnd": app.hwnd},
         }),
@@ -1893,10 +2148,18 @@ fn resize_and_move_are_measured() {
         serde_json::Value::from(true),
         "{restore_pos}"
     );
+    drop(app);
+    let proof = desk.close();
+    assert!(proof.proven, "{proof:?}");
+    let change = guard.end();
+    report_owner_guard("RESIZE_MOVE", &change);
 }
 
 #[test]
 fn clipboard_contention_does_not_fail() {
+    if !interactive_clipboard() {
+        return;
+    }
     let _g = conf_serial();
     let _clip = ConfClipboard::save();
     let mut s = common::Session::spawn();

@@ -9,6 +9,7 @@
 mod common;
 
 use common::{is_error, structured, text_of, Session};
+use desktop_engine::private_desk::{OwnerChange, OwnerDeskGuard, PrivateDesk, WindowKind};
 use serde_json::json;
 
 #[link(name = "user32")]
@@ -17,11 +18,7 @@ extern "system" {
     fn GetCursorPos(pt: *mut CursorPoint) -> i32;
     fn GetWindowThreadProcessId(hwnd: *mut core::ffi::c_void, pid: *mut u32) -> u32;
     fn IsChild(parent: *mut core::ffi::c_void, child: *mut core::ffi::c_void) -> i32;
-    fn EnumWindows(
-        cb: Option<unsafe extern "system" fn(*mut core::ffi::c_void, isize) -> i32>,
-        l: isize,
-    ) -> i32;
-    fn GetClassNameW(hwnd: *mut core::ffi::c_void, buf: *mut u16, max: i32) -> i32;
+    fn WindowFromPoint(pt: CursorPoint) -> *mut core::ffi::c_void;
 }
 
 #[repr(C)]
@@ -56,41 +53,19 @@ fn is_child(parent: i64, child: i64) -> bool {
     parent != 0 && child != 0 && unsafe { IsChild(parent as _, child as _) } != 0
 }
 
-struct ClassPidScan {
-    class: String,
-    pid: u32,
-    hits: Vec<i64>,
-}
-
-unsafe extern "system" fn class_pid_cb(hwnd: *mut core::ffi::c_void, l: isize) -> i32 {
-    let scan = &mut *(l as *mut ClassPidScan);
-    let mut buf = [0u16; 256];
-    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-    if n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == scan.class {
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-        if pid == scan.pid {
-            scan.hits.push(hwnd as i64);
-        }
-    }
-    1
-}
-
-/// Resolve the fixture by IDENTITY: its window class plus the pid we launched.
-/// `FindWindowW` answered with the FIRST class match in Z-order, which under
-/// parallel runs is another test's fixture. That handle dies when the other
-/// test tears down, and the cached hwnd then answers `target_gone`. Identity
-/// is the same answer the product's target lock uses; this is not a retry.
-fn hwnd_of_class_and_pid(class: &str, pid: u32) -> Option<i64> {
-    let mut scan = ClassPidScan {
-        class: class.to_string(),
-        pid,
-        hits: Vec::new(),
-    };
-    unsafe {
-        EnumWindows(Some(class_pid_cb), &mut scan as *mut ClassPidScan as isize);
-    }
-    scan.hits.first().copied()
+fn report_owner_guard(label: &str, change: &OwnerChange) {
+    println!(
+        "OWNER_GUARD_{label} before_fg={} after_fg={} before_cursor=({},{}) after_cursor=({},{}) unchanged={} no_steal={}",
+        change.before.foreground,
+        change.after.foreground,
+        change.before.cursor_x,
+        change.before.cursor_y,
+        change.after.cursor_x,
+        change.after.cursor_y,
+        change.unchanged(),
+        change.no_steal()
+    );
+    assert!(change.no_steal(), "{label}: {change:?}");
 }
 
 /// These proofs are about an interactive user's real desktop: a bare session
@@ -113,6 +88,7 @@ fn desktop_enumerates_and_inspects_a_background_window_without_stealing() {
     if !live_desktop() {
         return;
     }
+    let guard = OwnerDeskGuard::start();
     let mut s = Session::spawn();
     let own_pid = std::process::id();
 
@@ -251,104 +227,8 @@ fn desktop_enumerates_and_inspects_a_background_window_without_stealing() {
         "{c}"
     );
     assert!(c["screens"].is_array(), "monitor rects are reported: {c}");
-}
-
-// ---- D5: live occluded capture ----
-
-/// Compile the controlled fixture program with plain rustc, as the other
-/// desktop suites do. GUI subsystem: it shows itself without activation.
-fn build_fixture_app() -> std::path::PathBuf {
-    use std::process::Command;
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("desktop_fixture")
-        .join("fixture_app.rs");
-    let tmp = std::env::temp_dir();
-    let dir = tmp.join(format!(
-        "hand-occluded-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    std::fs::create_dir_all(&dir).expect("temp dir is creatable");
-    let exe = dir.join("hand_fixture.exe");
-    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
-    let out = Command::new(&rustc)
-        .args(["--edition", "2021", "-A", "warnings", "-o"])
-        .arg(&exe)
-        .arg(&src)
-        .output()
-        .expect("rustc runs");
-    assert!(
-        out.status.success(),
-        "fixture build failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    exe
-}
-
-#[repr(C)]
-struct CoverClass {
-    style: u32,
-    wnd_proc: Option<unsafe extern "system" fn(*mut core::ffi::c_void, u32, usize, isize) -> isize>,
-    cls_extra: i32,
-    wnd_extra: i32,
-    instance: *mut core::ffi::c_void,
-    icon: *mut core::ffi::c_void,
-    cursor: *mut core::ffi::c_void,
-    background: *mut core::ffi::c_void,
-    menu_name: *const u16,
-    class_name: *const u16,
-}
-
-unsafe extern "system" fn cover_proc(
-    hwnd: *mut core::ffi::c_void,
-    msg: u32,
-    w: usize,
-    l: isize,
-) -> isize {
-    DefWindowProcW(hwnd, msg, w, l)
-}
-
-#[link(name = "user32")]
-extern "system" {
-    fn RegisterClassW(class: *const CoverClass) -> u16;
-    fn CreateWindowExW(
-        ex: u32,
-        class: *const u16,
-        title: *const u16,
-        style: u32,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        parent: *mut core::ffi::c_void,
-        menu: *mut core::ffi::c_void,
-        instance: *mut core::ffi::c_void,
-        param: *const core::ffi::c_void,
-    ) -> *mut core::ffi::c_void;
-    fn ShowWindow(hwnd: *mut core::ffi::c_void, cmd: i32) -> i32;
-    fn SetWindowPos(
-        hwnd: *mut core::ffi::c_void,
-        after: *mut core::ffi::c_void,
-        x: i32,
-        y: i32,
-        cx: i32,
-        cy: i32,
-        flags: u32,
-    ) -> i32;
-    fn PostMessageW(hwnd: *mut core::ffi::c_void, msg: u32, w: usize, l: isize) -> i32;
-    fn UpdateWindow(hwnd: *mut core::ffi::c_void) -> i32;
-    fn WindowFromPoint(pt: CursorPoint) -> *mut core::ffi::c_void;
-    fn DefWindowProcW(hwnd: *mut core::ffi::c_void, msg: u32, w: usize, l: isize) -> isize;
-}
-
-#[link(name = "gdi32")]
-extern "system" {
-    fn CreateSolidBrush(color: u32) -> *mut core::ffi::c_void;
-    fn DeleteObject(obj: *mut core::ffi::c_void) -> i32;
+    let change = guard.end();
+    report_owner_guard("ENUM", &change);
 }
 
 fn screenshot(hwnd: i64) -> serde_json::Value {
@@ -378,55 +258,6 @@ fn image_data(frame: &serde_json::Value) -> String {
         .to_string()
 }
 
-/// The controlled fixture app on the OWNER desktop, with its window handle.
-/// Drop closes it; nothing here moves the pointer or the foreground.
-struct LiveFixture {
-    child: std::process::Child,
-    dir: std::path::PathBuf,
-    hwnd: i64,
-}
-
-impl LiveFixture {
-    fn launch() -> Self {
-        let exe = build_fixture_app();
-        let dir = exe.parent().expect("fixture dir").to_path_buf();
-        let journal = dir.join("journal.txt");
-        let child = std::process::Command::new(&exe)
-            .arg(&journal)
-            .spawn()
-            .expect("fixture app launches on the owner desktop");
-        let mut found = std::ptr::null_mut();
-        for _ in 0..100 {
-            if let Some(h) = hwnd_of_class_and_pid("HandDesktopFixture", child.id()) {
-                found = h as *mut core::ffi::c_void;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        assert!(
-            !found.is_null(),
-            "fixture app window appeared for pid {}",
-            child.id()
-        );
-        Self {
-            child,
-            dir,
-            hwnd: found as i64,
-        }
-    }
-}
-
-impl Drop for LiveFixture {
-    fn drop(&mut self) {
-        unsafe {
-            PostMessageW(self.hwnd as *mut core::ffi::c_void, 0x0010, 0, 0); // WM_CLOSE
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
 /// Runtime red line: the capture result names the method that produced the
 /// pixels. On the pre-fix binary `captureMethod` is absent.
 #[test]
@@ -434,8 +265,11 @@ fn screenshot_reports_capture_method() {
     if !live_desktop() {
         return;
     }
-    let f = LiveFixture::launch();
-    let frame = screenshot(f.hwnd);
+    let guard = OwnerDeskGuard::start();
+    let desk = PrivateDesk::start().expect("private desk");
+    let fixture = desk.fixture(WindowKind::Paint).expect("paint fixture");
+    desk.enter().expect("enter private desktop");
+    let frame = screenshot(fixture.hwnd);
     assert_eq!(
         result(&frame)["isError"],
         json!(false),
@@ -448,6 +282,11 @@ fn screenshot_reports_capture_method() {
         Some("printwindow"),
         "a window capture must name PrintWindow as its method: {sc}"
     );
+    desk.leave().expect("leave private desktop");
+    let proof = desk.close();
+    assert!(proof.proven, "{proof:?}");
+    let change = guard.end();
+    report_owner_guard("CAPTURE_METHOD", &change);
 }
 
 /// D5 live proof. The controlled fixture app is covered by an opaque window
@@ -459,25 +298,15 @@ fn occluded_live_window_captures_with_foreground_unchanged() {
     if !live_desktop() {
         return;
     }
-    let f = LiveFixture::launch();
+    let guard = OwnerDeskGuard::start();
     let fg_before = foreground_now();
-    let fixture = f.hwnd as *mut core::ffi::c_void;
-
-    // HWND_TOP + SWP_NOACTIVATE: place the fixture on top without stealing.
-    const SWP_NOACTIVATE: u32 = 0x0010;
-    unsafe {
-        SetWindowPos(
-            fixture,
-            std::ptr::null_mut(),
-            200,
-            200,
-            420,
-            320,
-            SWP_NOACTIVATE,
-        );
-    }
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    let hwnd = f.hwnd;
+    let desk = PrivateDesk::start().expect("private desk");
+    let lower = desk.fixture(WindowKind::Paint).expect("lower fixture");
+    assert_ne!(lower.hwnd, 0, "lower fixture created");
+    desk.enter().expect("enter private desktop");
+    desk.move_to(lower.hwnd, 200, 200, 420, 320)
+        .expect("place lower fixture");
+    let hwnd = lower.hwnd;
     let baseline = screenshot(hwnd);
     assert_eq!(
         result(&baseline)["isError"],
@@ -487,50 +316,13 @@ fn occluded_live_window_captures_with_foreground_unchanged() {
     );
     let baseline_img = image_data(&baseline);
 
-    // An opaque cover, larger than the fixture, on top with no activation.
-    let cover_class = "HandOcclusionCover\0".encode_utf16().collect::<Vec<_>>();
-    let brush = unsafe { CreateSolidBrush(0x0028_2828) };
-    let mut wc: CoverClass = unsafe { std::mem::zeroed() };
-    wc.wnd_proc = Some(cover_proc);
-    wc.background = brush;
-    wc.class_name = cover_class.as_ptr();
-    assert_ne!(unsafe { RegisterClassW(&wc) }, 0, "cover class registered");
-    let cover = unsafe {
-        CreateWindowExW(
-            0,
-            cover_class.as_ptr(),
-            std::ptr::null(),
-            0x8000_0000 | 0x1000_0000, // WS_POPUP | WS_VISIBLE
-            195,
-            195,
-            440,
-            340,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null(),
-        )
-    };
-    assert!(!cover.is_null(), "cover window created");
-    unsafe {
-        ShowWindow(cover, 4); // SW_SHOWNOACTIVATE
-                              // HWND_TOPMOST (-1) and a synchronous paint: the test thread has no
-                              // message pump, so UpdateWindow is what actually puts pixels up.
-        SetWindowPos(
-            cover,
-            (-1isize) as *mut core::ffi::c_void,
-            195,
-            195,
-            440,
-            340,
-            SWP_NOACTIVATE,
-        );
-        UpdateWindow(cover);
-    }
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    let upper = desk.fixture(WindowKind::Paint).expect("upper fixture");
+    assert_ne!(upper.hwnd, 0, "cover window created");
+    desk.move_to(upper.hwnd, 195, 195, 440, 340)
+        .expect("place opaque cover");
     let at_centre = unsafe { WindowFromPoint(CursorPoint { x: 400, y: 360 }) };
     assert_ne!(
-        at_centre, fixture,
+        at_centre, hwnd as *mut core::ffi::c_void,
         "the cover must really be on top of the fixture at the sample point"
     );
 
@@ -563,12 +355,14 @@ fn occluded_live_window_captures_with_foreground_unchanged() {
         "the visibility-region signal must report the fixture as covered: {sc}"
     );
 
-    unsafe {
-        DeleteObject(brush);
-    }
+    desk.leave().expect("leave private desktop");
     assert_eq!(
         foreground_now(),
         fg_before,
         "the test itself must not move the foreground"
     );
+    let proof = desk.close();
+    assert!(proof.proven, "{proof:?}");
+    let change = guard.end();
+    report_owner_guard("OCCLUDED", &change);
 }
