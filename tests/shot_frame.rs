@@ -803,7 +803,7 @@ fn changed_frame_never_claims_reuse() {
 }
 
 #[test]
-fn default_frame_requests_the_full_frame_rect() {
+fn no_region_window_and_desktop_agree_on_no_request() {
     let _g = serial();
     let f = Win::new(380, 380, 320, 240);
     let row = listed_row(f.hwnd);
@@ -812,18 +812,22 @@ fn default_frame_requests_the_full_frame_rect() {
         "screenshot",
         json!({"target": {"hwnd": f.hwnd}, "max_px": null, "fmt": "png"}),
     ));
+    let d = structured(&call(
+        "screenshot",
+        json!({"display": 0, "max_px": 256, "fmt": "png"}),
+    ));
     assert_eq!(v["capture"]["frame"], json!("window"));
     assert_eq!(shot_rect(&v["source"]), dwm, "source must be the dwm rect");
-    assert_eq!(
-        shot_rect(&v["requested"]),
-        dwm,
-        "requested is the full frame rect"
-    );
-    assert_eq!(v["covers"], json!(true));
-    assert_eq!(v["cover_reason"], json!(null));
+    for (tag, r) in [("window", &v), ("desktop", &d)] {
+        assert_eq!(r["requested"], json!(null), "{tag} has no request");
+        assert_eq!(r["covers"], json!(false), "{tag} cannot cover no request");
+    }
+    let reason = v["cover_reason"].as_str().expect("cover_reason text");
+    assert!(reason.contains("no target and no region"), "{reason}");
+    assert!(reason.contains("screen px"), "{reason}");
     println!(
-        "COVER default dwm={:?} requested={} source={} covers={}",
-        dwm, v["requested"], v["source"], v["covers"]
+        "NO_REQUEST window={} desktop={} covers={} reason={}",
+        v["requested"], d["requested"], v["covers"], reason
     );
 }
 
@@ -845,9 +849,11 @@ fn client_frame_sources_the_client_rect_and_intersects_the_region_there() {
         "client source must be anchored at client_rect"
     );
     assert_eq!(edges(&v["capture"]["frame_rect"]), client);
-    assert_eq!(shot_rect(&v["requested"]), client);
-    assert_eq!(v["covers"], json!(true));
-    assert_eq!(v["cover_reason"], json!(null));
+    assert_eq!(v["requested"], json!(null));
+    assert_eq!(v["covers"], json!(false));
+    let reason = v["cover_reason"].as_str().expect("cover_reason text");
+    assert!(reason.contains("no target and no region"), "{reason}");
+    assert!(reason.contains("screen px"), "{reason}");
 
     let region = [
         client[0] + 10,
@@ -967,6 +973,48 @@ fn fully_offscreen_region_refuses_without_an_image() {
     assert!(text.contains("empty_crop"), "{text}");
     assert!(text.contains("no image returned"), "{text}");
     println!("OFFSCREEN_FULL {}", text.lines().next().unwrap_or(text));
+}
+
+#[test]
+fn region_clipped_by_screen_edge_reports_the_screen_clip() {
+    let _g = serial();
+    let f = Win::new(-40, 300, 200, 150);
+    let region = [-200, 200, 120, 500];
+    let v = structured(&call(
+        "screenshot",
+        json!({"target": {"hwnd": f.hwnd}, "region": region, "max_px": null, "fmt": "png"}),
+    ));
+    assert_eq!(
+        shot_rect(&v["requested"]),
+        region,
+        "requested keeps the caller region"
+    );
+    let source = shot_rect(&v["source"]);
+    assert_eq!(source[0], 0, "the capture starts at the screen edge");
+    assert_eq!(v["covers"], json!(false));
+    let reason = v["cover_reason"].as_str().expect("cover_reason text");
+    assert!(reason.contains("screen clip [0,0,"), "{reason}");
+    println!(
+        "SCREEN_CLIP requested={:?} source={:?} reason={}",
+        region, source, reason
+    );
+}
+
+#[test]
+fn zero_width_region_is_rejected() {
+    let _g = serial();
+    let f = Win::new(460, 460, 240, 180);
+    let out = call(
+        "screenshot",
+        json!({"target": {"hwnd": f.hwnd}, "region": [10, 10, 10, 20]}),
+    );
+    assert_eq!(out["result"]["isError"], json!(true), "{out}");
+    let text = out["result"]["content"][0]["text"]
+        .as_str()
+        .expect("error text");
+    assert!(text.contains("bad_region"), "{text}");
+    assert!(text.contains("right>left"), "{text}");
+    println!("ZERO_WIDTH {}", text.lines().next().unwrap_or(text));
 }
 
 #[test]

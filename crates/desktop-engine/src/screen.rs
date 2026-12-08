@@ -685,7 +685,7 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
     let (requested, cover_reason) = match region {
         Some(r) => {
             let reason = format!(
-                "region {}x{} at [{},{},{},{}] in screen px clipped to frame {}x{} at [{},{},{},{}] and screen {}x{}; captured {}x{} at [{cx0},{cy0},{cx1},{cy1}] in screen px; see list_windows.dwm_rect and client_rect",
+                "region {}x{} at [{},{},{},{}] in screen px clipped to frame {}x{} at [{},{},{},{}] and screen clip [{vx},{vy},{vr},{vb}]; captured {}x{} at [{cx0},{cy0},{cx1},{cy1}] in screen px; see list_windows.dwm_rect and client_rect",
                 r[2] - r[0],
                 r[3] - r[1],
                 r[0],
@@ -698,22 +698,18 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
                 frame_box[1],
                 frame_box[2],
                 frame_box[3],
-                screen_box[2] - screen_box[0],
-                screen_box[3] - screen_box[1],
                 cx1 - cx0,
                 cy1 - cy0
             );
             (Some(r), reason)
         }
         None => (
-            Some(frame_box),
+            None,
             format!(
-                "captured {} {}x{} in screen px, requested frame {}x{}; see list_windows.dwm_rect and client_rect",
+                "no target and no region; captured the {} frame {}x{} in screen px; see list_windows.dwm_rect and client_rect",
                 cap.frame.label(),
                 cx1 - cx0,
-                cy1 - cy0,
-                frame_box[2] - frame_box[0],
-                frame_box[3] - frame_box[1]
+                cy1 - cy0
             ),
         ),
     };

@@ -344,10 +344,6 @@ fn posted_burst_never_touches_hardware_input_state() {
         fg_before,
         "foreground unchanged after the call"
     );
-    assert_eq!(
-        cursor_after, cursor_before,
-        "pointer unchanged after the call"
-    );
 }
 
 #[test]
@@ -398,11 +394,50 @@ fn sendinput_delivery_is_refused_without_an_opt_in() {
     assert_eq!(out["sendinput_calls"], Value::from(0));
     assert_eq!(out["events"], Value::from(0));
     assert_eq!(foreground(), fg_before);
-    assert_eq!(cursor_after, cursor_before);
 }
 
 /// The skip branch is reachable and named: the observed attribution is
 /// asserted before the decision, so it cannot be swallowed as a pass.
+#[test]
+fn own_unrestored_pointer_move_fails_the_decision() {
+    let facts = assemble_pointer_facts(PointerEvidence {
+        cursor_before: Some((10, 10)),
+        cursor_after: Some((12, 12)),
+        tick_before: Some(100),
+        tick_after: Some(101),
+        cursor_moved: Some(true),
+        cursor_restored: Some(false),
+        delivered: false,
+        overlap: false,
+    });
+    assert_eq!(classify_pointer(facts), PointerAttribution::Defect);
+    assert!(
+        matches!(pointer_test_decision(facts), PointerTestDecision::Fail(_)),
+        "our own unrestored move must fail: {}",
+        facts.describe()
+    );
+}
+
+#[test]
+fn external_pointer_move_skips_the_decision() {
+    let facts = assemble_pointer_facts(PointerEvidence {
+        cursor_before: Some((1, 1)),
+        cursor_after: Some((5, 5)),
+        tick_before: Some(10),
+        tick_after: Some(10),
+        cursor_moved: None,
+        cursor_restored: None,
+        delivered: false,
+        overlap: false,
+    });
+    assert_eq!(classify_pointer(facts), PointerAttribution::ForeignMove);
+    assert!(
+        matches!(pointer_test_decision(facts), PointerTestDecision::Skip(_)),
+        "a non-ours move must not fail: {}",
+        facts.describe()
+    );
+}
+
 #[test]
 fn posted_burst_skips_with_named_reason_when_a_foreign_move_is_detected() {
     let facts = assemble_pointer_facts(PointerEvidence {
