@@ -48,6 +48,10 @@ pub static WALK_COUNT: AtomicU64 = AtomicU64::new(0);
 /// These COM walks do not enter `walk_page` and are invisible to `WALK_COUNT`.
 pub static PATH_WALK_COUNT: AtomicU64 = AtomicU64::new(0);
 pub static WALK_NS: AtomicU64 = AtomicU64::new(0);
+/// Test seam: force the raw source so served-level golden output can be
+/// captured before and after the cached source is used.
+pub static FORCE_RAW_WALK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 const IID_IUIAUTOMATION: GUID = GUID::from_u128(0x30cbe57d_d9d0_452a_ab13_7ac5ac4825ee);
 const IID_INVOKE_PATTERN: GUID = GUID::from_u128(0xfb377fbe_8ea6_46d5_9c73_6499642d3059);
@@ -126,9 +130,7 @@ const IDX_NEXT_SIBLING_BUILD_CACHE: usize = 12;
 const IDX_GET_CACHED_PATTERN: usize = 17;
 const IDX_CACHED_CONTROL_TYPE: usize = 53;
 const IDX_CACHED_NAME: usize = 55;
-const IDX_CACHED_IS_ENABLED: usize = 60;
 const IDX_CACHED_AUTOMATION_ID: usize = 61;
-const IDX_CACHED_IS_OFFSCREEN: usize = 70;
 const IDX_CACHED_BOUNDING_RECT: usize = 75;
 /// UIAutomation property IDs (windows 0.58 generated constants).
 const UIA_BOUNDING_RECTANGLE_PROPERTY_ID: i32 = 30001;
@@ -765,28 +767,28 @@ fn children(source: &Source, el: &Iface) -> Vec<Iface> {
 
 fn source_name(source: &Source, el: &Iface) -> String {
     match source {
-        Source::Raw { .. } => el_bstr(el, IDX_NAME),
+        Source::Raw { .. } => el_name(el),
         Source::Cached { .. } => el_bstr(el, IDX_CACHED_NAME),
     }
 }
 
 fn source_aid(source: &Source, el: &Iface) -> String {
     match source {
-        Source::Raw { .. } => el_bstr(el, IDX_AUTOMATION_ID),
+        Source::Raw { .. } => el_aid(el),
         Source::Cached { .. } => el_bstr(el, IDX_CACHED_AUTOMATION_ID),
     }
 }
 
 fn source_control_type(source: &Source, el: &Iface) -> Option<i32> {
     match source {
-        Source::Raw { .. } => el_i32_at(el, IDX_CONTROL_TYPE),
+        Source::Raw { .. } => el_control_type(el),
         Source::Cached { .. } => el_i32_at(el, IDX_CACHED_CONTROL_TYPE),
     }
 }
 
 fn source_rect(source: &Source, el: &Iface) -> Vec<i64> {
     match source {
-        Source::Raw { .. } => el_rect_at(el, IDX_BOUNDING_RECT),
+        Source::Raw { .. } => el_rect(el),
         Source::Cached { .. } => el_rect_at(el, IDX_CACHED_BOUNDING_RECT),
     }
 }
@@ -1081,6 +1083,18 @@ fn walk_page(hwnd: HWND, max_depth: i64, offset: usize, cap: usize) -> Result<Wa
     let raw = raw_view_walker(&auto)
         .map_err(|hr| format!("UIA RawViewWalker failed: {}", crate::hr_text(hr)))?;
     let win = hwnd as i64;
+    if FORCE_RAW_WALK.load(Ordering::Relaxed) {
+        let page = run_walk(
+            win,
+            &root,
+            Source::Raw { walker: &raw },
+            max_depth,
+            offset,
+            cap,
+        );
+        WALK_NS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        return Ok(page);
+    }
     let cached = match (build_cache_request(&auto), cached_tree_walker(&auto)) {
         (Ok(request), Ok(walker)) => {
             let page = run_walk(
@@ -1100,14 +1114,7 @@ fn walk_page(hwnd: HWND, max_depth: i64, offset: usize, cap: usize) -> Result<Wa
                 Some(page)
             }
         }
-        (Err(hr), _) => {
-            let _ = format!("cache request failed: {}", crate::hr_text(hr));
-            None
-        }
-        (_, Err(hr)) => {
-            let _ = format!("cached walker failed: {}", crate::hr_text(hr));
-            None
-        }
+        _ => None,
     };
     let page = cached.unwrap_or_else(|| {
         run_walk(
@@ -1836,6 +1843,60 @@ mod tests {
     /// interleaved, as anonymous layout nodes appear in a real walk).
     fn run(pager: &mut Pager, pattern: &[bool]) -> Vec<PageAction> {
         pattern.iter().map(|&a| pager.observe(a)).collect()
+    }
+
+
+    fn golden(hwnd: HWND, query: Option<&str>, role: Option<&str>, offset: usize) -> String {
+        let m = crate::shot::element_model_matching(hwnd, 8, offset, query, role);
+        let fields = [
+            "path", "ref", "fp", "key", "role", "name", "auto_id", "rect", "offscreen",
+            "invokable",
+        ];
+        let lines: Vec<String> = m
+            .entries
+            .iter()
+            .map(|e| {
+                fields
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "{}={}",
+                            f,
+                            serde_json::to_string(&e.get(*f).cloned().unwrap_or(Value::Null)).unwrap()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect();
+        format!(
+            "{}|count={}|next={:?}",
+            lines.join("\n"),
+            m.entries.len(),
+            m.next_offset
+        )
+    }
+
+    #[test]
+    fn cached_walk_matches_raw_walk_on_fixture() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::private();
+        let hwnd = fx.hwnd();
+        for (query, role, offset) in [
+            (None, None, 0),
+            (Some("edit"), None, 0),
+            (None, Some("Edit"), 0),
+            (None, None, 200),
+        ] {
+            FORCE_RAW_WALK.store(true, Ordering::Relaxed);
+            let before = golden(hwnd, query, role, offset);
+            if offset == 0 && query.is_none() && role.is_none() {
+                assert!(!before.contains("count=0"), "fixture must expose UIA entries");
+            }
+            FORCE_RAW_WALK.store(false, Ordering::Relaxed);
+            let after = golden(hwnd, query, role, offset);
+            assert_eq!(after, before, "cached walk drifted at offset {offset}");
+        }
     }
 
     #[test]
