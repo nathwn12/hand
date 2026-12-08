@@ -157,6 +157,8 @@ launch fails closed when cover cannot be established. Breakaway is not enabled;
 an independently running external process is not owned or covered. An explicit
 existing target takes precedence over the hidden-launch request.
 
+The owned browser launches with `--mute-audio`. An engine attached through `GLADIUS_CDP_URL` is not muted.
+
 ### Lifecycle and distribution
 
 - `oc-hand` OpenCode wiring: an installed copy serves the local
