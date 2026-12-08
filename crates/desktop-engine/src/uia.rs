@@ -48,6 +48,10 @@ pub static WALK_COUNT: AtomicU64 = AtomicU64::new(0);
 /// These COM walks do not enter `walk_page` and are invisible to `WALK_COUNT`.
 pub static PATH_WALK_COUNT: AtomicU64 = AtomicU64::new(0);
 pub static WALK_NS: AtomicU64 = AtomicU64::new(0);
+/// Test seam: force the raw source so served-level golden output can be
+/// captured before and after the cached source is used.
+pub static FORCE_RAW_WALK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 const IID_IUIAUTOMATION: GUID = GUID::from_u128(0x30cbe57d_d9d0_452a_ab13_7ac5ac4825ee);
 const IID_INVOKE_PATTERN: GUID = GUID::from_u128(0xfb377fbe_8ea6_46d5_9c73_6499642d3059);
@@ -111,6 +115,32 @@ const SCROLL_SMALL_INCREMENT: i32 = 4;
 /// SetFocus(3) through GetCurrentPattern(16), the cached variants, and the
 /// per-property getters up to CurrentIsEnabled(28)).
 const IDX_CURRENT_IS_ENABLED: usize = 28;
+/// IUIAutomation: CreateTreeWalker(13), CreateCacheRequest(20), CreateTrueCondition(21).
+const IDX_CREATE_TREE_WALKER: usize = 13;
+const IDX_CREATE_TRUE_CONDITION: usize = 21;
+const IDX_CREATE_CACHE_REQUEST: usize = 20;
+/// IUIAutomationCacheRequest: AddProperty(3), AddPattern(4), put_AutomationElementMode(11).
+const IDX_ADD_PROPERTY: usize = 3;
+const IDX_ADD_PATTERN: usize = 4;
+const IDX_SET_AUTOMATION_ELEMENT_MODE: usize = 11;
+/// IUIAutomationTreeWalker BuildCache variants: FirstChild(10), NextSibling(12).
+const IDX_FIRST_CHILD_BUILD_CACHE: usize = 10;
+const IDX_NEXT_SIBLING_BUILD_CACHE: usize = 12;
+/// IUIAutomationElement cached getters and GetCachedPattern(17).
+const IDX_GET_CACHED_PATTERN: usize = 17;
+const IDX_CACHED_CONTROL_TYPE: usize = 53;
+const IDX_CACHED_NAME: usize = 55;
+const IDX_CACHED_AUTOMATION_ID: usize = 61;
+const IDX_CACHED_BOUNDING_RECT: usize = 75;
+/// UIAutomation property IDs (windows 0.58 generated constants).
+const UIA_BOUNDING_RECTANGLE_PROPERTY_ID: i32 = 30001;
+const UIA_CONTROL_TYPE_PROPERTY_ID: i32 = 30003;
+const UIA_NAME_PROPERTY_ID: i32 = 30005;
+const UIA_IS_ENABLED_PROPERTY_ID: i32 = 30010;
+const UIA_AUTOMATION_ID_PROPERTY_ID: i32 = 30011;
+const UIA_IS_OFFSCREEN_PROPERTY_ID: i32 = 30022;
+/// AutomationElementMode_Full: cache full elements, not IDs only.
+const AUTOMATION_ELEMENT_MODE_FULL: i32 = 1;
 
 /// Owning COM interface pointer: AddRef on clone, Release on drop.
 /// Mirrors `windows::core::Interface` ownership exactly (every successful
@@ -261,9 +291,13 @@ fn el_bstr(el: &Iface, index: usize) -> String {
 }
 
 fn el_rect(el: &Iface) -> Vec<i64> {
+    el_rect_at(el, IDX_BOUNDING_RECT)
+}
+
+fn el_rect_at(el: &Iface, index: usize) -> Vec<i64> {
     unsafe {
         type GR = unsafe extern "system" fn(*mut c_void, *mut RECT) -> HRESULT;
-        let f: GR = el.slot(IDX_BOUNDING_RECT);
+        let f: GR = el.slot(index);
         let mut rc = RECT {
             left: 0,
             top: 0,
@@ -283,9 +317,13 @@ fn el_rect(el: &Iface) -> Vec<i64> {
 }
 
 fn el_control_type(el: &Iface) -> Option<i32> {
+    el_i32_at(el, IDX_CONTROL_TYPE)
+}
+
+fn el_i32_at(el: &Iface, index: usize) -> Option<i32> {
     unsafe {
         type Gct = unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT;
-        let f: Gct = el.slot(IDX_CONTROL_TYPE);
+        let f: Gct = el.slot(index);
         let mut ct: i32 = 0;
         if f(el.0, &mut ct) != 0 {
             None
@@ -625,6 +663,181 @@ fn raw_children(walker: &Iface, el: &Iface) -> Vec<Iface> {
     out
 }
 
+enum Source<'a> {
+    Raw {
+        walker: &'a Iface,
+    },
+    Cached {
+        walker: &'a Iface,
+        request: &'a Iface,
+    },
+}
+
+fn create_cache_request(auto: &Iface) -> Result<Iface, HRESULT> {
+    unsafe {
+        type Ccr = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
+        let f: Ccr = auto.slot(IDX_CREATE_CACHE_REQUEST);
+        let mut out: *mut c_void = std::ptr::null_mut();
+        let hr = f(auto.0, &mut out);
+        adopt_out(out, hr)
+    }
+}
+
+fn request_call(request: &Iface, index: usize, id: i32) -> Result<(), HRESULT> {
+    unsafe {
+        type F = unsafe extern "system" fn(*mut c_void, i32) -> HRESULT;
+        let f: F = request.slot(index);
+        let hr = f(request.0, id);
+        if hr == 0 {
+            Ok(())
+        } else {
+            Err(hr)
+        }
+    }
+}
+
+fn build_cache_request(auto: &Iface) -> Result<Iface, HRESULT> {
+    let r = create_cache_request(auto)?;
+    for id in [
+        UIA_BOUNDING_RECTANGLE_PROPERTY_ID,
+        UIA_CONTROL_TYPE_PROPERTY_ID,
+        UIA_NAME_PROPERTY_ID,
+        UIA_IS_ENABLED_PROPERTY_ID,
+        UIA_AUTOMATION_ID_PROPERTY_ID,
+        UIA_IS_OFFSCREEN_PROPERTY_ID,
+    ] {
+        request_call(&r, IDX_ADD_PROPERTY, id)?;
+    }
+    for id in [
+        UIA_InvokePatternId,
+        UIA_SelectionItemPatternId,
+        UIA_TogglePatternId,
+        UIA_ValuePatternId,
+        UIA_RangeValuePatternId,
+        UIA_ScrollPatternId,
+        UIA_ExpandCollapsePatternId,
+    ] {
+        request_call(&r, IDX_ADD_PATTERN, id)?;
+    }
+    request_call(
+        &r,
+        IDX_SET_AUTOMATION_ELEMENT_MODE,
+        AUTOMATION_ELEMENT_MODE_FULL,
+    )?;
+    Ok(r)
+}
+
+fn cached_tree_walker(auto: &Iface) -> Result<Iface, HRESULT> {
+    unsafe {
+        type Ctc = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
+        let f: Ctc = auto.slot(IDX_CREATE_TRUE_CONDITION);
+        let mut cond: *mut c_void = std::ptr::null_mut();
+        let hr = f(auto.0, &mut cond);
+        let cond = adopt_out(cond, hr)?;
+        type Ctw = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT;
+        let f: Ctw = auto.slot(IDX_CREATE_TREE_WALKER);
+        let mut out: *mut c_void = std::ptr::null_mut();
+        let hr = f(auto.0, cond.0, &mut out);
+        adopt_out(out, hr)
+    }
+}
+
+fn cached_child(
+    walker: &Iface,
+    request: &Iface,
+    index: usize,
+    el: &Iface,
+) -> Result<Iface, HRESULT> {
+    unsafe {
+        type WC = unsafe extern "system" fn(
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+            *mut *mut c_void,
+        ) -> HRESULT;
+        let f: WC = walker.slot(index);
+        let mut out: *mut c_void = std::ptr::null_mut();
+        let hr = f(walker.0, el.0, request.0, &mut out);
+        adopt_out(out, hr)
+    }
+}
+
+fn cached_children(walker: &Iface, request: &Iface, el: &Iface) -> Vec<Iface> {
+    let mut out = Vec::new();
+    let first = match cached_child(walker, request, IDX_FIRST_CHILD_BUILD_CACHE, el) {
+        Ok(e) => e,
+        Err(_) => return out,
+    };
+    let mut cur = first;
+    for _ in 0..100000 {
+        let next = cached_child(walker, request, IDX_NEXT_SIBLING_BUILD_CACHE, &cur);
+        out.push(cur);
+        match next {
+            Ok(nxt) => cur = nxt,
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+fn children(source: &Source, el: &Iface) -> Vec<Iface> {
+    match source {
+        Source::Raw { walker } => raw_children(walker, el),
+        Source::Cached { walker, request } => cached_children(walker, request, el),
+    }
+}
+
+fn source_name(source: &Source, el: &Iface) -> String {
+    match source {
+        Source::Raw { .. } => el_name(el),
+        Source::Cached { .. } => el_bstr(el, IDX_CACHED_NAME),
+    }
+}
+
+fn source_aid(source: &Source, el: &Iface) -> String {
+    match source {
+        Source::Raw { .. } => el_aid(el),
+        Source::Cached { .. } => el_bstr(el, IDX_CACHED_AUTOMATION_ID),
+    }
+}
+
+fn source_control_type(source: &Source, el: &Iface) -> Option<i32> {
+    match source {
+        Source::Raw { .. } => el_control_type(el),
+        Source::Cached { .. } => el_i32_at(el, IDX_CACHED_CONTROL_TYPE),
+    }
+}
+
+fn source_rect(source: &Source, el: &Iface) -> Vec<i64> {
+    match source {
+        Source::Raw { .. } => el_rect(el),
+        Source::Cached { .. } => el_rect_at(el, IDX_CACHED_BOUNDING_RECT),
+    }
+}
+
+fn source_invokable(source: &Source, el: &Iface) -> bool {
+    match source {
+        Source::Raw { .. } => el_invokable(el),
+        Source::Cached { .. } => [
+            UIA_InvokePatternId,
+            UIA_SelectionItemPatternId,
+            UIA_TogglePatternId,
+        ]
+        .iter()
+        .any(|id| el_get_pattern_at(el, IDX_GET_CACHED_PATTERN, *id).is_ok()),
+    }
+}
+
+fn el_get_pattern_at(el: &Iface, index: usize, pattern_id: i32) -> Result<Iface, HRESULT> {
+    unsafe {
+        type GP = unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> HRESULT;
+        let f: GP = el.slot(index);
+        let mut out: *mut c_void = std::ptr::null_mut();
+        let hr = f(el.0, pattern_id, &mut out);
+        adopt_out(out, hr)
+    }
+}
+
 fn el_name(el: &Iface) -> String {
     el_bstr(el, IDX_NAME)
 }
@@ -639,12 +852,12 @@ fn el_invokable(el: &Iface) -> bool {
         || el_get_pattern(el, UIA_TogglePatternId).is_ok()
 }
 
-struct Walk {
+struct Walk<'a> {
     entries: Vec<Map<String, Value>>,
     pager: Pager,
     depth_capped: bool,
     win: i64,
-    walker: Iface,
+    source: Source<'a>,
     max_depth: i64,
     /// Raw child nodes actually visited, including ones with no accepted
     /// control. Reported with an empty result so "no controls" carries the
@@ -721,12 +934,12 @@ impl Pager {
     }
 }
 
-impl Walk {
+impl<'a> Walk<'a> {
     fn walk(&mut self, el: &Iface, path: &str, depth: i64) {
         if self.pager.finished {
             return;
         }
-        let kids = raw_children(&self.walker, el);
+        let kids = children(&self.source, el);
         for (i, k) in kids.iter().enumerate() {
             if self.pager.finished {
                 return;
@@ -737,9 +950,9 @@ impl Walk {
             } else {
                 format!("{path}.{i}")
             };
-            let name = el_name(k);
-            let aid = el_aid(k);
-            let ct = el_control_type(k);
+            let name = source_name(&self.source, k);
+            let aid = source_aid(&self.source, k);
+            let ct = source_control_type(&self.source, k);
             let ctn = ct.and_then(control_type_name).unwrap_or("");
             let role = if ctn.ends_with("Control") && ctn.len() > "Control".len() {
                 ctn[..ctn.len() - "Control".len()].to_string()
@@ -753,14 +966,14 @@ impl Walk {
             } else {
                 role
             };
-            let inv = el_invokable(k);
+            let inv = source_invokable(&self.source, k);
             match self
                 .pager
                 .observe(!name.is_empty() || !aid.is_empty() || inv)
             {
                 PageAction::Skip => {}
                 PageAction::Collect => {
-                    let rect = el_rect(k);
+                    let rect = source_rect(&self.source, k);
                     let offscreen = rect[2] <= 0 || rect[3] <= 0;
                     let mut e = Map::new();
                     e.insert("win".to_string(), Value::from(self.win));
@@ -791,7 +1004,7 @@ impl Walk {
             if depth < self.max_depth {
                 self.walk(k, &p, depth + 1);
             } else {
-                let sub = raw_children(&self.walker, k);
+                let sub = children(&self.source, k);
                 if !sub.is_empty() {
                     self.pager.truncated = true;
                     self.depth_capped = true;
@@ -860,33 +1073,87 @@ pub fn uia_walk_probe(hwnd: HWND, max_depth: i64) -> Result<(usize, i64), String
     })?
 }
 
+fn run_walk(
+    win: i64,
+    root: &Iface,
+    source: Source,
+    max_depth: i64,
+    offset: usize,
+    cap: usize,
+) -> WalkPage {
+    let mut w = Walk {
+        entries: Vec::new(),
+        pager: Pager::new(offset, cap),
+        depth_capped: false,
+        win,
+        source,
+        max_depth,
+        visited: 0,
+    };
+    w.walk(root, "", 0);
+    (
+        w.entries,
+        w.visited,
+        w.pager.truncated,
+        w.depth_capped,
+        w.pager.next_offset(),
+    )
+}
+
 fn walk_page(hwnd: HWND, max_depth: i64, offset: usize, cap: usize) -> Result<WalkPage, String> {
     WALK_COUNT.fetch_add(1, Ordering::Relaxed);
     let started = Instant::now();
     let auto = automation()?;
     let root = element_from_handle(&auto, hwnd)
         .map_err(|hr| format!("UIA ControlFromHandle failed: {}", crate::hr_text(hr)))?;
-    let walker = raw_view_walker(&auto)
+    let raw = raw_view_walker(&auto)
         .map_err(|hr| format!("UIA RawViewWalker failed: {}", crate::hr_text(hr)))?;
     let win = hwnd as i64;
-    let mut w = Walk {
-        entries: Vec::new(),
-        pager: Pager::new(offset, cap),
-        depth_capped: false,
-        win,
-        walker,
-        max_depth,
-        visited: 0,
+    if FORCE_RAW_WALK.load(Ordering::Relaxed) {
+        let page = run_walk(
+            win,
+            &root,
+            Source::Raw { walker: &raw },
+            max_depth,
+            offset,
+            cap,
+        );
+        WALK_NS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        return Ok(page);
+    }
+    let cached = match (build_cache_request(&auto), cached_tree_walker(&auto)) {
+        (Ok(request), Ok(walker)) => {
+            let page = run_walk(
+                win,
+                &root,
+                Source::Cached {
+                    walker: &walker,
+                    request: &request,
+                },
+                max_depth,
+                offset,
+                cap,
+            );
+            if page.0.is_empty() {
+                None
+            } else {
+                Some(page)
+            }
+        }
+        _ => None,
     };
-    w.walk(&root, "", 0);
+    let page = cached.unwrap_or_else(|| {
+        run_walk(
+            win,
+            &root,
+            Source::Raw { walker: &raw },
+            max_depth,
+            offset,
+            cap,
+        )
+    });
     WALK_NS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
-    Ok((
-        w.entries,
-        w.visited,
-        w.pager.truncated,
-        w.depth_capped,
-        w.pager.next_offset(),
-    ))
+    Ok(page)
 }
 
 /// UIA CurrentIsEnabled for the control at `path` (slot 28, same vtbl
@@ -1602,6 +1869,106 @@ mod tests {
     /// interleaved, as anonymous layout nodes appear in a real walk).
     fn run(pager: &mut Pager, pattern: &[bool]) -> Vec<PageAction> {
         pattern.iter().map(|&a| pager.observe(a)).collect()
+    }
+
+    fn golden(hwnd: HWND, query: Option<&str>, role: Option<&str>, offset: usize) -> String {
+        let m = crate::shot::element_model_matching(hwnd, 8, offset, query, role);
+        let fields = [
+            "path",
+            "ref",
+            "fp",
+            "key",
+            "role",
+            "name",
+            "auto_id",
+            "rect",
+            "offscreen",
+            "invokable",
+        ];
+        let lines: Vec<String> = m
+            .entries
+            .iter()
+            .map(|e| {
+                fields
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "{}={}",
+                            f,
+                            serde_json::to_string(&e.get(*f).cloned().unwrap_or(Value::Null))
+                                .unwrap()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect();
+        format!(
+            "{}|count={}|next={:?}",
+            lines.join("\n"),
+            m.entries.len(),
+            m.next_offset
+        )
+    }
+
+    #[test]
+    fn cached_walk_matches_raw_walk_on_fixture() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::private();
+        let hwnd = fx.hwnd();
+        for (query, role, offset) in [
+            (None, None, 0),
+            (Some("edit"), None, 0),
+            (None, Some("Edit"), 0),
+            (None, None, 200),
+        ] {
+            FORCE_RAW_WALK.store(true, Ordering::Relaxed);
+            let before = golden(hwnd, query, role, offset);
+            if offset == 0 && query.is_none() && role.is_none() {
+                assert!(
+                    !before.contains("count=0"),
+                    "fixture must expose UIA entries"
+                );
+            }
+            FORCE_RAW_WALK.store(false, Ordering::Relaxed);
+            let after = golden(hwnd, query, role, offset);
+            assert_eq!(after, before, "cached walk drifted at offset {offset}");
+        }
+    }
+
+    #[test]
+    #[ignore = "perf gate; run explicitly with --ignored"]
+    fn cached_walk_beats_raw_walk_median() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::private();
+        let hwnd = fx.hwnd();
+        const RUNS: usize = 30;
+        let mut raw = Vec::with_capacity(RUNS);
+        let mut cached = Vec::with_capacity(RUNS);
+        for i in 0..RUNS + 5 {
+            let force = i < RUNS / 2;
+            FORCE_RAW_WALK.store(force, Ordering::Relaxed);
+            for _ in 0..3 {
+                crate::shot::element_model_matching(hwnd, 8, 0, None, None);
+            }
+            if i >= 5 {
+                let t = Instant::now();
+                crate::shot::element_model_matching(hwnd, 8, 0, None, None);
+                let ns = t.elapsed().as_nanos() as u64;
+                if force {
+                    raw.push(ns)
+                } else {
+                    cached.push(ns)
+                }
+            }
+        }
+        FORCE_RAW_WALK.store(false, Ordering::Relaxed);
+        raw.sort_unstable();
+        cached.sort_unstable();
+        let r = raw[raw.len() / 2];
+        let c = cached[cached.len() / 2];
+        println!("desktop-enumerate median raw={}ns cached={}ns", r, c);
+        assert!(c <= r, "cached median {c}ns must beat raw median {r}ns");
     }
 
     #[test]
