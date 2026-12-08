@@ -395,6 +395,37 @@ fn intersect(a: [i64; 4], b: [i64; 4]) -> Option<[i64; 4]> {
     (r > l && bo > t).then_some([l, t, r, bo])
 }
 
+fn rect_json(r: [i64; 4]) -> Value {
+    let mut m = Map::new();
+    m.insert("x".to_string(), Value::from(r[0]));
+    m.insert("y".to_string(), Value::from(r[1]));
+    m.insert("w".to_string(), Value::from(r[2] - r[0]));
+    m.insert("h".to_string(), Value::from(r[3] - r[1]));
+    Value::Object(m)
+}
+
+fn insert_coverage(
+    cmap: &mut Map<String, Value>,
+    requested: Option<[i64; 4]>,
+    captured: [i64; 4],
+    reason: String,
+) {
+    let covers = requested == Some(captured);
+    cmap.insert(
+        "requested".to_string(),
+        requested.map(rect_json).unwrap_or(Value::Null),
+    );
+    cmap.insert("covers".to_string(), Value::from(covers));
+    cmap.insert(
+        "cover_reason".to_string(),
+        if covers {
+            Value::Null
+        } else {
+            Value::from(reason)
+        },
+    );
+}
+
 /// Resolve each mask against the capture's screen rect. A window mask goes
 /// through the same `TargetSpec`/`TargetLock` machinery as `window=`, so a
 /// vanished or ambiguous selector is the same typed refusal; a window whose
@@ -625,8 +656,14 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
         Ok(c) => c,
         Err(e) => return shot_err_restore(&witness, vec![e]),
     };
-    let (dl, dt) = (cap.dwm[0] as i64, cap.dwm[1] as i64);
+    let (dl, dt) = (cap.frame_rect[0] as i64, cap.frame_rect[1] as i64);
     let (sw, sh) = (cap.img.w as i64, cap.img.h as i64);
+    let gwr = [
+        cap.dwm[0] as i64 - cap.rect_delta[0] as i64,
+        cap.dwm[1] as i64 - cap.rect_delta[1] as i64,
+        cap.dwm[2] as i64 - cap.rect_delta[2] as i64,
+        cap.dwm[3] as i64 - cap.rect_delta[3] as i64,
+    ];
     let (kind, cx0, cy0, cx1, cy1) = match region {
         Some(r) => (
             "region",
@@ -643,6 +680,40 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
             vec!["error: empty_crop: crop rect is empty/outside the capture".to_string()],
         );
     }
+    let frame_box = [dl, dt, dl + sw, dt + sh];
+    let (requested, cover_reason) = match region {
+        Some(r) => {
+            let req = intersect(r, frame_box).unwrap_or([cx0, cy0, cx1, cy1]);
+            let reason = format!(
+                "captured {kind} {}x{} at [{cx0},{cy0},{cx1},{cy1}] in screen px from frame={} box [{dl},{dt},{},{}]; requested region {}x{} at [{},{},{},{}] in screen px; see list_windows.dwm_rect and client_rect",
+                cx1 - cx0,
+                cy1 - cy0,
+                cap.frame.label(),
+                dl + sw,
+                dt + sh,
+                r[2] - r[0],
+                r[3] - r[1],
+                r[0],
+                r[1],
+                r[2],
+                r[3]
+            );
+            (Some(req), reason)
+        }
+        None => {
+            let (cw, ch) = (cx1 - cx0, cy1 - cy0);
+            let (gw, gh) = (gwr[2] - gwr[0], gwr[3] - gwr[1]);
+            let reason = match cap.frame {
+                CaptureFrame::Window => format!(
+                    "captured dwm_rect {cw}x{ch}, requested rect {gw}x{gh} (GetWindowRect includes the invisible border); see list_windows.dwm_rect"
+                ),
+                CaptureFrame::Client => format!(
+                    "captured client_rect {cw}x{ch}, requested rect {gw}x{gh} (GetWindowRect includes the invisible border and the non-client area); see list_windows.client_rect"
+                ),
+            };
+            (Some(gwr), reason)
+        }
+    };
     let resolved_masks = match resolve_privacy_masks(&mask_specs, [cx0, cy0, cx1, cy1]) {
         Ok(m) => m,
         Err(e) => return shot_err_restore(&witness, vec![e]),
@@ -712,6 +783,7 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
     src.insert("scaled".to_string(), Value::from(scaled));
     src.insert("scale_factor".to_string(), Value::from(scale));
     cmap.insert("source".to_string(), Value::from(src));
+    insert_coverage(&mut cmap, requested, [cx0, cy0, cx1, cy1], cover_reason);
     let mut win = Map::new();
     win.insert("hwnd".to_string(), Value::from(cap.hwnd));
     win.insert("pid".to_string(), Value::from(cap.pid as i64));
@@ -1074,6 +1146,29 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
             vec!["error: empty_crop: crop rect is empty/outside the capture".to_string()],
         );
     }
+    let (requested, cover_reason) = match region {
+        Some(r) => {
+            let req = intersect(r, [gl, gt, gl + gw, gt + gh]).unwrap_or([cx0, cy0, cx1, cy1]);
+            let reason = format!(
+                "captured {kind} {}x{} at [{cx0},{cy0},{cx1},{cy1}] in screen px from the {grab_scope} frame; requested region {}x{} at [{},{},{},{}] in screen px; no window frame applies",
+                cx1 - cx0,
+                cy1 - cy0,
+                r[2] - r[0],
+                r[3] - r[1],
+                r[0],
+                r[1],
+                r[2],
+                r[3]
+            );
+            (Some(req), reason)
+        }
+        None => (
+            None,
+            format!(
+                "no target and no region; captured the {grab_scope} frame {gw}x{gh} in screen px"
+            ),
+        ),
+    };
     let resolved_masks = match resolve_privacy_masks(&mask_specs, [cx0, cy0, cx1, cy1]) {
         Ok(m) => m,
         Err(e) => return shot_err_restore(&witness, vec![e]),
@@ -1282,6 +1377,7 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
     src.insert("scaled".to_string(), Value::from(scaled));
     src.insert("scale_factor".to_string(), Value::from(scale));
     cmap.insert("source".to_string(), Value::from(src));
+    insert_coverage(&mut cmap, requested, [cx0, cy0, cx1, cy1], cover_reason);
     cmap.insert("scale".to_string(), Value::from(scale));
     cmap.insert(
         "masks".to_string(),
@@ -1391,8 +1487,12 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
 }
 
 pub fn dispatch_screenshot(a: &ShotArgs) -> String {
+    dispatch_screenshot_with_frame(a, CaptureFrame::Window)
+}
+
+pub fn dispatch_screenshot_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String {
     if a.window.is_some() || a.target.is_some() {
-        screenshot_window(a)
+        screenshot_window_with_frame(a, frame)
     } else {
         screenshot_desktop(a)
     }

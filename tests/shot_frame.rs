@@ -273,6 +273,34 @@ fn shot_args(hwnd: i64, out: Option<&str>) -> desktop_engine::screen::ShotArgs {
     }
 }
 
+fn edges(v: &Value) -> [i64; 4] {
+    let a = v.as_array().expect("rect array");
+    [
+        a[0].as_i64().expect("left"),
+        a[1].as_i64().expect("top"),
+        a[2].as_i64().expect("right"),
+        a[3].as_i64().expect("bottom"),
+    ]
+}
+
+fn shot_rect(v: &Value) -> [i64; 4] {
+    let o = v.as_object().expect("rect object");
+    let x = o["x"].as_i64().expect("x");
+    let y = o["y"].as_i64().expect("y");
+    let w = o["w"].as_i64().expect("w");
+    let h = o["h"].as_i64().expect("h");
+    [x, y, x + w, y + h]
+}
+
+fn listed_row(hwnd: i64) -> Value {
+    let list = structured(&call("list_windows", json!({})));
+    let rows = list["windows"].as_array().expect("windows array");
+    rows.iter()
+        .find(|w| w["hwnd"].as_i64() == Some(hwnd))
+        .unwrap_or_else(|| panic!("hwnd {hwnd} missing from list_windows"))
+        .clone()
+}
+
 fn temp_png(name: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
     p.push(format!(
@@ -772,4 +800,155 @@ fn changed_frame_never_claims_reuse() {
         "a changed signature must never claim probe-verified reuse"
     );
     println!("CHANGED reused=false stale={}", second["capture"]["stale"]);
+}
+
+#[test]
+fn default_frame_reports_why_getwindowrect_was_not_covered() {
+    let _g = serial();
+    let f = Win::new(380, 380, 320, 240);
+    let row = listed_row(f.hwnd);
+    let rect = edges(&row["rect"]);
+    let dwm = edges(&row["dwm_rect"]);
+    let v = structured(&call(
+        "screenshot",
+        json!({"target": {"hwnd": f.hwnd}, "max_px": null, "fmt": "png"}),
+    ));
+    assert_eq!(v["capture"]["frame"], json!("window"));
+    assert_eq!(shot_rect(&v["source"]), dwm, "source must be the dwm rect");
+    assert_eq!(
+        shot_rect(&v["requested"]),
+        rect,
+        "requested is the GetWindowRect rect"
+    );
+    let reason = v["cover_reason"].as_str().expect("cover_reason text");
+    if rect == dwm {
+        assert_eq!(v["covers"], json!(true));
+        assert_eq!(v["cover_reason"], json!(null));
+    } else {
+        assert_eq!(v["covers"], json!(false), "the rect delta must be visible");
+        assert!(reason.contains("captured dwm_rect"), "{reason}");
+        assert!(
+            reason.contains("GetWindowRect includes the invisible border"),
+            "{reason}"
+        );
+        assert!(reason.contains("list_windows.dwm_rect"), "{reason}");
+        assert!(
+            reason.contains(&format!("{}x{}", rect[2] - rect[0], rect[3] - rect[1])),
+            "reason must name the requested size: {reason}"
+        );
+    }
+    println!(
+        "COVER default rect={:?} dwm={:?} requested={} source={} covers={} reason={}",
+        rect, dwm, v["requested"], v["source"], v["covers"], reason
+    );
+}
+
+#[test]
+fn client_frame_sources_the_client_rect_and_intersects_the_region_there() {
+    let _g = serial();
+    let f = Win::new(400, 400, 360, 280);
+    let row = listed_row(f.hwnd);
+    let rect = edges(&row["rect"]);
+    let client = edges(&row["client_rect"]);
+    let v = structured(&call(
+        "screenshot",
+        json!({"target": {"hwnd": f.hwnd}, "frame": "client", "max_px": null, "fmt": "png"}),
+    ));
+    assert_eq!(v["capture"]["frame"], json!("client"));
+    assert_eq!(
+        shot_rect(&v["source"]),
+        client,
+        "client source must be anchored at client_rect"
+    );
+    assert_eq!(edges(&v["capture"]["frame_rect"]), client);
+    assert_eq!(shot_rect(&v["requested"]), rect);
+    let reason = v["cover_reason"].as_str().expect("cover_reason text");
+    assert!(reason.contains("captured client_rect"), "{reason}");
+    assert!(reason.contains("GetWindowRect"), "{reason}");
+    assert!(reason.contains("list_windows.client_rect"), "{reason}");
+
+    let region = [
+        client[0] + 10,
+        client[1] + 10,
+        client[0] + 70,
+        client[1] + 50,
+    ];
+    let cropped = structured(&call(
+        "screenshot",
+        json!({"target": {"hwnd": f.hwnd}, "frame": "client", "region": region,
+               "max_px": null, "fmt": "png"}),
+    ));
+    assert_eq!(shot_rect(&cropped["source"]), region);
+    assert_eq!(shot_rect(&cropped["requested"]), region);
+    assert_eq!(cropped["covers"], json!(true));
+    assert_eq!(cropped["cover_reason"], json!(null));
+
+    let wide_region = [
+        client[0] - 40,
+        client[1] - 40,
+        client[2] + 40,
+        client[3] + 40,
+    ];
+    let clipped = structured(&call(
+        "screenshot",
+        json!({"target": {"hwnd": f.hwnd}, "frame": "client", "region": wide_region,
+               "max_px": null, "fmt": "png"}),
+    ));
+    assert_eq!(
+        shot_rect(&clipped["requested"]),
+        client,
+        "region is clipped to client"
+    );
+    assert_eq!(shot_rect(&clipped["source"]), client);
+    assert_eq!(clipped["covers"], json!(true));
+    println!(
+        "CLIENT rect={:?} client={:?} region={:?} clipped_requested={}",
+        rect, client, region, clipped["requested"]
+    );
+}
+
+#[test]
+fn unknown_frame_fails_typed_and_names_both_values() {
+    let _g = serial();
+    let f = Win::new(420, 420, 240, 180);
+    let out = call(
+        "screenshot",
+        json!({"target": {"hwnd": f.hwnd}, "frame": "bogus"}),
+    );
+    assert_eq!(out["result"]["isError"], json!(true), "{out}");
+    let text = out["result"]["content"][0]["text"]
+        .as_str()
+        .expect("error text");
+    assert!(text.contains("bad_frame"), "{text}");
+    assert!(text.contains("window"), "{text}");
+    assert!(text.contains("client"), "{text}");
+    println!("BAD_FRAME {}", text.lines().next().unwrap_or(text));
+}
+
+#[test]
+fn desktop_captures_report_requested_in_screen_space() {
+    let _g = serial();
+    let plain = structured(&call(
+        "screenshot",
+        json!({"display": 0, "max_px": 256, "fmt": "png"}),
+    ));
+    assert_eq!(plain["requested"], json!(null));
+    assert_eq!(plain["covers"], json!(false));
+    let reason = plain["cover_reason"].as_str().expect("cover_reason text");
+    assert!(reason.contains("no target and no region"), "{reason}");
+    assert!(reason.contains("screen px"), "{reason}");
+
+    let region = [10, 10, 90, 70];
+    let cropped = structured(&call(
+        "screenshot",
+        json!({"display": 0, "region": region, "max_px": null, "fmt": "png"}),
+    ));
+    assert_eq!(shot_rect(&cropped["source"]), region);
+    assert_eq!(shot_rect(&cropped["requested"]), region);
+    assert_eq!(cropped["covers"], json!(true));
+    assert_eq!(cropped["cover_reason"], json!(null));
+    println!(
+        "DESKTOP reason={} region_requested={}",
+        reason, cropped["requested"]
+    );
 }

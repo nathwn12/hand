@@ -5,8 +5,8 @@ use crate::schemas::{
     TOOL_CURSOR, TOOL_DIFF, TOOL_DO, TOOL_ELEMENTS, TOOL_LIST_WINDOWS, TOOL_RECORD,
     TOOL_SCREENSHOT, TOOL_WINDOW,
 };
-use crate::screen::{dispatch_screenshot, ShotArgs};
-use crate::shot::{compact_entry, elements_object};
+use crate::screen::{dispatch_screenshot_with_frame, ShotArgs};
+use crate::shot::{compact_entry, elements_object, CaptureFrame};
 use crate::winop::{do_cursor, do_window, WinArgs};
 use crate::{
     check_no_extra, coerce_int, coerce_str, display_monitors, err_result_text, missing_arg,
@@ -709,6 +709,7 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
             "target",
             "out",
             "privacyMasks",
+            "frame",
         ],
     );
     let display = req_int(args, &mut errs, "display", -1);
@@ -727,6 +728,7 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
         }
     };
     let window = opt_str(args, &mut errs, "window");
+    let frame_arg = opt_str(args, &mut errs, "frame");
     let target = opt_target(args, &mut errs);
     let privacy_masks: Vec<Value> = match args.get("privacyMasks") {
         None | Some(Value::Null) => Vec::new(),
@@ -769,24 +771,34 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
     if !errs.is_empty() {
         return err_result_text(&verr_text("screenshot", &errs));
     }
-    dispatch_screenshot(&ShotArgs {
-        display: display.unwrap(),
-        region: region.unwrap(),
-        window: window.unwrap(),
-        max_px: max_px.unwrap(),
-        fmt: fmt.unwrap(),
-        quality: if quality_supplied {
-            Some(quality.unwrap())
-        } else {
-            None
+    let frame = match frame_arg.flatten() {
+        None => CaptureFrame::Window,
+        Some(v) => match CaptureFrame::parse(&v) {
+            Ok(f) => f,
+            Err(e) => return err_result_text(&e),
         },
-        grid: grid.unwrap(),
-        allow_crop_fallback: allow_crop_fallback.unwrap(),
-        elements: elements.unwrap(),
-        out: out.unwrap(),
-        target: target.unwrap(),
-        privacy_masks,
-    })
+    };
+    dispatch_screenshot_with_frame(
+        &ShotArgs {
+            display: display.unwrap(),
+            region: region.unwrap(),
+            window: window.unwrap(),
+            max_px: max_px.unwrap(),
+            fmt: fmt.unwrap(),
+            quality: if quality_supplied {
+                Some(quality.unwrap())
+            } else {
+                None
+            },
+            grid: grid.unwrap(),
+            allow_crop_fallback: allow_crop_fallback.unwrap(),
+            elements: elements.unwrap(),
+            out: out.unwrap(),
+            target: target.unwrap(),
+            privacy_masks,
+        },
+        frame,
+    )
 }
 
 fn call_diff(args: &Map<String, Value>) -> String {
