@@ -18,14 +18,19 @@
 //!   explicit `allow_cursor`/`allow_foreground` paths and the point guard.
 //!   Every OTHER pointer/focus writer is banned, and a capture still fails
 //!   closed if a banned one appears or the table is unreadable.
-//! * `inputTickBefore/After` come from `GetLastInputInfo`: a pointer delta with
-//!   a changed session tick is the owner's input, and a delta without one is
-//!   an external mover. The 32-bit counter wraps about every 49.7 days; a
-//!   backward sample is ambiguous and is reported as `defect`, not attributed.
-//! * `cursorAttribution` names the verdict from three facts: the position
-//!   delta, the session input tick, and whether this call delivered input.
-//!   `externalInput` means the move was not ours; the server does not name
-//!   which other process moved the pointer.
+//! * `inputTickBefore/After` come from `GetLastInputInfo`. A changed tick
+//!   proves input occurred somewhere in the session; another application's
+//!   `SendInput` also advances it. The 32-bit counter wraps about every 49.7
+//!   days; a backward sample is unreadable and is reported as `defect`.
+//! * `cursorAttribution` names the verdict from four facts: the position
+//!   delta, the session input tick, whether this call delivered input, and
+//!   whether another delivery of ours overlapped this window. `session-input`
+//!   and `foreign-move` name what is proven, not who moved the pointer.
+//!   `externalInput` stays a boolean meaning "not us". This block is
+//!   POINTER-ONLY; foreground changes are reported in `noSteal.foreground`.
+//! * `cursorUnchanged` means "this call did not move the pointer", not raw
+//!   position equality. The raw before/after positions stay in the pointer
+//!   block.
 //! * `stolen` is true only when the new foreground belongs to this process or
 //!   the locked target became foreground. A third party's window is an external
 //!   change, the same classification `tests/no_steal.rs` applies.
@@ -33,6 +38,8 @@
 //! Nothing here suppresses a measurement: the raw samples stay in the payload.
 
 use serde_json::{Map, Value};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
@@ -156,14 +163,17 @@ pub fn input_tick_change(before: Option<u32>, after: Option<u32>) -> Option<bool
     }
 }
 
-/// The five pointer verdicts. Keep these strings stable: they are published
-/// in `noSteal.pointer.cursorAttribution`.
+/// The six pointer verdicts. These names are published in
+/// `noSteal.pointer.cursorAttribution`; `externalInput` stays a boolean and
+/// never names an actor. `Ambiguous` is a normal concurrency outcome, not a
+/// contradiction: another delivery of ours overlapped this window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerAttribution {
     Unchanged,
     Ours,
-    OwnerInput,
-    ExternalMover,
+    SessionInput,
+    ForeignMove,
+    Ambiguous,
     Defect,
 }
 
@@ -172,38 +182,160 @@ impl PointerAttribution {
         match self {
             Self::Unchanged => "unchanged",
             Self::Ours => "ours",
-            Self::OwnerInput => "owner-input",
-            Self::ExternalMover => "external-mover",
+            Self::SessionInput => "session-input",
+            Self::ForeignMove => "foreign-move",
+            Self::Ambiguous => "ambiguous",
             Self::Defect => "defect",
         }
     }
 }
 
-/// Three independently observable facts plus the restore result. A `None`
-/// tick means unreadable or wrap-ambiguous, not "no input".
+/// Process-wide delivery epoch. The broader scope is deliberate: when a
+/// private-desktop delivery and a visible-cursor delivery disagree, a false
+/// `Ambiguous` costs availability while a missed overlap restores the bug.
+static DELIVERY_EPOCH: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    /// Deliveries stamped by this thread, so a call's own bump is not an overlap.
+    static OWN_DELIVERIES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Reading taken before a measured window opens.
+#[derive(Clone, Copy, Debug)]
+pub struct DeliveryMark {
+    epoch: u64,
+    own: u64,
+}
+
+/// Stamp one input delivery. The pointer I/O wrapper calls this BEFORE the
+/// Win32 call, so a delivery that finishes after another call's sample is
+/// still visible to that call. A restore move does not stamp: it returns the
+/// pointer to the position it already had.
+pub fn stamp_delivery() {
+    DELIVERY_EPOCH.fetch_add(1, Ordering::SeqCst);
+    OWN_DELIVERIES.with(|n| n.set(n.get() + 1));
+}
+
+pub fn delivery_epoch() -> u64 {
+    DELIVERY_EPOCH.load(Ordering::SeqCst)
+}
+
+pub fn delivery_mark() -> DeliveryMark {
+    DeliveryMark {
+        epoch: DELIVERY_EPOCH.load(Ordering::SeqCst),
+        own: OWN_DELIVERIES.with(|n| n.get()),
+    }
+}
+
+impl PointerFacts {
+    /// One-line fact dump for test diagnostics; no attribution claim.
+    pub fn describe(&self) -> String {
+        format!(
+            "delta={} tick_changed={:?} ours={} restored={} overlap={}",
+            self.delta, self.tick_changed, self.ours, self.cursor_restored, self.overlap
+        )
+    }
+}
+
+impl DeliveryMark {
+    /// True when a delivery other than this thread's own changed the epoch.
+    pub fn overlapped(self) -> bool {
+        let now = delivery_mark();
+        now.epoch.wrapping_sub(self.epoch) > now.own.wrapping_sub(self.own)
+    }
+}
+
+/// Raw evidence for the one fact assembler. Fields are explicit so a test can
+/// inject fact combinations without a desktop, through the pure seam.
+#[derive(Clone, Copy, Debug)]
+pub struct PointerEvidence {
+    pub cursor_before: Option<(i64, i64)>,
+    pub cursor_after: Option<(i64, i64)>,
+    pub tick_before: Option<u32>,
+    pub tick_after: Option<u32>,
+    /// Authoritative `cursorMoved`, published by `do` only.
+    pub cursor_moved: Option<bool>,
+    /// Authoritative `cursorRestored`, published by `do` only; null is None.
+    pub cursor_restored: Option<bool>,
+    /// Fallback delivery counters, read only when `cursorMoved` is absent.
+    pub delivered: bool,
+    /// Fact 3 = this call delivered, fact 4 = another of ours delivered, tick = the session saw input at all. That is three independent questions.
+    pub overlap: bool,
+}
+
+impl PointerEvidence {
+    /// Read the authoritative fields when a tool publishes them. Read-only
+    /// tools publish neither, so their counters (always zero) are the fallback.
+    pub fn from_payload(
+        payload: &Map<String, Value>,
+        cursor_before: Option<(i64, i64)>,
+        cursor_after: Option<(i64, i64)>,
+        tick_before: Option<u32>,
+        tick_after: Option<u32>,
+        overlap: bool,
+    ) -> Self {
+        Self {
+            cursor_before,
+            cursor_after,
+            tick_before,
+            tick_after,
+            cursor_moved: payload.get("cursorMoved").and_then(Value::as_bool),
+            cursor_restored: payload.get("cursorRestored").and_then(Value::as_bool),
+            delivered: delivered_input(payload),
+            overlap,
+        }
+    }
+}
+
+/// The only `PointerFacts` constructor. Fields are private, so a second fact
+/// assembler cannot be written outside this function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PointerFacts {
-    pub delta: bool,
-    pub tick_changed: Option<bool>,
-    pub ours: bool,
-    pub cursor_restored: bool,
+    delta: bool,
+    tick_changed: Option<bool>,
+    ours: bool,
+    cursor_restored: bool,
+    overlap: bool,
+}
+
+/// Assemble facts from raw evidence. `cursorMoved` / `cursorRestored` win where
+/// they exist because they cover every pointer write, including absolute moves
+/// and failed restores that the counters never saw. Only when neither field is
+/// present do the counters stand in for `ours`, and position equality stands
+/// in for `cursor_restored`.
+pub fn assemble_pointer_facts(e: PointerEvidence) -> PointerFacts {
+    let readable = e.cursor_before.is_some() && e.cursor_after.is_some();
+    let positional_delta = readable && e.cursor_before != e.cursor_after;
+    let ours = e.cursor_moved.unwrap_or(e.delivered);
+    let delta = e.cursor_moved.unwrap_or(positional_delta);
+    let cursor_restored = e
+        .cursor_restored
+        .unwrap_or(!delta || !ours || e.cursor_before == e.cursor_after);
+    PointerFacts {
+        delta,
+        tick_changed: input_tick_change(e.tick_before, e.tick_after),
+        ours,
+        cursor_restored,
+        overlap: e.overlap,
+    }
 }
 
 /// Pure attribution. No desktop call, no global state, no dependency on the
-/// caller's threading: the unit tests exercise all five states with synthetic
-/// facts. Anything the three facts cannot prove stays `defect`.
+/// caller's threading: tests exercise every fact combination through this
+/// seam. `Ambiguous` is checked before every label, so no confident verdict
+/// can come from a default branch when another delivery overlapped.
 pub fn classify_pointer(facts: PointerFacts) -> PointerAttribution {
+    if facts.overlap {
+        return PointerAttribution::Ambiguous;
+    }
     if !facts.delta {
         return if facts.cursor_restored {
             PointerAttribution::Unchanged
         } else {
-            // No delta but a failed restore is not explained by the facts.
             PointerAttribution::Defect
         };
     }
     if facts.tick_changed.is_none() {
         // A backward tick may be a 32-bit wrap, so `tick_changed` is unknown.
-        // Do not claim owner or external attribution from it.
         return PointerAttribution::Defect;
     }
     if facts.ours {
@@ -213,30 +345,40 @@ pub fn classify_pointer(facts: PointerFacts) -> PointerAttribution {
             PointerAttribution::Defect
         };
     }
-    if facts.tick_changed == Some(true) {
-        PointerAttribution::OwnerInput
-    } else {
-        PointerAttribution::ExternalMover
+    // Both remaining branches are explicit; no confident label comes from a
+    // fallback branch.
+    match facts.tick_changed {
+        Some(true) => PointerAttribution::SessionInput,
+        Some(false) => PointerAttribution::ForeignMove,
+        None => PointerAttribution::Defect,
     }
 }
 
-/// `externalInput` means "not us": only an owner-input or external mover moved
-/// the pointer. Our own move and an unproven move never set it.
+/// `externalInput` means "not us". It stays boolean; `cursorAttribution`
+/// carries the explicit label. Ambiguous and Defect never claim external input.
 pub fn pointer_external_input(attribution: PointerAttribution) -> bool {
     matches!(
         attribution,
-        PointerAttribution::OwnerInput | PointerAttribution::ExternalMover
+        PointerAttribution::SessionInput | PointerAttribution::ForeignMove
     )
 }
 
-/// The compatibility boolean. An external move leaves the pointer where the
-/// owner or another process put it, so it is still "unchanged by us".
+/// POINTER-ONLY: true means "this call did not move the pointer". A foreign or
+/// session move is unchanged for us; the raw before/after positions stay in
+/// the pointer block. Ambiguous did not move it either; Defect is unproven.
 pub fn pointer_cursor_unchanged(facts: PointerFacts) -> bool {
-    classify_pointer(facts) != PointerAttribution::Defect
+    match classify_pointer(facts) {
+        PointerAttribution::Defect => false,
+        PointerAttribution::Unchanged
+        | PointerAttribution::Ours
+        | PointerAttribution::SessionInput
+        | PointerAttribution::ForeignMove
+        | PointerAttribution::Ambiguous => true,
+    }
 }
 
-/// Test policy: skip only for an attributed external move, fail for our own
-/// unrestored move and for an unproven combination, proceed otherwise.
+/// Test policy: fail for an ambiguous overlap, our own unrestored move and an
+/// unproven combination. Skip only for an attributed non-ours move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerTestDecision {
     Proceed,
@@ -253,15 +395,18 @@ pub fn pointer_test_decision(facts: PointerFacts) -> PointerTestDecision {
         );
     }
     match classify_pointer(facts) {
-        PointerAttribution::OwnerInput => {
-            PointerTestDecision::Skip("owner-input: the owner moved the pointer during the call")
-        }
-        PointerAttribution::ExternalMover => PointerTestDecision::Skip(
-            "external-mover: another process warped the pointer without input",
+        PointerAttribution::SessionInput => PointerTestDecision::Skip(
+            "session-input: input occurred in the session; we did not deliver it and the source is unidentified"
+        ),
+        PointerAttribution::ForeignMove => PointerTestDecision::Skip(
+            "foreign-move: the pointer moved without session input; we did not cause it and the process is unidentified"
+        ),
+        PointerAttribution::Ambiguous => PointerTestDecision::Fail(
+            "ambiguous: another delivery of ours overlapped this window; no label is claimed"
         ),
         PointerAttribution::Ours | PointerAttribution::Unchanged => PointerTestDecision::Proceed,
         PointerAttribution::Defect => {
-            PointerTestDecision::Fail("defect: the three facts do not prove attribution")
+            PointerTestDecision::Fail("defect: the four facts do not prove attribution")
         }
     }
 }
@@ -282,6 +427,7 @@ pub struct Evidence {
     foreground_before: i64,
     cursor_before: Option<(i64, i64)>,
     input_before: Option<u32>,
+    mark: DeliveryMark,
 }
 
 impl Evidence {
@@ -292,6 +438,7 @@ impl Evidence {
             foreground_before,
             cursor_before,
             input_before: input_tick(),
+            mark: delivery_mark(),
         }
     }
 
@@ -315,15 +462,14 @@ impl Evidence {
 
         let readable = self.cursor_before.is_some() && cursor_after.is_some();
         let moved = readable && self.cursor_before != cursor_after;
-        let facts = PointerFacts {
-            delta: moved,
-            tick_changed: input_tick_change(self.input_before, input_after),
-            ours: delivered_input(payload),
-            // A read-only call never restores: ending where it began is the
-            // restore proof. A caller that moved the pointer must supply its
-            // own verdict through `classify_pointer` instead.
-            cursor_restored: !moved,
-        };
+        let facts = assemble_pointer_facts(PointerEvidence::from_payload(
+            payload,
+            self.cursor_before,
+            cursor_after,
+            self.input_before,
+            input_after,
+            self.mark.overlapped(),
+        ));
         let attribution = classify_pointer(facts);
 
         let fg_moved = foreground_after != self.foreground_before;
@@ -600,75 +746,54 @@ mod tests {
     }
 
     /// All five verdicts come from synthetic facts only: no desktop required.
+    /// Build facts directly in tests only. Production has one assembler; the
+    /// `#[cfg(test)]` mask lets the guard test ignore this constructor.
+    fn facts(
+        delta: bool,
+        tick: Option<bool>,
+        ours: bool,
+        restored: bool,
+        overlap: bool,
+    ) -> PointerFacts {
+        PointerFacts {
+            delta,
+            tick_changed: tick,
+            ours,
+            cursor_restored: restored,
+            overlap,
+        }
+    }
+
+    /// All 16 combinations of the four public facts. The restore fact is held
+    /// at true (a successful restore, or no restore needed); the unrestored
+    /// negative case has its own test. Unreachable rows are named in the
+    /// report and still have a deterministic label.
     #[test]
-    fn classify_pointer_maps_five_synthetic_states() {
-        let cases = [
-            (
-                PointerFacts {
-                    delta: false,
-                    tick_changed: Some(false),
-                    ours: false,
-                    cursor_restored: true,
-                },
-                PointerAttribution::Unchanged,
-            ),
-            (
-                PointerFacts {
-                    delta: true,
-                    tick_changed: Some(true),
-                    ours: true,
-                    cursor_restored: true,
-                },
-                PointerAttribution::Ours,
-            ),
-            (
-                PointerFacts {
-                    delta: true,
-                    tick_changed: Some(true),
-                    ours: false,
-                    cursor_restored: true,
-                },
-                PointerAttribution::OwnerInput,
-            ),
-            (
-                PointerFacts {
-                    delta: true,
-                    tick_changed: Some(false),
-                    ours: false,
-                    cursor_restored: true,
-                },
-                PointerAttribution::ExternalMover,
-            ),
-            (
-                PointerFacts {
-                    delta: true,
-                    tick_changed: Some(false),
-                    ours: true,
-                    cursor_restored: false,
-                },
-                PointerAttribution::Defect,
-            ),
-            (
-                PointerFacts {
-                    delta: false,
-                    tick_changed: Some(false),
-                    ours: false,
-                    cursor_restored: false,
-                },
-                PointerAttribution::Defect,
-            ),
-            (
-                PointerFacts {
-                    delta: true,
-                    tick_changed: None,
-                    ours: false,
-                    cursor_restored: true,
-                },
-                PointerAttribution::Defect,
-            ),
-        ];
-        for (facts, want) in cases {
-            assert_eq!(classify_pointer(facts), want, "facts: {facts:?}");
+    fn classify_pointer_covers_sixteen_fact_combinations() {
+        for delta in [false, true] {
+            for tick in [false, true] {
+                for ours in [false, true] {
+                    for overlap in [false, true] {
+                        let f = facts(delta, Some(tick), ours, true, overlap);
+                        let want = if overlap {
+                            PointerAttribution::Ambiguous
+                        } else if !delta {
+                            PointerAttribution::Unchanged
+                        } else if ours {
+                            PointerAttribution::Ours
+                        } else if tick {
+                            PointerAttribution::SessionInput
+                        } else {
+                            PointerAttribution::ForeignMove
+                        };
+                        assert_eq!(
+                            classify_pointer(f),
+                            want,
+                            "delta={delta} tick={tick} ours={ours} overlap={overlap}"
+                        );
+                    }
+                }
+            }
         }
         assert_eq!(
             input_tick_change(Some(u32::MAX - 1), Some(1)),
@@ -680,69 +805,134 @@ mod tests {
     }
 
     #[test]
-    fn external_pointer_motion_without_our_input_sets_external_input() {
-        let facts = PointerFacts {
-            delta: true,
-            tick_changed: Some(false),
-            ours: false,
-            cursor_restored: true,
-        };
-        let attribution = classify_pointer(facts);
-        eprintln!(
-            "SKIP attribution={} delta={} tick_changed={:?} ours={} cursorRestored={}",
-            attribution.as_str(),
-            facts.delta,
-            facts.tick_changed,
-            facts.ours,
-            facts.cursor_restored
+    fn ambiguous_never_restores_or_claims_an_owner() {
+        let f = facts(true, Some(true), false, true, true);
+        let attribution = classify_pointer(f);
+        assert_eq!(attribution, PointerAttribution::Ambiguous);
+        assert_eq!(attribution.as_str(), "ambiguous");
+        assert!(
+            !pointer_external_input(attribution),
+            "ambiguity must not claim a mover"
         );
-        assert_eq!(attribution, PointerAttribution::ExternalMover);
-        assert_eq!(attribution.as_str(), "external-mover");
-        assert_eq!(pointer_external_input(attribution), true);
-        assert_eq!(pointer_cursor_unchanged(facts), true);
+        assert!(
+            pointer_cursor_unchanged(f),
+            "this call did not move the pointer: ambiguous stays unchanged"
+        );
+        assert_eq!(
+            pointer_test_decision(f),
+            PointerTestDecision::Fail(
+                "ambiguous: another delivery of ours overlapped this window; no label is claimed"
+            ),
+            "ambiguity fails; it never skips and never restores"
+        );
+    }
+
+    #[test]
+    fn five_original_outcomes_never_become_ambiguous() {
+        for (f, want) in [
+            (
+                facts(false, Some(false), false, true, false),
+                PointerAttribution::Unchanged,
+            ),
+            (
+                facts(true, Some(true), true, true, false),
+                PointerAttribution::Ours,
+            ),
+            (
+                facts(true, Some(true), false, true, false),
+                PointerAttribution::SessionInput,
+            ),
+            (
+                facts(true, Some(false), false, true, false),
+                PointerAttribution::ForeignMove,
+            ),
+            (
+                facts(true, Some(false), true, false, false),
+                PointerAttribution::Defect,
+            ),
+        ] {
+            assert_eq!(classify_pointer(f), want, "facts: {f:?}");
+        }
+    }
+
+    #[test]
+    fn external_pointer_motion_without_our_input_sets_external_input() {
+        let f = facts(true, Some(false), false, true, false);
+        let attribution = classify_pointer(f);
+        eprintln!(
+            "SKIP attribution={} delta={} tick_changed={:?} ours={} restored={} overlap={}",
+            attribution.as_str(),
+            f.delta,
+            f.tick_changed,
+            f.ours,
+            f.cursor_restored,
+            f.overlap
+        );
+        assert_eq!(attribution, PointerAttribution::ForeignMove);
+        assert_eq!(attribution.as_str(), "foreign-move");
+        assert!(pointer_external_input(attribution));
+        assert!(pointer_cursor_unchanged(f));
         assert!(matches!(
-            pointer_test_decision(facts),
-            PointerTestDecision::Skip(
-                "external-mover: another process warped the pointer without input"
-            )
+            pointer_test_decision(f),
+            PointerTestDecision::Skip(_)
         ));
     }
 
     #[test]
     fn our_own_input_move_still_fails_the_restore_proof() {
-        let facts = PointerFacts {
-            delta: true,
-            tick_changed: Some(true),
-            ours: true,
-            cursor_restored: false,
-        };
-        let attribution = classify_pointer(facts);
+        let f = facts(true, Some(true), true, false, false);
+        let attribution = classify_pointer(f);
         assert_eq!(attribution, PointerAttribution::Defect);
-        assert_eq!(pointer_external_input(attribution), false);
-        assert_eq!(pointer_cursor_unchanged(facts), false);
-        // An `ours` verdict with a failed restore must fail, never skip.
+        assert!(!pointer_external_input(attribution));
+        assert!(!pointer_cursor_unchanged(f));
         assert_eq!(
-            pointer_test_decision(facts),
+            pointer_test_decision(f),
             PointerTestDecision::Fail("ours: our input moved the pointer and it was not restored")
         );
-        let defect = PointerFacts {
-            delta: true,
-            ours: false,
-            tick_changed: None,
-            ..facts
-        };
+        let defect = facts(true, None, false, true, false);
         assert_eq!(
             pointer_test_decision(defect),
-            PointerTestDecision::Fail("defect: the three facts do not prove attribution")
+            PointerTestDecision::Fail("defect: the four facts do not prove attribution")
         );
-        let restored = PointerFacts {
-            cursor_restored: true,
-            ..facts
-        };
+        let restored = facts(true, Some(true), true, true, false);
         assert_eq!(classify_pointer(restored), PointerAttribution::Ours);
         assert_eq!(
             pointer_test_decision(restored),
             PointerTestDecision::Proceed
         );
+    }
+
+    #[test]
+    fn assembler_prefers_authoritative_fields_over_counters() {
+        let mut payload = Map::new();
+        payload.insert("sendinput_calls".to_string(), Value::from(0));
+        payload.insert("events".to_string(), Value::from(0));
+        payload.insert("cursorMoved".to_string(), Value::from(true));
+        payload.insert("cursorRestored".to_string(), Value::from(false));
+        let f = assemble_pointer_facts(PointerEvidence::from_payload(
+            &payload,
+            Some((1, 1)),
+            Some((2, 2)),
+            Some(10),
+            Some(11),
+            false,
+        ));
+        assert_eq!(
+            pointer_test_decision(f),
+            PointerTestDecision::Fail("ours: our input moved the pointer and it was not restored"),
+            "cursorMoved reaches the negative case even with zero counters: {f:?}"
+        );
+        let mut restored = payload.clone();
+        restored.insert("cursorRestored".to_string(), Value::from(true));
+        let f = assemble_pointer_facts(PointerEvidence::from_payload(
+            &restored,
+            Some((1, 1)),
+            Some((1, 1)),
+            Some(10),
+            Some(11),
+            false,
+        ));
+        assert_eq!(classify_pointer(f), PointerAttribution::Ours, "{f:?}");
+        assert!(pointer_cursor_unchanged(f));
     }
 }

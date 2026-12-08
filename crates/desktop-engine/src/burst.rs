@@ -10,6 +10,7 @@
 //! desktop and are `#[ignore]`gated; the headless harness proves the policy.
 
 use crate::cap::{bitblt_grab, resolve_selector};
+use crate::pointer_io::{self, PointerMoveKind};
 use crate::shot::element_model;
 use crate::{
     enum_child_windows, py_repr_str, py_repr_value, py_round_n, virtual_rect, wrapped_text,
@@ -3036,13 +3037,7 @@ impl Burst {
             }
         }
         let t = Instant::now();
-        let sent = unsafe {
-            SendInput(
-                inputs.len() as u32,
-                inputs.as_ptr(),
-                std::mem::size_of::<INPUT>() as i32,
-            )
-        } as usize;
+        let sent = pointer_io::send_input(&inputs);
         self.calls += 1;
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         self.sendinput_ms += ms;
@@ -3066,13 +3061,7 @@ impl Burst {
     fn send_keyboard(&mut self, inputs: &[INPUT], target: i64) -> Result<(), String> {
         sendinput_target_ok(target, fg_now())?;
         let t = Instant::now();
-        let sent = unsafe {
-            SendInput(
-                inputs.len() as u32,
-                inputs.as_ptr(),
-                std::mem::size_of::<INPUT>() as i32,
-            )
-        } as usize;
+        let sent = pointer_io::send_input(inputs);
         self.calls += 1;
         self.sendinput_ms += t.elapsed().as_secs_f64() * 1000.0;
         self.events += sent as i64;
@@ -3316,7 +3305,7 @@ fn real_pointer_step(
             d.insert("via".to_string(), Value::from("none"));
             return Ok(d);
         }
-        let ok = unsafe { SetCursorPos(sx as i32, sy as i32) != 0 };
+        let ok = pointer_io::set_cursor_pos(sx as i32, sy as i32, PointerMoveKind::Delivery);
         if !ok {
             d.insert("ok".to_string(), Value::from(false));
             d.insert(
@@ -3645,6 +3634,8 @@ pub fn do_burst(args: &DoArgs) -> String {
     let budget = burst_budget();
     let focus_before = fg_now();
     let cursor_before = cursor_now();
+    let tick_before = crate::no_steal::input_tick();
+    let delivery_mark = crate::no_steal::delivery_mark();
 
     let mut boot_errors: Vec<Map<String, Value>> = Vec::new();
     if args.actions.len() > BURST_MAX_ACTIONS {
@@ -5993,8 +5984,14 @@ pub fn do_burst(args: &DoArgs) -> String {
         && (i32::MIN as i64..=i32::MAX as i64).contains(&cursor_before.1)
         && cursor_before.0 >= 0
         && cursor_before.1 >= 0;
-    if cursor_used && cursor_restore && entry_readable {
-        let ok = unsafe { SetCursorPos(cursor_before.0 as i32, cursor_before.1 as i32) != 0 };
+    // Ambiguous policy: another delivery of ours overlapped this window, so
+    // do not restore on a guess. Report the overlap instead.
+    if cursor_used && cursor_restore && entry_readable && !delivery_mark.overlapped() {
+        let ok = pointer_io::set_cursor_pos(
+            cursor_before.0 as i32,
+            cursor_before.1 as i32,
+            PointerMoveKind::Restore,
+        );
         cursor_restored = Some(ok);
     }
     let total_ms = t_all.elapsed().as_secs_f64() * 1000.0;
@@ -6252,16 +6249,27 @@ pub fn do_burst(args: &DoArgs) -> String {
     }
     let cursor_after = cursor_now();
     payload.insert(
-        "cursorUnchanged".to_string(),
-        Value::from(cursor_after == cursor_before),
-    );
-    payload.insert(
         "cursorMoved".to_string(),
         Value::from(cursor_used && cursor_mid != cursor_before),
     );
     payload.insert(
         "cursorRestored".to_string(),
         cursor_restored.map(Value::from).unwrap_or(Value::Null),
+    );
+    // One assembler, one meaning: cursorUnchanged is "this call did not move
+    // the pointer", not raw position equality. Raw positions stay above.
+    let pointer_facts =
+        crate::no_steal::assemble_pointer_facts(crate::no_steal::PointerEvidence::from_payload(
+            &payload,
+            Some(cursor_before),
+            Some(cursor_after),
+            tick_before,
+            crate::no_steal::input_tick(),
+            delivery_mark.overlapped(),
+        ));
+    payload.insert(
+        "cursorUnchanged".to_string(),
+        Value::from(crate::no_steal::pointer_cursor_unchanged(pointer_facts)),
     );
     payload.insert(
         "foregroundUnchanged".to_string(),
@@ -6314,56 +6322,53 @@ pub fn do_burst(args: &DoArgs) -> String {
 mod tests {
     use super::*;
     use crate::no_steal::{
-        classify_pointer, input_tick, input_tick_change, pointer_test_decision, PointerAttribution,
-        PointerFacts, PointerTestDecision,
+        assemble_pointer_facts, classify_pointer, delivery_mark, input_tick, pointer_test_decision,
+        PointerAttribution, PointerEvidence, PointerFacts, PointerTestDecision,
     };
 
-    fn delivered_count(payload: &Value, key: &str) -> bool {
-        payload
-            .get(key)
-            .and_then(Value::as_u64)
-            .is_some_and(|count| count > 0)
-    }
-
-    /// Facts measured around one burst. `cursorRestored` applies only when we
-    /// moved the pointer; an external or owner move has no restore to judge.
+    /// The one production assembler, called with the payload the tool published.
     fn pointer_facts(
         payload: &Value,
         cursor_before: (i64, i64),
         tick_before: Option<u32>,
+        mark: crate::no_steal::DeliveryMark,
     ) -> PointerFacts {
-        let after = cursor_now();
-        let delta = after != cursor_before;
-        let ours =
-            delivered_count(payload, "sendinput_calls") || delivered_count(payload, "events");
-        PointerFacts {
-            delta,
-            tick_changed: input_tick_change(tick_before, input_tick()),
-            ours,
-            cursor_restored: !delta || !ours || after == cursor_before,
-        }
+        assemble_pointer_facts(PointerEvidence::from_payload(
+            payload.as_object().expect("payload object"),
+            Some(cursor_before),
+            Some(cursor_now()),
+            tick_before,
+            input_tick(),
+            mark.overlapped(),
+        ))
     }
 
-    fn decide_or_skip(scope: &str, facts: PointerFacts) -> Option<PointerAttribution> {
+    /// Assert the observed attribution BEFORE a skip can be returned. An
+    /// unasserted skip is a hole, so the allowed set comes from the caller.
+    fn decide_or_skip(
+        scope: &str,
+        facts: PointerFacts,
+        allowed: &[PointerAttribution],
+    ) -> Option<PointerAttribution> {
         let attribution = classify_pointer(facts);
+        let detail = facts.describe();
         eprintln!(
-            "{scope}: observed attribution={} delta={} tick_changed={:?} ours={}",
-            attribution.as_str(),
-            facts.delta,
-            facts.tick_changed,
-            facts.ours
+            "{scope}: observed attribution={} {detail}",
+            attribution.as_str()
+        );
+        assert!(
+            allowed.contains(&attribution),
+            "{scope}: unexpected attribution {}; {detail}",
+            attribution.as_str()
         );
         match pointer_test_decision(facts) {
             PointerTestDecision::Skip(reason) => {
-                eprintln!(
-                    "SKIP {scope}: {reason}; delta={} tick_changed={:?} ours={}",
-                    facts.delta, facts.tick_changed, facts.ours
-                );
+                eprintln!("SKIP {scope}: {reason}; {detail}");
                 None
             }
             PointerTestDecision::Fail(reason) => {
                 panic!(
-                    "{scope}: {reason}; facts={facts:?}, attribution={}",
+                    "{scope}: {reason}; {detail}, attribution={}",
                     attribution.as_str()
                 )
             }
@@ -10151,6 +10156,7 @@ mod tests {
         let fg_before = fg_now();
         let cur_before = cursor_now();
         let tick_before = input_tick();
+        let mark = delivery_mark();
         let actions = vec![
             serde_json::json!({"type": "click", "x": 10, "y": 10}),
             serde_json::json!({"type": "type", "text": "hi"}),
@@ -10197,8 +10203,16 @@ mod tests {
             (0, 0, 0, 0, 0),
             "a dry run must post no window message"
         );
-        let facts = pointer_facts(&payload, cur_before, tick_before);
-        let attribution = decide_or_skip("dry_run_posts_no_messages_and_keeps_the_pointer", facts);
+        let facts = pointer_facts(&payload, cur_before, tick_before, mark);
+        let attribution = decide_or_skip(
+            "dry_run_posts_no_messages_and_keeps_the_pointer",
+            facts,
+            &[
+                PointerAttribution::Unchanged,
+                PointerAttribution::SessionInput,
+                PointerAttribution::ForeignMove,
+            ],
+        );
         if attribution.is_none() {
             return;
         }
@@ -10219,35 +10233,79 @@ mod tests {
         );
     }
 
-    /// The skip branch is reachable and named: the external attribution is
-    /// asserted before the decision, so it cannot be swallowed as a pass.
+    /// The skip branch is reachable and named: the attribution is asserted
+    /// before the decision, so it cannot be swallowed as a pass.
     #[test]
-    fn dry_run_skips_with_named_reason_when_an_external_mover_is_detected() {
-        let facts = PointerFacts {
-            delta: true,
-            tick_changed: Some(false),
-            ours: false,
-            cursor_restored: true,
-        };
+    fn dry_run_skips_with_named_reason_when_a_foreign_move_is_detected() {
+        let facts = assemble_pointer_facts(PointerEvidence {
+            cursor_before: Some((1, 1)),
+            cursor_after: Some((2, 2)),
+            tick_before: Some(10),
+            tick_after: Some(10),
+            cursor_moved: None,
+            cursor_restored: None,
+            delivered: false,
+            overlap: false,
+        });
         let attribution = classify_pointer(facts);
         assert_eq!(
             attribution,
-            PointerAttribution::ExternalMover,
-            "the observed attribution must be external-mover before deciding"
+            PointerAttribution::ForeignMove,
+            "the observed attribution must be foreign-move before deciding: {}",
+            facts.describe()
         );
         assert_eq!(
             pointer_test_decision(facts),
             PointerTestDecision::Skip(
-                "external-mover: another process warped the pointer without input"
+                "foreign-move: the pointer moved without session input; we did not cause it and the process is unidentified"
             )
         );
         assert_eq!(
-            decide_or_skip("dry_run_external_mover", facts),
+            decide_or_skip(
+                "dry_run_foreign_move",
+                facts,
+                &[PointerAttribution::ForeignMove]
+            ),
             None,
-            "an external mover must skip, not pass silently and not fail"
+            "a foreign move must skip, not pass silently and not fail"
         );
     }
 
+    /// Real payload through the ONE assembler: no synthetic facts here. The
+    /// dry-run call publishes cursorMoved/cursorRestored and the assembler must
+    /// read them with zero counters and return `unchanged`.
+    #[test]
+    fn dry_run_payload_drives_real_fact_assembler() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::MessageWindow::new();
+        crate::fixture::reset_msg_counts();
+        let before = cursor_now();
+        let tick_before = input_tick();
+        let mark = delivery_mark();
+        let out = do_burst(&DoArgs {
+            dry_run: true,
+            allow_cursor: true,
+            target: Some(serde_json::json!({ "hwnd": f.hwnd_i64() })),
+            ..DoArgs::new(&[serde_json::json!({"type": "click", "x": 5, "y": 5})])
+        });
+        let payload = sc(&out);
+        assert_eq!(payload["cursorMoved"], Value::from(false), "{payload}");
+        let facts = assemble_pointer_facts(PointerEvidence::from_payload(
+            payload.as_object().expect("payload object"),
+            Some(before),
+            Some(cursor_now()),
+            tick_before,
+            input_tick(),
+            mark.overlapped(),
+        ));
+        assert_eq!(
+            classify_pointer(facts),
+            PointerAttribution::Unchanged,
+            "the real assembler must read the real dry-run payload: {}",
+            facts.describe()
+        );
+        assert_eq!(pointer_test_decision(facts), PointerTestDecision::Proceed);
+    }
     /// The control: the same burst without dry_run still reports real
     /// delivery and real posted counts, so the dry-run fix is not a blanket
     /// zeroing of every result.

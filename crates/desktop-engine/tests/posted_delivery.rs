@@ -204,52 +204,52 @@ fn call(name: &str, args: Value) -> Value {
 }
 
 use desktop_engine::no_steal::{
-    classify_pointer, input_tick, input_tick_change, pointer_test_decision, PointerAttribution,
-    PointerFacts, PointerTestDecision,
+    assemble_pointer_facts, classify_pointer, delivery_mark, input_tick, pointer_test_decision,
+    PointerAttribution, PointerEvidence, PointerFacts, PointerTestDecision,
 };
 
-fn delivered(out: &Value, key: &str) -> bool {
-    out.get(key)
-        .and_then(Value::as_u64)
-        .is_some_and(|count| count > 0)
+/// The one production assembler; no test-local copy of the facts.
+fn pointer_facts(
+    out: &Value,
+    cursor_before: (i64, i64),
+    tick_before: Option<u32>,
+    mark: desktop_engine::no_steal::DeliveryMark,
+) -> PointerFacts {
+    assemble_pointer_facts(PointerEvidence::from_payload(
+        out.as_object().expect("payload object"),
+        Some(cursor_before),
+        Some(cursor()),
+        tick_before,
+        input_tick(),
+        mark.overlapped(),
+    ))
 }
 
-/// Facts from the measured call. `cursorRestored` applies only when we moved
-/// the pointer; an external or owner move has no restore to judge.
-fn pointer_facts(out: &Value, cursor_before: (i64, i64), tick_before: Option<u32>) -> PointerFacts {
-    let after = cursor();
-    let delta = after != cursor_before;
-    let ours = delivered(out, "sendinput_calls") || delivered(out, "events");
-    PointerFacts {
-        delta,
-        tick_changed: input_tick_change(tick_before, input_tick()),
-        ours,
-        cursor_restored: !delta || !ours || after == cursor_before,
-    }
-}
-
-/// Decide once, from the attribution the facts prove. `None` means the test
-/// must skip; a bad combination panics instead of being swallowed.
-fn decide_or_skip(scope: &str, facts: PointerFacts) -> Option<PointerAttribution> {
+/// Assert the observed attribution before a skip can be returned.
+fn decide_or_skip(
+    scope: &str,
+    facts: PointerFacts,
+    allowed: &[PointerAttribution],
+) -> Option<PointerAttribution> {
     let attribution = classify_pointer(facts);
+    let detail = facts.describe();
     eprintln!(
-        "{scope}: observed attribution={} delta={} tick_changed={:?} ours={}",
-        attribution.as_str(),
-        facts.delta,
-        facts.tick_changed,
-        facts.ours
+        "{scope}: observed attribution={} {detail}",
+        attribution.as_str()
+    );
+    assert!(
+        allowed.contains(&attribution),
+        "{scope}: unexpected attribution {}; {detail}",
+        attribution.as_str()
     );
     match pointer_test_decision(facts) {
         PointerTestDecision::Skip(reason) => {
-            eprintln!(
-                "SKIP {scope}: {reason}; delta={} tick_changed={:?} ours={}",
-                facts.delta, facts.tick_changed, facts.ours
-            );
+            eprintln!("SKIP {scope}: {reason}; {detail}");
             None
         }
         PointerTestDecision::Fail(reason) => {
             panic!(
-                "{scope}: {reason}; facts={facts:?}, attribution={}",
+                "{scope}: {reason}; {detail}, attribution={}",
                 attribution.as_str()
             )
         }
@@ -272,6 +272,7 @@ fn posted_burst_never_touches_hardware_input_state() {
     let fg_before = foreground();
     let cursor_before = cursor();
     let tick_before = input_tick();
+    let mark = delivery_mark();
 
     let frame = call(
         "do",
@@ -285,8 +286,16 @@ fn posted_burst_never_touches_hardware_input_state() {
         }),
     );
     let out = structured(&frame);
-    let facts = pointer_facts(&out, cursor_before, tick_before);
-    let attribution = decide_or_skip("posted_burst_never_touches_hardware_input_state", facts);
+    let facts = pointer_facts(&out, cursor_before, tick_before, mark);
+    let attribution = decide_or_skip(
+        "posted_burst_never_touches_hardware_input_state",
+        facts,
+        &[
+            PointerAttribution::Unchanged,
+            PointerAttribution::SessionInput,
+            PointerAttribution::ForeignMove,
+        ],
+    );
     if attribution.is_none() {
         return;
     }
@@ -366,31 +375,40 @@ fn sendinput_delivery_is_refused_without_an_opt_in() {
     assert_eq!(cursor(), cursor_before);
 }
 
-/// The skip branch is reachable and named: an external mover is observed
-/// before the decision, so it cannot be mistaken for a silent pass.
+/// The skip branch is reachable and named: the observed attribution is
+/// asserted before the decision, so it cannot be swallowed as a pass.
 #[test]
-fn posted_burst_skips_with_named_reason_when_an_external_mover_is_detected() {
-    let facts = PointerFacts {
-        delta: true,
-        tick_changed: Some(false),
-        ours: false,
-        cursor_restored: true,
-    };
+fn posted_burst_skips_with_named_reason_when_a_foreign_move_is_detected() {
+    let facts = assemble_pointer_facts(PointerEvidence {
+        cursor_before: Some((1, 1)),
+        cursor_after: Some((2, 2)),
+        tick_before: Some(10),
+        tick_after: Some(10),
+        cursor_moved: None,
+        cursor_restored: None,
+        delivered: false,
+        overlap: false,
+    });
     let attribution = classify_pointer(facts);
     assert_eq!(
         attribution,
-        PointerAttribution::ExternalMover,
-        "the observed attribution must be external-mover before deciding"
+        PointerAttribution::ForeignMove,
+        "the observed attribution must be foreign-move before deciding: {}",
+        facts.describe()
     );
     assert_eq!(
         pointer_test_decision(facts),
         PointerTestDecision::Skip(
-            "external-mover: another process warped the pointer without input"
+            "foreign-move: the pointer moved without session input; we did not cause it and the process is unidentified"
         )
     );
     assert_eq!(
-        decide_or_skip("posted_burst_external_mover", facts),
+        decide_or_skip(
+            "posted_burst_foreign_move",
+            facts,
+            &[PointerAttribution::ForeignMove]
+        ),
         None,
-        "an external mover must skip, not pass silently and not fail"
+        "a foreign move must skip, not pass silently and not fail"
     );
 }

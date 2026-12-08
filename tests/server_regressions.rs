@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use common::{is_error, navigate_with_retry, structured, text_of, Session};
 use desktop_engine::no_steal::{
-    classify_pointer, input_tick_change, pointer_external_input, pointer_test_decision,
-    PointerAttribution, PointerFacts, PointerTestDecision,
+    assemble_pointer_facts, classify_pointer, delivery_mark, pointer_test_decision,
+    PointerAttribution, PointerEvidence, PointerTestDecision,
 };
 use serde_json::{json, Value};
 
@@ -423,25 +423,37 @@ fn assert_no_steal(before: Globals, after: Globals, server_pid: u32) {
         unsafe { GetWindowThreadProcessId(after.fg as *mut std::ffi::c_void, &mut pid) };
         assert_ne!(pid, server_pid, "the server took the foreground");
     }
-    let facts = PointerFacts {
-        delta: after.cur != before.cur,
-        tick_changed: input_tick_change(Some(before.input), Some(after.input)),
-        ours: false,
-        cursor_restored: true,
-    };
+    let mark = delivery_mark();
+    let facts = assemble_pointer_facts(PointerEvidence {
+        cursor_before: Some((before.cur.0 as i64, before.cur.1 as i64)),
+        cursor_after: Some((after.cur.0 as i64, after.cur.1 as i64)),
+        tick_before: Some(before.input),
+        tick_after: Some(after.input),
+        cursor_moved: None,
+        cursor_restored: None,
+        delivered: false,
+        overlap: mark.overlapped(),
+    });
     let attribution = classify_pointer(facts);
     eprintln!(
-        "observed attribution={} delta={} tick_changed={:?} ours={}",
+        "observed attribution={} {}",
         attribution.as_str(),
-        facts.delta,
-        facts.tick_changed,
-        facts.ours
+        facts.describe()
     );
     match pointer_test_decision(facts) {
-        PointerTestDecision::Skip(reason) => eprintln!(
-            "SKIP assert_no_steal: {reason}; delta={} tick_changed={:?} ours={}",
-            facts.delta, facts.tick_changed, facts.ours
-        ),
+        PointerTestDecision::Skip(reason) => {
+            assert!(
+                [
+                    PointerAttribution::SessionInput,
+                    PointerAttribution::ForeignMove,
+                ]
+                .contains(&attribution),
+                "assert_no_steal: skip without asserted attribution {}; {}",
+                attribution.as_str(),
+                facts.describe()
+            );
+            eprintln!("SKIP assert_no_steal: {reason}; {}", facts.describe())
+        }
         PointerTestDecision::Fail(reason) => {
             panic!(
                 "{reason}; attribution={}, facts={facts:?}",
@@ -467,9 +479,11 @@ fn pair_of(value: &Value) -> Option<(i64, i64)> {
     Some((a.first()?.as_i64()?, a.get(1)?.as_i64()?))
 }
 
-/// Decide from the published pointer block. Returns false when the test must
-/// skip; a defect panics so a skip path can never swallow our own move.
+/// Decide from the published pointer block through the ONE assembler.
+/// Returns false when the test must skip; a defect panics so a skip path can
+/// never swallow our own move.
 fn check_pointer_decision(sc: &Value, scope: &str) -> bool {
+    let mark = delivery_mark();
     let pointer = &sc["noSteal"]["pointer"];
     let before = pair_of(&pointer["before"]);
     let after = pair_of(&pointer["after"]);
@@ -480,39 +494,49 @@ fn check_pointer_decision(sc: &Value, scope: &str) -> bool {
     if before.is_some() != after.is_some() {
         panic!("{scope}: pointer before/after must be both readable or both null: {sc}");
     }
-    let facts = PointerFacts {
-        delta,
-        tick_changed: input_tick_change(
-            tick_of(&pointer["inputTickBefore"]),
-            tick_of(&pointer["inputTickAfter"]),
-        ),
-        ours,
-        cursor_restored: !delta || !ours || before == after,
-    };
+    assert_eq!(
+        pointer["moved"],
+        json!(delta),
+        "{scope}: published moved must match the raw positions: {sc}"
+    );
+    let facts = assemble_pointer_facts(PointerEvidence {
+        cursor_before: before,
+        cursor_after: after,
+        tick_before: tick_of(&pointer["inputTickBefore"]),
+        tick_after: tick_of(&pointer["inputTickAfter"]),
+        cursor_moved: None,
+        cursor_restored: None,
+        delivered: ours,
+        overlap: mark.overlapped(),
+    });
     let attribution = classify_pointer(facts);
+    let detail = facts.describe();
     assert_eq!(
         pointer["cursorAttribution"],
         json!(attribution.as_str()),
-        "{scope}: published attribution must match the three facts: {sc}"
+        "{scope}: published attribution must match the four facts: {sc}"
     );
     eprintln!(
-        "{scope}: observed attribution={} delta={} tick_changed={:?} ours={}",
-        attribution.as_str(),
-        facts.delta,
-        facts.tick_changed,
-        facts.ours
+        "{scope}: observed attribution={} {detail}",
+        attribution.as_str()
     );
     match pointer_test_decision(facts) {
         PointerTestDecision::Skip(reason) => {
-            eprintln!(
-                "SKIP {scope}: {reason}; delta={} tick_changed={:?} ours={}",
-                facts.delta, facts.tick_changed, facts.ours
+            assert!(
+                [
+                    PointerAttribution::SessionInput,
+                    PointerAttribution::ForeignMove,
+                ]
+                .contains(&attribution),
+                "{scope}: skip without asserted attribution {}; {detail}",
+                attribution.as_str()
             );
+            eprintln!("SKIP {scope}: {reason}; {detail}");
             false
         }
         PointerTestDecision::Fail(reason) => {
             panic!(
-                "{scope}: {reason}; attribution={}, facts={facts:?}",
+                "{scope}: {reason}; attribution={}, {detail}",
                 attribution.as_str()
             )
         }
@@ -532,9 +556,8 @@ fn assert_restore_proof(sc: &Value, scope: &str) {
         sc["noSteal"].is_object(),
         "{scope} must carry the noSteal evidence: {sc}"
     );
-    if !check_pointer_decision(sc, scope) {
-        return;
-    }
+    // The gate is unconditional: a pointer skip never waives this assertion.
+    check_pointer_decision(sc, scope);
     assert_eq!(
         sc["cursorUnchanged"],
         json!(true),
@@ -542,7 +565,7 @@ fn assert_restore_proof(sc: &Value, scope: &str) {
     );
 }
 
-/// A game warping the cursor with no session input is an external mover. The
+/// A game warping the cursor with no session input is a foreign move. The
 /// restore proof must report it and skip, not call it a hand defect.
 #[test]
 fn external_mover_is_reported_not_failed_as_a_restore_defect() {
@@ -556,7 +579,7 @@ fn external_mover_is_reported_not_failed_as_a_restore_defect() {
             "pointer": {
                 "moved": true,
                 "externalInput": true,
-                "cursorAttribution": "external-mover",
+                "cursorAttribution": "foreign-move",
                 "inputTickBefore": 23454531u64,
                 "inputTickAfter": 23454531u64,
                 "before": [1556, 854],
@@ -566,7 +589,7 @@ fn external_mover_is_reported_not_failed_as_a_restore_defect() {
     });
     let pointer = &sc["noSteal"]["pointer"];
     assert_eq!(pointer["externalInput"], json!(true));
-    assert_restore_proof(&sc, "synthetic/external-mover");
+    assert_restore_proof(&sc, "synthetic/foreign-move");
     let before = Globals {
         fg: 1,
         cur: (1556, 854),

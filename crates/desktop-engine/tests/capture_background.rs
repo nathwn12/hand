@@ -11,7 +11,8 @@
 
 use desktop_engine::cap::Img;
 use desktop_engine::no_steal::{
-    classify_pointer, input_tick_change, pointer_test_decision, PointerFacts, PointerTestDecision,
+    assemble_pointer_facts, classify_pointer, delivery_mark, pointer_test_decision,
+    PointerAttribution, PointerEvidence, PointerTestDecision,
 };
 use serde_json::json;
 use std::ffi::c_void;
@@ -367,29 +368,40 @@ fn input_tick() -> u32 {
 /// The pointer is never touched by this fixture. A delta with a tick is the
 /// owner's input; a delta without one is an external mover. Both skip with a
 /// named reason. A wrap-ambiguous delta stays a defect and fails.
-fn assert_no_unattributed_pointer_move(before: (i64, i64), tick_before: u32) {
-    let delta = cursor() != before;
-    let facts = PointerFacts {
-        delta,
-        tick_changed: input_tick_change(Some(tick_before), Some(input_tick())),
-        ours: false,
-        cursor_restored: true,
-    };
+fn assert_no_unattributed_pointer_move(
+    before: (i64, i64),
+    tick_before: u32,
+    mark: desktop_engine::no_steal::DeliveryMark,
+) {
+    let facts = assemble_pointer_facts(PointerEvidence {
+        cursor_before: Some(before),
+        cursor_after: Some(cursor()),
+        tick_before: Some(tick_before),
+        tick_after: Some(input_tick()),
+        cursor_moved: None,
+        cursor_restored: None,
+        delivered: false,
+        overlap: mark.overlapped(),
+    });
     let attribution = classify_pointer(facts);
-    eprintln!(
-        "observed attribution={} delta={} tick_changed={:?} ours={}",
-        attribution.as_str(),
-        facts.delta,
-        facts.tick_changed,
-        facts.ours
+    let detail = facts.describe();
+    eprintln!("observed attribution={} {detail}", attribution.as_str());
+    assert!(
+        [
+            PointerAttribution::Unchanged,
+            PointerAttribution::SessionInput,
+            PointerAttribution::ForeignMove,
+        ]
+        .contains(&attribution),
+        "unexpected attribution {}; {detail}",
+        attribution.as_str()
     );
     match pointer_test_decision(facts) {
-        PointerTestDecision::Skip(reason) => eprintln!(
-            "SKIP assert_no_unattributed_pointer_move: {reason}; delta={} tick_changed={:?} ours={}",
-            facts.delta, facts.tick_changed, facts.ours
-        ),
+        PointerTestDecision::Skip(reason) => {
+            eprintln!("SKIP assert_no_unattributed_pointer_move: {reason}; {detail}")
+        }
         PointerTestDecision::Fail(reason) => {
-            panic!("{reason}; attribution={}, facts={facts:?}", attribution.as_str())
+            panic!("{reason}; attribution={}, {detail}", attribution.as_str())
         }
         PointerTestDecision::Proceed => {}
     }
@@ -475,6 +487,7 @@ fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
     let owner_fg = foreground();
     let cursor_before = cursor();
     let tick_before = input_tick();
+    let mark = delivery_mark();
     let fixture = PrivateFixture::new(1);
     fixture.enter();
     let private_fg = foreground();
@@ -547,7 +560,7 @@ fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
         "{out}"
     );
     assert_eq!(foreground(), owner_fg, "owner's foreground never changed");
-    assert_no_unattributed_pointer_move(cursor_before, tick_before);
+    assert_no_unattributed_pointer_move(cursor_before, tick_before, mark);
 
     let w = out["image"]["w"].as_i64().expect("image width");
     let h = out["image"]["h"].as_i64().expect("image height");
@@ -605,6 +618,7 @@ fn occluded_target_matches_uncovered_without_touching_the_owner() {
     let owner_fg = foreground();
     let cursor_before = cursor();
     let tick_before = input_tick();
+    let mark = delivery_mark();
     let fixture = PrivateFixture::new(2);
     fixture.enter();
     let (lower, upper) = (fixture.hwnds[0], fixture.hwnds[1]);
@@ -651,7 +665,7 @@ fn occluded_target_matches_uncovered_without_touching_the_owner() {
     assert_eq!(clear["cursorUnchanged"], json!(true), "{clear}");
     assert_eq!(covered["foregroundUnchanged"], json!(true), "{covered}");
     assert_eq!(clear["foregroundUnchanged"], json!(true), "{clear}");
-    assert_no_unattributed_pointer_move(cursor_before, tick_before);
+    assert_no_unattributed_pointer_move(cursor_before, tick_before, mark);
     println!(
         "OWNER fg_before={owner_fg} fg_after={} cursor_before={cursor_before:?}",
         foreground()
