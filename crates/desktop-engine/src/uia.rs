@@ -824,12 +824,12 @@ fn el_invokable(el: &Iface) -> bool {
         || el_get_pattern(el, UIA_TogglePatternId).is_ok()
 }
 
-struct Walk {
+struct Walk<'a> {
     entries: Vec<Map<String, Value>>,
     pager: Pager,
     depth_capped: bool,
     win: i64,
-    walker: Iface,
+    source: Source<'a>,
     max_depth: i64,
     /// Raw child nodes actually visited, including ones with no accepted
     /// control. Reported with an empty result so "no controls" carries the
@@ -906,12 +906,12 @@ impl Pager {
     }
 }
 
-impl Walk {
+impl<'a> Walk<'a> {
     fn walk(&mut self, el: &Iface, path: &str, depth: i64) {
         if self.pager.finished {
             return;
         }
-        let kids = raw_children(&self.walker, el);
+        let kids = children(&self.source, el);
         for (i, k) in kids.iter().enumerate() {
             if self.pager.finished {
                 return;
@@ -922,9 +922,9 @@ impl Walk {
             } else {
                 format!("{path}.{i}")
             };
-            let name = el_name(k);
-            let aid = el_aid(k);
-            let ct = el_control_type(k);
+            let name = source_name(&self.source, k);
+            let aid = source_aid(&self.source, k);
+            let ct = source_control_type(&self.source, k);
             let ctn = ct.and_then(control_type_name).unwrap_or("");
             let role = if ctn.ends_with("Control") && ctn.len() > "Control".len() {
                 ctn[..ctn.len() - "Control".len()].to_string()
@@ -938,14 +938,14 @@ impl Walk {
             } else {
                 role
             };
-            let inv = el_invokable(k);
+            let inv = source_invokable(&self.source, k);
             match self
                 .pager
                 .observe(!name.is_empty() || !aid.is_empty() || inv)
             {
                 PageAction::Skip => {}
                 PageAction::Collect => {
-                    let rect = el_rect(k);
+                    let rect = source_rect(&self.source, k);
                     let offscreen = rect[2] <= 0 || rect[3] <= 0;
                     let mut e = Map::new();
                     e.insert("win".to_string(), Value::from(self.win));
@@ -976,7 +976,7 @@ impl Walk {
             if depth < self.max_depth {
                 self.walk(k, &p, depth + 1);
             } else {
-                let sub = raw_children(&self.walker, k);
+                let sub = children(&self.source, k);
                 if !sub.is_empty() {
                     self.pager.truncated = true;
                     self.depth_capped = true;
@@ -1045,33 +1045,82 @@ pub fn uia_walk_probe(hwnd: HWND, max_depth: i64) -> Result<(usize, i64), String
     })?
 }
 
+fn run_walk(
+    win: i64,
+    root: &Iface,
+    source: Source,
+    max_depth: i64,
+    offset: usize,
+    cap: usize,
+) -> WalkPage {
+    let mut w = Walk {
+        entries: Vec::new(),
+        pager: Pager::new(offset, cap),
+        depth_capped: false,
+        win,
+        source,
+        max_depth,
+        visited: 0,
+    };
+    w.walk(root, "", 0);
+    (
+        w.entries,
+        w.visited,
+        w.pager.truncated,
+        w.depth_capped,
+        w.pager.next_offset(),
+    )
+}
+
 fn walk_page(hwnd: HWND, max_depth: i64, offset: usize, cap: usize) -> Result<WalkPage, String> {
     WALK_COUNT.fetch_add(1, Ordering::Relaxed);
     let started = Instant::now();
     let auto = automation()?;
     let root = element_from_handle(&auto, hwnd)
         .map_err(|hr| format!("UIA ControlFromHandle failed: {}", crate::hr_text(hr)))?;
-    let walker = raw_view_walker(&auto)
+    let raw = raw_view_walker(&auto)
         .map_err(|hr| format!("UIA RawViewWalker failed: {}", crate::hr_text(hr)))?;
     let win = hwnd as i64;
-    let mut w = Walk {
-        entries: Vec::new(),
-        pager: Pager::new(offset, cap),
-        depth_capped: false,
-        win,
-        walker,
-        max_depth,
-        visited: 0,
+    let cached = match (build_cache_request(&auto), cached_tree_walker(&auto)) {
+        (Ok(request), Ok(walker)) => {
+            let page = run_walk(
+                win,
+                &root,
+                Source::Cached {
+                    walker: &walker,
+                    request: &request,
+                },
+                max_depth,
+                offset,
+                cap,
+            );
+            if page.0.is_empty() {
+                None
+            } else {
+                Some(page)
+            }
+        }
+        (Err(hr), _) => {
+            let _ = format!("cache request failed: {}", crate::hr_text(hr));
+            None
+        }
+        (_, Err(hr)) => {
+            let _ = format!("cached walker failed: {}", crate::hr_text(hr));
+            None
+        }
     };
-    w.walk(&root, "", 0);
+    let page = cached.unwrap_or_else(|| {
+        run_walk(
+            win,
+            &root,
+            Source::Raw { walker: &raw },
+            max_depth,
+            offset,
+            cap,
+        )
+    });
     WALK_NS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
-    Ok((
-        w.entries,
-        w.visited,
-        w.pager.truncated,
-        w.depth_capped,
-        w.pager.next_offset(),
-    ))
+    Ok(page)
 }
 
 /// UIA CurrentIsEnabled for the control at `path` (slot 28, same vtbl
