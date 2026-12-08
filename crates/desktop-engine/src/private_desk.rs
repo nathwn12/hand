@@ -1079,7 +1079,9 @@ mod tests {
             "{error:?}"
         );
         assert_eq!(desk.focused().expect("focused after"), before);
+        println!("FOCUS_ERROR kind={:?} phase={} detail={}", error.kind, error.phase, error.detail);
         let proof = desk.close();
+        println!("TEARDOWN_PROOF {proof:?}");
         assert!(proof.proven, "{proof:?}");
     }
 
@@ -1100,11 +1102,13 @@ mod tests {
             proven: false,
         };
         let proof = all_true.clone().finalize();
+        println!("PROOF_ALL_TRUE {proof:?}");
         assert!(proof.proven, "{proof:?}");
         assert!(proof.published_fields_ok(), "{proof:?}");
         let mut broken = all_true;
         broken.thread_restored = false;
         let proof = broken.finalize();
+        println!("PROOF_ONE_FALSE {proof:?}");
         assert!(!proof.proven, "{proof:?}");
         assert!(!proof.published_fields_ok(), "{proof:?}");
     }
