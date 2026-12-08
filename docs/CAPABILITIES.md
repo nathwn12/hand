@@ -10,11 +10,11 @@ not to be claimed.
 | --- | --- |
 | Host | `NECESSE`, Windows 11 Pro, x64, Ryzen 7 5800X, 31.9 GB |
 | Build | `cargo` 1.100.0, dev and release profiles, `hand 0.4.0` |
-| Browser | full `chrome` 158.0.8127.36 (`Google Chrome for Testing`) |
-| Browser path | `%LOCALAPPDATA%\gladius\chromium\158.0.8127.36-6a8ad290\chrome-win64\chrome.exe` |
-| Browser SHA-256 | `f304cbc534586babe4e1e49817ab6d562f3ac9bf7d0d49f8ebb15295997f8fd6` (matches `crates/browser-engine/scripts/chromium-manifest.json`) |
+| Browser | `chrome-headless-shell` 158.0.8127.36 (`Google Chrome for Testing`) |
+| Browser path | `%LOCALAPPDATA%\gladius\chromium\158.0.8127.36-9655950d\chrome-headless-shell-win64\chrome-headless-shell.exe` |
+| Browser SHA-256 | `c8522395b1e3c0cb9c86308b4a963abf6a2bb49d28acddb76ca26fe8b68a3be5` (matches `crates/browser-engine/scripts/chromium-manifest.json`) |
 
-The smaller `chrome-headless-shell` is an opt-in fallback selected with `GLADIUS_CHROMIUM`; full Chrome is the pinned default.
+Full Chrome for Testing is an opt-in fallback selected with `GLADIUS_CHROMIUM`; `chrome-headless-shell` is the pinned default.
 
 ## Verified
 
@@ -28,7 +28,7 @@ The smaller `chrome-headless-shell` is an opt-in fallback selected with `GLADIUS
 | Deterministic browser screenshot | same test: `deterministic:true`, PNG > 1000 bytes, checksum present |
 | 0.3.0 field bar on the live MCP route | `tests/browser_live.rs`: `selector` alias click and typed `ambiguous_target` on both keys; `void 0` returns `value:null` with `void:true` while `null` has no flag; owned launch reports 1440x900 in evaluate/navigate/snapshot/screenshot; CSS-animation page names `spin` in `motion`, `freeze` empties residual motion and names it in `paused`, `waitForStable` refuses an unsettled page and `force` accepts the last frame; jpeg and png carry `size` (webp parsing implemented, not live-measured), scale 0.5 halves it, jpeg q80 40392 B vs png 89983 B on the noise fixture; `browser_run` returns three step verdicts and honours continueOnError |
 | Navigation invalidates refs; stale ref refused | same test: old ref after navigation returns typed `stale_ref` (prose names staleness), engine stays healthy |
-| Pointer completeness: right/middle click, double click, wheel with read-back, drag | `tests/pointer_frames.rs`: right click raises the page's own `contextmenu` and the menu appears as `menu`/`menuitem` nodes in the next snapshot; `clickCount:2` raises exactly one `dblclick`; a 400 px wheel scrolls (`scrollY` 400) and the reply reports the measured offset, `moved:false` over a page that cannot scroll; a drag reorders the DOM with `isTrusted:true` pointer events (no synthetic DragEvent) and dispatches one positioning move, press, the moves and the release |
+| Pointer completeness: right/middle click, double click, wheel with read-back, drag | `tests/pointer_frames.rs`: right click raises the page's own `contextmenu` and the menu appears as `menu`/`menuitem` nodes in the next snapshot; `clickCount:2` raises exactly one `dblclick`; a 400 px wheel scrolls (`scrollY` 400) and the reply reports the measured offset, `moved:false` over a page that cannot scroll; a drag reorders the DOM with `isTrusted:true` pointer events (no synthetic DragEvent) and dispatches one positioning move, press, the moves and the release. Click settle contract: when a click can reach a potential navigator (default-action navigation, inline `onclick`, or a click listener on the resolved node), the click watches up to 120 ms for navigation onset and waits for load, so the next read sees the new page; `tests/browser_live.rs::click_settles_async_handler_navigation` proves the async-handler case. Selector/frame-selector clicks detect inline handlers only. Navigation starting after the watch expires is eventual, not settled by the click |
 | Element and clip screenshot, format passthrough | same test: `element` captures the element's border box (PNG IHDR width equals `browser_layout`'s box width), two `deterministic:true` captures share a checksum, `jpeg`/`webp` with `quality` answer their own `mimeType`, `png` + `quality` is refused by name, an unknown ref is typed `stale_ref` |
 | Out-of-process frame scoping | same test: a cross-site iframe (`127.0.0.1` vs `localhost`, site isolation on) is addressable by its frame id - `browser_snapshot frame=` returns that frame's nodes and `browser_click frame=` lands inside it (proven by the child's own DOM); a frame id no session owns is typed `invalid_target` from snapshot, click and evaluate, never a main-frame action |
 | Desktop window enumeration | `tests/desktop_live.rs`: real `EnumWindows` rows with hwnd, pid, exe, rects, dpi, flags |
@@ -42,7 +42,7 @@ The smaller `chrome-headless-shell` is an opt-in fallback selected with `GLADIUS
 | Desktop no-steal static, wire and gate checks | `tests/no_steal.rs`, 12 tests: every pointer/focus writer except the three opt-in ones (`SendInput`, `SetCursorPos`, `SetForegroundWindow`) absent from all three source trees and named in `noSteal.optInImports`; target on every acting tool; zero `sendinput_calls` on the default path; focus refused without the flag; dead target typed; clipboard write refused while the burst continues |
 | Browser cancellation | `tests/cancel.rs`: typed `cancelled` immediately, no late second response, engine usable afterwards |
 | Desktop cancellation admission | `tests/cancel.rs`: token published before the worker, cancelled job stays silent (direct through the production wrapper) |
-| Vendored engine unit tests | `cargo test -p browser-engine --lib`: 136/136 (includes B2–B7, page metrics, page clipboard, video padding and the Chromium pin/full-Chrome identity checks); `cargo test -p desktop-engine --lib -- --skip live_`: 255/255 (1 ignored, 29 live tests filtered out) |
+| Vendored engine unit tests | `cargo test -p browser-engine --lib`: 136/136 (includes B2-B7, page metrics, page clipboard, video padding and the Chromium pin/headless-shell identity checks); `cargo test -p desktop-engine --lib -- --skip live_`: 255/255 (1 ignored, 29 live tests filtered out) |
 | Clean EOF shutdown with a launched engine | `tests/lifecycle.rs`: exit 0, bounded; a manual probe observed 0.06 s, zero owned Chrome processes before and after, and the next start swept the previous run's stale owned profile |
 | Pinned browser artifact | File SHA-256 recomputed and equal to the manifest; `--version` reports 158.0.8127.36 |
 | Selector engine: `role=`, `role=…[name="…"]`, `name=`, `text=`, `label=` | `tests/selectors.rs` (17 tests), resolved on `Accessibility.getFullAXTree` and acted on by backend id. Uniqueness is enforced before acting: zero → `invalid_target`/`not_found`, many → `invalid_target`/`ambiguous` listing every candidate. Names match case-insensitively after whitespace normalisation, and the resolver accepts both the raw AX name and the name `browser_snapshot` prints. `text=` reads visible text with fragments concatenated, innermost owner first; `label=` accepts only `labelfor`/`labelwrapped` provenance. CSS keeps first-match, `@eN` stays snapshot-bound with typed stale refs. Measured on 158.0.8127.36: a frame's tree excludes iframe content (the iframe is one opaque node), so scope is one frame tree and the refusals say so. |
@@ -156,6 +156,8 @@ creation-time job attribute requires Windows 10 version 1607 or later and the
 launch fails closed when cover cannot be established. Breakaway is not enabled;
 an independently running external process is not owned or covered. An explicit
 existing target takes precedence over the hidden-launch request.
+
+The owned browser launches with `--mute-audio`. An engine attached through `GLADIUS_CDP_URL` is not muted.
 
 ### Lifecycle and distribution
 

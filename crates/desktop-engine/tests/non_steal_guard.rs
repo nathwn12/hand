@@ -415,6 +415,73 @@ fn window_pos_offenders(p: &Prepared, rel: &str) -> Vec<String> {
     out
 }
 
+/// Every pointer writer must be in the single wrapper. A direct call in any
+/// other production module reintroduces the missing attribution stamp.
+#[test]
+fn pointer_writes_go_through_one_wrapper() {
+    for (name, text) in files() {
+        let p = prepare(&text);
+        for symbol in ["SetCursorPos", "SendInput"] {
+            for at in token_offsets(&p.code, symbol) {
+                if p.test[at] {
+                    continue;
+                }
+                assert_eq!(
+                    name,
+                    "pointer_io.rs",
+                    "{name}:{}: direct {symbol} outside the pointer_io wrapper",
+                    line_of(&p.code, at)
+                );
+            }
+        }
+    }
+    let wrapper = std::fs::read_to_string(src().join("pointer_io.rs")).expect("pointer_io.rs");
+    assert!(
+        wrapper.contains("pub fn set_cursor_pos"),
+        "the single SetCursorPos wrapper must exist"
+    );
+    assert!(
+        wrapper.contains("pub fn send_input"),
+        "the single SendInput wrapper must exist"
+    );
+}
+
+/// `PointerFacts` fields are private and built in exactly one production
+/// function. A second assembler in production fails this scan.
+#[test]
+fn pointer_facts_has_one_assembler() {
+    let mut constructors = Vec::new();
+    let mut offenders = Vec::new();
+    for (name, text) in files() {
+        let p = prepare(&text);
+        for at in token_offsets(&p.code, "PointerFacts {") {
+            if p.test[at] {
+                continue;
+            }
+            let before = &p.code[at.saturating_sub(40)..at];
+            let is_definition =
+                before.contains("struct ") || before.contains("impl ") || before.contains("-> ");
+            if name == "no_steal.rs" && is_definition {
+                continue;
+            }
+            if name == "no_steal.rs" {
+                constructors.push(format!("{}:{}", name, line_of(&p.code, at)));
+            } else {
+                offenders.push(format!(
+                    "{name}:{}: second PointerFacts assembler",
+                    line_of(&p.code, at)
+                ));
+            }
+        }
+    }
+    assert!(offenders.is_empty(), "{offenders:#?}");
+    assert_eq!(
+        constructors.len(),
+        1,
+        "PointerFacts must have exactly one production constructor: {constructors:?}"
+    );
+}
+
 /// Writers with no legitimate path anywhere: one token is a defect.
 const BANNED: &[&str] = &[
     "mouse_event",
@@ -437,8 +504,8 @@ const BANNED: &[&str] = &[
 /// Writers that exist only behind a top-level opt-in, with their named seams.
 /// Everywhere else a token is a defect.
 const OPT_IN: &[(&str, &[&str])] = &[
-    ("SendInput", &["burst.rs"]),
-    ("SetCursorPos", &["burst.rs"]),
+    ("SendInput", &["pointer_io.rs"]),
+    ("SetCursorPos", &["pointer_io.rs"]),
     ("SetForegroundWindow", &["burst.rs", "winop.rs"]),
     ("OpenClipboard", &["burst.rs"]),
     ("GetClipboardData", &["burst.rs"]),

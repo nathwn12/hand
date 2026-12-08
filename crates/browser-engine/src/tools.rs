@@ -5631,14 +5631,14 @@ fn with_actionability(mut reply: Value, a: &Value) -> Value {
 fn click_preflight_ref(id: &str) -> (String, String) {
     let rid = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".to_string());
     let expr = format!(
-        "((ref) => {{ const el = document.querySelector('[data-gladius-ref=\"' + ref + '\"]'); if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') {{ const h0 = location.href; try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} try {{ el.click(); }} catch (e) {{ return 'GLADIUS_HIDDEN'; }} try {{ return 'GLADIUS_FALLBACK:' + JSON.stringify({{h0: h0, h1: location.href, rs: document.readyState}}); }} catch (e) {{ return 'GLADIUS_FALLBACK'; }} }} try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try {{ hit = document.elementFromPoint(cx, cy); }} catch (e) {{ return 'GLADIUS_OCCLUDED'; }} if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; return 'GLADIUS_POINT:' + JSON.stringify({{x: cx, y: cy, h0: location.href}}); }})({rid})"
+        "((ref) => {{ const el = document.querySelector('[data-gladius-ref=\"' + ref + '\"]'); if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') {{ const h0 = location.href; try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} try {{ el.click(); }} catch (e) {{ return 'GLADIUS_HIDDEN'; }} try {{ return 'GLADIUS_FALLBACK:' + JSON.stringify({{h0: h0, h1: location.href, rs: document.readyState}}); }} catch (e) {{ return 'GLADIUS_FALLBACK'; }} }} try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try {{ hit = document.elementFromPoint(cx, cy); }} catch (e) {{ return 'GLADIUS_OCCLUDED'; }} if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; const tn = String(el.tagName || '').toUpperCase(); const tt = String(el.type || '').toLowerCase(); let nav = !!(el.closest && el.closest('a[href],area[href]')) || (tn === 'INPUT' && (tt === 'submit' || tt === 'image')) || (el.hasAttribute && el.hasAttribute('formaction')) || (tn === 'BUTTON' && !!el.form && (tt === '' || tt === 'submit')); for (let n = el; n && n.nodeType === 1; n = n.parentElement) {{ if (n.onclick) {{ nav = true; break; }} }} return 'GLADIUS_POINT:' + JSON.stringify({{x: cx, y: cy, h0: location.href, nav: nav}}); }})({rid})"
     );
     (expr, rid)
 }
 
 fn click_preflight_sel(sel: &str) -> String {
     format!(
-        "(() => {{ const el = document.querySelector({sel}); if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') {{ const h0 = location.href; try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} try {{ el.click(); }} catch (e) {{ return 'GLADIUS_HIDDEN'; }} try {{ return 'GLADIUS_FALLBACK:' + JSON.stringify({{h0: h0, h1: location.href, rs: document.readyState}}); }} catch (e) {{ return 'GLADIUS_FALLBACK'; }} }} try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try {{ hit = document.elementFromPoint(cx, cy); }} catch (e) {{ return 'GLADIUS_OCCLUDED'; }} if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; return 'GLADIUS_POINT:' + JSON.stringify({{x: cx, y: cy, h0: location.href}}); }})()"
+        "(() => {{ const el = document.querySelector({sel}); if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') {{ const h0 = location.href; try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} try {{ el.click(); }} catch (e) {{ return 'GLADIUS_HIDDEN'; }} try {{ return 'GLADIUS_FALLBACK:' + JSON.stringify({{h0: h0, h1: location.href, rs: document.readyState}}); }} catch (e) {{ return 'GLADIUS_FALLBACK'; }} }} try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try {{ hit = document.elementFromPoint(cx, cy); }} catch (e) {{ return 'GLADIUS_OCCLUDED'; }} if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; const tn = String(el.tagName || '').toUpperCase(); const tt = String(el.type || '').toLowerCase(); let nav = !!(el.closest && el.closest('a[href],area[href]')) || (tn === 'INPUT' && (tt === 'submit' || tt === 'image')) || (el.hasAttribute && el.hasAttribute('formaction')) || (tn === 'BUTTON' && !!el.form && (tt === '' || tt === 'submit')); for (let n = el; n && n.nodeType === 1; n = n.parentElement) {{ if (n.onclick) {{ nav = true; break; }} }} return 'GLADIUS_POINT:' + JSON.stringify({{x: cx, y: cy, h0: location.href, nav: nav}}); }})()"
     )
 }
 
@@ -5648,7 +5648,7 @@ fn click_preflight_sel(sel: &str) -> String {
 /// element's OWN root: `document.elementFromPoint` returns the shadow HOST
 /// for a shadow child, which would read as occluded.
 fn click_preflight_fn() -> &'static str {
-    r#"function() { const el = this; if (!el || !el.isConnected) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') { const h0 = location.href; try { el.scrollIntoView({block: 'center'}); } catch (e) {} try { el.click(); } catch (e) { return 'GLADIUS_HIDDEN'; } try { return 'GLADIUS_FALLBACK:' + JSON.stringify({h0: h0, h1: location.href, rs: document.readyState}); } catch (e) { return 'GLADIUS_FALLBACK'; } } try { el.scrollIntoView({block: 'center'}); } catch (e) {} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try { const root = el.getRootNode ? el.getRootNode() : document; hit = (root.elementFromPoint || document.elementFromPoint).call(root, cx, cy); } catch (e) { return 'GLADIUS_OCCLUDED'; } if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; return 'GLADIUS_POINT:' + JSON.stringify({x: cx, y: cy, h0: location.href}); }"#
+    r#"function() { const el = this; if (!el || !el.isConnected) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') { const h0 = location.href; try { el.scrollIntoView({block: 'center'}); } catch (e) {} try { el.click(); } catch (e) { return 'GLADIUS_HIDDEN'; } try { return 'GLADIUS_FALLBACK:' + JSON.stringify({h0: h0, h1: location.href, rs: document.readyState}); } catch (e) { return 'GLADIUS_FALLBACK'; } } try { el.scrollIntoView({block: 'center'}); } catch (e) {} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try { const root = el.getRootNode ? el.getRootNode() : document; hit = (root.elementFromPoint || document.elementFromPoint).call(root, cx, cy); } catch (e) { return 'GLADIUS_OCCLUDED'; } if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; const tn = String(el.tagName || '').toUpperCase(); const tt = String(el.type || '').toLowerCase(); let nav = !!(el.closest && el.closest('a[href],area[href]')) || (tn === 'INPUT' && (tt === 'submit' || tt === 'image')) || (el.hasAttribute && el.hasAttribute('formaction')) || (tn === 'BUTTON' && !!el.form && (tt === '' || tt === 'submit')); for (let n = el; n && n.nodeType === 1; n = n.parentElement) { if (n.onclick) { nav = true; break; } } return 'GLADIUS_POINT:' + JSON.stringify({x: cx, y: cy, h0: location.href, nav: nav}); }"#
 }
 
 fn type_preflight_fn() -> &'static str {
@@ -5682,6 +5682,7 @@ async fn click_dispatch(
     button: &str,
     click_count: i64,
     cross_process_frame: bool,
+    nav: bool,
 ) -> Result<String, ToolErr> {
     let sent = if cross_process_frame {
         browser
@@ -5696,7 +5697,7 @@ async fn click_dispatch(
     let live = browser.eval("[location.href, document.readyState]").await?;
     let h1 = live.get(0).and_then(|v| v.as_str()).unwrap_or(h0);
     let rs = live.get(1).and_then(|v| v.as_str()).unwrap_or("complete");
-    let st = serde_json::json!({"h0": h0, "h1": h1, "rs": rs}).to_string();
+    let st = serde_json::json!({"h0": h0, "h1": h1, "rs": rs, "nav": nav}).to_string();
     Ok(st)
 }
 
@@ -5736,8 +5737,11 @@ async fn tool_click(
     }
     if let Some(id) = parse_ref(element) {
         let at_id = guard_ref(browser, "click", element, &id).await?;
-        let v = match resolve_ref_object(browser, "click", &id).await? {
-            Some(oid) => call_on_object(browser, &oid, click_preflight_fn(), vec![]).await?,
+        let oid = resolve_ref_object(browser, "click", &id).await?;
+        let v = match oid.as_deref() {
+            Some(object_id) => {
+                call_on_object(browser, object_id, click_preflight_fn(), vec![]).await?
+            }
             None => {
                 let (expr, _) = click_preflight_ref(&id);
                 browser.eval(&expr).await?
@@ -5762,9 +5766,24 @@ async fn tool_click(
                     .and_then(|n| n.as_str())
                     .unwrap_or("")
                     .to_string();
-                let st =
-                    click_dispatch(browser, x, y, &h0, hover_first, button, click_count, false)
-                        .await?;
+                let nav = pt.get("nav").and_then(|n| n.as_bool()).unwrap_or(true);
+                let nav = nav
+                    || match oid.as_deref() {
+                        Some(object_id) => browser.has_click_listener(None, object_id).await,
+                        None => false,
+                    };
+                let st = click_dispatch(
+                    browser,
+                    x,
+                    y,
+                    &h0,
+                    hover_first,
+                    button,
+                    click_count,
+                    false,
+                    nav,
+                )
+                .await?;
                 click_settle(browser, &st).await;
                 Ok(click_ok(browser).await)
             }
@@ -5821,8 +5840,19 @@ async fn tool_click(
                 .and_then(|n| n.as_str())
                 .unwrap_or("")
                 .to_string();
-            let st =
-                click_dispatch(browser, x, y, &h0, hover_first, button, click_count, false).await?;
+            let nav = pt.get("nav").and_then(|n| n.as_bool()).unwrap_or(true);
+            let st = click_dispatch(
+                browser,
+                x,
+                y,
+                &h0,
+                hover_first,
+                button,
+                click_count,
+                false,
+                nav,
+            )
+            .await?;
             click_settle(browser, &st).await;
             Ok(click_ok(browser).await)
         }
@@ -5875,7 +5905,7 @@ async fn ax_click(
         vec![],
     )
     .await?;
-    let (x, y, h0) = match v.as_str() {
+    let (x, y, h0, nav) = match v.as_str() {
         Some(s) if s.starts_with("GLADIUS_FALLBACK:") => {
             click_settle(browser, &s["GLADIUS_FALLBACK:".len()..]).await;
             return Ok(with_resolved(click_ok(browser).await, element, hit));
@@ -5894,7 +5924,9 @@ async fn ax_click(
                 .and_then(|n| n.as_str())
                 .unwrap_or("")
                 .to_string();
-            (x, y, h0)
+            let nav = pt.get("nav").and_then(|n| n.as_bool()).unwrap_or(true);
+            let nav = nav || browser.has_click_listener(hit.session.as_deref(), &oid).await;
+            (x, y, h0, nav)
         }
         other => {
             return Err(ax_status_err("click", element, hit, other).unwrap_or_else(|| {
@@ -5906,7 +5938,7 @@ async fn ax_click(
             }))
         }
     };
-    let (x, y, h0) = match fid {
+    let (x, y, h0, nav) = match fid {
         Some(f) => {
             let (mx, my) = frame_owner_hit_ok(browser, "click", element, f, x, y).await?;
             let h0 = browser
@@ -5915,9 +5947,9 @@ async fn ax_click(
                 .ok()
                 .and_then(|v| v.as_str().map(|s| s.to_string()))
                 .unwrap_or_default();
-            (mx, my, h0)
+            (mx, my, h0, nav)
         }
-        None => (x, y, h0),
+        None => (x, y, h0, nav),
     };
     let st = click_dispatch(
         browser,
@@ -5928,6 +5960,7 @@ async fn ax_click(
         button,
         click_count,
         hit.session.is_some(),
+        nav,
     )
     .await?;
     click_settle(browser, &st).await;
@@ -6161,6 +6194,7 @@ async fn tool_click_frame(
                 .map_err(|_| "click: no layout point".to_string())?;
             let lx = pt.get("x").and_then(|n| n.as_f64()).unwrap_or(0.0);
             let ly = pt.get("y").and_then(|n| n.as_f64()).unwrap_or(0.0);
+            let nav = pt.get("nav").and_then(|n| n.as_bool()).unwrap_or(true);
             let h0 = browser
                 .eval("window.location.href")
                 .await
@@ -6178,6 +6212,7 @@ async fn tool_click_frame(
                 button,
                 click_count,
                 cross,
+                nav,
             )
             .await?;
             click_settle(browser, &st).await;
@@ -6912,12 +6947,13 @@ async fn ref_click_frame(
 ) -> Result<Value, ToolErr> {
     let at_id = guard_ref(browser, "click", element, id).await?;
     let session = browser.ref_session(id).await;
-    let v = match resolve_ref_object(browser, "click", id).await? {
-        Some(oid) => {
+    let oid = resolve_ref_object(browser, "click", id).await?;
+    let v = match oid.as_deref() {
+        Some(object_id) => {
             call_on_object_in(
                 browser,
                 session.as_deref(),
-                &oid,
+                object_id,
                 click_preflight_fn(),
                 vec![],
             )
@@ -6928,7 +6964,7 @@ async fn ref_click_frame(
             frame_realm_eval(browser, "click", fid, &expr).await?
         }
     };
-    let (lx, ly) = match v.as_str() {
+    let (lx, ly, nav) = match v.as_str() {
         Some("GLADIUS_FALLBACK") | Some("GLADIUS_FALLBACK:") => {
             click_settle(browser, "").await;
             return Ok(click_ok(browser).await);
@@ -6940,9 +6976,20 @@ async fn ref_click_frame(
         Some(s) if s.starts_with("GLADIUS_POINT:") => {
             let pt: Value = serde_json::from_str(&s["GLADIUS_POINT:".len()..])
                 .map_err(|_| ToolErr::fallback("click: no layout point".to_string()))?;
+            let nav = pt.get("nav").and_then(|n| n.as_bool()).unwrap_or(true);
+            let nav = nav
+                || match oid.as_deref() {
+                    Some(object_id) => {
+                        browser
+                            .has_click_listener(session.as_deref(), object_id)
+                            .await
+                    }
+                    None => false,
+                };
             (
                 pt.get("x").and_then(|n| n.as_f64()).unwrap_or(0.0),
                 pt.get("y").and_then(|n| n.as_f64()).unwrap_or(0.0),
+                nav,
             )
         }
         Some("GLADIUS_NOTFOUND") => return Err(stale_gone("click", element, id)),
@@ -6981,6 +7028,7 @@ async fn ref_click_frame(
         button,
         click_count,
         session.is_some(),
+        nav,
     )
     .await?;
     click_settle(browser, &st).await;
@@ -6995,11 +7043,19 @@ async fn ref_click_frame(
 ///
 /// Cost: zero extra round-trips when the click already shows flight
 /// (h1 != h0 or not complete -> straight to the event-driven load wait);
-/// otherwise a SHORT bounded quiet watch (120 ms at 10 ms cadence) for a
-/// late commit (measured: the selenium GET commits ~100 ms after dispatch).
-/// Clicks that never navigate (tab-01's new-tab, dlg-01's alert, plain
-/// buttons) pay only the quiet window instead of the old 1 s watch, and
-/// return on the old page, unchanged.
+/// otherwise a SHORT bounded quiet watch at 10 ms cadence for a late
+/// commit (measured: the selenium GET commits ~100 ms after dispatch).
+/// The full 120 ms watch runs when the click can reach a potential
+/// navigator: navigable by default action (anchor, submit control,
+/// `formaction`; preflight `nav`), an inline `onclick` on the element
+/// or an ancestor (also preflight `nav`), or a click listener found
+/// via CDP on the resolved node (ref/AX paths). Onset inside the watch
+/// (href or readyState change) goes straight to the load wait. Other
+/// elements get 30 ms: no handler can run, so a synchronous default
+/// navigation already shows in the post-dispatch eval above, and plain
+/// buttons (tab-01's new-tab, dlg-01's alert) return on the old page,
+/// unchanged. The bound is the contract: async navigation starting
+/// after the watch expires is eventual, not settled by this click.
 async fn click_settle(browser: &Browser, state: &str) {
     let st: Value = serde_json::from_str(state).unwrap_or(Value::Null);
     let h0 = st.get("h0").and_then(|v| v.as_str()).unwrap_or("");
@@ -7014,7 +7070,12 @@ async fn click_settle(browser: &Browser, state: &str) {
     if h0.is_empty() {
         return;
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(120);
+    let window_ms = if st.get("nav").and_then(|v| v.as_bool()) == Some(false) {
+        30
+    } else {
+        120
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(window_ms);
     loop {
         if browser.last_dialog().await.is_some() {
             browser

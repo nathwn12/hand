@@ -74,14 +74,14 @@ npm renders this file as the package page. It is a copy, not the GitHub README. 
 
 ## First start downloads Chrome
 
-The pinned artifact is full Chrome for Testing 158.0.8127.36, not `chrome-headless-shell`. The launcher reads `chromium-manifest.json`. On the first `mcp` start it downloads `chrome-win64.zip` from `storage.googleapis.com`, about 205 MB. It checks size and SHA-256, extracts with Windows `tar.exe`, and caches the result under `%LOCALAPPDATA%\gladius\chromium\158.0.8127.36-6a8ad290`. Later starts reuse the cache.
+The pinned artifact is Chrome for Testing `chrome-headless-shell` 158.0.8127.36. The launcher reads `chromium-manifest.json`. On the first `mcp` start it downloads `chrome-headless-shell-win64.zip` from `storage.googleapis.com`, about 128 MB. It checks size and SHA-256, extracts with Windows `tar.exe`, and caches the result under `%LOCALAPPDATA%\gladius\chromium\158.0.8127.36-9655950d`. Later starts reuse the cache.
 
 Two settings skip that download:
 
-- `GLADIUS_CHROMIUM=<path>` points at an existing `chrome.exe`.
+- `GLADIUS_CHROMIUM=<path>` points at an existing `chrome-headless-shell.exe`.
 - `HAND_SKIP_PROVISION=1` skips auto-provisioning.
 
-`npx -y hand-mcp provision` performs the download explicitly. `GLADIUS_CHROMIUM_CACHE` overrides the cache root. `chrome-headless-shell` is an opt-in fallback through `GLADIUS_CHROMIUM`.
+`npx -y hand-mcp provision` performs the download explicitly. `GLADIUS_CHROMIUM_CACHE` overrides the cache root. Full Chrome for Testing is an opt-in fallback through `GLADIUS_CHROMIUM`.
 
 ## Tools
 

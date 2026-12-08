@@ -72,7 +72,7 @@ async function isFile(p) {
 // Same resolution order as crates/browser-engine/src/browser.rs find_chromium:
 // explicit GLADIUS_CHROMIUM first, else the versioned cache under LOCALAPPDATA
 // (or GLADIUS_CHROMIUM_CACHE). Prefer a chrome-headless-shell in the newest
-// directory; fall back to the pinned full Chrome binary if no shell is present.
+// directory; fall back to a full Chrome binary in an older cache entry if no shell is present.
 async function resolveChromium() {
   const explicit = (process.env.GLADIUS_CHROMIUM || '').trim();
   if (explicit) {
@@ -96,7 +96,7 @@ async function resolveChromium() {
         return {
           path: p,
           source: 'cache:' + d,
-          note: rel.indexOf('chrome.exe') >= 0 ? 'headless-shell absent in this cache entry; pinned full Chrome from browser.rs used' : null,
+          note: rel.indexOf('chrome.exe') >= 0 ? 'headless-shell absent in this cache entry; older full Chrome cache entry used' : null,
         };
       }
     }

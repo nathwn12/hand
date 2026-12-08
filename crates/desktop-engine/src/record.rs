@@ -1170,7 +1170,7 @@ mod tests {
     #[test]
     fn live_record_fixture_window_writes_playable_avi() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let dir = scratch("live");
         let out = dir.join("fixture.avi");
         let mut a = args(out.to_string_lossy().as_ref());

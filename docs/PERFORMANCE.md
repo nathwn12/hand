@@ -209,6 +209,90 @@ The 0.6.1 timing rows above (warm 900x900 capture, reuse probe and the ten-secon
 drift with a focus change) were NOT re-timed here: reproducing them needs visible
 fixtures and an explicit focus change, which the non-steal constraint forbids.
 
+## SPEEDMAXX: chrome-headless-shell default (2026-12-09)
+
+One lever at a time. Each lever kept only a measured gain.
+The shell flip passed its kill criterion before the click change ran.
+
+Commands, all from the repository root:
+
+- `cargo build --locked --release`
+- `node benchmarks/perf/run.mjs --exe target/release/hand.exe --reps 10 --json --skip-desktop`
+- `node benchmarks/perf/launch-bench.mjs --exe <browser> --reps 10`
+- `node benchmarks/scripts/bench.mjs --product hand --scenario warm-ping`
+- `node benchmarks/scripts/bench.mjs --product hand --scenario browser-snapshot`
+
+Environment: `GLADIUS_CHROMIUM` unset for the baseline and after runs.
+The shell pre-click column set `GLADIUS_CHROMIUM` to the shell path on the pre-flip binary.
+Tests used `CARGO_TERM_COLOR=never` and captured all output to log files.
+Rows that ran: startup, handshake, browser, launcher, sizes.
+Desktop rows did not run in either run.
+The muted runs must not capture a visible window, so `run.mjs` gained `--skip-desktop`.
+Baseline measured at 2026-12-08T21:54:55Z; after measured at 2026-12-08T22:16:15Z.
+Same host as the Machine table above. Every timing row is a median of 10.
+
+Launch-to-ready method (`benchmarks/perf/launch-bench.mjs`):
+
+- Spawn the browser with the production owned-launch argv and a fresh temp profile.
+- Poll `GET /json/version` every 5 ms from spawn; ready is the first HTTP 200.
+- Sample tree working set every 25 ms during the poll (Win32_Process parent chain).
+- Peak RSS is the largest sample in the poll window. 10 fresh reps per binary.
+
+| Browser | Launch-to-ready median | Peak RSS median |
+| --- | ---: | ---: |
+| full Chrome 158.0.8127.36 | 327.00 ms | 485,498,880 bytes |
+| chrome-headless-shell 158.0.8127.36 | 109.77 ms | 210,081,792 bytes |
+
+| Metric (ms, median of 10) | Full baseline | Shell, pre-click | After: shell + click |
+| --- | ---: | ---: | ---: |
+| browser_navigate cold | 511.23 | 226.00 | 220.79 |
+| browser_navigate warm | 25.49 | 9.85 | 9.25 |
+| browser_snapshot | 8.26 | 6.42 | 6.28 |
+| browser_click | 133.43 | 132.58 | 131.82 |
+| browser_screenshot | 113.16 | 104.47 | 105.28 |
+| browser_evaluate | 0.60 | 0.66 | 0.56 |
+| browser_metrics | 2.30 | 2.21 | 1.69 |
+| browser_run 10 steps | 23.45 | 13.26 | 12.63 |
+
+Cold ranges: baseline 434.52-1453.37 ms; after 200.71-768.78 ms.
+The cold tail is wide in both columns, so read the median with the range.
+Click rung 1 (<65 ms) is lost in this round and is not claimed.
+A first version measured 39.66 ms by giving non-navigable elements a 30 ms watch.
+Cold verify found the counterexample: a JS handler that navigates async at 31-119 ms was missed.
+`tests/browser_live.rs::click_settles_async_handler_navigation` proves that case red, then green.
+The fixture button carries an inline `onclick`, so it takes the full watch again: 131.82 ms, range 129.36-134.83 ms.
+The shell gains above (cold, warm, launch) are kept.
+Click mechanism: `click_settle` polls a quiet window after dispatch.
+The full 120 ms watch runs for a potential navigator: default-action navigation,
+an inline `onclick` on the element or an ancestor, or a click listener found via CDP
+(`DOMDebugger.getEventListeners`) on the resolved node.
+Other elements get 30 ms, because no handler can run and a synchronous default
+navigation already shows in the post-dispatch eval.
+Navigation starting after the watch expires is eventual, not settled by the click.
+The shell zip is 127,876,264 bytes, SHA-256 `9655950d...a71e`, extracted into the versioned cache.
+Bench driver: warm-ping passed (exit 0).
+Browser-snapshot passed 100/100, p50 24.829 ms, p95 32.717 ms, max 41.981 ms (target 250 ms).
+The driver fingerprint sha256 `c8522395...be5` is the shell exe in the new manifest.
+The driver now sets `HAND_DEBUG=1` for browser scenarios so the launched-browser log line exists.
+Receipts were not committed; they embed the dirty-tree binary identity.
+
+Tests, muted and headless only:
+
+- `cargo test --locked -p desktop-engine -- --skip live_` passed.
+- `cargo test --locked -p hand --test discovery --test no_steal --test skills` passed.
+- `cargo test --locked -p browser-engine --lib -- --test-threads=1` passed 147/147, including both pin tests.
+- On the shell: `browser_live` 6/6, `pointer_frames` 7/7, `selectors` 17/17, `browser_rows` 16/16.
+
+Coverage gap, stated and not widened here:
+the required slice runs 3 of 27 root test files (`discovery`, `no_steal`, `skills`).
+Four more live files ran above for this change.
+The other 20 root test files did not run in this phase.
+CI test steps are unchanged except the browser cache comment and key name.
+
+`GLADIUS_*` env names are legacy identifiers inherited from the Gladius and Puppet origins.
+See THIRD-PARTY-NOTICES.md. There is no runtime dependency on either parent project.
+Renaming them is out of scope for this speed change.
+
 ## Not measured
 
 - OCR timing and accuracy on this host: no Windows OCR language pack. Next

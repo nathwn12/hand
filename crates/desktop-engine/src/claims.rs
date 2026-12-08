@@ -131,7 +131,7 @@ pub const REFUSALS: &[(&str, &str, &str)] = &[
 pub const INVARIANTS: &[(&str, &str)] = &[
     (
         "I1",
-        "SendInput, SetCursorPos and SetForegroundWindow have a call site only behind the explicit top-level allow_cursor/allow_foreground flags and the point guard; BringWindowToTop, mouse_event and every other writer have no call site anywhere",
+        "SendInput and SetCursorPos have one call site each, inside the pointer_io wrapper that stamps the delivery epoch before the OS call; SetForegroundWindow has a call site only behind the explicit allow_foreground flag and the point guard; BringWindowToTop, mouse_event and every other writer have no call site anywhere",
     ),
     (
         "I2",
@@ -180,11 +180,11 @@ pub const LIMITS: &[(&str, &str)] = &[
     ),
     (
         "pointer",
-        "the pointer is never in the pixels - neither capture backend composites it; `cursor{x,y}` is a position report. With allow_cursor:true it is really moved (SetCursorPos/SendInput) only onto the locked window; cursor_restore:true puts it back, and cursorMoved/cursorRestored/cursorUnchanged report what happened",
+        "the pointer is never in the pixels - neither capture backend composites it; `cursor{x,y}` is a position report. With allow_cursor:true it is really moved through one wrapper (SetCursorPos/SendInput) only onto the locked window; cursor_restore:true puts it back. cursorMoved and cursorRestored are the authoritative move facts; cursorUnchanged means this call did not move the pointer, not raw position equality - the raw before/after positions sit beside it in the pointer block",
     ),
     (
         "attribution",
-        "`foregroundUnchanged`/`cursorUnchanged` are raw before/after samples, not a verdict: the same payload's `noSteal` block carries the executable's import table (`bannedImports` must be empty; `optInImports` names the three writers linked for the opt-in paths), the `GetLastInputInfo` ticks around the call, and whether a new foreground belongs to this process or the locked target. A pointer or foreground delta with real input behind it is the owner's; a delta with no input is unattributable and must be read as a defect",
+        "`foregroundUnchanged` is a raw foreground sample reported in `noSteal.foreground`; this block is POINTER-ONLY. `cursorUnchanged` is an attribution meaning \"this call did not move the pointer\": the raw before/after positions stay in `noSteal.pointer`. The `noSteal` block carries the executable's import table (`bannedImports` must be empty; `optInImports` names the writers linked for the opt-in paths), the `GetLastInputInfo` ticks around the call, and whether a new foreground belongs to this process or the locked target. `GetLastInputInfo` proves only that input occurred somewhere in the session; another application's `SendInput` also advances it. `noSteal.pointer.cursorAttribution` reports `unchanged`, `ours`, `session-input`, `foreign-move`, `ambiguous` or `defect`; `session-input` means session input we did not deliver and the source is unidentified, `foreign-move` means a move we did not cause with no input tick and the process is unidentified, `ambiguous` means another of our deliveries overlapped, and `defect` means the facts contradict each other. `externalInput` stays a boolean meaning \"not us\" and is false for `ambiguous`; focus changes are never folded into it. Do not restore on `ambiguous`; report it and let the caller hold or fail. `ours` comes from `cursorMoved` and the restore verdict from `cursorRestored` where a tool publishes them; read-only tools fall back to delivery counters and sample equality",
     ),
     (
         "ime",

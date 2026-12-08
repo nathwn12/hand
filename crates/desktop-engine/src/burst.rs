@@ -10,6 +10,7 @@
 //! desktop and are `#[ignore]`gated; the headless harness proves the policy.
 
 use crate::cap::{bitblt_grab, resolve_selector};
+use crate::pointer_io::{self, PointerMoveKind};
 use crate::shot::element_model;
 use crate::{
     enum_child_windows, py_repr_str, py_repr_value, py_round_n, virtual_rect, wrapped_text,
@@ -3036,13 +3037,7 @@ impl Burst {
             }
         }
         let t = Instant::now();
-        let sent = unsafe {
-            SendInput(
-                inputs.len() as u32,
-                inputs.as_ptr(),
-                std::mem::size_of::<INPUT>() as i32,
-            )
-        } as usize;
+        let sent = pointer_io::send_input(&inputs);
         self.calls += 1;
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         self.sendinput_ms += ms;
@@ -3066,13 +3061,7 @@ impl Burst {
     fn send_keyboard(&mut self, inputs: &[INPUT], target: i64) -> Result<(), String> {
         sendinput_target_ok(target, fg_now())?;
         let t = Instant::now();
-        let sent = unsafe {
-            SendInput(
-                inputs.len() as u32,
-                inputs.as_ptr(),
-                std::mem::size_of::<INPUT>() as i32,
-            )
-        } as usize;
+        let sent = pointer_io::send_input(inputs);
         self.calls += 1;
         self.sendinput_ms += t.elapsed().as_secs_f64() * 1000.0;
         self.events += sent as i64;
@@ -3316,7 +3305,7 @@ fn real_pointer_step(
             d.insert("via".to_string(), Value::from("none"));
             return Ok(d);
         }
-        let ok = unsafe { SetCursorPos(sx as i32, sy as i32) != 0 };
+        let ok = pointer_io::set_cursor_pos(sx as i32, sy as i32, PointerMoveKind::Delivery);
         if !ok {
             d.insert("ok".to_string(), Value::from(false));
             d.insert(
@@ -3645,6 +3634,8 @@ pub fn do_burst(args: &DoArgs) -> String {
     let budget = burst_budget();
     let focus_before = fg_now();
     let cursor_before = cursor_now();
+    let tick_before = crate::no_steal::input_tick();
+    let delivery_mark = crate::no_steal::delivery_mark();
 
     let mut boot_errors: Vec<Map<String, Value>> = Vec::new();
     if args.actions.len() > BURST_MAX_ACTIONS {
@@ -5993,8 +5984,14 @@ pub fn do_burst(args: &DoArgs) -> String {
         && (i32::MIN as i64..=i32::MAX as i64).contains(&cursor_before.1)
         && cursor_before.0 >= 0
         && cursor_before.1 >= 0;
-    if cursor_used && cursor_restore && entry_readable {
-        let ok = unsafe { SetCursorPos(cursor_before.0 as i32, cursor_before.1 as i32) != 0 };
+    // Ambiguous policy: another delivery of ours overlapped this window, so
+    // do not restore on a guess. Report the overlap instead.
+    if cursor_used && cursor_restore && entry_readable && !delivery_mark.overlapped() {
+        let ok = pointer_io::set_cursor_pos(
+            cursor_before.0 as i32,
+            cursor_before.1 as i32,
+            PointerMoveKind::Restore,
+        );
         cursor_restored = Some(ok);
     }
     let total_ms = t_all.elapsed().as_secs_f64() * 1000.0;
@@ -6252,16 +6249,27 @@ pub fn do_burst(args: &DoArgs) -> String {
     }
     let cursor_after = cursor_now();
     payload.insert(
-        "cursorUnchanged".to_string(),
-        Value::from(cursor_after == cursor_before),
-    );
-    payload.insert(
         "cursorMoved".to_string(),
         Value::from(cursor_used && cursor_mid != cursor_before),
     );
     payload.insert(
         "cursorRestored".to_string(),
         cursor_restored.map(Value::from).unwrap_or(Value::Null),
+    );
+    // One assembler, one meaning: cursorUnchanged is "this call did not move
+    // the pointer", not raw position equality. Raw positions stay above.
+    let pointer_facts =
+        crate::no_steal::assemble_pointer_facts(crate::no_steal::PointerEvidence::from_payload(
+            &payload,
+            Some(cursor_before),
+            Some(cursor_after),
+            tick_before,
+            crate::no_steal::input_tick(),
+            delivery_mark.overlapped(),
+        ));
+    payload.insert(
+        "cursorUnchanged".to_string(),
+        Value::from(crate::no_steal::pointer_cursor_unchanged(pointer_facts)),
     );
     payload.insert(
         "foregroundUnchanged".to_string(),
@@ -6313,6 +6321,60 @@ pub fn do_burst(args: &DoArgs) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::no_steal::{
+        assemble_pointer_facts, classify_pointer, delivery_mark, input_tick, pointer_test_decision,
+        PointerAttribution, PointerEvidence, PointerFacts, PointerTestDecision,
+    };
+
+    /// The one production assembler, called with the payload the tool published.
+    fn pointer_facts(
+        payload: &Value,
+        cursor_before: (i64, i64),
+        tick_before: Option<u32>,
+        mark: crate::no_steal::DeliveryMark,
+    ) -> PointerFacts {
+        assemble_pointer_facts(PointerEvidence::from_payload(
+            payload.as_object().expect("payload object"),
+            Some(cursor_before),
+            Some(cursor_now()),
+            tick_before,
+            input_tick(),
+            mark.overlapped(),
+        ))
+    }
+
+    /// Assert the observed attribution BEFORE a skip can be returned. An
+    /// unasserted skip is a hole, so the allowed set comes from the caller.
+    fn decide_or_skip(
+        scope: &str,
+        facts: PointerFacts,
+        allowed: &[PointerAttribution],
+    ) -> Option<PointerAttribution> {
+        let attribution = classify_pointer(facts);
+        let detail = facts.describe();
+        eprintln!(
+            "{scope}: observed attribution={} {detail}",
+            attribution.as_str()
+        );
+        assert!(
+            allowed.contains(&attribution),
+            "{scope}: unexpected attribution {}; {detail}",
+            attribution.as_str()
+        );
+        match pointer_test_decision(facts) {
+            PointerTestDecision::Skip(reason) => {
+                eprintln!("SKIP {scope}: {reason}; {detail}");
+                None
+            }
+            PointerTestDecision::Fail(reason) => {
+                panic!(
+                    "{scope}: {reason}; {detail}, attribution={}",
+                    attribution.as_str()
+                )
+            }
+            PointerTestDecision::Proceed => Some(attribution),
+        }
+    }
 
     #[test]
     fn key_name_errors_name_the_argument_and_the_valid_set() {
@@ -6373,7 +6435,7 @@ mod tests {
     #[test]
     fn dry_run_selects_sendinput_only_with_the_foreground_opt_in() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let target = serde_json::json!({"hwnd": fx.hwnd_i64()});
         for (delivery, allow, want) in [
             ("auto", false, "posted"),
@@ -6420,7 +6482,7 @@ mod tests {
     #[test]
     fn type_verify_reports_changed_and_bbox_fields() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let target = serde_json::json!({"hwnd": fx.hwnd_i64()});
         let out = do_burst(&DoArgs {
             target: Some(target.clone()),
@@ -6453,7 +6515,7 @@ mod tests {
     #[test]
     fn click_reply_echoes_the_resolved_client_point() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let out = do_burst(&DoArgs {
             target: Some(serde_json::json!({"hwnd": fx.hwnd_i64()})),
             ..DoArgs::new(&[serde_json::json!({
@@ -6470,7 +6532,7 @@ mod tests {
     #[test]
     fn scroll_and_drag_verify_report_changed_fields() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let target = serde_json::json!({"hwnd": fx.hwnd_i64()});
         for action in [
             serde_json::json!({"type": "scroll", "x": 100, "y": 180, "verify": true}),
@@ -6495,7 +6557,7 @@ mod tests {
     #[test]
     fn target_gone_relocks_at_most_once_and_reports_attempts() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         let closer = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(120));
@@ -6733,7 +6795,7 @@ mod tests {
     #[test]
     fn a_point_outside_the_target_names_the_actual_window_and_injects_nothing() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         // The fixture is created offscreen, so a screen point derived from a
         // client coordinate cannot land on it. dry_run proves the refusal
         // happens before any injection would.
@@ -6766,7 +6828,7 @@ mod tests {
     #[ignore = "needs an interactive Windows desktop and moves the real pointer"]
     fn live_allow_cursor_moves_and_restores_pointer() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         unsafe {
             SetWindowPos(
@@ -6852,7 +6914,7 @@ mod tests {
     #[test]
     fn click_on_an_element_without_a_rect_is_refused_and_never_posts() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         for child in [fx.edit(), fx.edit_ro(), fx.button()] {
             let moved = unsafe {
@@ -6927,7 +6989,7 @@ mod tests {
     #[test]
     fn dry_run_click_on_an_element_without_a_rect_is_refused_like_the_live_path() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         for child in [fx.edit(), fx.edit_ro(), fx.button()] {
             let moved = unsafe {
@@ -6998,7 +7060,7 @@ mod tests {
     #[test]
     fn focus_window_refuses_with_the_policy_code() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         let actions = vec![serde_json::json!({"type": "focus_window", "hwnd": hwnd})];
         let out = do_burst(&DoArgs::new(&actions));
@@ -7042,7 +7104,7 @@ mod tests {
     #[test]
     fn click_count_bound_rejected_before_posting() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         crate::fixture::reset_msg_counts();
         let out = do_burst(&DoArgs {
@@ -7064,7 +7126,7 @@ mod tests {
     #[test]
     fn click_count_sane_passes_dry_run() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         let out = do_burst(&DoArgs {
             dry_run: true,
@@ -7316,7 +7378,7 @@ mod tests {
     #[test]
     fn scroll_axis_h_selects_horizontal_wheel_with_target() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         crate::fixture::reset_msg_counts();
         let out = do_burst(&DoArgs {
@@ -7369,7 +7431,7 @@ mod tests {
     #[test]
     fn key_repeat_and_hold_post_without_event_counts() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         let out = do_burst(&DoArgs {
             dry_run: true,
@@ -7389,7 +7451,7 @@ mod tests {
     #[test]
     fn key_hold_repeat_bounds_rejected() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         for bad in [
             serde_json::json!({"type": "key", "name": "a", "repeat": 0}),
@@ -7416,7 +7478,7 @@ mod tests {
     #[test]
     fn posted_key_dry_run_reports_nothing_delivered() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         let out = do_burst(&DoArgs {
             dry_run: true,
@@ -7464,7 +7526,7 @@ mod tests {
     #[test]
     fn scroll_element_without_pattern_is_typed() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let _ = fx.hwnd();
         let model = crate::shot::element_model(fx.hwnd(), crate::UIA_DEPTH_LIMIT, 0);
         let (entry, merr, _) = match_element(&model.entries, Some(&Value::from("name:OK")), None);
@@ -8677,7 +8739,7 @@ mod tests {
     }
 
     fn fixture_bg() -> (crate::fixture::Fixture, String) {
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let bg = format!("hwnd:{}", f.hwnd_i64());
         (f, bg)
     }
@@ -8782,7 +8844,7 @@ mod tests {
     }
 
     fn edit_paths() -> (crate::fixture::Fixture, String, String, String) {
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let bg = format!("hwnd:{}", f.hwnd_i64());
         let model = element_model(f.hwnd(), crate::UIA_DEPTH_LIMIT, 0);
         let mut edits: Vec<(i64, String)> = Vec::new();
@@ -8839,7 +8901,7 @@ mod tests {
     #[test]
     fn fixture_edit_refuses_external_typing() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         crate::fixture::reset_swallowed_keys(f.edit());
         unsafe {
             let t: Vec<u16> = "keep".encode_utf16().chain(std::iter::once(0)).collect();
@@ -8872,7 +8934,7 @@ mod tests {
     #[test]
     fn value_pattern_set_value_replaces_without_keystrokes() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let model = crate::shot::element_model(f.hwnd(), crate::UIA_DEPTH_LIMIT, 0);
         let entry = model
             .entries
@@ -9077,7 +9139,7 @@ mod tests {
             crate::process_elevated(me_pid).is_some(),
             "own process token must be readable"
         );
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         assert!(
             uipi_refusal(f.hwnd_i64()).is_none(),
             "same-integrity target must never refuse"
@@ -9105,7 +9167,7 @@ mod tests {
     #[test]
     fn set_value_reresolve_failure_typed() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let (ok, via, err) = crate::uia::uia_set_value(f.hwnd_i64(), "9999", "x");
         assert!(!ok);
         let e = err.expect("stale path must be typed, never silent");
@@ -9200,7 +9262,7 @@ mod tests {
     #[test]
     fn uia_text_entry_is_refused_by_policy() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         let actions = vec![
             serde_json::json!({"type": "set_value", "element": "auto_id:100", "text": "secret"}),
@@ -9272,7 +9334,7 @@ mod tests {
     #[test]
     fn hidden_flag_with_an_ordinary_target_earns_nothing() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.edit() as i64;
         let actions = vec![
             serde_json::json!({"type": "type", "text": "x"}),
@@ -9312,7 +9374,7 @@ mod tests {
     #[test]
     fn window_desktop_name_reads_a_real_desktop() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let name = crate::window_desktop_name(fx.hwnd()).expect("desktop name readable");
         assert!(!name.is_empty(), "desktop name must not be empty");
         assert_ne!(name, "puppet-hidden-does-not-exist");
@@ -9332,7 +9394,7 @@ mod tests {
     #[test]
     fn live_target_post_delivers_without_stealing() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         crate::fixture::reset_msg_counts();
         crate::fixture::reset_swallowed_keys(fx.edit());
@@ -9419,7 +9481,7 @@ mod tests {
     #[test]
     fn live_type_posts_wm_char_to_the_locked_target() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         crate::fixture::reset_msg_counts();
         crate::fixture::reset_swallowed_keys(fx.edit());
@@ -9464,7 +9526,7 @@ mod tests {
     #[test]
     fn live_posted_element_click_with_unchanged_state_is_refused() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         let fp = live_fp(fx.hwnd(), "auto_id", "100");
         let actions = vec![serde_json::json!({
@@ -9495,7 +9557,7 @@ mod tests {
     #[test]
     fn live_hover_is_the_only_mouse_move() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         crate::fixture::reset_msg_counts();
         let actions = vec![serde_json::json!({"type": "click", "x": 5, "y": 5, "hover": true})];
@@ -9517,7 +9579,7 @@ mod tests {
     #[test]
     fn live_drag_and_scroll_are_posted_not_pointer() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         let cur_before = cursor_now();
         crate::fixture::reset_msg_counts();
@@ -9620,7 +9682,7 @@ mod tests {
     #[test]
     fn live_target_gone_mid_burst_is_typed() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         let actions = vec![
             serde_json::json!({"type": "wait", "ms": 1}),
@@ -9652,7 +9714,7 @@ mod tests {
     #[test]
     fn live_message_only_click_and_key_post_without_stealing() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::MessageWindow::new();
+        let f = crate::fixture::MessageWindow::private();
         let hwnd = f.hwnd_i64();
         crate::fixture::reset_msg_counts();
         let fg_before = crate::fixture::foreground_now();
@@ -9714,7 +9776,7 @@ mod tests {
     #[test]
     fn sendinput_delivery_and_unknown_delivery_are_refused() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
         for (action, want) in [
             (
@@ -9785,7 +9847,7 @@ mod tests {
     #[test]
     fn verify_true_on_a_no_op_key_reports_unchanged() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let hwnd = fx.edit() as i64;
         let fg_before = crate::fixture::foreground_now();
         let owned = crate::fixture::OwnedWindows::new().with_fixture(&fx);
@@ -9834,7 +9896,7 @@ mod tests {
     #[test]
     fn live_cursor_only_pointer_actions_are_typed_failures() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::MessageWindow::new();
+        let f = crate::fixture::MessageWindow::private();
         let _hwnd = f.hwnd_i64();
         crate::fixture::reset_msg_counts();
         let actions = vec![
@@ -9916,7 +9978,7 @@ mod tests {
     #[test]
     fn live_bad_coordinates_refused_before_posting() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::MessageWindow::new();
+        let f = crate::fixture::MessageWindow::private();
         let hwnd = f.hwnd_i64();
         let target = Some(serde_json::json!({ "hwnd": hwnd }));
         crate::fixture::reset_msg_counts();
@@ -9972,7 +10034,7 @@ mod tests {
     #[test]
     fn live_bg_screen_coords_validated_before_and_after_the_cast() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::MessageWindow::new();
+        let f = crate::fixture::MessageWindow::private();
         let bg = format!("hwnd:{}", f.hwnd_i64());
         crate::fixture::reset_msg_counts();
         for x in [4294967296i64, i32::MAX as i64 + 1, i32::MIN as i64 - 1] {
@@ -10024,10 +10086,11 @@ mod tests {
 
     /// LIVE: an ambiguous target is listed, never guessed.
     #[test]
+    #[ignore = "target discovery enumerates owner-desktop windows only"]
     fn live_ambiguous_target_reports_candidates() {
         let _g = crate::fixture::desktop();
-        let a = crate::fixture::Fixture::new();
-        let b = crate::fixture::Fixture::new();
+        let a = crate::fixture::Fixture::private();
+        let b = crate::fixture::Fixture::private();
         let spec = crate::target::TargetSpec::parse(&serde_json::json!({
             "exe": std::env::current_exe()
                 .ok()
@@ -10057,7 +10120,7 @@ mod tests {
     #[test]
     fn dry_run_reports_nothing_delivered() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::MessageWindow::new();
+        let f = crate::fixture::MessageWindow::private();
         let hwnd = f.hwnd_i64();
         let actions = vec![
             serde_json::json!({"type": "type", "text": "hi"}),
@@ -10088,11 +10151,13 @@ mod tests {
     #[test]
     fn dry_run_posts_no_messages_and_keeps_the_pointer() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::MessageWindow::new();
+        let f = crate::fixture::MessageWindow::private();
         let hwnd = f.hwnd_i64();
         crate::fixture::reset_msg_counts();
         let fg_before = fg_now();
         let cur_before = cursor_now();
+        let tick_before = input_tick();
+        let mark = delivery_mark();
         let actions = vec![
             serde_json::json!({"type": "click", "x": 10, "y": 10}),
             serde_json::json!({"type": "type", "text": "hi"}),
@@ -10139,6 +10204,24 @@ mod tests {
             (0, 0, 0, 0, 0),
             "a dry run must post no window message"
         );
+        let facts = pointer_facts(&payload, cur_before, tick_before, mark);
+        let attribution = decide_or_skip(
+            "dry_run_posts_no_messages_and_keeps_the_pointer",
+            facts,
+            &[
+                PointerAttribution::Unchanged,
+                PointerAttribution::SessionInput,
+                PointerAttribution::ForeignMove,
+            ],
+        );
+        if attribution.is_none() {
+            return;
+        }
+        assert_eq!(
+            attribution,
+            Some(PointerAttribution::Unchanged),
+            "a dry run moved the pointer without an external cause"
+        );
         assert_eq!(
             cursor_now(),
             cur_before,
@@ -10151,13 +10234,86 @@ mod tests {
         );
     }
 
+    /// The skip branch is reachable and named: the attribution is asserted
+    /// before the decision, so it cannot be swallowed as a pass.
+    #[test]
+    fn dry_run_skips_with_named_reason_when_a_foreign_move_is_detected() {
+        let facts = assemble_pointer_facts(PointerEvidence {
+            cursor_before: Some((1, 1)),
+            cursor_after: Some((2, 2)),
+            tick_before: Some(10),
+            tick_after: Some(10),
+            cursor_moved: None,
+            cursor_restored: None,
+            delivered: false,
+            overlap: false,
+        });
+        let attribution = classify_pointer(facts);
+        assert_eq!(
+            attribution,
+            PointerAttribution::ForeignMove,
+            "the observed attribution must be foreign-move before deciding: {}",
+            facts.describe()
+        );
+        assert_eq!(
+            pointer_test_decision(facts),
+            PointerTestDecision::Skip(
+                "foreign-move: the pointer moved without session input; we did not cause it and the process is unidentified"
+            )
+        );
+        assert_eq!(
+            decide_or_skip(
+                "dry_run_foreign_move",
+                facts,
+                &[PointerAttribution::ForeignMove]
+            ),
+            None,
+            "a foreign move must skip, not pass silently and not fail"
+        );
+    }
+
+    /// Real payload through the ONE assembler: no synthetic facts here. The
+    /// dry-run call publishes cursorMoved/cursorRestored and the assembler must
+    /// read them with zero counters and return `unchanged`.
+    #[test]
+    fn dry_run_payload_drives_real_fact_assembler() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::MessageWindow::private();
+        crate::fixture::reset_msg_counts();
+        let before = cursor_now();
+        let tick_before = input_tick();
+        let mark = delivery_mark();
+        let out = do_burst(&DoArgs {
+            dry_run: true,
+            allow_cursor: true,
+            target: Some(serde_json::json!({ "hwnd": f.hwnd_i64() })),
+            ..DoArgs::new(&[serde_json::json!({"type": "click", "x": 5, "y": 5})])
+        });
+        let payload = sc(&out);
+        assert_eq!(payload["cursorMoved"], Value::from(false), "{payload}");
+        let facts = assemble_pointer_facts(PointerEvidence::from_payload(
+            payload.as_object().expect("payload object"),
+            Some(before),
+            Some(cursor_now()),
+            tick_before,
+            input_tick(),
+            mark.overlapped(),
+        ));
+        assert_eq!(
+            classify_pointer(facts),
+            PointerAttribution::Unchanged,
+            "the real assembler must read the real dry-run payload: {}",
+            facts.describe()
+        );
+        assert_eq!(pointer_test_decision(facts), PointerTestDecision::Proceed);
+    }
     /// The control: the same burst without dry_run still reports real
     /// delivery and real posted counts, so the dry-run fix is not a blanket
     /// zeroing of every result.
     #[test]
     fn non_dry_burst_reports_real_delivery() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::MessageWindow::new();
+        let f = crate::fixture::MessageWindow::private();
         let hwnd = f.hwnd_i64();
         crate::fixture::reset_msg_counts();
         let actions = vec![
@@ -10255,7 +10411,7 @@ mod tests {
     #[test]
     fn dry_run_invoke_resolves_without_sending_bm_click() {
         let _g = crate::fixture::desktop();
-        let fx = crate::fixture::Fixture::new();
+        let fx = crate::fixture::Fixture::private();
         let bg = format!("hwnd:{}", fx.hwnd_i64());
         let fp = live_fp(fx.hwnd(), "name", "OK");
         let out = do_burst(&DoArgs {

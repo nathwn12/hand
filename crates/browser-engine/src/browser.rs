@@ -2964,6 +2964,52 @@ impl Browser {
         .await
     }
 
+    /// True when the resolved element (or an ancestor, per CDP depth) carries
+    /// a click listener. Click settle uses this as the potential-navigator
+    /// signal: a handler can navigate async after dispatch, so its presence
+    /// keeps the full settle watch. Any CDP error reads as false; the
+    /// preflight default-action signal still applies on its own.
+    pub async fn has_click_listener(&self, session: Option<&str>, oid: &str) -> bool {
+        let params = json!({"objectId": oid, "depth": -1});
+        let got = match session {
+            Some(sid) => {
+                let shared = match self.shared().await {
+                    Ok(s) => s,
+                    Err(_) => return false,
+                };
+                let _ = send_raw(
+                    &shared,
+                    "DOMDebugger.enable",
+                    json!({}),
+                    Some(sid.to_string()),
+                )
+                .await;
+                send_raw(
+                    &shared,
+                    "DOMDebugger.getEventListeners",
+                    params,
+                    Some(sid.to_string()),
+                )
+                .await
+            }
+            None => {
+                let _ = self.command("DOMDebugger.enable", json!({}), true).await;
+                self.command("DOMDebugger.getEventListeners", params, true)
+                    .await
+            }
+        };
+        match got {
+            Ok(v) => v
+                .get("listeners")
+                .and_then(|l| l.as_array())
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .any(|l| l.get("type").and_then(|t| t.as_str()) == Some("click"))
+                }),
+            Err(_) => false,
+        }
+    }
+
     /// `Runtime.callFunctionOn` with explicit session routing. `Some(sid)` is a
     /// child session (an OOPIF target) whose object ids are session-scoped in
     /// CDP, so they must be called on exactly that session. `None` means the
@@ -4741,13 +4787,13 @@ async fn launch(excluded_contexts: Arc<Mutex<HashMap<String, String>>>) -> Resul
 /// `scripts/fetch-chromium.ps1` and `scripts/chromium-manifest.json`).
 const PINNED_CHROMIUM_VERSION: &str = "158.0.8127.36";
 /// First 8 hex chars of the pinned zip sha256 (the versioned cache dir tag).
-const PINNED_ZIP_SHORT8: &str = "6a8ad290";
+const PINNED_ZIP_SHORT8: &str = "9655950d";
 /// Env override for the explicit browser binary path.
 const CHROMIUM_ENV: &str = "GLADIUS_CHROMIUM";
 /// Env override for the versioned cache root.
 const CHROMIUM_CACHE_ENV: &str = "GLADIUS_CHROMIUM_CACHE";
-/// Zip-relative path of the full Chrome binary inside the versioned cache dir.
-const CHROMIUM_EXE_REL: &str = "chrome-win64/chrome.exe";
+/// Zip-relative path of the chrome-headless-shell binary inside the versioned cache dir.
+const CHROMIUM_EXE_REL: &str = "chrome-headless-shell-win64/chrome-headless-shell.exe";
 
 /// Owned Chromium resolution: an explicit `GLADIUS_CHROMIUM` path wins when
 /// set and non-blank (must be a file), else the pinned build under the owned
@@ -4822,6 +4868,7 @@ fn chromium_argv(port: u16, profile_dir: &std::path::Path) -> Vec<String> {
         "--no-default-browser-check".to_string(),
         "--disable-popup-blocking".to_string(),
         "--disable-gpu".to_string(),
+        "--mute-audio".to_string(),
         "--disable-backgrounding-occluded-windows".to_string(),
         "--disable-renderer-backgrounding".to_string(),
         "--disable-background-timer-throttling".to_string(),
@@ -5024,7 +5071,7 @@ async fn launch_owned_chromium(
     .await
 }
 
-/// Single owned-launch attempt: the owned Chromium (full Chrome for Testing
+/// Single owned-launch attempt: the owned Chromium (chrome-headless-shell
 /// on a free loopback port with a fresh private profile), modelled as
 /// `Engine::Owned` so `close()` kills the tree we started and sweeps the
 /// profile. Picks a FRESH free port AND a fresh profile on every call (both
@@ -7259,7 +7306,7 @@ mod tests {
     async fn attached_close_leaves_external_process_alive() {
         let fake = fake_cdp().await;
         let (ext_pid, mut ext_child) = external_sleeper().await;
-        let canary = std::env::temp_dir().join(format!("gladius-2147483646-canary-{ext_pid}"));
+        let canary = std::env::temp_dir().join(format!("hand-attach-canary-{ext_pid}"));
         std::fs::create_dir_all(&canary).expect("plant canary");
         let inner = attach(&fake.ws_url, no_excluded_contexts())
             .await
@@ -7398,6 +7445,7 @@ mod tests {
             "--no-default-browser-check",
             "--disable-popup-blocking",
             "--disable-gpu",
+            "--mute-audio",
             "--disable-backgrounding-occluded-windows",
             "--disable-renderer-backgrounding",
             "--disable-background-timer-throttling",
@@ -7437,6 +7485,7 @@ mod tests {
             "--no-first-run".to_string(),
             "--disable-popup-blocking".to_string(),
             "--disable-gpu".to_string(),
+            "--mute-audio".to_string(),
             "--disable-backgrounding-occluded-windows".to_string(),
             "--disable-renderer-backgrounding".to_string(),
             "--disable-background-timer-throttling".to_string(),
@@ -7504,22 +7553,22 @@ mod tests {
         std::fs::remove_dir_all(&scratch).ok();
     }
 
-    /// Full-Chrome identity: the pinned artifact is `chrome.exe` inside
-    /// `chrome-win64`, not the smaller `chrome-headless-shell`. Fails on the
-    /// old shell pin, so a regression back to it cannot ship.
+    /// Headless-shell identity: the pinned artifact is
+    /// `chrome-headless-shell.exe` inside `chrome-headless-shell-win64`.
+    /// Fails on the old full-Chrome pin, so a regression back to it cannot ship.
     #[test]
-    fn pinned_browser_is_full_chrome_not_shell() {
+    fn pinned_browser_is_chrome_headless_shell() {
         assert_eq!(
-            CHROMIUM_EXE_REL, "chrome-win64/chrome.exe",
-            "pinned artifact must be full Chrome: {CHROMIUM_EXE_REL}"
+            CHROMIUM_EXE_REL, "chrome-headless-shell-win64/chrome-headless-shell.exe",
+            "pinned artifact must be chrome-headless-shell: {CHROMIUM_EXE_REL}"
         );
         let exe_name = std::path::Path::new(CHROMIUM_EXE_REL)
             .file_name()
             .and_then(|s| s.to_str())
             .expect("exe file name");
         assert_eq!(
-            exe_name, "chrome.exe",
-            "pinned artifact must be chrome.exe, not chrome-headless-shell.exe"
+            exe_name, "chrome-headless-shell.exe",
+            "pinned artifact must be chrome-headless-shell.exe, not chrome.exe"
         );
     }
 

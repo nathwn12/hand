@@ -11,8 +11,9 @@
 //!   context page, and `tabs select` plus realm-scoped `evaluate target=` both
 //!   refuse one by name;
 //! - measured teardown mechanics: `destroy` closes the context's pages with
-//!   `pagehide` (Chrome 158 fires it and CDP cannot suppress it) but never
-//!   `beforeunload`/`unload`, while `close` (closeTarget) runs both - the second
+//!   no teardown handler at all on the pinned chrome-headless-shell 158 (full
+//!   Chrome 158 fires `pagehide` there), while `close` (closeTarget) runs
+//!   `pagehide` + `unload` - the second
 //!   is the control that proves the fixture's sink works;
 //! - safety under failure, each with its own test: a cancelled `create` is
 //!   still committed by its own task (no orphan context), a failed `open`
@@ -916,12 +917,14 @@ fn context_eval_keeps_valueless_result_strict_and_visible() {
     });
 }
 
-/// Measured teardown semantics: disposing a context fires `pagehide` on each
-/// page but never `beforeunload` or `unload`. Chrome 158 full Chrome fires
-/// `pagehide` on `Target.disposeBrowserContext` and CDP cannot suppress it, so
-/// this pins the browser's behaviour, not an engine action. `close` (a plain
-/// closeTarget) runs `pagehide` + `unload`: the control that proves the
-/// fixture's sink observes handler traffic.
+/// Measured teardown semantics on the pinned chrome-headless-shell 158:
+/// disposing a context runs no teardown handler on its pages - no
+/// `pagehide`, `beforeunload` or `unload`. Full Chrome 158 fires `pagehide`
+/// on `Target.disposeBrowserContext` (CDP cannot suppress it there); the
+/// shell fires none of the three. This pins the shipped binary's behaviour,
+/// not an engine action. `close` (a plain closeTarget) runs `pagehide` +
+/// `unload`: the control that proves the fixture's sink observes handler
+/// traffic.
 #[test]
 fn destroy_skips_page_teardown_handlers_while_close_runs_them() {
     let _serial = serial();
@@ -968,17 +971,12 @@ fn destroy_skips_page_teardown_handlers_while_close_runs_them() {
         assert_eq!(sc(&destroyed)["gone"].as_bool(), Some(true));
         tokio::time::sleep(Duration::from_millis(700)).await;
         let seen = fixture.seen();
-        // Chrome 158 emits `pagehide` on dispose; it cannot be suppressed from
-        // CDP. The guarantee that matters - no handler that can block navigation
-        // (`beforeunload`) or persist work (`unload`) - still holds, and the
-        // pagehide assertion pins the truth the old tool text got wrong.
         assert!(
-            seen.iter().any(|s| s == "pagehide"),
-            "disposeBrowserContext must fire pagehide on Chrome 158; observed {seen:?}"
-        );
-        assert!(
-            !seen.iter().any(|s| s == "beforeunload" || s == "unload"),
-            "disposeBrowserContext must run no beforeunload/unload; observed {seen:?}"
+            !seen
+                .iter()
+                .any(|s| s == "pagehide" || s == "beforeunload" || s == "unload"),
+            "disposeBrowserContext must run no teardown handler on the pinned \
+             chrome-headless-shell 158; observed {seen:?}"
         );
 
         let orderly = rig
@@ -1088,7 +1086,7 @@ fn legacy_realm_routing_refuses_a_context_page() {
             Some("sealed"),
             "targets list says which context owns it: {marked}"
         );
-        // Chrome 158 full Chrome runs component-extension service workers in
+        // Chrome 158 runs component-extension service workers in
         // every browser context, so they are legitimately marked with the
         // context name too. Only pages decide the default-context legacy shape.
         for row in rows

@@ -40,15 +40,15 @@ jobs:
           key: ci-test-stable
           shared-key: hand-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # hand pins FULL Chrome (chrome-win64/chrome.exe launched with
-      # --headless), not chrome-headless-shell. Same cache key and provision
+      # hand pins chrome-headless-shell (chrome-headless-shell-win64/
+      # chrome-headless-shell.exe). Same cache key and provision
       # command as ci.yml: the manifest hash pins the integrity root, and the
       # provisioner re-verifies every file hash on cache reuse.
       - name: Restore pinned browser cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~\AppData\Local\gladius\chromium
-          key: chromium-win64-158.0.8127.36-${{ hashFiles('crates/browser-engine/scripts/chromium-manifest.json') }}
+          key: chromium-shell-win64-158.0.8127.36-${{ hashFiles('crates/browser-engine/scripts/chromium-manifest.json') }}
       - name: Provision pinned browser
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File crates\browser-engine\scripts\fetch-chromium.ps1

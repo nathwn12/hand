@@ -184,11 +184,11 @@ Hosts not verified here: Cursor, Windsurf, Cline, Zed, Continue, and JetBrains A
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `GLADIUS_CDP_URL` | unset | Attach to an engine you already run. hand does not launch, kill, or sweep it. hand closes only pages it created. |
-| `GLADIUS_CHROMIUM` | unset | Use an existing `chrome.exe` instead of the pinned cache copy. |
+| `GLADIUS_CHROMIUM` | unset | Use an existing `chrome-headless-shell.exe` instead of the pinned cache copy. |
 | `HAND_SKIP_PROVISION` | unset | Skip launcher auto-provisioning. Set it to `1` only when a browser is already present. |
 | `HAND_DEBUG` | unset | Print engine diagnostics to stderr. Off by default. A healthy run is silent. |
 
-Without an override, the owned browser is the pinned full Chrome for Testing build, version 158.0.8127.36, at `chrome-win64/chrome.exe`. The launcher downloads it on first use and verifies SHA-256. `chrome-headless-shell` is an opt-in fallback through `GLADIUS_CHROMIUM`. It is not the default.
+Without an override, the owned browser is the pinned Chrome for Testing `chrome-headless-shell` build, version 158.0.8127.36, at `chrome-headless-shell-win64/chrome-headless-shell.exe`. The launcher downloads it on first use and verifies SHA-256. Full Chrome for Testing is an opt-in fallback through `GLADIUS_CHROMIUM`.
 
 ## Evidence and verification
 

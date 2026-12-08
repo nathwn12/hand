@@ -148,8 +148,8 @@ fn forbidden_apis_live_nowhere() {
 
 /// The opt-in writers live in TWO named seams, never in the pure gate:
 ///
-/// * `burst.rs`: `SendInput`, `SetCursorPos` and the `focus_window`
-///   `SetForegroundWindow` call.
+/// * `pointer_io.rs`: the single `SendInput` and `SetCursorPos` wrappers.
+/// * `burst.rs`: the `focus_window` `SetForegroundWindow` call.
 /// * `winop.rs`: the `desktop_window` `focus` `SetForegroundWindow` call,
 ///   downstream of `foreground_decision` (plus the ignored live test's
 ///   foreground restore in its `#[cfg(test)]` half).
@@ -164,14 +164,20 @@ fn opt_in_input_apis_live_only_in_the_pointer_seam() {
         .expect("burst.rs readable");
     let winop = std::fs::read_to_string(root.join("crates/desktop-engine/src/winop.rs"))
         .expect("winop.rs readable");
+    let pointer_io = std::fs::read_to_string(root.join("crates/desktop-engine/src/pointer_io.rs"))
+        .expect("pointer_io.rs readable");
 
-    // Both named seams still own real call sites.
-    for sym in OPT_IN {
+    // Each named seam still owns a real call site.
+    for sym in ["SendInput", "SetCursorPos"] {
         assert!(
-            !call_sites(&burst, sym).is_empty(),
-            "{sym} must have a real call site in the burst opt-in seam"
+            !call_sites(&pointer_io, sym).is_empty(),
+            "{sym} must have a real call site in the pointer_io wrapper"
         );
     }
+    assert!(
+        !call_sites(&burst, "SetForegroundWindow").is_empty(),
+        "the burst focus seam must own a SetForegroundWindow call site"
+    );
     assert!(
         !call_sites(&winop, "SetForegroundWindow").is_empty(),
         "the desktop_window focus seam must own a real SetForegroundWindow call site"
@@ -185,7 +191,7 @@ fn opt_in_input_apis_live_only_in_the_pointer_seam() {
     }
     for f in &files {
         let name = f.file_name().and_then(|x| x.to_str()).unwrap_or("");
-        if name == "burst.rs" || name == "winop.rs" {
+        if name == "burst.rs" || name == "winop.rs" || name == "pointer_io.rs" {
             continue;
         }
         let text = std::fs::read_to_string(f).expect("source file readable");
@@ -197,12 +203,14 @@ fn opt_in_input_apis_live_only_in_the_pointer_seam() {
             );
         }
     }
-    // The window seam may own ONLY the focus writer; pointer writers stay in burst.rs.
+    // The burst and window seams own no direct pointer writers; pointer_io does.
     for sym in ["SendInput", "SetCursorPos"] {
-        assert!(
-            call_sites(&winop, sym).is_empty(),
-            "{sym} call site in winop.rs: pointer writers belong to burst.rs only"
-        );
+        for (name, text) in [("burst.rs", &burst), ("winop.rs", &winop)] {
+            assert!(
+                call_sites(text, sym).is_empty(),
+                "{sym} call site in {name}: pointer writers belong to pointer_io.rs only"
+            );
+        }
     }
     for sym in OPT_IN {
         assert!(
@@ -236,7 +244,7 @@ fn opt_in_input_apis_live_only_in_the_pointer_seam() {
     // decision to Proceed (same helper the focus wire test uses).
     assert_foreground_decision_pinned();
     println!(
-        "NO_STEAL_OPT_IN_OK cursor=burst.rs focus=burst.rs+winop.rs(gated) banned=zero-everywhere"
+        "NO_STEAL_OPT_IN_OK cursor=pointer_io.rs focus=burst.rs+winop.rs(gated) banned=zero-everywhere"
     );
 }
 

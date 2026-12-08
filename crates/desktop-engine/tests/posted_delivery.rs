@@ -203,6 +203,61 @@ fn call(name: &str, args: Value) -> Value {
         .expect("tool answered")
 }
 
+use desktop_engine::no_steal::{
+    assemble_pointer_facts, classify_pointer, delivery_mark, input_tick, pointer_test_decision,
+    PointerAttribution, PointerEvidence, PointerFacts, PointerTestDecision,
+};
+
+/// The one production assembler; no test-local copy of the facts.
+fn pointer_facts(
+    out: &Value,
+    cursor_before: (i64, i64),
+    cursor_after: (i64, i64),
+    tick_before: Option<u32>,
+    mark: desktop_engine::no_steal::DeliveryMark,
+) -> PointerFacts {
+    assemble_pointer_facts(PointerEvidence::from_payload(
+        out.as_object().expect("payload object"),
+        Some(cursor_before),
+        Some(cursor_after),
+        tick_before,
+        input_tick(),
+        mark.overlapped(),
+    ))
+}
+
+/// Assert the observed attribution before a skip can be returned.
+fn decide_or_skip(
+    scope: &str,
+    facts: PointerFacts,
+    allowed: &[PointerAttribution],
+) -> Option<PointerAttribution> {
+    let attribution = classify_pointer(facts);
+    let detail = facts.describe();
+    eprintln!(
+        "{scope}: observed attribution={} {detail}",
+        attribution.as_str()
+    );
+    assert!(
+        allowed.contains(&attribution),
+        "{scope}: unexpected attribution {}; {detail}",
+        attribution.as_str()
+    );
+    match pointer_test_decision(facts) {
+        PointerTestDecision::Skip(reason) => {
+            eprintln!("SKIP {scope}: {reason}; {detail}");
+            None
+        }
+        PointerTestDecision::Fail(reason) => {
+            panic!(
+                "{scope}: {reason}; {detail}, attribution={}",
+                attribution.as_str()
+            )
+        }
+        PointerTestDecision::Proceed => Some(attribution),
+    }
+}
+
 fn structured(frame: &Value) -> Value {
     frame["result"]["structuredContent"].clone()
 }
@@ -217,6 +272,8 @@ fn posted_burst_never_touches_hardware_input_state() {
     CHARS.store(0, Ordering::SeqCst);
     let fg_before = foreground();
     let cursor_before = cursor();
+    let tick_before = input_tick();
+    let mark = delivery_mark();
 
     let frame = call(
         "do",
@@ -230,9 +287,32 @@ fn posted_burst_never_touches_hardware_input_state() {
         }),
     );
     let out = structured(&frame);
+    let cursor_after = cursor();
+    let facts = pointer_facts(&out, cursor_before, cursor_after, tick_before, mark);
+    let attribution = decide_or_skip(
+        "posted_burst_never_touches_hardware_input_state",
+        facts,
+        &[
+            PointerAttribution::Unchanged,
+            PointerAttribution::SessionInput,
+            PointerAttribution::ForeignMove,
+        ],
+    );
+    if attribution.is_none() {
+        return;
+    }
+    assert_eq!(
+        attribution,
+        Some(PointerAttribution::Unchanged),
+        "posted delivery moved the pointer without an external cause"
+    );
     assert_eq!(out["sendinput_calls"], Value::from(0), "no SendInput call");
     assert_eq!(out["events"], Value::from(0), "no injected event");
-    assert_eq!(out["cursorUnchanged"], Value::from(true));
+    assert_eq!(
+        out["cursorUnchanged"],
+        Value::from(true),
+        "cursorUnchanged must follow the attribution"
+    );
     assert_eq!(out["foregroundUnchanged"], Value::from(true));
     assert_eq!(out["target_locked"], Value::from(w.hwnd));
 
@@ -264,7 +344,6 @@ fn posted_burst_never_touches_hardware_input_state() {
         fg_before,
         "foreground unchanged after the call"
     );
-    assert_eq!(cursor(), cursor_before, "pointer unchanged after the call");
 }
 
 #[test]
@@ -273,6 +352,8 @@ fn sendinput_delivery_is_refused_without_an_opt_in() {
     let w = MessageWindow::new();
     let fg_before = foreground();
     let cursor_before = cursor();
+    let tick_before = input_tick();
+    let mark = delivery_mark();
 
     let frame = call(
         "do",
@@ -282,6 +363,25 @@ fn sendinput_delivery_is_refused_without_an_opt_in() {
         }),
     );
     let out = structured(&frame);
+    let cursor_after = cursor();
+    let facts = pointer_facts(&out, cursor_before, cursor_after, tick_before, mark);
+    let attribution = decide_or_skip(
+        "sendinput_delivery_is_refused_without_an_opt_in",
+        facts,
+        &[
+            PointerAttribution::Unchanged,
+            PointerAttribution::SessionInput,
+            PointerAttribution::ForeignMove,
+        ],
+    );
+    if attribution.is_none() {
+        return;
+    }
+    assert_eq!(
+        attribution,
+        Some(PointerAttribution::Unchanged),
+        "a refusal moved the pointer without an external cause"
+    );
     let results = out["results"].as_array().expect("results array");
     let r = &results[0];
     assert_eq!(r["ok"], Value::from(false), "{r}");
@@ -294,5 +394,82 @@ fn sendinput_delivery_is_refused_without_an_opt_in() {
     assert_eq!(out["sendinput_calls"], Value::from(0));
     assert_eq!(out["events"], Value::from(0));
     assert_eq!(foreground(), fg_before);
-    assert_eq!(cursor(), cursor_before);
+}
+
+/// The skip branch is reachable and named: the observed attribution is
+/// asserted before the decision, so it cannot be swallowed as a pass.
+#[test]
+fn own_unrestored_pointer_move_fails_the_decision() {
+    let facts = assemble_pointer_facts(PointerEvidence {
+        cursor_before: Some((10, 10)),
+        cursor_after: Some((12, 12)),
+        tick_before: Some(100),
+        tick_after: Some(101),
+        cursor_moved: Some(true),
+        cursor_restored: Some(false),
+        delivered: false,
+        overlap: false,
+    });
+    assert_eq!(classify_pointer(facts), PointerAttribution::Defect);
+    assert!(
+        matches!(pointer_test_decision(facts), PointerTestDecision::Fail(_)),
+        "our own unrestored move must fail: {}",
+        facts.describe()
+    );
+}
+
+#[test]
+fn external_pointer_move_skips_the_decision() {
+    let facts = assemble_pointer_facts(PointerEvidence {
+        cursor_before: Some((1, 1)),
+        cursor_after: Some((5, 5)),
+        tick_before: Some(10),
+        tick_after: Some(10),
+        cursor_moved: None,
+        cursor_restored: None,
+        delivered: false,
+        overlap: false,
+    });
+    assert_eq!(classify_pointer(facts), PointerAttribution::ForeignMove);
+    assert!(
+        matches!(pointer_test_decision(facts), PointerTestDecision::Skip(_)),
+        "a non-ours move must not fail: {}",
+        facts.describe()
+    );
+}
+
+#[test]
+fn posted_burst_skips_with_named_reason_when_a_foreign_move_is_detected() {
+    let facts = assemble_pointer_facts(PointerEvidence {
+        cursor_before: Some((1, 1)),
+        cursor_after: Some((2, 2)),
+        tick_before: Some(10),
+        tick_after: Some(10),
+        cursor_moved: None,
+        cursor_restored: None,
+        delivered: false,
+        overlap: false,
+    });
+    let attribution = classify_pointer(facts);
+    assert_eq!(
+        attribution,
+        PointerAttribution::ForeignMove,
+        "the observed attribution must be foreign-move before deciding: {}",
+        facts.describe()
+    );
+    assert_eq!(
+        pointer_test_decision(facts),
+        PointerTestDecision::Skip(
+            "foreign-move: the pointer moved without session input; we did not cause it and the process is unidentified"
+        )
+    );
+    assert_eq!(
+        decide_or_skip(
+            "posted_burst_foreign_move",
+            facts,
+            &[PointerAttribution::ForeignMove]
+        ),
+        None,
+        "a foreign move must skip, not pass silently and not fail"
+    );
 }

@@ -5,8 +5,8 @@ use crate::schemas::{
     TOOL_CURSOR, TOOL_DIFF, TOOL_DO, TOOL_ELEMENTS, TOOL_LIST_WINDOWS, TOOL_RECORD,
     TOOL_SCREENSHOT, TOOL_WINDOW,
 };
-use crate::screen::{dispatch_screenshot, ShotArgs};
-use crate::shot::{compact_entry, elements_object};
+use crate::screen::{dispatch_screenshot_with_frame, ShotArgs};
+use crate::shot::{compact_entry, elements_object, CaptureFrame};
 use crate::winop::{do_cursor, do_window, WinArgs};
 use crate::{
     check_no_extra, coerce_int, coerce_str, display_monitors, err_result_text, missing_arg,
@@ -709,6 +709,7 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
             "target",
             "out",
             "privacyMasks",
+            "frame",
         ],
     );
     let display = req_int(args, &mut errs, "display", -1);
@@ -727,6 +728,7 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
         }
     };
     let window = opt_str(args, &mut errs, "window");
+    let frame_arg = opt_str(args, &mut errs, "frame");
     let target = opt_target(args, &mut errs);
     let privacy_masks: Vec<Value> = match args.get("privacyMasks") {
         None | Some(Value::Null) => Vec::new(),
@@ -769,24 +771,34 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
     if !errs.is_empty() {
         return err_result_text(&verr_text("screenshot", &errs));
     }
-    dispatch_screenshot(&ShotArgs {
-        display: display.unwrap(),
-        region: region.unwrap(),
-        window: window.unwrap(),
-        max_px: max_px.unwrap(),
-        fmt: fmt.unwrap(),
-        quality: if quality_supplied {
-            Some(quality.unwrap())
-        } else {
-            None
+    let frame = match frame_arg.flatten() {
+        None => CaptureFrame::Window,
+        Some(v) => match CaptureFrame::parse(&v) {
+            Ok(f) => f,
+            Err(e) => return err_result_text(&e),
         },
-        grid: grid.unwrap(),
-        allow_crop_fallback: allow_crop_fallback.unwrap(),
-        elements: elements.unwrap(),
-        out: out.unwrap(),
-        target: target.unwrap(),
-        privacy_masks,
-    })
+    };
+    dispatch_screenshot_with_frame(
+        &ShotArgs {
+            display: display.unwrap(),
+            region: region.unwrap(),
+            window: window.unwrap(),
+            max_px: max_px.unwrap(),
+            fmt: fmt.unwrap(),
+            quality: if quality_supplied {
+                Some(quality.unwrap())
+            } else {
+                None
+            },
+            grid: grid.unwrap(),
+            allow_crop_fallback: allow_crop_fallback.unwrap(),
+            elements: elements.unwrap(),
+            out: out.unwrap(),
+            target: target.unwrap(),
+            privacy_masks,
+        },
+        frame,
+    )
 }
 
 fn call_diff(args: &Map<String, Value>) -> String {
@@ -2151,7 +2163,7 @@ mod tests {
     #[test]
     fn elements_legacy_hwnd_uses_the_target_lock() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd_i64();
         drop(f);
         let s = call_elements(&elements_args(&[("hwnd", Value::from(hwnd))]));
@@ -2295,7 +2307,7 @@ mod tests {
     fn elements_live_offscreen_fixture_lists_edit_and_ok() {
         let _g = crate::fixture::desktop();
         let fg_before = crate::fixture::foreground_now();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let payload = elements_payload(&elements_args(&[("hwnd", Value::from(hwnd))]));
         assert_eq!(payload.get("uia_available"), Some(&Value::from(true)));
@@ -2355,7 +2367,7 @@ mod tests {
     #[test]
     fn elements_without_filter_arguments_keeps_existing_shape_and_fields() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let plain = elements_args(&[("hwnd", Value::from(hwnd))]);
         let nulls = elements_args(&[
@@ -2436,7 +2448,7 @@ mod tests {
     #[test]
     fn elements_query_filters_name_and_auto_id_case_insensitively() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let all = elements_payload(&elements_args(&[("hwnd", Value::from(hwnd))]));
         let by_name = elements_payload(&elements_args(&[
@@ -2488,7 +2500,7 @@ mod tests {
     #[test]
     fn elements_role_filters_the_control_type_case_insensitively() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let edits = elements_payload(&elements_args(&[
             ("hwnd", Value::from(hwnd)),
@@ -2519,7 +2531,7 @@ mod tests {
     #[test]
     fn tools_call_frame_filters_and_reports_filter_miss() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let id = Value::from(7701);
         let call = |args: Value| {
@@ -2556,7 +2568,7 @@ mod tests {
     #[test]
     fn tools_call_frame_resolves_ref_and_key_selectors() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let payload = elements_payload(&elements_args(&[("hwnd", Value::from(hwnd))]));
         let ok = payload["elements"]
@@ -2594,7 +2606,7 @@ mod tests {
     #[test]
     fn tools_call_frame_reports_paging_past_the_filtered_end() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let id = Value::from(7703);
         let params = serde_json::json!({
@@ -2615,7 +2627,7 @@ mod tests {
     #[test]
     fn elements_keys_are_unique_on_a_live_walk() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let payload = elements_payload(&elements_args(&[
             ("hwnd", Value::from(hwnd)),
@@ -2638,7 +2650,7 @@ mod tests {
     #[test]
     fn elements_marks_a_control_without_a_rect_offscreen() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         for child in [f.edit(), f.edit_ro(), f.button()] {
             let collapsed = unsafe {
@@ -2698,7 +2710,7 @@ mod tests {
     #[test]
     fn elements_live_detail_keeps_win() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let payload = elements_payload(&elements_args(&[
             ("hwnd", Value::from(hwnd)),

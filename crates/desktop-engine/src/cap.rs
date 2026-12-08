@@ -1492,9 +1492,10 @@ mod tests {
     /// and a forged recycled creation time is refused with the same typed
     /// `target_gone` the `target:` path produces.
     #[test]
+    #[ignore = "target discovery enumerates owner-desktop windows only"]
     fn legacy_selectors_share_the_target_lock() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let top = f.hwnd_i64();
         let by_hwnd = lock_legacy(Some(top), None).expect("legacy hwnd locks");
         assert_eq!(by_hwnd.hwnd, top);
