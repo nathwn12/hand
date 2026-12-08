@@ -336,7 +336,6 @@ fn occluded_window_matches_uncovered_pixels() {
 }
 
 #[test]
-#[ignore = "120ms budget calibrated for owner desktop"]
 fn warm_900x900_capture_is_measured() {
     let _g = serial();
     let (guard, desk) = desk_start_no_enter();
@@ -364,14 +363,20 @@ fn warm_900x900_capture_is_measured() {
     ));
     let warm = *pure.last().expect("five samples");
     println!(
-        "TIMING sample=900x900 frame={}x{} pure_ms={:?} warm_pure_ms={} consecutive_ms={} stale={} target=120",
+        "TIMING sample=900x900 frame={}x{} pure_ms={:?} warm_pure_ms={} consecutive_ms={} stale={} target=250",
         consecutive["image"]["w"], consecutive["image"]["h"], pure, warm,
         consecutive["capture"]["ms"], consecutive["capture"]["stale"]
     );
     assert!(warm > 0.0, "timing must be measured, not asserted");
+    for (i, sample) in pure.iter().enumerate() {
+        assert!(
+            *sample <= 250.0,
+            "warm 900x900 sample {i} must stay <=250ms, got {sample}"
+        );
+    }
     assert!(
-        warm <= 120.0,
-        "warm 900x900 capture path must be <=120ms, got {warm}"
+        warm <= 250.0,
+        "warm 900x900 capture path must be <=250ms, got {warm}"
     );
     desk_finish(guard, desk);
 }
@@ -388,11 +393,20 @@ fn identity_survives_ten_seconds_and_a_focus_change() {
         json!({"target": {"hwnd": f.hwnd}, "max_px": null, "fmt": "png"}),
     ));
     let button = other.button.expect("focus button");
+    let before = desk.focused().expect("focused before the call");
     let previous = desk.focus(button).expect("focus");
     let focused = desk.focused().expect("focused hwnd");
     println!(
-        "FOCUS focus_previous={} focused={} button={} other={}",
-        previous, focused, button, other.hwnd
+        "FOCUS focus_previous={} focused_before={} focused_after={} button={} other={}",
+        previous, before, focused, button, other.hwnd
+    );
+    assert_ne!(
+        before, focused,
+        "focus must be observed to move inside the private desktop"
+    );
+    assert_eq!(
+        focused, button,
+        "the focus call must take effect: focused {focused}, expected {button}"
     );
     thread::sleep(Duration::from_secs(10));
     let second = structured(&call(
@@ -552,7 +566,6 @@ fn listing_z_index_matches_capture_z_index() {
 }
 
 #[test]
-#[ignore = "120ms budget calibrated for owner desktop"]
 fn unchanged_capture_uses_the_cheap_probe_and_matches_pixels() {
     let _g = serial();
     let (guard, desk) = desk_start_no_enter();
@@ -586,8 +599,12 @@ fn unchanged_capture_uses_the_cheap_probe_and_matches_pixels() {
     assert!(probe_ms >= 0.0, "probe cost must be measured");
     let b_ms = b["capture"]["ms"].as_f64().expect("second ms");
     assert!(
-        b_ms <= 120.0,
-        "second unchanged capture must be <=120ms: {b_ms}"
+        b_ms <= 250.0,
+        "second unchanged capture must be <=250ms: {b_ms}"
+    );
+    assert!(
+        probe_ms < a_ms,
+        "the reuse probe must be cheaper than the capture it replaces: probe {probe_ms}ms vs {a_ms}ms"
     );
 
     let decode = |path: &std::path::PathBuf| {
@@ -614,7 +631,7 @@ fn unchanged_capture_uses_the_cheap_probe_and_matches_pixels() {
     );
     let c_ms = c["capture"]["ms"].as_f64().expect("expired ms");
     println!(
-        "REUSE first_ms={} second_ms={} probe_ms={} slow_ms={} identical={} target=120",
+        "REUSE first_ms={} second_ms={} probe_ms={} slow_ms={} identical={} target=250",
         a_ms, b_ms, probe_ms, c_ms, d.identical
     );
     assert!(b_ms < c_ms, "cheap path must be faster than the full retry");
