@@ -663,10 +663,14 @@ fn raw_children(walker: &Iface, el: &Iface) -> Vec<Iface> {
     out
 }
 
-
 enum Source<'a> {
-    Raw { walker: &'a Iface },
-    Cached { walker: &'a Iface, request: &'a Iface },
+    Raw {
+        walker: &'a Iface,
+    },
+    Cached {
+        walker: &'a Iface,
+        request: &'a Iface,
+    },
 }
 
 fn create_cache_request(auto: &Iface) -> Result<Iface, HRESULT> {
@@ -684,7 +688,11 @@ fn request_call(request: &Iface, index: usize, id: i32) -> Result<(), HRESULT> {
         type F = unsafe extern "system" fn(*mut c_void, i32) -> HRESULT;
         let f: F = request.slot(index);
         let hr = f(request.0, id);
-        if hr == 0 { Ok(()) } else { Err(hr) }
+        if hr == 0 {
+            Ok(())
+        } else {
+            Err(hr)
+        }
     }
 }
 
@@ -711,7 +719,11 @@ fn build_cache_request(auto: &Iface) -> Result<Iface, HRESULT> {
     ] {
         request_call(&r, IDX_ADD_PATTERN, id)?;
     }
-    request_call(&r, IDX_SET_AUTOMATION_ELEMENT_MODE, AUTOMATION_ELEMENT_MODE_FULL)?;
+    request_call(
+        &r,
+        IDX_SET_AUTOMATION_ELEMENT_MODE,
+        AUTOMATION_ELEMENT_MODE_FULL,
+    )?;
     Ok(r)
 }
 
@@ -730,9 +742,19 @@ fn cached_tree_walker(auto: &Iface) -> Result<Iface, HRESULT> {
     }
 }
 
-fn cached_child(walker: &Iface, request: &Iface, index: usize, el: &Iface) -> Result<Iface, HRESULT> {
+fn cached_child(
+    walker: &Iface,
+    request: &Iface,
+    index: usize,
+    el: &Iface,
+) -> Result<Iface, HRESULT> {
     unsafe {
-        type WC = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT;
+        type WC = unsafe extern "system" fn(
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+            *mut *mut c_void,
+        ) -> HRESULT;
         let f: WC = walker.slot(index);
         let mut out: *mut c_void = std::ptr::null_mut();
         let hr = f(walker.0, el.0, request.0, &mut out);
@@ -796,9 +818,13 @@ fn source_rect(source: &Source, el: &Iface) -> Vec<i64> {
 fn source_invokable(source: &Source, el: &Iface) -> bool {
     match source {
         Source::Raw { .. } => el_invokable(el),
-        Source::Cached { .. } => [UIA_InvokePatternId, UIA_SelectionItemPatternId, UIA_TogglePatternId]
-            .iter()
-            .any(|id| el_get_pattern_at(el, IDX_GET_CACHED_PATTERN, *id).is_ok()),
+        Source::Cached { .. } => [
+            UIA_InvokePatternId,
+            UIA_SelectionItemPatternId,
+            UIA_TogglePatternId,
+        ]
+        .iter()
+        .any(|id| el_get_pattern_at(el, IDX_GET_CACHED_PATTERN, *id).is_ok()),
     }
 }
 
@@ -1845,11 +1871,18 @@ mod tests {
         pattern.iter().map(|&a| pager.observe(a)).collect()
     }
 
-
     fn golden(hwnd: HWND, query: Option<&str>, role: Option<&str>, offset: usize) -> String {
         let m = crate::shot::element_model_matching(hwnd, 8, offset, query, role);
         let fields = [
-            "path", "ref", "fp", "key", "role", "name", "auto_id", "rect", "offscreen",
+            "path",
+            "ref",
+            "fp",
+            "key",
+            "role",
+            "name",
+            "auto_id",
+            "rect",
+            "offscreen",
             "invokable",
         ];
         let lines: Vec<String> = m
@@ -1862,7 +1895,8 @@ mod tests {
                         format!(
                             "{}={}",
                             f,
-                            serde_json::to_string(&e.get(*f).cloned().unwrap_or(Value::Null)).unwrap()
+                            serde_json::to_string(&e.get(*f).cloned().unwrap_or(Value::Null))
+                                .unwrap()
                         )
                     })
                     .collect::<Vec<_>>()
@@ -1891,7 +1925,10 @@ mod tests {
             FORCE_RAW_WALK.store(true, Ordering::Relaxed);
             let before = golden(hwnd, query, role, offset);
             if offset == 0 && query.is_none() && role.is_none() {
-                assert!(!before.contains("count=0"), "fixture must expose UIA entries");
+                assert!(
+                    !before.contains("count=0"),
+                    "fixture must expose UIA entries"
+                );
             }
             FORCE_RAW_WALK.store(false, Ordering::Relaxed);
             let after = golden(hwnd, query, role, offset);
@@ -1918,7 +1955,11 @@ mod tests {
                 let t = Instant::now();
                 crate::shot::element_model_matching(hwnd, 8, 0, None, None);
                 let ns = t.elapsed().as_nanos() as u64;
-                if force { raw.push(ns) } else { cached.push(ns) }
+                if force {
+                    raw.push(ns)
+                } else {
+                    cached.push(ns)
+                }
             }
         }
         FORCE_RAW_WALK.store(false, Ordering::Relaxed);
