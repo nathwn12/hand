@@ -38,6 +38,15 @@ const NEXT: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>Hand Next</title></head>
 <body><h1>Second page</h1><button id="other">Other</button></body></html>"#;
 
+const ASYNC: &str = r#"<!doctype html>
+<html><head><meta charset="utf-8"><title>Hand Async</title></head>
+<body><button id="ago" type="button">Go async</button>
+<script>
+  document.querySelector('#ago').addEventListener('click', function () {
+    setTimeout(function () { location.href = '/next'; }, 60);
+  });
+</script></body></html>"#;
+
 const MOTION: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>Hand Motion</title>
 <style>
@@ -119,6 +128,7 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
     let (status, body, content_type) = match path {
         "/" => ("200 OK", INDEX, "text/html; charset=utf-8"),
         "/next" => ("200 OK", NEXT, "text/html; charset=utf-8"),
+        "/async" => ("200 OK", ASYNC, "text/html; charset=utf-8"),
         "/motion" => ("200 OK", MOTION, "text/html; charset=utf-8"),
         "/noise" => ("200 OK", NOISE, "text/html; charset=utf-8"),
         "/missing" => (
@@ -671,4 +681,35 @@ fn missing_arg_reports_sorted_received_keys() {
         .filter_map(|v| v.as_str())
         .collect();
     assert_eq!(received, vec!["frame"]);
+}
+
+#[test]
+fn click_settles_async_handler_navigation() {
+    let fixture = Fixture::start();
+    let mut s = Session::spawn();
+    let nav = navigate_with_retry(&mut s, &format!("{}/async", fixture.base));
+    assert!(!is_error(&nav), "navigate failed: {}", text_of(&nav));
+    assert_eq!(structured(&nav)["title"].as_str(), Some("Hand Async"));
+    let snap = s.call("browser_snapshot", json!({}));
+    assert!(!is_error(&snap), "snapshot failed: {}", text_of(&snap));
+    let snap_sc = structured(&snap);
+    let nodes = snap_sc["nodes"].as_array().expect("snapshot nodes");
+    let button = nodes
+        .iter()
+        .find(|n| n["role"].as_str() == Some("button") && n["name"].as_str() == Some("Go async"))
+        .unwrap_or_else(|| panic!("the async button must be in the AX snapshot: {snap_sc}"));
+    let button_at = format!("@{}", button["ref"].as_str().expect("button ref"));
+    let click = s.call("browser_click", json!({"element": button_at}));
+    assert!(!is_error(&click), "click failed: {}", text_of(&click));
+    assert_eq!(structured(&click)["ok"].as_bool(), Some(true));
+    let dest = s.call(
+        "browser_evaluate",
+        json!({"expression": "[location.pathname, document.title]"}),
+    );
+    assert!(!is_error(&dest), "evaluate failed: {}", text_of(&dest));
+    assert_eq!(
+        structured(&dest)["value"],
+        json!(["/next", "Hand Next"]),
+        "a click whose handler navigates async must settle on the new page before returning: {dest}"
+    );
 }

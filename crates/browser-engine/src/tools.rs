@@ -5631,14 +5631,14 @@ fn with_actionability(mut reply: Value, a: &Value) -> Value {
 fn click_preflight_ref(id: &str) -> (String, String) {
     let rid = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".to_string());
     let expr = format!(
-        "((ref) => {{ const el = document.querySelector('[data-gladius-ref=\"' + ref + '\"]'); if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') {{ const h0 = location.href; try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} try {{ el.click(); }} catch (e) {{ return 'GLADIUS_HIDDEN'; }} try {{ return 'GLADIUS_FALLBACK:' + JSON.stringify({{h0: h0, h1: location.href, rs: document.readyState}}); }} catch (e) {{ return 'GLADIUS_FALLBACK'; }} }} try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try {{ hit = document.elementFromPoint(cx, cy); }} catch (e) {{ return 'GLADIUS_OCCLUDED'; }} if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; const tn = String(el.tagName || '').toUpperCase(); const tt = String(el.type || '').toLowerCase(); const nav = !!(el.closest && el.closest('a[href],area[href]')) || (tn === 'INPUT' && (tt === 'submit' || tt === 'image')) || (el.hasAttribute && el.hasAttribute('formaction')) || (tn === 'BUTTON' && !!el.form && (tt === '' || tt === 'submit')); return 'GLADIUS_POINT:' + JSON.stringify({{x: cx, y: cy, h0: location.href, nav: nav}}); }})({rid})"
+        "((ref) => {{ const el = document.querySelector('[data-gladius-ref=\"' + ref + '\"]'); if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') {{ const h0 = location.href; try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} try {{ el.click(); }} catch (e) {{ return 'GLADIUS_HIDDEN'; }} try {{ return 'GLADIUS_FALLBACK:' + JSON.stringify({{h0: h0, h1: location.href, rs: document.readyState}}); }} catch (e) {{ return 'GLADIUS_FALLBACK'; }} }} try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try {{ hit = document.elementFromPoint(cx, cy); }} catch (e) {{ return 'GLADIUS_OCCLUDED'; }} if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; const tn = String(el.tagName || '').toUpperCase(); const tt = String(el.type || '').toLowerCase(); let nav = !!(el.closest && el.closest('a[href],area[href]')) || (tn === 'INPUT' && (tt === 'submit' || tt === 'image')) || (el.hasAttribute && el.hasAttribute('formaction')) || (tn === 'BUTTON' && !!el.form && (tt === '' || tt === 'submit')); for (let n = el; n && n.nodeType === 1; n = n.parentElement) {{ if (n.onclick) {{ nav = true; break; }} }} return 'GLADIUS_POINT:' + JSON.stringify({{x: cx, y: cy, h0: location.href, nav: nav}}); }})({rid})"
     );
     (expr, rid)
 }
 
 fn click_preflight_sel(sel: &str) -> String {
     format!(
-        "(() => {{ const el = document.querySelector({sel}); if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') {{ const h0 = location.href; try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} try {{ el.click(); }} catch (e) {{ return 'GLADIUS_HIDDEN'; }} try {{ return 'GLADIUS_FALLBACK:' + JSON.stringify({{h0: h0, h1: location.href, rs: document.readyState}}); }} catch (e) {{ return 'GLADIUS_FALLBACK'; }} }} try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try {{ hit = document.elementFromPoint(cx, cy); }} catch (e) {{ return 'GLADIUS_OCCLUDED'; }} if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; const tn = String(el.tagName || '').toUpperCase(); const tt = String(el.type || '').toLowerCase(); const nav = !!(el.closest && el.closest('a[href],area[href]')) || (tn === 'INPUT' && (tt === 'submit' || tt === 'image')) || (el.hasAttribute && el.hasAttribute('formaction')) || (tn === 'BUTTON' && !!el.form && (tt === '' || tt === 'submit')); return 'GLADIUS_POINT:' + JSON.stringify({{x: cx, y: cy, h0: location.href, nav: nav}}); }})()"
+        "(() => {{ const el = document.querySelector({sel}); if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') {{ const h0 = location.href; try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} try {{ el.click(); }} catch (e) {{ return 'GLADIUS_HIDDEN'; }} try {{ return 'GLADIUS_FALLBACK:' + JSON.stringify({{h0: h0, h1: location.href, rs: document.readyState}}); }} catch (e) {{ return 'GLADIUS_FALLBACK'; }} }} try {{ el.scrollIntoView({{block: 'center'}}); }} catch (e) {{}} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try {{ hit = document.elementFromPoint(cx, cy); }} catch (e) {{ return 'GLADIUS_OCCLUDED'; }} if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; const tn = String(el.tagName || '').toUpperCase(); const tt = String(el.type || '').toLowerCase(); let nav = !!(el.closest && el.closest('a[href],area[href]')) || (tn === 'INPUT' && (tt === 'submit' || tt === 'image')) || (el.hasAttribute && el.hasAttribute('formaction')) || (tn === 'BUTTON' && !!el.form && (tt === '' || tt === 'submit')); for (let n = el; n && n.nodeType === 1; n = n.parentElement) {{ if (n.onclick) {{ nav = true; break; }} }} return 'GLADIUS_POINT:' + JSON.stringify({{x: cx, y: cy, h0: location.href, nav: nav}}); }})()"
     )
 }
 
@@ -5648,7 +5648,7 @@ fn click_preflight_sel(sel: &str) -> String {
 /// element's OWN root: `document.elementFromPoint` returns the shadow HOST
 /// for a shadow child, which would read as occluded.
 fn click_preflight_fn() -> &'static str {
-    r#"function() { const el = this; if (!el || !el.isConnected) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') { const h0 = location.href; try { el.scrollIntoView({block: 'center'}); } catch (e) {} try { el.click(); } catch (e) { return 'GLADIUS_HIDDEN'; } try { return 'GLADIUS_FALLBACK:' + JSON.stringify({h0: h0, h1: location.href, rs: document.readyState}); } catch (e) { return 'GLADIUS_FALLBACK'; } } try { el.scrollIntoView({block: 'center'}); } catch (e) {} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try { const root = el.getRootNode ? el.getRootNode() : document; hit = (root.elementFromPoint || document.elementFromPoint).call(root, cx, cy); } catch (e) { return 'GLADIUS_OCCLUDED'; } if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; const tn = String(el.tagName || '').toUpperCase(); const tt = String(el.type || '').toLowerCase(); const nav = !!(el.closest && el.closest('a[href],area[href]')) || (tn === 'INPUT' && (tt === 'submit' || tt === 'image')) || (el.hasAttribute && el.hasAttribute('formaction')) || (tn === 'BUTTON' && !!el.form && (tt === '' || tt === 'submit')); return 'GLADIUS_POINT:' + JSON.stringify({x: cx, y: cy, h0: location.href, nav: nav}); }"#
+    r#"function() { const el = this; if (!el || !el.isConnected) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') { const h0 = location.href; try { el.scrollIntoView({block: 'center'}); } catch (e) {} try { el.click(); } catch (e) { return 'GLADIUS_HIDDEN'; } try { return 'GLADIUS_FALLBACK:' + JSON.stringify({h0: h0, h1: location.href, rs: document.readyState}); } catch (e) { return 'GLADIUS_FALLBACK'; } } try { el.scrollIntoView({block: 'center'}); } catch (e) {} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try { const root = el.getRootNode ? el.getRootNode() : document; hit = (root.elementFromPoint || document.elementFromPoint).call(root, cx, cy); } catch (e) { return 'GLADIUS_OCCLUDED'; } if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; const tn = String(el.tagName || '').toUpperCase(); const tt = String(el.type || '').toLowerCase(); let nav = !!(el.closest && el.closest('a[href],area[href]')) || (tn === 'INPUT' && (tt === 'submit' || tt === 'image')) || (el.hasAttribute && el.hasAttribute('formaction')) || (tn === 'BUTTON' && !!el.form && (tt === '' || tt === 'submit')); for (let n = el; n && n.nodeType === 1; n = n.parentElement) { if (n.onclick) { nav = true; break; } } return 'GLADIUS_POINT:' + JSON.stringify({x: cx, y: cy, h0: location.href, nav: nav}); }"#
 }
 
 fn type_preflight_fn() -> &'static str {
@@ -5737,8 +5737,11 @@ async fn tool_click(
     }
     if let Some(id) = parse_ref(element) {
         let at_id = guard_ref(browser, "click", element, &id).await?;
-        let v = match resolve_ref_object(browser, "click", &id).await? {
-            Some(oid) => call_on_object(browser, &oid, click_preflight_fn(), vec![]).await?,
+        let oid = resolve_ref_object(browser, "click", &id).await?;
+        let v = match oid.as_deref() {
+            Some(object_id) => {
+                call_on_object(browser, object_id, click_preflight_fn(), vec![]).await?
+            }
             None => {
                 let (expr, _) = click_preflight_ref(&id);
                 browser.eval(&expr).await?
@@ -5764,6 +5767,11 @@ async fn tool_click(
                     .unwrap_or("")
                     .to_string();
                 let nav = pt.get("nav").and_then(|n| n.as_bool()).unwrap_or(true);
+                let nav = nav
+                    || match oid.as_deref() {
+                        Some(object_id) => browser.has_click_listener(None, object_id).await,
+                        None => false,
+                    };
                 let st = click_dispatch(
                     browser,
                     x,
@@ -5917,6 +5925,7 @@ async fn ax_click(
                 .unwrap_or("")
                 .to_string();
             let nav = pt.get("nav").and_then(|n| n.as_bool()).unwrap_or(true);
+            let nav = nav || browser.has_click_listener(hit.session.as_deref(), &oid).await;
             (x, y, h0, nav)
         }
         other => {
@@ -6938,12 +6947,13 @@ async fn ref_click_frame(
 ) -> Result<Value, ToolErr> {
     let at_id = guard_ref(browser, "click", element, id).await?;
     let session = browser.ref_session(id).await;
-    let v = match resolve_ref_object(browser, "click", id).await? {
-        Some(oid) => {
+    let oid = resolve_ref_object(browser, "click", id).await?;
+    let v = match oid.as_deref() {
+        Some(object_id) => {
             call_on_object_in(
                 browser,
                 session.as_deref(),
-                &oid,
+                object_id,
                 click_preflight_fn(),
                 vec![],
             )
@@ -6966,10 +6976,20 @@ async fn ref_click_frame(
         Some(s) if s.starts_with("GLADIUS_POINT:") => {
             let pt: Value = serde_json::from_str(&s["GLADIUS_POINT:".len()..])
                 .map_err(|_| ToolErr::fallback("click: no layout point".to_string()))?;
+            let nav = pt.get("nav").and_then(|n| n.as_bool()).unwrap_or(true);
+            let nav = nav
+                || match oid.as_deref() {
+                    Some(object_id) => {
+                        browser
+                            .has_click_listener(session.as_deref(), object_id)
+                            .await
+                    }
+                    None => false,
+                };
             (
                 pt.get("x").and_then(|n| n.as_f64()).unwrap_or(0.0),
                 pt.get("y").and_then(|n| n.as_f64()).unwrap_or(0.0),
-                pt.get("nav").and_then(|n| n.as_bool()).unwrap_or(true),
+                nav,
             )
         }
         Some("GLADIUS_NOTFOUND") => return Err(stale_gone("click", element, id)),
@@ -7025,12 +7045,17 @@ async fn ref_click_frame(
 /// (h1 != h0 or not complete -> straight to the event-driven load wait);
 /// otherwise a SHORT bounded quiet watch at 10 ms cadence for a late
 /// commit (measured: the selenium GET commits ~100 ms after dispatch).
-/// Elements navigable by default action (anchor, submit control,
-/// `formaction`; preflight `nav`) keep the full 120 ms watch. Other
-/// elements get 30 ms: a synchronous handler navigation already shows
-/// in the post-dispatch eval above, so only a late async commit needs
-/// the watch, and plain buttons (tab-01's new-tab, dlg-01's alert)
-/// return on the old page, unchanged.
+/// The full 120 ms watch runs when the click can reach a potential
+/// navigator: navigable by default action (anchor, submit control,
+/// `formaction`; preflight `nav`), an inline `onclick` on the element
+/// or an ancestor (also preflight `nav`), or a click listener found
+/// via CDP on the resolved node (ref/AX paths). Onset inside the watch
+/// (href or readyState change) goes straight to the load wait. Other
+/// elements get 30 ms: no handler can run, so a synchronous default
+/// navigation already shows in the post-dispatch eval above, and plain
+/// buttons (tab-01's new-tab, dlg-01's alert) return on the old page,
+/// unchanged. The bound is the contract: async navigation starting
+/// after the watch expires is eventual, not settled by this click.
 async fn click_settle(browser: &Browser, state: &str) {
     let st: Value = serde_json::from_str(state).unwrap_or(Value::Null);
     let h0 = st.get("h0").and_then(|v| v.as_str()).unwrap_or("");

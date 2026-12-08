@@ -228,7 +228,7 @@ Tests used `CARGO_TERM_COLOR=never` and captured all output to log files.
 Rows that ran: startup, handshake, browser, launcher, sizes.
 Desktop rows did not run in either run.
 The muted runs must not capture a visible window, so `run.mjs` gained `--skip-desktop`.
-Baseline measured at 2026-12-08T21:54:55Z; after measured at 2026-12-08T22:08:29Z.
+Baseline measured at 2026-12-08T21:54:55Z; after measured at 2026-12-08T22:16:15Z.
 Same host as the Machine table above. Every timing row is a median of 10.
 
 Launch-to-ready method (`benchmarks/perf/launch-bench.mjs`):
@@ -245,23 +245,30 @@ Launch-to-ready method (`benchmarks/perf/launch-bench.mjs`):
 
 | Metric (ms, median of 10) | Full baseline | Shell, pre-click | After: shell + click |
 | --- | ---: | ---: | ---: |
-| browser_navigate cold | 511.23 | 226.00 | 217.64 |
-| browser_navigate warm | 25.49 | 9.85 | 8.81 |
-| browser_snapshot | 8.26 | 6.42 | 6.26 |
-| browser_click | 133.43 | 132.58 | 39.66 |
-| browser_screenshot | 113.16 | 104.47 | 103.40 |
-| browser_evaluate | 0.60 | 0.66 | 0.55 |
-| browser_metrics | 2.30 | 2.21 | 1.65 |
-| browser_run 10 steps | 23.45 | 13.26 | 11.41 |
+| browser_navigate cold | 511.23 | 226.00 | 220.79 |
+| browser_navigate warm | 25.49 | 9.85 | 9.25 |
+| browser_snapshot | 8.26 | 6.42 | 6.28 |
+| browser_click | 133.43 | 132.58 | 131.82 |
+| browser_screenshot | 113.16 | 104.47 | 105.28 |
+| browser_evaluate | 0.60 | 0.66 | 0.56 |
+| browser_metrics | 2.30 | 2.21 | 1.69 |
+| browser_run 10 steps | 23.45 | 13.26 | 12.63 |
 
-Cold ranges: baseline 434.52-1453.37 ms; after 186.68-663.91 ms.
+Cold ranges: baseline 434.52-1453.37 ms; after 200.71-768.78 ms.
 The cold tail is wide in both columns, so read the median with the range.
-Click rung 1 (<65 ms) is measured: 39.66 ms, range 37.72-41.86 ms.
-The stretch rung (<26 ms) is not claimed.
+Click rung 1 (<65 ms) is lost in this round and is not claimed.
+A first version measured 39.66 ms by giving non-navigable elements a 30 ms watch.
+Cold verify found the counterexample: a JS handler that navigates async at 31-119 ms was missed.
+`tests/browser_live.rs::click_settles_async_handler_navigation` proves that case red, then green.
+The fixture button carries an inline `onclick`, so it takes the full watch again: 131.82 ms, range 129.36-134.83 ms.
+The shell gains above (cold, warm, launch) are kept.
 Click mechanism: `click_settle` polls a quiet window after dispatch.
-Navigable-by-default elements (anchor, submit control, `formaction`) keep 120 ms.
-Other elements get 30 ms, because synchronous handler navigation already shows in the post-dispatch eval.
-The preflight now reports that classification as `nav` in the point JSON.
+The full 120 ms watch runs for a potential navigator: default-action navigation,
+an inline `onclick` on the element or an ancestor, or a click listener found via CDP
+(`DOMDebugger.getEventListeners`) on the resolved node.
+Other elements get 30 ms, because no handler can run and a synchronous default
+navigation already shows in the post-dispatch eval.
+Navigation starting after the watch expires is eventual, not settled by the click.
 The shell zip is 127,876,264 bytes, SHA-256 `9655950d...a71e`, extracted into the versioned cache.
 Bench driver: warm-ping passed (exit 0).
 Browser-snapshot passed 100/100, p50 24.829 ms, p95 32.717 ms, max 41.981 ms (target 250 ms).

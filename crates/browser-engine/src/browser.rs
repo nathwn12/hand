@@ -2964,6 +2964,52 @@ impl Browser {
         .await
     }
 
+    /// True when the resolved element (or an ancestor, per CDP depth) carries
+    /// a click listener. Click settle uses this as the potential-navigator
+    /// signal: a handler can navigate async after dispatch, so its presence
+    /// keeps the full settle watch. Any CDP error reads as false; the
+    /// preflight default-action signal still applies on its own.
+    pub async fn has_click_listener(&self, session: Option<&str>, oid: &str) -> bool {
+        let params = json!({"objectId": oid, "depth": -1});
+        let got = match session {
+            Some(sid) => {
+                let shared = match self.shared().await {
+                    Ok(s) => s,
+                    Err(_) => return false,
+                };
+                let _ = send_raw(
+                    &shared,
+                    "DOMDebugger.enable",
+                    json!({}),
+                    Some(sid.to_string()),
+                )
+                .await;
+                send_raw(
+                    &shared,
+                    "DOMDebugger.getEventListeners",
+                    params,
+                    Some(sid.to_string()),
+                )
+                .await
+            }
+            None => {
+                let _ = self.command("DOMDebugger.enable", json!({}), true).await;
+                self.command("DOMDebugger.getEventListeners", params, true)
+                    .await
+            }
+        };
+        match got {
+            Ok(v) => v
+                .get("listeners")
+                .and_then(|l| l.as_array())
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .any(|l| l.get("type").and_then(|t| t.as_str()) == Some("click"))
+                }),
+            Err(_) => false,
+        }
+    }
+
     /// `Runtime.callFunctionOn` with explicit session routing. `Some(sid)` is a
     /// child session (an OOPIF target) whose object ids are session-scoped in
     /// CDP, so they must be called on exactly that session. `None` means the
