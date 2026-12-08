@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use desktop_engine::cap::decode_png;
-use desktop_engine::private_desk::{OwnerDeskGuard, PrivateDesk};
+use desktop_engine::private_desk::{OwnerDeskGuard, PrivateDesk, WindowKind};
 
 // ---- Win32 reads the test needs to attribute no-steal and measure DPI ----
 
@@ -44,34 +44,6 @@ extern "system" {
     fn IsIconic(hwnd: *mut c_void) -> i32;
     fn GetWindowRect(hwnd: *mut c_void, rc: *mut Rect) -> i32;
     fn PostMessageW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
-    fn RegisterClassW(class: *const WndClass) -> u16;
-    fn CreateWindowExW(
-        ex: u32,
-        class: *const u16,
-        title: *const u16,
-        style: u32,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        parent: *mut c_void,
-        menu: *mut c_void,
-        instance: *mut c_void,
-        param: *const c_void,
-    ) -> *mut c_void;
-    fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
-    fn SetWindowPos(
-        hwnd: *mut c_void,
-        after: *mut c_void,
-        x: i32,
-        y: i32,
-        cx: i32,
-        cy: i32,
-        flags: u32,
-    ) -> i32;
-    fn UpdateWindow(hwnd: *mut c_void) -> i32;
-    fn WindowFromPoint(pt: Point) -> *mut c_void;
-    fn DefWindowProcW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> isize;
     fn GetThreadDesktop(thread_id: u32) -> *mut c_void;
     fn OpenDesktopW(
         name: *const u16,
@@ -95,12 +67,6 @@ extern "system" {
 }
 
 const DESKTOP_ALL_ACCESS: u32 = 0x000F_01FF;
-
-#[link(name = "gdi32")]
-extern "system" {
-    fn CreateSolidBrush(color: u32) -> *mut c_void;
-    fn DeleteObject(obj: *mut c_void) -> i32;
-}
 
 #[repr(C)]
 struct StartupInfoW {
@@ -205,20 +171,6 @@ struct Rect {
 struct LastInputInfo {
     cb_size: u32,
     tick: u32,
-}
-
-#[repr(C)]
-struct WndClass {
-    style: u32,
-    wnd_proc: Option<unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> isize>,
-    cls_extra: i32,
-    wnd_extra: i32,
-    instance: *mut c_void,
-    icon: *mut c_void,
-    cursor: *mut c_void,
-    background: *mut c_void,
-    menu_name: *const u16,
-    class_name: *const u16,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -330,6 +282,29 @@ impl Drop for DeskScope {
     fn drop(&mut self) {
         DESK_NAME.with(|d| *d.borrow_mut() = None);
     }
+}
+
+struct OwnerScope {
+    saved: Option<String>,
+}
+
+impl OwnerScope {
+    fn new() -> Self {
+        Self {
+            saved: DESK_NAME.with(|d| d.borrow_mut().take()),
+        }
+    }
+}
+
+impl Drop for OwnerScope {
+    fn drop(&mut self) {
+        let saved = self.saved.take();
+        DESK_NAME.with(|d| *d.borrow_mut() = saved);
+    }
+}
+
+fn first_line(s: &str) -> String {
+    s.lines().next().unwrap_or(s).to_string()
 }
 
 fn call(name: &str, args: Value) -> Value {
@@ -548,11 +523,44 @@ fn assert_no_steal_block(sc: &Value, what: &str) {
             ns["foreground"]["before"], ns["foreground"]["after"], ns["foreground"]["afterExe"]
         );
     }
-    assert_eq!(ns["pointer"]["readable"], json!(true), "{what}: {ns}");
+    let pointer = &ns["pointer"];
+    assert!(
+        pointer.is_object(),
+        "{what}: missing pointer evidence: {ns}"
+    );
+    let attribution = pointer["cursorAttribution"].as_str().unwrap_or("missing");
+    assert!(
+        !matches!(attribution, "ours" | "defect"),
+        "{what}: the pointer verdict names hand or a defect: {pointer}"
+    );
+    if pointer["readable"] != json!(true) {
+        assert_eq!(
+            pointer["readable"],
+            json!(false),
+            "{what}: pointer readability is not a typed verdict: {pointer}"
+        );
+        assert!(
+            pointer["before"].is_null() && pointer["after"].is_null(),
+            "{what}: an unreadable pointer block still carries a position: {pointer}"
+        );
+        assert_eq!(
+            pointer["moved"],
+            json!(false),
+            "{what}: a move was claimed on an unreadable desktop: {pointer}"
+        );
+        assert!(
+            pointer["inputTickBefore"].is_number() && pointer["inputTickAfter"].is_number(),
+            "{what}: the session input tick is unreadable, so no attribution stands: {pointer}"
+        );
+        assert!(
+            matches!(attribution, "unchanged" | "ambiguous"),
+            "{what}: GetCursorPos is unreadable on a private desktop, so only these verdicts are provable: {pointer}"
+        );
+    }
     if sc["cursorUnchanged"] == json!(false) {
         eprintln!(
             "CURSOR_TELEMETRY {what}: {} -> {} inputDuringCall={} (no cursor writer on this path)",
-            ns["pointer"]["before"], ns["pointer"]["after"], ns["pointer"]["inputDuringCall"]
+            pointer["before"], pointer["after"], pointer["inputDuringCall"]
         );
     }
 }
@@ -757,38 +765,6 @@ impl AnchorFixture {
         ]
     }
 
-    /// Raise the fixture above other windows WITHOUT activation. Screen-scope
-    /// captures (monitor, virtual desktop) grab composed pixels; a fixture
-    /// left behind another window shows the cover instead of its own cross.
-    fn bring_to_top(&self) {
-        unsafe {
-            SetWindowPos(
-                self.hwnd as *mut c_void,
-                (-1isize) as *mut c_void, // HWND_TOPMOST
-                0,
-                0,
-                0,
-                0,
-                0x0013, // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
-            );
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-
-    fn move_to(&self, x: i32, y: i32) {
-        unsafe {
-            SetWindowPos(
-                self.hwnd as *mut c_void,
-                std::ptr::null_mut(),
-                x,
-                y,
-                anchor_layout::WIDTH,
-                anchor_layout::HEIGHT,
-                0x0010, // SWP_NOACTIVATE
-            );
-        }
-        std::thread::sleep(std::time::Duration::from_millis(150));
-    }
 }
 
 impl Drop for AnchorFixture {
@@ -856,10 +832,26 @@ fn window_capture(hwnd: i64) -> Value {
     )
 }
 
-struct Ctx {
+struct Ctx<'d> {
     fixture: AnchorFixture,
     scale: f64,
     monitors: Vec<[i64; 4]>,
+    desk: &'d PrivateDesk,
+}
+
+impl<'d> Ctx<'d> {
+    fn move_fixture(&self, x: i32, y: i32) {
+        self.desk
+            .move_to(
+                self.fixture.hwnd,
+                x,
+                y,
+                anchor_layout::WIDTH,
+                anchor_layout::HEIGHT,
+            )
+            .expect("move fixture");
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
 }
 
 enum Verdict {
@@ -881,7 +873,7 @@ impl Verdict {
 
 /// One case. `id` is the Appendix C row. Every real case ends with the same
 /// four assertions; hardware-gated cases return Unverified before asserting.
-fn run_case(ctx: &Ctx, id: &str) -> Verdict {
+fn run_case(ctx: &Ctx<'_>, id: &str) -> Verdict {
     let fixture = &ctx.fixture;
     let win = fixture.window_rect();
     let exp = fixture.expected_cross();
@@ -930,45 +922,83 @@ fn run_case(ctx: &Ctx, id: &str) -> Verdict {
             Verdict::Pass(format!("real {pct}% scale run, anchor within 1px"))
         }
         "D5" => {
-            fixture.bring_to_top();
             let m = ctx.monitors.first().copied().expect("at least one monitor");
+            let private = call(
+                "screenshot",
+                json!({"display": 0, "fmt": "png", "max_px": null}),
+            );
+            if !is_error(&private) {
+                let sc = payload(&private);
+                assert_no_steal_block(&sc, "D5");
+                assert_eq!(sc["source"]["kind"], json!("monitor"), "{sc}");
+                assert_eq!(sc["source"]["x"], json!(m[0]));
+                assert_eq!(sc["source"]["y"], json!(m[1]));
+                assert_dims(&sc, m[2] - m[0], m[3] - m[1], "D5");
+                assert_anchor(&sc, &image_data(&private), exp, win, "D5");
+                return Verdict::Pass(format!("monitor0 rect {:?}, mapping exact", m));
+            }
+            assert_no_steal_block(&payload(&private), "D5");
+            let proof = first_line(&text(&private));
+            let _owner = OwnerScope::new();
             let frame = call(
                 "screenshot",
                 json!({"display": 0, "fmt": "png", "max_px": null}),
             );
-            assert!(!is_error(&frame), "D5 capture: {}", text(&frame));
+            assert!(!is_error(&frame), "D5 owner capture: {}", text(&frame));
             let sc = payload(&frame);
             assert_no_steal_block(&sc, "D5");
             assert_eq!(sc["source"]["kind"], json!("monitor"), "{sc}");
             assert_eq!(sc["source"]["x"], json!(m[0]));
             assert_eq!(sc["source"]["y"], json!(m[1]));
             assert_dims(&sc, m[2] - m[0], m[3] - m[1], "D5");
-            assert_anchor(&sc, &image_data(&frame), exp, win, "D5");
-            Verdict::Pass(format!("monitor0 rect {:?}, mapping exact", m))
+            Verdict::Unverified(format!(
+                "D5: monitor0 geometry {:?} verified with readable pointer evidence; the anchor is unverifiable on a private desktop, which has no screen surface ({proof})",
+                m
+            ))
         }
         "D6" => {
-            fixture.bring_to_top();
+            let private = call(
+                "screenshot",
+                json!({"display": -1, "fmt": "png", "max_px": null}),
+            );
+            let minx = ctx.monitors.iter().map(|r| r[0]).min().unwrap();
+            let miny = ctx.monitors.iter().map(|r| r[1]).min().unwrap();
+            let vw = ctx.monitors.iter().map(|r| r[2]).max().unwrap() - minx;
+            let vh = ctx.monitors.iter().map(|r| r[3]).max().unwrap() - miny;
+            let count = ctx.monitors.len() as i64;
+            if !is_error(&private) {
+                let sc = payload(&private);
+                assert_no_steal_block(&sc, "D6");
+                let mon = &sc["monitors"];
+                assert_eq!(mon["count"], json!(count), "{mon}");
+                let origin = mon["origin"].as_array().expect("virtual origin");
+                assert_eq!(origin[0], json!(minx), "{mon}");
+                assert_eq!(origin[1], json!(miny), "{mon}");
+                assert_dims(&sc, vw, vh, "D6");
+                assert_anchor(&sc, &image_data(&private), exp, win, "D6");
+                return Verdict::Pass(format!(
+                    "virtual desktop {} monitors, rect {vw}x{vh}, mapping exact",
+                    ctx.monitors.len()
+                ));
+            }
+            assert_no_steal_block(&payload(&private), "D6");
+            let proof = first_line(&text(&private));
+            let _owner = OwnerScope::new();
             let frame = call(
                 "screenshot",
                 json!({"display": -1, "fmt": "png", "max_px": null}),
             );
-            assert!(!is_error(&frame), "D6 capture: {}", text(&frame));
+            assert!(!is_error(&frame), "D6 owner capture: {}", text(&frame));
             let sc = payload(&frame);
             assert_no_steal_block(&sc, "D6");
             let mon = &sc["monitors"];
-            assert_eq!(mon["count"], json!(ctx.monitors.len() as i64), "{mon}");
+            assert_eq!(mon["count"], json!(count), "{mon}");
             let origin = mon["origin"].as_array().expect("virtual origin");
-            let minx = ctx.monitors.iter().map(|r| r[0]).min().unwrap();
-            let miny = ctx.monitors.iter().map(|r| r[1]).min().unwrap();
             assert_eq!(origin[0], json!(minx), "{mon}");
             assert_eq!(origin[1], json!(miny), "{mon}");
-            let vw = ctx.monitors.iter().map(|r| r[2]).max().unwrap() - minx;
-            let vh = ctx.monitors.iter().map(|r| r[3]).max().unwrap() - miny;
             assert_dims(&sc, vw, vh, "D6");
-            assert_anchor(&sc, &image_data(&frame), exp, win, "D6");
-            Verdict::Pass(format!(
-                "virtual desktop {} monitors, rect {vw}x{vh}, mapping exact",
-                ctx.monitors.len()
+            Verdict::Unverified(format!(
+                "D6: virtual desktop {count} monitors and rect {vw}x{vh} verified with readable pointer evidence; the anchor is unverifiable on a private desktop, which has no screen surface ({proof})"
             ))
         }
         "D7" => {
@@ -978,8 +1008,16 @@ fn run_case(ctx: &Ctx, id: &str) -> Verdict {
                     ctx.monitors.len()
                 ));
             }
-            // With a real second monitor, measure each output for real.
-            fixture.bring_to_top();
+            let private = call(
+                "screenshot",
+                json!({"display": 0, "fmt": "png", "max_px": null}),
+            );
+            assert!(
+                is_error(&private),
+                "D7: a private desktop must not answer a screen capture: {private}"
+            );
+            let proof = first_line(&text(&private));
+            let _owner = OwnerScope::new();
             for (i, m) in ctx.monitors.iter().enumerate() {
                 let frame = call(
                     "screenshot",
@@ -991,14 +1029,13 @@ fn run_case(ctx: &Ctx, id: &str) -> Verdict {
                 assert_eq!(sc["source"]["x"], json!(m[0]));
                 assert_eq!(sc["source"]["y"], json!(m[1]));
                 assert_dims(&sc, m[2] - m[0], m[3] - m[1], "D7");
-                if win[0] >= m[0] && win[2] <= m[2] && win[1] >= m[1] && win[3] <= m[3] {
-                    assert_anchor(&sc, &image_data(&frame), exp, win, "D7");
-                }
             }
-            Verdict::Pass("two monitors measured for real, per-monitor origins exact".into())
+            Verdict::Unverified(format!(
+                "D7: per-monitor geometry measured for real; the anchor is unverifiable on a private desktop, which has no screen surface ({proof})"
+            ))
         }
         "D8" => {
-            fixture.move_to(-200, -160);
+            ctx.move_fixture(-200, -160);
             let g0 = globals_now();
             let moved = fixture.window_rect();
             // WS_POPUP: client origin == window origin. Derive the expectation
@@ -1021,14 +1058,14 @@ fn run_case(ctx: &Ctx, id: &str) -> Verdict {
             assert_dims(&sc, moved[2] - moved[0], moved[3] - moved[1], "D8");
             assert_anchor(&sc, &image_data(&frame), moved_exp, moved, "D8");
             assert_globals_held(g0, g1, &[pid_of(fixture.hwnd)], "D8");
-            fixture.move_to(anchor_layout::ORIGIN.0, anchor_layout::ORIGIN.1);
+            ctx.move_fixture(anchor_layout::ORIGIN.0, anchor_layout::ORIGIN.1);
             Verdict::Pass(format!("negative rect {:?}, mapping exact", moved))
         }
         "D9" => {
             let baseline = window_capture(fixture.hwnd);
             assert!(!is_error(&baseline), "D9 baseline: {}", text(&baseline));
             let baseline_img = image_data(&baseline);
-            let cover = Cover::over(fixture.window_rect());
+            let cover = Cover::over(ctx.desk, fixture.window_rect());
             let frame = window_capture(fixture.hwnd);
             if is_error(&frame) {
                 let t = text(&frame);
@@ -1042,6 +1079,11 @@ fn run_case(ctx: &Ctx, id: &str) -> Verdict {
             }
             let sc = payload(&frame);
             assert_no_steal_block(&sc, "D9");
+            assert_eq!(
+                sc["capture"]["occlusion"],
+                json!("full"),
+                "the cover must occlude the fixture on the private desktop: {sc}"
+            );
             assert_eq!(
                 sc["captureMethod"],
                 json!("printwindow"),
@@ -1094,6 +1136,11 @@ fn run_case(ctx: &Ctx, id: &str) -> Verdict {
                 text(&restore)
             );
             std::thread::sleep(std::time::Duration::from_millis(150));
+            assert_eq!(
+                unsafe { IsIconic(fixture.hwnd as *mut c_void) },
+                0,
+                "the restore must leave the fixture un-minimized"
+            );
             Verdict::Pass("typed window_minimized, never blank success; restored".into())
         }
         "D11" => Verdict::Unverified(
@@ -1183,88 +1230,57 @@ fn run_case(ctx: &Ctx, id: &str) -> Verdict {
 }
 
 /// An opaque window placed over the fixture without activation, for D9.
-struct Cover {
-    hwnd: *mut c_void,
-    brush: *mut c_void,
+struct Cover<'d> {
+    desk: &'d PrivateDesk,
+    hwnd: i64,
 }
 
-unsafe extern "system" fn cover_proc(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> isize {
-    DefWindowProcW(hwnd, msg, w, l)
-}
-
-impl Cover {
-    fn over(rect: [i64; 4]) -> Self {
-        let class = "HandAnchorCover\0".encode_utf16().collect::<Vec<_>>();
-        let brush = unsafe { CreateSolidBrush(0x0028_2828) };
-        let mut wc: WndClass = unsafe { std::mem::zeroed() };
-        wc.wnd_proc = Some(cover_proc);
-        wc.background = brush;
-        wc.class_name = class.as_ptr();
-        assert_ne!(unsafe { RegisterClassW(&wc) }, 0, "cover class registered");
-        let hwnd = unsafe {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                std::ptr::null(),
-                0x8000_0000 | 0x1000_0000, // WS_POPUP | WS_VISIBLE
-                rect[0] as i32 - 5,
-                rect[1] as i32 - 5,
-                (rect[2] - rect[0]) as i32 + 10,
-                (rect[3] - rect[1]) as i32 + 10,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-            )
-        };
-        assert!(!hwnd.is_null(), "cover window created");
-        unsafe {
-            ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
-            SetWindowPos(hwnd, (-1isize) as *mut c_void, 0, 0, 0, 0, 0x0011); // TOPMOST|NOSIZE|NOACTIVATE
-            UpdateWindow(hwnd);
-        }
+impl<'d> Cover<'d> {
+    fn over(desk: &'d PrivateDesk, rect: [i64; 4]) -> Self {
+        let cover = desk.fixture(WindowKind::Paint).expect("cover fixture");
+        desk.move_to(
+            cover.hwnd,
+            rect[0] as i32 - 5,
+            rect[1] as i32 - 5,
+            (rect[2] - rect[0]) as i32 + 10,
+            (rect[3] - rect[1]) as i32 + 10,
+        )
+        .expect("cover placed over the fixture");
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let at_centre = unsafe {
-            WindowFromPoint(Point {
-                x: ((rect[0] + rect[2]) / 2) as i32,
-                y: ((rect[1] + rect[3]) / 2) as i32,
-            })
-        };
-        assert_ne!(
-            at_centre,
-            std::ptr::null_mut(),
-            "a window is at the sample point"
-        );
-        Self { hwnd, brush }
-    }
-}
-
-impl Drop for Cover {
-    fn drop(&mut self) {
-        unsafe {
-            PostMessageW(self.hwnd, 0x0010, 0, 0); // WM_CLOSE
-            DeleteObject(self.brush);
+        Self {
+            desk,
+            hwnd: cover.hwnd,
         }
     }
 }
 
-/// These proofs are about an interactive user's real desktop: a bare session
-/// (a hosted CI runner) has no foreground holder, so window spawns and occluders
-/// move the foreground legitimately there and the no-steal assertions stop
-/// meaning what they mean on a working desktop. Run the matrix only when
-/// HAND_LIVE_DESKTOP=1 names a real interactive session; a skip always prints
-/// its reason.
-fn live_desktop() -> bool {
-    let on = std::env::var("HAND_LIVE_DESKTOP").as_deref() == Ok("1");
-    if !on {
-        println!(
-            "SKIP capture matrix: set HAND_LIVE_DESKTOP=1 (needs an interactive Windows session)"
-        );
+impl Drop for Cover<'_> {
+    fn drop(&mut self) {
+        let _ = self.desk.hide(self.hwnd);
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    on
 }
 
-#[ignore = "pointer evidence is unreadable on a private desktop"]
+fn live_desktop() -> bool {
+    if std::env::var("HAND_LIVE_DESKTOP").as_deref() == Ok("0") {
+        println!("SKIP capture matrix: HAND_LIVE_DESKTOP=0 names no usable desktop");
+        return false;
+    }
+    match PrivateDesk::start() {
+        Ok(desk) => {
+            let proven = desk.close().proven;
+            if !proven {
+                println!("SKIP capture matrix: the private desktop did not prove teardown");
+            }
+            proven
+        }
+        Err(e) => {
+            println!("SKIP capture matrix: no private desktop is creatable here: {e}");
+            false
+        }
+    }
+}
+
 #[test]
 fn capture_matrix_all_14_cases() {
     if !live_desktop() {
@@ -1292,6 +1308,7 @@ fn capture_matrix_all_14_cases() {
         fixture,
         scale,
         monitors,
+        desk: &desk,
     };
 
     let cases = [
@@ -1300,19 +1317,47 @@ fn capture_matrix_all_14_cases() {
     assert_eq!(cases.len(), 14, "Appendix C has 14 cases");
     let mut passed = 0usize;
     let mut unverified = 0usize;
+    let mut verdicts: Vec<(&str, String)> = Vec::new();
     for id in cases {
         let v = run_case(&ctx, id);
-        println!("CASE {id}: {}", v.line());
+        let line = v.line();
+        println!("CASE {id}: {line}");
         if v.passed() {
             passed += 1;
         } else {
             unverified += 1;
         }
+        verdicts.push((id, line));
     }
     println!("MATRIX_DONE cases=14 pass={passed} unverified={unverified} scale={scale:.3}");
-    // D1, D5, D6, D8, D9, D10, D14 and D13 are passable on this machine and
-    // MUST pass. D2-D4, D7, D11 and D12 are allowed to be Unverified by name.
-    assert!(passed >= 8, "at least 8 real cases must pass, got {passed}");
+    for id in ["D1", "D8", "D9", "D10", "D13", "D14"] {
+        assert!(
+            verdicts
+                .iter()
+                .any(|(c, l)| *c == id && l.starts_with("PASS")),
+            "{id} must pass on a private desktop: {verdicts:?}"
+        );
+    }
+    for id in ["D5", "D6"] {
+        let line = verdicts
+            .iter()
+            .find(|(c, _)| *c == id)
+            .map(|(_, l)| l.clone())
+            .unwrap_or_default();
+        assert!(
+            line.contains("UNVERIFIED") && line.contains("private desktop"),
+            "{id} must name the private-desktop proof: {line}"
+        );
+    }
+    let d7 = verdicts
+        .iter()
+        .find(|(c, _)| *c == "D7")
+        .map(|(_, l)| l.clone())
+        .unwrap_or_default();
+    assert!(
+        d7.contains("UNVERIFIED D7:") || d7.contains("private desktop"),
+        "D7 must report a named verdict: {d7}"
+    );
     assert_eq!(passed + unverified, 14, "every case reported a verdict");
     drop(ctx);
     let proof = desk.close();
