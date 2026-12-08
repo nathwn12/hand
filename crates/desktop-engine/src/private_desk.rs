@@ -20,13 +20,13 @@ use windows_sys::Win32::System::StationsAndDesktops::{
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClassNameW,
-    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindow, PeekMessageW, PostMessageW, PostThreadMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetAncestor,
+    GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsChild, IsWindow, PeekMessageW, PostMessageW, PostThreadMessageW,
     RegisterClassW, SetWindowPos,
-    ShowWindow, TranslateMessage, BS_PUSHBUTTON, ES_AUTOHSCROLL, PM_REMOVE, SMTO_ABORTIFHUNG,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SW_HIDE, WM_CLOSE, WM_PAINT, WM_QUIT,
-    WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, MSG, WNDCLASSW,
+    ShowWindow, TranslateMessage, BS_PUSHBUTTON, ES_AUTOHSCROLL, GA_ROOT, PM_REMOVE,
+    SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SW_HIDE, WM_CLOSE, WM_PAINT,
+    WM_QUIT, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, MSG, WNDCLASSW,
 };
 
 const DESKTOP_ALL_ACCESS: u32 = 0x000F_01FF;
@@ -66,8 +66,17 @@ pub enum WindowKind {
     Focus,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivateDeskErrorKind {
+    Desktop,
+    Window,
+    Focus,
+    Protocol,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrivateDeskError {
+    pub kind: PrivateDeskErrorKind,
     pub phase: &'static str,
     pub detail: String,
 }
@@ -80,15 +89,20 @@ impl fmt::Display for PrivateDeskError {
 
 impl std::error::Error for PrivateDeskError {}
 
-fn err(phase: &'static str, detail: impl Into<String>) -> PrivateDeskError {
+fn err(kind: PrivateDeskErrorKind, phase: &'static str, detail: impl Into<String>) -> PrivateDeskError {
     PrivateDeskError {
+        kind,
         phase,
         detail: detail.into(),
     }
 }
 
-fn last_error(phase: &'static str, call: &str) -> PrivateDeskError {
-    err(phase, format!("{call} failed (GetLastError={})", unsafe { GetLastError() }))
+fn last_error(kind: PrivateDeskErrorKind, phase: &'static str, call: &str) -> PrivateDeskError {
+    err(
+        kind,
+        phase,
+        format!("{call} failed (GetLastError={})", unsafe { GetLastError() }),
+    )
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -122,6 +136,40 @@ unsafe fn set_focus(hwnd: HWND) -> Option<HWND> {
     };
     let call: SetFocusFn = std::mem::transmute(address);
     Some(call(hwnd))
+}
+
+unsafe fn focus_on_thread(desk: HANDLE, hwnd: HWND) -> Result<i64, String> {
+    if IsWindow(hwnd) == 0 {
+        return Err(format!("focus target {} is gone", hwnd as i64));
+    }
+    let mut pid = 0u32;
+    let owner_thread = GetWindowThreadProcessId(hwnd, &mut pid);
+    if owner_thread != GetCurrentThreadId() {
+        return Err(format!(
+            "focus target {} belongs to thread {owner_thread}, not to the desk window thread",
+            hwnd as i64
+        ));
+    }
+    let Some(previous) = set_focus(hwnd) else {
+        return Err("the focus writer is not available in this process".to_string());
+    };
+    let focused = GetFocus();
+    let landed = focused == hwnd || IsChild(hwnd, focused) != 0;
+    if !landed {
+        return Err(format!(
+            "the focus did not land: the focused window is {}, the target was {}",
+            focused as i64,
+            hwnd as i64
+        ));
+    }
+    let root = GetAncestor(focused, GA_ROOT) as i64;
+    if !enum_desktop(desk).contains(&root) {
+        return Err(format!(
+            "the focused window {} is not on this private desktop",
+            focused as i64
+        ));
+    }
+    Ok(previous as i64)
 }
 
 unsafe extern "system" fn enum_cb(hwnd: HWND, l: LPARAM) -> i32 {
@@ -511,12 +559,7 @@ fn thread_main(
                     let _ = reply.send(result);
                 }
                 Ok(Command::Focus { hwnd, reply }) => {
-                    let previous = set_focus(hwnd as HWND).unwrap_or(std::ptr::null_mut());
-                    let _ = reply.send(if IsWindow(hwnd as HWND) != 0 {
-                        Ok(previous as i64)
-                    } else {
-                        Err(format!("focus target {hwnd} is gone"))
-                    });
+                    let _ = reply.send(focus_on_thread(desk, hwnd as HWND));
                 }
                 Ok(Command::Focused { reply }) => {
                     let _ = reply.send(GetFocus() as i64);
@@ -635,11 +678,33 @@ pub struct TeardownProof {
     pub desktop_empty: bool,
     pub thread_joined: bool,
     pub caller_restored: bool,
+    pub thread_restored: bool,
+    pub shutdown_answered: bool,
     pub desktop_closed: bool,
     pub close_error: u32,
     pub open_after_close_null: bool,
     pub processes_started: usize,
     pub proven: bool,
+}
+
+impl TeardownProof {
+    pub fn published_fields_ok(&self) -> bool {
+        self.shutdown_answered
+            && self.thread_joined
+            && self.caller_restored
+            && self.thread_restored
+            && self.desktop_empty
+            && self.windows_created > 0
+            && self.windows_created == self.windows_destroyed
+            && self.desktop_closed
+            && self.close_error == 0
+            && self.open_after_close_null
+    }
+
+    pub fn finalize(mut self) -> Self {
+        self.proven = self.published_fields_ok();
+        self
+    }
 }
 
 pub struct PrivateDesk {
@@ -659,7 +724,7 @@ impl PrivateDesk {
         let name_w = wide(&name);
         let owner = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
         if owner.is_null() {
-            return Err(last_error("start", "GetThreadDesktop"));
+            return Err(last_error(PrivateDeskErrorKind::Desktop, "start", "GetThreadDesktop"));
         }
         let desk = unsafe {
             CreateDesktopW(
@@ -672,7 +737,7 @@ impl PrivateDesk {
             )
         };
         if desk.is_null() {
-            return Err(last_error("start", "CreateDesktopW"));
+            return Err(last_error(PrivateDeskErrorKind::Desktop, "start", "CreateDesktopW"));
         }
         let (tx, rx) = mpsc::channel();
         let owner_bits = owner as usize;
@@ -697,7 +762,7 @@ impl PrivateDesk {
         };
         if !ok {
             desk.shutdown();
-            return Err(err("start", "private desktop setup timed out"));
+            return Err(err(PrivateDeskErrorKind::Desktop, "start", "private desktop setup timed out"));
         }
         Ok(desk)
     }
@@ -711,11 +776,11 @@ impl PrivateDesk {
         names
             .get(&hwnd)
             .cloned()
-            .ok_or_else(|| err("desktop_name_of", format!("unknown hwnd {hwnd}")))
+            .ok_or_else(|| err(PrivateDeskErrorKind::Window, "desktop_name_of", format!("unknown hwnd {hwnd}")))
     }
 
     pub fn fixture(&self, kind: WindowKind) -> Result<PrivateWindow, PrivateDeskError> {
-        let tx = self.tx.as_ref().ok_or_else(|| err("fixture", "desk is shut down"))?;
+        let tx = self.tx.as_ref().ok_or_else(|| err(PrivateDeskErrorKind::Window, "fixture", "desk is shut down"))?;
         let (reply_tx, reply_rx) = mpsc::channel();
         let title = format!("hand_private_{}_{}", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst));
         tx.send(Command::Create {
@@ -723,11 +788,11 @@ impl PrivateDesk {
             title,
             reply: reply_tx,
         })
-        .map_err(|_| err("fixture", "window thread stopped"))?;
+        .map_err(|_| err(PrivateDeskErrorKind::Window, "fixture", "window thread stopped"))?;
         let data = reply_rx
             .recv_timeout(COMMAND_TIMEOUT)
-            .map_err(|_| err("fixture", "window creation timed out"))?
-            .map_err(|e| err("fixture", e))?;
+            .map_err(|_| err(PrivateDeskErrorKind::Window, "fixture", "window creation timed out"))?
+            .map_err(|e| err(PrivateDeskErrorKind::Window, "fixture", e))?;
         NAMES
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -744,7 +809,7 @@ impl PrivateDesk {
     }
 
     pub fn move_to(&self, hwnd: i64, x: i32, y: i32, w: i32, h: i32) -> Result<Rect, PrivateDeskError> {
-        let tx = self.tx.as_ref().ok_or_else(|| err("move_to", "desk is shut down"))?;
+        let tx = self.tx.as_ref().ok_or_else(|| err(PrivateDeskErrorKind::Window, "move_to", "desk is shut down"))?;
         let (reply_tx, reply_rx) = mpsc::channel();
         tx.send(Command::Move {
             hwnd,
@@ -754,50 +819,50 @@ impl PrivateDesk {
             h,
             reply: reply_tx,
         })
-        .map_err(|_| err("move_to", "window thread stopped"))?;
+        .map_err(|_| err(PrivateDeskErrorKind::Window, "move_to", "window thread stopped"))?;
         let (dwm, _) = reply_rx
             .recv_timeout(COMMAND_TIMEOUT)
-            .map_err(|_| err("move_to", "move timed out"))?
-            .map_err(|e| err("move_to", e))?;
+            .map_err(|_| err(PrivateDeskErrorKind::Window, "move_to", "move timed out"))?
+            .map_err(|e| err(PrivateDeskErrorKind::Window, "move_to", e))?;
         Ok(dwm)
     }
 
     pub fn focus(&self, hwnd: i64) -> Result<i64, PrivateDeskError> {
-        let tx = self.tx.as_ref().ok_or_else(|| err("focus", "desk is shut down"))?;
+        let tx = self.tx.as_ref().ok_or_else(|| err(PrivateDeskErrorKind::Focus, "focus", "desk is shut down"))?;
         let (reply_tx, reply_rx) = mpsc::channel();
         tx.send(Command::Focus { hwnd, reply: reply_tx })
-            .map_err(|_| err("focus", "window thread stopped"))?;
+            .map_err(|_| err(PrivateDeskErrorKind::Focus, "focus", "window thread stopped"))?;
         reply_rx
             .recv_timeout(COMMAND_TIMEOUT)
-            .map_err(|_| err("focus", "focus timed out"))?
-            .map_err(|e| err("focus", e))
+            .map_err(|_| err(PrivateDeskErrorKind::Focus, "focus", "focus timed out"))?
+            .map_err(|e| err(PrivateDeskErrorKind::Focus, "focus", e))
     }
 
     pub fn focused(&self) -> Result<i64, PrivateDeskError> {
-        let tx = self.tx.as_ref().ok_or_else(|| err("focused", "desk is shut down"))?;
+        let tx = self.tx.as_ref().ok_or_else(|| err(PrivateDeskErrorKind::Focus, "focused", "desk is shut down"))?;
         let (reply_tx, reply_rx) = mpsc::channel();
         tx.send(Command::Focused { reply: reply_tx })
-            .map_err(|_| err("focused", "window thread stopped"))?;
+            .map_err(|_| err(PrivateDeskErrorKind::Focus, "focused", "window thread stopped"))?;
         reply_rx
             .recv_timeout(COMMAND_TIMEOUT)
-            .map_err(|_| err("focused", "focus query timed out"))
+            .map_err(|_| err(PrivateDeskErrorKind::Focus, "focused", "focus query timed out"))
     }
 
     pub fn hide(&self, hwnd: i64) -> Result<(), PrivateDeskError> {
-        let tx = self.tx.as_ref().ok_or_else(|| err("hide", "desk is shut down"))?;
+        let tx = self.tx.as_ref().ok_or_else(|| err(PrivateDeskErrorKind::Window, "hide", "desk is shut down"))?;
         let (reply_tx, reply_rx) = mpsc::channel();
         tx.send(Command::Hide { hwnd, reply: reply_tx })
-            .map_err(|_| err("hide", "window thread stopped"))?;
+            .map_err(|_| err(PrivateDeskErrorKind::Window, "hide", "window thread stopped"))?;
         reply_rx
             .recv_timeout(COMMAND_TIMEOUT)
-            .map_err(|_| err("hide", "hide timed out"))?
-            .map_err(|e| err("hide", e))?;
+            .map_err(|_| err(PrivateDeskErrorKind::Window, "hide", "hide timed out"))?
+            .map_err(|e| err(PrivateDeskErrorKind::Window, "hide", e))?;
         Ok(())
     }
 
     pub fn enter(&self) -> Result<(), PrivateDeskError> {
         if unsafe { SetThreadDesktop(self.desk) } == 0 {
-            return Err(last_error("enter", "SetThreadDesktop"));
+            return Err(last_error(PrivateDeskErrorKind::Desktop, "enter", "SetThreadDesktop"));
         }
         self.entered.set(true);
         Ok(())
@@ -805,7 +870,7 @@ impl PrivateDesk {
 
     pub fn leave(&self) -> Result<(), PrivateDeskError> {
         if unsafe { SetThreadDesktop(self.owner) } == 0 {
-            return Err(last_error("leave", "SetThreadDesktop"));
+            return Err(last_error(PrivateDeskErrorKind::Desktop, "leave", "SetThreadDesktop"));
         }
         self.entered.set(false);
         Ok(())
@@ -881,6 +946,7 @@ impl PrivateDesk {
             loop {
                 closed = unsafe { CloseDesktop(self.desk) } != 0;
                 if closed {
+                    close_error = 0;
                     break;
                 }
                 close_error = unsafe { GetLastError() };
@@ -903,27 +969,23 @@ impl PrivateDesk {
                 thread::sleep(Duration::from_millis(25));
             }
         }
-        let proven = received
-            && joined
-            && caller_restored
-            && thread_done.restored
-            && thread_done.desktop_empty
-            && thread_done.created == thread_done.destroyed
-            && thread_done.created > 0
-            && closed
-            && open_null;
-        self.proof = Some(TeardownProof {
-            windows_created: thread_done.created,
-            windows_destroyed: thread_done.destroyed,
-            desktop_empty: thread_done.desktop_empty,
-            thread_joined: joined,
-            caller_restored,
-            desktop_closed: closed,
-            close_error,
-            open_after_close_null: open_null,
-            processes_started: 0,
-            proven,
-        });
+        self.proof = Some(
+            TeardownProof {
+                windows_created: thread_done.created,
+                windows_destroyed: thread_done.destroyed,
+                desktop_empty: thread_done.desktop_empty,
+                thread_joined: joined,
+                caller_restored,
+                thread_restored: thread_done.restored,
+                shutdown_answered: received,
+                desktop_closed: closed,
+                close_error,
+                open_after_close_null: open_null,
+                processes_started: 0,
+                proven: false,
+            }
+            .finalize(),
+        );
     }
 }
 
@@ -947,7 +1009,7 @@ pub fn request_paint(hwnd: i64) -> Result<(), PrivateDeskError> {
         )
     };
     if answered == 0 {
-        return Err(err("request_paint", format!("timed out for hwnd {hwnd}")));
+        return Err(err(PrivateDeskErrorKind::Window, "request_paint", format!("timed out for hwnd {hwnd}")));
     }
     Ok(())
 }
@@ -968,5 +1030,82 @@ mod tests {
         assert_eq!(PrivateDesk::desktop_name_of(w.hwnd).expect("name"), desk.name());
         let proof = desk.close();
         assert!(proof.proven, "{proof:?}");
+    }
+
+    #[test]
+    fn harness_contract_proves_private_windows_and_teardown() {
+        let desk = PrivateDesk::start().expect("private desk");
+        let paint = desk.fixture(WindowKind::Paint).expect("paint fixture");
+        let controls = desk.fixture(WindowKind::Controls).expect("controls fixture");
+        let movable = desk.fixture(WindowKind::Resizable).expect("resizable fixture");
+        let focusable = desk.fixture(WindowKind::Focus).expect("focus fixture");
+        for window in [&paint, &controls, &movable, &focusable] {
+            let m = desk.membership(window.hwnd);
+            assert_eq!(
+                m,
+                Membership {
+                    absent_from_owner_enum_windows: true,
+                    present_in_private_enum_desktop_windows: true,
+                }
+            );
+        }
+        assert_eq!(PrivateDesk::class_of(controls.button.expect("button")), "Button");
+        assert_eq!(PrivateDesk::class_of(controls.edit.expect("edit")), "Edit");
+        let moved = desk.move_to(movable.hwnd, 140, 90, 420, 300).expect("move_to");
+        assert_eq!(moved.left, 147);
+        let button = focusable.button.expect("focus button");
+        desk.focus(button).expect("focus");
+        assert_eq!(desk.focused().expect("focused hwnd"), button);
+        let proof = desk.close();
+        assert!(proof.proven, "{proof:?}");
+        assert!(proof.published_fields_ok(), "{proof:?}");
+    }
+
+    #[test]
+    fn focus_failure_returns_a_typed_error() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+        let desk = PrivateDesk::start().expect("private desk");
+        let w = desk.fixture(WindowKind::Focus).expect("focus fixture");
+        let button = w.button.expect("focus button");
+        let before = desk.focused().expect("focused before");
+        unsafe {
+            EnableWindow(button as _, 0);
+        }
+        let error = desk.focus(button).expect_err("a disabled control cannot take focus");
+        assert_eq!(error.kind, PrivateDeskErrorKind::Focus);
+        assert_eq!(error.phase, "focus");
+        assert!(
+            error.detail.contains("the focus did not land"),
+            "{error:?}"
+        );
+        assert_eq!(desk.focused().expect("focused after"), before);
+        let proof = desk.close();
+        assert!(proof.proven, "{proof:?}");
+    }
+
+    #[test]
+    fn teardown_proven_follows_only_the_published_fields() {
+        let all_true = TeardownProof {
+            windows_created: 2,
+            windows_destroyed: 2,
+            desktop_empty: true,
+            thread_joined: true,
+            caller_restored: true,
+            thread_restored: true,
+            shutdown_answered: true,
+            desktop_closed: true,
+            close_error: 0,
+            open_after_close_null: true,
+            processes_started: 0,
+            proven: false,
+        };
+        let proof = all_true.clone().finalize();
+        assert!(proof.proven, "{proof:?}");
+        assert!(proof.published_fields_ok(), "{proof:?}");
+        let mut broken = all_true;
+        broken.thread_restored = false;
+        let proof = broken.finalize();
+        assert!(!proof.proven, "{proof:?}");
+        assert!(!proof.published_fields_ok(), "{proof:?}");
     }
 }
