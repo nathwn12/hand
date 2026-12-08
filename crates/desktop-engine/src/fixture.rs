@@ -622,7 +622,8 @@ impl Fixture {
 
     pub fn private() -> Self {
         let desk = crate::private_desk::PrivateDesk::start().expect("private desktop must start");
-        desk.enter().expect("test thread must enter private desktop");
+        desk.enter()
+            .expect("test thread must enter private desktop");
         let mut f = Self::new();
         f.desk = Some(desk);
         f
@@ -757,7 +758,8 @@ impl MessageWindow {
 
     pub fn private() -> Self {
         let desk = crate::private_desk::PrivateDesk::start().expect("private desktop must start");
-        desk.enter().expect("test thread must enter private desktop");
+        desk.enter()
+            .expect("test thread must enter private desktop");
         let mut w = Self::new();
         w.desk = Some(desk);
         w

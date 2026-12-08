@@ -37,7 +37,9 @@ fn report_guard(label: &str, change: &desktop_engine::private_desk::OwnerChange)
 fn private_desk_harness_contract() {
     let guard = OwnerDeskGuard::start();
     let focus_desk = PrivateDesk::start().expect("focus desk");
-    let focus_window = focus_desk.fixture(WindowKind::Focus).expect("focus fixture");
+    let focus_window = focus_desk
+        .fixture(WindowKind::Focus)
+        .expect("focus fixture");
     assert_membership(&focus_desk, focus_window.hwnd);
     let button = focus_window.button.expect("focus button");
     let previous = focus_desk.focus(button).expect("focus");
@@ -48,7 +50,9 @@ fn private_desk_harness_contract() {
     assert!(focus_proof.proven, "{focus_proof:?}");
 
     let paint_desk = PrivateDesk::start().expect("paint desk");
-    let paint = paint_desk.fixture(WindowKind::Paint).expect("paint fixture");
+    let paint = paint_desk
+        .fixture(WindowKind::Paint)
+        .expect("paint fixture");
     assert_membership(&paint_desk, paint.hwnd);
     assert_eq!(
         PrivateDesk::desktop_name_of(paint.hwnd).expect("desktop name"),
@@ -72,7 +76,9 @@ fn private_desk_harness_contract() {
     assert!(paint_proof.proven, "{paint_proof:?}");
 
     let controls_desk = PrivateDesk::start().expect("controls desk");
-    let controls = controls_desk.fixture(WindowKind::Controls).expect("controls fixture");
+    let controls = controls_desk
+        .fixture(WindowKind::Controls)
+        .expect("controls fixture");
     assert_membership(&controls_desk, controls.hwnd);
     let native_button = controls.button.expect("button hwnd");
     let edit = controls.edit.expect("edit hwnd");
@@ -83,10 +89,14 @@ fn private_desk_harness_contract() {
     assert!(controls_proof.proven, "{controls_proof:?}");
 
     let move_desk = PrivateDesk::start().expect("move desk");
-    let movable = move_desk.fixture(WindowKind::Resizable).expect("resizable fixture");
+    let movable = move_desk
+        .fixture(WindowKind::Resizable)
+        .expect("resizable fixture");
     assert_membership(&move_desk, movable.hwnd);
     let before = PrivateDesk::window_rect(movable.hwnd);
-    let after = move_desk.move_to(movable.hwnd, 140, 90, 420, 300).expect("move_to");
+    let after = move_desk
+        .move_to(movable.hwnd, 140, 90, 420, 300)
+        .expect("move_to");
     let exact = PrivateDesk::window_rect(movable.hwnd);
     println!("MOVE_RESIZE before={before:?} after={after:?} window_rect={exact:?}");
     assert_eq!(exact.left, 140);

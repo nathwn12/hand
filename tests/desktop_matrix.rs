@@ -45,12 +45,7 @@ extern "system" {
     fn GetWindowRect(hwnd: *mut c_void, rc: *mut Rect) -> i32;
     fn PostMessageW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
     fn GetThreadDesktop(thread_id: u32) -> *mut c_void;
-    fn OpenDesktopW(
-        name: *const u16,
-        flags: u32,
-        inherit: i32,
-        access: u32,
-    ) -> *mut c_void;
+    fn OpenDesktopW(name: *const u16, flags: u32, inherit: i32, access: u32) -> *mut c_void;
     fn CloseDesktop(handle: *mut c_void) -> i32;
     fn SetThreadDesktop(handle: *mut c_void) -> i32;
 }
@@ -764,7 +759,6 @@ impl AnchorFixture {
             rc.bottom as i64,
         ]
     }
-
 }
 
 impl Drop for AnchorFixture {
@@ -1412,11 +1406,7 @@ fn conf_call(s: &mut common::Session, name: &str, args: serde_json::Value) -> se
 
 fn conf_call_local(name: &str, args: serde_json::Value) -> serde_json::Value {
     let frame = call(name, args);
-    assert!(
-        !is_error(&frame),
-        "{name} failed: {}",
-        text(&frame)
-    );
+    assert!(!is_error(&frame), "{name} failed: {}", text(&frame));
     payload(&frame)
 }
 

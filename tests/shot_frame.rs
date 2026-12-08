@@ -241,7 +241,9 @@ fn minimized_target_refuses_without_a_restore() {
     let _g = serial();
     let (guard, desk) = desk_start();
     let f = fixture(&desk, 160, 160, 200, 160);
-    unsafe { ShowWindow(f.hwnd as *mut c_void, SW_MINIMIZE); }
+    unsafe {
+        ShowWindow(f.hwnd as *mut c_void, SW_MINIMIZE);
+    }
     thread::sleep(Duration::from_millis(150));
     let out = call(
         "screenshot",
@@ -387,7 +389,8 @@ fn identity_survives_ten_seconds_and_a_focus_change() {
     let (guard, desk) = desk_start();
     let f = fixture(&desk, 260, 260, 300, 220);
     let other = desk.fixture(WindowKind::Focus).expect("focus fixture");
-    desk.move_to(other.hwnd, 280, 280, 300, 220).expect("move_to");
+    desk.move_to(other.hwnd, 280, 280, 300, 220)
+        .expect("move_to");
     let first = structured(&call(
         "screenshot",
         json!({"target": {"hwnd": f.hwnd}, "max_px": null, "fmt": "png"}),

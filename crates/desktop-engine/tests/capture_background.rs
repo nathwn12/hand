@@ -10,11 +10,11 @@
 //! against the same memory-DC PrintWindow render a foreground capture uses.
 
 use desktop_engine::cap::Img;
-use desktop_engine::private_desk::{self, WindowKind};
 use desktop_engine::no_steal::{
     assemble_pointer_facts, classify_pointer, delivery_mark, pointer_test_decision,
     PointerAttribution, PointerEvidence, PointerTestDecision,
 };
+use desktop_engine::private_desk::{self, WindowKind};
 use serde_json::json;
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -204,13 +204,8 @@ fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
     let probe_h = warm["image"]["h"].as_i64().expect("image height");
     assert!(probe_w > 0 && probe_h > 0, "a frame was produced: {warm}");
     let probe_flags = warm["capture"]["print_flags"].as_u64().unwrap_or(0) as u32;
-    let _pre_settled = settled_frame(
-        fixture.hwnd,
-        probe_w as i32,
-        probe_h as i32,
-        probe_flags,
-    )
-    .expect("the fixture reached a stable frame");
+    let _pre_settled = settled_frame(fixture.hwnd, probe_w as i32, probe_h as i32, probe_flags)
+        .expect("the fixture reached a stable frame");
     let _ = std::fs::remove_file(&warm_path);
 
     let path = out_path();
@@ -226,13 +221,9 @@ fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
     )
     .expect("tool answered");
     let out = frame["result"]["structuredContent"].clone();
-    let (reference, comparisons) = settled_frame(
-        fixture.hwnd,
-        probe_w as i32,
-        probe_h as i32,
-        probe_flags,
-    )
-    .expect("the fixture reached a stable frame");
+    let (reference, comparisons) =
+        settled_frame(fixture.hwnd, probe_w as i32, probe_h as i32, probe_flags)
+            .expect("the fixture reached a stable frame");
     let z_after = unsafe { GetWindow(fixture.hwnd as *mut c_void, GW_HWNDPREV) as i64 };
     let private_fg_after = foreground();
     desk.leave().expect("leave private desktop");
@@ -244,11 +235,7 @@ fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
     assert_eq!(out["capture"]["frame"], json!("window"), "{out}");
     assert_eq!(out["foregroundUnchanged"], json!(true), "{out}");
     assert_eq!(out["cursorUnchanged"], json!(true), "{out}");
-    assert_ne!(
-        out["foreground"]["target"],
-        json!(fixture.hwnd),
-        "{out}"
-    );
+    assert_ne!(out["foreground"]["target"], json!(fixture.hwnd), "{out}");
     assert_eq!(foreground(), owner_fg, "owner's foreground never changed");
     assert_no_unattributed_pointer_move(cursor_before, tick_before, mark);
 
