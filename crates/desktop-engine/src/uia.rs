@@ -111,6 +111,34 @@ const SCROLL_SMALL_INCREMENT: i32 = 4;
 /// SetFocus(3) through GetCurrentPattern(16), the cached variants, and the
 /// per-property getters up to CurrentIsEnabled(28)).
 const IDX_CURRENT_IS_ENABLED: usize = 28;
+/// IUIAutomation: CreateTreeWalker(13), CreateCacheRequest(20), CreateTrueCondition(21).
+const IDX_CREATE_TREE_WALKER: usize = 13;
+const IDX_CREATE_TRUE_CONDITION: usize = 21;
+const IDX_CREATE_CACHE_REQUEST: usize = 20;
+/// IUIAutomationCacheRequest: AddProperty(3), AddPattern(4), put_AutomationElementMode(11).
+const IDX_ADD_PROPERTY: usize = 3;
+const IDX_ADD_PATTERN: usize = 4;
+const IDX_SET_AUTOMATION_ELEMENT_MODE: usize = 11;
+/// IUIAutomationTreeWalker BuildCache variants: FirstChild(10), NextSibling(12).
+const IDX_FIRST_CHILD_BUILD_CACHE: usize = 10;
+const IDX_NEXT_SIBLING_BUILD_CACHE: usize = 12;
+/// IUIAutomationElement cached getters and GetCachedPattern(17).
+const IDX_GET_CACHED_PATTERN: usize = 17;
+const IDX_CACHED_CONTROL_TYPE: usize = 53;
+const IDX_CACHED_NAME: usize = 55;
+const IDX_CACHED_IS_ENABLED: usize = 60;
+const IDX_CACHED_AUTOMATION_ID: usize = 61;
+const IDX_CACHED_IS_OFFSCREEN: usize = 70;
+const IDX_CACHED_BOUNDING_RECT: usize = 75;
+/// UIAutomation property IDs (windows 0.58 generated constants).
+const UIA_BOUNDING_RECTANGLE_PROPERTY_ID: i32 = 30001;
+const UIA_CONTROL_TYPE_PROPERTY_ID: i32 = 30003;
+const UIA_NAME_PROPERTY_ID: i32 = 30005;
+const UIA_IS_ENABLED_PROPERTY_ID: i32 = 30010;
+const UIA_AUTOMATION_ID_PROPERTY_ID: i32 = 30011;
+const UIA_IS_OFFSCREEN_PROPERTY_ID: i32 = 30022;
+/// AutomationElementMode_Full: cache full elements, not IDs only.
+const AUTOMATION_ELEMENT_MODE_FULL: i32 = 1;
 
 /// Owning COM interface pointer: AddRef on clone, Release on drop.
 /// Mirrors `windows::core::Interface` ownership exactly (every successful
