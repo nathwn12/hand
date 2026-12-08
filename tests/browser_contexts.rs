@@ -917,7 +917,7 @@ fn context_eval_keeps_valueless_result_strict_and_visible() {
 }
 
 /// Measured teardown semantics: disposing a context fires `pagehide` on each
-/// page but never `beforeunload` or `unload`. Chrome 158 full Chrome fires
+/// page but never `beforeunload` or `unload`. Chrome 158 fires
 /// `pagehide` on `Target.disposeBrowserContext` and CDP cannot suppress it, so
 /// this pins the browser's behaviour, not an engine action. `close` (a plain
 /// closeTarget) runs `pagehide` + `unload`: the control that proves the
@@ -1088,7 +1088,7 @@ fn legacy_realm_routing_refuses_a_context_page() {
             Some("sealed"),
             "targets list says which context owns it: {marked}"
         );
-        // Chrome 158 full Chrome runs component-extension service workers in
+        // Chrome 158 runs component-extension service workers in
         // every browser context, so they are legitimately marked with the
         // context name too. Only pages decide the default-context legacy shape.
         for row in rows

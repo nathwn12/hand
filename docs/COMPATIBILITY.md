@@ -539,7 +539,7 @@ Known limits on that engine, measured, not inferred:
 
 Vendor performance claims for that engine (about 30 MB resident against 200+ MB,
 85 ms page load against about 500 ms, instant against about 2 s startup) were
-**not** measured here and are repeated as claims, not as receipts. The owned full Chrome for Testing `chrome.exe` remains the default backend;
+**not** measured here and are repeated as claims, not as receipts. The owned Chrome for Testing `chrome-headless-shell.exe` remains the default backend;
 this route is an option, not a replacement. The artifact's signature was not verified.
 
 ## Not preserved / not claimed

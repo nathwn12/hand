@@ -10,11 +10,11 @@ not to be claimed.
 | --- | --- |
 | Host | `NECESSE`, Windows 11 Pro, x64, Ryzen 7 5800X, 31.9 GB |
 | Build | `cargo` 1.100.0, dev and release profiles, `hand 0.4.0` |
-| Browser | full `chrome` 158.0.8127.36 (`Google Chrome for Testing`) |
-| Browser path | `%LOCALAPPDATA%\gladius\chromium\158.0.8127.36-6a8ad290\chrome-win64\chrome.exe` |
-| Browser SHA-256 | `f304cbc534586babe4e1e49817ab6d562f3ac9bf7d0d49f8ebb15295997f8fd6` (matches `crates/browser-engine/scripts/chromium-manifest.json`) |
+| Browser | `chrome-headless-shell` 158.0.8127.36 (`Google Chrome for Testing`) |
+| Browser path | `%LOCALAPPDATA%\gladius\chromium\158.0.8127.36-9655950d\chrome-headless-shell-win64\chrome-headless-shell.exe` |
+| Browser SHA-256 | `c8522395b1e3c0cb9c86308b4a963abf6a2bb49d28acddb76ca26fe8b68a3be5` (matches `crates/browser-engine/scripts/chromium-manifest.json`) |
 
-The smaller `chrome-headless-shell` is an opt-in fallback selected with `GLADIUS_CHROMIUM`; full Chrome is the pinned default.
+Full Chrome for Testing is an opt-in fallback selected with `GLADIUS_CHROMIUM`; `chrome-headless-shell` is the pinned default.
 
 ## Verified
 
@@ -42,7 +42,7 @@ The smaller `chrome-headless-shell` is an opt-in fallback selected with `GLADIUS
 | Desktop no-steal static, wire and gate checks | `tests/no_steal.rs`, 12 tests: every pointer/focus writer except the three opt-in ones (`SendInput`, `SetCursorPos`, `SetForegroundWindow`) absent from all three source trees and named in `noSteal.optInImports`; target on every acting tool; zero `sendinput_calls` on the default path; focus refused without the flag; dead target typed; clipboard write refused while the burst continues |
 | Browser cancellation | `tests/cancel.rs`: typed `cancelled` immediately, no late second response, engine usable afterwards |
 | Desktop cancellation admission | `tests/cancel.rs`: token published before the worker, cancelled job stays silent (direct through the production wrapper) |
-| Vendored engine unit tests | `cargo test -p browser-engine --lib`: 136/136 (includes B2–B7, page metrics, page clipboard, video padding and the Chromium pin/full-Chrome identity checks); `cargo test -p desktop-engine --lib -- --skip live_`: 255/255 (1 ignored, 29 live tests filtered out) |
+| Vendored engine unit tests | `cargo test -p browser-engine --lib`: 136/136 (includes B2-B7, page metrics, page clipboard, video padding and the Chromium pin/headless-shell identity checks); `cargo test -p desktop-engine --lib -- --skip live_`: 255/255 (1 ignored, 29 live tests filtered out) |
 | Clean EOF shutdown with a launched engine | `tests/lifecycle.rs`: exit 0, bounded; a manual probe observed 0.06 s, zero owned Chrome processes before and after, and the next start swept the previous run's stale owned profile |
 | Pinned browser artifact | File SHA-256 recomputed and equal to the manifest; `--version` reports 158.0.8127.36 |
 | Selector engine: `role=`, `role=…[name="…"]`, `name=`, `text=`, `label=` | `tests/selectors.rs` (17 tests), resolved on `Accessibility.getFullAXTree` and acted on by backend id. Uniqueness is enforced before acting: zero → `invalid_target`/`not_found`, many → `invalid_target`/`ambiguous` listing every candidate. Names match case-insensitively after whitespace normalisation, and the resolver accepts both the raw AX name and the name `browser_snapshot` prints. `text=` reads visible text with fragments concatenated, innermost owner first; `label=` accepts only `labelfor`/`labelwrapped` provenance. CSS keeps first-match, `@eN` stays snapshot-bound with typed stale refs. Measured on 158.0.8127.36: a frame's tree excludes iframe content (the iframe is one opaque node), so scope is one frame tree and the refusals say so. |

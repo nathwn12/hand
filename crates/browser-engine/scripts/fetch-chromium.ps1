@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-  Provisions gladius's OWN pinned Chrome-for-Testing full Chrome (win64).
+  Provisions the OWN pinned Chrome-for-Testing chrome-headless-shell (win64).
 
 .DESCRIPTION
   Resolves one
   PINNED Chrome-for-Testing build (a version string, never a channel name),
-  downloads the chrome (full browser) zip, verifies the zip AND every
+  downloads the chrome-headless-shell zip, verifies the zip AND every
   extracted file against scripts/chromium-manifest.json (whose sha256 values
   were computed BY US from the real downloaded files - the upstream CfT JSON
   endpoints carry no sha256 field), and extracts atomically into an owned
@@ -16,7 +16,7 @@
   never touches the user's installed Brave/Edge/Chrome profiles. It does grant
   the Windows AppContainer SID (ALL APPLICATION PACKAGES, S-1-15-2-1) read and
   execute on the owned browser tree: without that grant Chrome's sandboxed
-  processes cannot open chrome.exe (0x5), the network service crash-loops,
+  processes cannot open chrome-headless-shell.exe (0x5), the network service crash-loops,
   and the first navigation is cancelled before a socket is opened.
 
   Recovery: delete the cache dir shown below (or re-run with -Force) and run
@@ -43,15 +43,15 @@ $ProgressPreference = 'SilentlyContinue'
 # Pin (keep in lockstep with scripts/chromium-manifest.json).
 $PinnedVersion = '158.0.8127.36'
 $Platform = 'win64'
-$AssetName = 'chrome-win64.zip'
-$AssetUrl = 'https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.36/win64/chrome-win64.zip'
-$ExpectedZipSha256 = '6a8ad290952cc612c7777ffb3eb62f345539a2a1a8d440cfac190c6d36b34d2c'
-$ExpectedZipSize = 214927656
+$AssetName = 'chrome-headless-shell-win64.zip'
+$AssetUrl = 'https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.36/win64/chrome-headless-shell-win64.zip'
+$ExpectedZipSha256 = '9655950dfeddf565561cd64cfe8ee716ccd6482fa3798503b632219efc65a71e'
+$ExpectedZipSize = 127876264
 $ZipShort8 = $ExpectedZipSha256.Substring(0, 8)
 $ManifestName = 'chromium-manifest.json'
 $CacheOverrideEnv = 'GLADIUS_CHROMIUM_CACHE'
-$InnerRoot = 'chrome-win64'
-$ExeRel = "$InnerRoot/chrome.exe"
+$InnerRoot = 'chrome-headless-shell-win64'
+$ExeRel = "$InnerRoot/chrome-headless-shell.exe"
 $GoodVersionsUrl = 'https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json'
 
 function Get-StableCfTVersion {
@@ -70,7 +70,7 @@ function Get-StableCfTVersion {
 }
 
 function Get-CfTAssetUrl([string]$Ver) {
-  return ('https://storage.googleapis.com/chrome-for-testing-public/{0}/win64/chrome-win64.zip' -f $Ver)
+  return ('https://storage.googleapis.com/chrome-for-testing-public/{0}/win64/chrome-headless-shell-win64.zip' -f $Ver)
 }
 
 if ($Check -and $Update) {
@@ -273,9 +273,9 @@ if ($Update) {
       Write-Host ('update zip missing expected top dir: {0}; wrote nothing.' -f $InnerRoot)
       exit 1
     }
-    $updExe = Join-Path $updRoot 'chrome.exe'
+    $updExe = Join-Path $updRoot 'chrome-headless-shell.exe'
     if (-not (Test-Path -LiteralPath $updExe -PathType Leaf)) {
-      Write-Host 'update zip missing expected entry: chrome.exe; wrote nothing.'
+      Write-Host 'update zip missing expected entry: chrome-headless-shell.exe; wrote nothing.'
       exit 1
     }
     $updFiles = Get-RelFiles $updStage | Sort-Object Rel
@@ -298,11 +298,11 @@ if ($Update) {
     } else {
       ('{0} (Stable channel pin, read {1}; a channel name is NOT a pin, the resolved version string is)' -f $GoodVersionsUrl, $today)
     }
-    $comment = ('Pinned Chrome-for-Testing chrome (full browser) manifest for gladius (win64 only). Hashes computed BY US on {0} from the real downloaded archive: downloaded {1} via Invoke-WebRequest, hashed the zip with Get-FileHash SHA256, extracted with Expand-Archive, then hashed every extracted file with SHA256 and recorded sizes. The upstream CfT JSON endpoints carry NO sha256 field, so this file is the sole integrity root. scripts/fetch-chromium.ps1 verifies the zip AND every listed file (exact set, no extras) before provisioning, and re-verifies on reuse. Keep this file, the script constants, and the pinned version in lockstep.' -f $today, $newAssetUrl)
+    $comment = ('Pinned Chrome-for-Testing chrome-headless-shell manifest for hand (win64 only). Hashes computed BY US on {0} from the real downloaded archive: downloaded {1} via Invoke-WebRequest, hashed the zip with Get-FileHash SHA256, extracted with Expand-Archive, then hashed every extracted file with SHA256 and recorded sizes. The upstream CfT JSON endpoints carry NO sha256 field, so this file is the sole integrity root. scripts/fetch-chromium.ps1 verifies the zip AND every listed file (exact set, no extras) before provisioning, and re-verifies on reuse. Keep this file, the script constants, and the pinned version in lockstep.' -f $today, $newAssetUrl)
     $newManifest = [ordered]@{
       _comment = $comment
       browser = [ordered]@{
-        project = 'Chrome for Testing: chrome (full browser)'
+        project = 'Chrome for Testing: chrome-headless-shell (headless shell)'
         version = $newVersion
         platform = $Platform
         resolvedFrom = $resolvedFrom
@@ -493,9 +493,9 @@ try {
     Write-Host ('zip missing expected top dir: {0}; wrote nothing.' -f $InnerRoot)
     exit 1
   }
-  $stagedExe = Join-Path $stagedRoot 'chrome.exe'
+  $stagedExe = Join-Path $stagedRoot 'chrome-headless-shell.exe'
   if (-not (Test-Path -LiteralPath $stagedExe -PathType Leaf)) {
-    Write-Host 'zip missing expected entry: chrome.exe; wrote nothing.'
+    Write-Host 'zip missing expected entry: chrome-headless-shell.exe; wrote nothing.'
     exit 1
   }
 

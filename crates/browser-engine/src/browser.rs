@@ -4741,13 +4741,13 @@ async fn launch(excluded_contexts: Arc<Mutex<HashMap<String, String>>>) -> Resul
 /// `scripts/fetch-chromium.ps1` and `scripts/chromium-manifest.json`).
 const PINNED_CHROMIUM_VERSION: &str = "158.0.8127.36";
 /// First 8 hex chars of the pinned zip sha256 (the versioned cache dir tag).
-const PINNED_ZIP_SHORT8: &str = "6a8ad290";
+const PINNED_ZIP_SHORT8: &str = "9655950d";
 /// Env override for the explicit browser binary path.
 const CHROMIUM_ENV: &str = "GLADIUS_CHROMIUM";
 /// Env override for the versioned cache root.
 const CHROMIUM_CACHE_ENV: &str = "GLADIUS_CHROMIUM_CACHE";
-/// Zip-relative path of the full Chrome binary inside the versioned cache dir.
-const CHROMIUM_EXE_REL: &str = "chrome-win64/chrome.exe";
+/// Zip-relative path of the chrome-headless-shell binary inside the versioned cache dir.
+const CHROMIUM_EXE_REL: &str = "chrome-headless-shell-win64/chrome-headless-shell.exe";
 
 /// Owned Chromium resolution: an explicit `GLADIUS_CHROMIUM` path wins when
 /// set and non-blank (must be a file), else the pinned build under the owned
@@ -5025,7 +5025,7 @@ async fn launch_owned_chromium(
     .await
 }
 
-/// Single owned-launch attempt: the owned Chromium (full Chrome for Testing
+/// Single owned-launch attempt: the owned Chromium (chrome-headless-shell
 /// on a free loopback port with a fresh private profile), modelled as
 /// `Engine::Owned` so `close()` kills the tree we started and sweeps the
 /// profile. Picks a FRESH free port AND a fresh profile on every call (both
@@ -7507,22 +7507,22 @@ mod tests {
         std::fs::remove_dir_all(&scratch).ok();
     }
 
-    /// Full-Chrome identity: the pinned artifact is `chrome.exe` inside
-    /// `chrome-win64`, not the smaller `chrome-headless-shell`. Fails on the
-    /// old shell pin, so a regression back to it cannot ship.
+    /// Headless-shell identity: the pinned artifact is
+    /// `chrome-headless-shell.exe` inside `chrome-headless-shell-win64`.
+    /// Fails on the old full-Chrome pin, so a regression back to it cannot ship.
     #[test]
-    fn pinned_browser_is_full_chrome_not_shell() {
+    fn pinned_browser_is_chrome_headless_shell() {
         assert_eq!(
-            CHROMIUM_EXE_REL, "chrome-win64/chrome.exe",
-            "pinned artifact must be full Chrome: {CHROMIUM_EXE_REL}"
+            CHROMIUM_EXE_REL, "chrome-headless-shell-win64/chrome-headless-shell.exe",
+            "pinned artifact must be chrome-headless-shell: {CHROMIUM_EXE_REL}"
         );
         let exe_name = std::path::Path::new(CHROMIUM_EXE_REL)
             .file_name()
             .and_then(|s| s.to_str())
             .expect("exe file name");
         assert_eq!(
-            exe_name, "chrome.exe",
-            "pinned artifact must be chrome.exe, not chrome-headless-shell.exe"
+            exe_name, "chrome-headless-shell.exe",
+            "pinned artifact must be chrome-headless-shell.exe, not chrome.exe"
         );
     }
 

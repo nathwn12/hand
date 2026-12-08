@@ -30,7 +30,7 @@ function cacheRoot() {
   return join(homedir(), 'AppData', 'Local', 'gladius', 'chromium');
 }
 
-// The zip holds chrome-win64/ at its root, so it must be extracted INTO the
+// The zip holds chrome-headless-shell-win64/ at its root, so it must be extracted INTO the
 // versioned directory: that is the path find_chromium() checks. All output
 // below is stderr — stdout belongs to the MCP protocol.
 async function provision() {
@@ -50,7 +50,9 @@ async function provision() {
   const sha8 = expectedHash.slice(0, 8);
   const root = cacheRoot();
   const versioned = join(root, `${browser.version}-${sha8}`);
-  const target = join(versioned, 'chrome-win64', 'chrome.exe');
+  const innerRoot = browser.root || 'chrome-headless-shell-win64';
+  const exeName = innerRoot.includes('headless-shell') ? 'chrome-headless-shell.exe' : 'chrome.exe';
+  const target = join(versioned, innerRoot, exeName);
   if (existsSync(target)) {
     console.error(`hand-mcp: chromium already provisioned at ${target}`);
     return;
@@ -109,12 +111,12 @@ async function provision() {
     if (extraction.error || extraction.status !== 0) {
       throw new Error(`tar extraction failed: ${extraction.error ? extraction.error.message : 'exit ' + extraction.status}`);
     }
-    if (!existsSync(join(staging, 'chrome-win64', 'chrome.exe'))) {
-      throw new Error(`extraction did not produce chrome-win64/chrome.exe under ${staging}`);
+    if (!existsSync(join(staging, innerRoot, exeName))) {
+      throw new Error(`extraction did not produce ${innerRoot}/${exeName} under ${staging}`);
     }
     if (existsSync(versioned)) {
       rmSync(staging, { recursive: true, force: true });
-      if (!existsSync(target)) throw new Error(`cache directory ${versioned} exists but has no chrome-win64/chrome.exe`);
+      if (!existsSync(target)) throw new Error(`cache directory ${versioned} exists but has no ${innerRoot}/${exeName}`);
     } else {
       renameSync(staging, versioned);
     }

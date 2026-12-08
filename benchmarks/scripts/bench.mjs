@@ -291,7 +291,7 @@ async function main() {
       clientName: "hand-benchmark",
       env:
         scenario.domain === "browser"
-          ? { GLADIUS_CHROMIUM: fingerprint.browser.path, GLADIUS_CDP_URL: "" }
+          ? { GLADIUS_CHROMIUM: fingerprint.browser.path, GLADIUS_CDP_URL: "", HAND_DEBUG: "1" }
           : {},
     });
     let closed = false;

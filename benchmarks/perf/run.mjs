@@ -28,11 +28,12 @@ const CLIENT_INFO = { protocolVersion: "2025-11-25", capabilities: {}, clientInf
 // ---------------------------------------------------------------- cli
 
 function parseArgs(argv) {
-  const out = { exe: DEFAULT_EXE, compare: DEFAULT_COMPARE, reps: 10, json: false, help: false };
+  const out = { exe: DEFAULT_EXE, compare: DEFAULT_COMPARE, reps: 10, json: false, help: false, skipDesktop: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--help" || a === "-h") out.help = true;
     else if (a === "--json") out.json = true;
+    else if (a === "--skip-desktop") out.skipDesktop = true;
     else if (a === "--exe" || a === "--compare" || a === "--reps") {
       const v = argv[i + 1];
       if (!v || v.startsWith("--")) throw new Error(a + " requires a value");
@@ -54,6 +55,7 @@ const USAGE = [
   "  --compare <path>   older executable for the startup/handshake comparison",
   "  --reps N           repetitions per measurement, median of N (default 10)",
   "  --json             emit one JSON object instead of the aligned table",
+  "  --skip-desktop     omit desktop rows (muted runs that must not capture a visible window)",
   "  --help             show this help",
 ].join("\n");
 
@@ -382,7 +384,7 @@ async function npxStatus() {
 
 // ---------------------------------------------------------------- report
 
-async function collect(exe, compareExe, reps, tmpDir) {
+async function collect(exe, compareExe, reps, tmpDir, skipDesktop = false) {
   const rows = [];
   const add = (metric, unit, samples, detail = "") => {
     const s = summarize(samples);
@@ -429,8 +431,9 @@ async function collect(exe, compareExe, reps, tmpDir) {
   add("browser_run reported ms", "ms", browser.map((b) => b.runMsReported), "10 steps, server-side aggregate");
   add("browser_run steps", "steps", browser.map((b) => b.runSteps), "1 navigate + 9 evaluates");
 
-  progress("desktop list / screenshot / record");
   const desktop = [];
+  if (!skipDesktop) {
+  progress("desktop list / screenshot / record");
   for (let i = 0; i < reps; i += 1) desktop.push(await desktopRep(exe, tmpDir, i));
   add("desktop_list_windows", "ms", desktop.map((d) => d.listMs));
   add("visible windows", "windows", desktop.map((d) => d.windows), "reported window count");
@@ -443,6 +446,7 @@ async function collect(exe, compareExe, reps, tmpDir) {
   add("record achieved fps", "fps", desktop.map((d) => d.achievedFps), "capturedFrames / recorded second");
   add("record AVI fps", "fps", desktop.map((d) => d.aviFps), "frames / recorded second");
   add("record AVI size", "bytes", desktop.map((d) => d.recordBytes), "file on disk");
+  }
 
   progress("launcher + npx");
   const launcher = [];
@@ -516,7 +520,7 @@ async function main() {
   if (!existsSync(opts.exe)) { console.error("executable not found: " + opts.exe); return 2; }
   const tmpDir = await mkdtemp(join(os.tmpdir(), "hand-perf-"));
   try {
-    const report = await collect(opts.exe, opts.compare, opts.reps, tmpDir);
+    const report = await collect(opts.exe, opts.compare, opts.reps, tmpDir, opts.skipDesktop);
     console.log(opts.json ? JSON.stringify(report, null, 2) : table(report));
     return 0;
   } finally {

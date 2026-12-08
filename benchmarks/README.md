@@ -61,7 +61,8 @@ set run.
   `chrome-headless-shell.exe`; any other executable is refused. Discovery is
   limited to `%LOCALAPPDATA%\gladius\chromium` and `GLADIUS_CHROMIUM_CACHE`, or
   an explicit `--browser-exe`. The driver then binds the child to that exact file
-  with `GLADIUS_CHROMIUM`, clears `GLADIUS_CDP_URL`, reads the product's
+  with `GLADIUS_CHROMIUM`, clears `GLADIUS_CDP_URL`, sets `HAND_DEBUG=1` so the
+  product emits its backend log, reads the product's
   `[gladius] backend: chromium <path>` log, re-hashes the logged path, and blocks
   the scenario if the launched browser is missing, different or unverifiable.
 - **No visible UI.** The driver never launches, creates, resizes or focuses a
