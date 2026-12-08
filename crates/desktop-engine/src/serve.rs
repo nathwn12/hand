@@ -2163,7 +2163,7 @@ mod tests {
     #[test]
     fn elements_legacy_hwnd_uses_the_target_lock() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd_i64();
         drop(f);
         let s = call_elements(&elements_args(&[("hwnd", Value::from(hwnd))]));
@@ -2307,7 +2307,7 @@ mod tests {
     fn elements_live_offscreen_fixture_lists_edit_and_ok() {
         let _g = crate::fixture::desktop();
         let fg_before = crate::fixture::foreground_now();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let payload = elements_payload(&elements_args(&[("hwnd", Value::from(hwnd))]));
         assert_eq!(payload.get("uia_available"), Some(&Value::from(true)));
@@ -2367,7 +2367,7 @@ mod tests {
     #[test]
     fn elements_without_filter_arguments_keeps_existing_shape_and_fields() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let plain = elements_args(&[("hwnd", Value::from(hwnd))]);
         let nulls = elements_args(&[
@@ -2448,7 +2448,7 @@ mod tests {
     #[test]
     fn elements_query_filters_name_and_auto_id_case_insensitively() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let all = elements_payload(&elements_args(&[("hwnd", Value::from(hwnd))]));
         let by_name = elements_payload(&elements_args(&[
@@ -2500,7 +2500,7 @@ mod tests {
     #[test]
     fn elements_role_filters_the_control_type_case_insensitively() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let edits = elements_payload(&elements_args(&[
             ("hwnd", Value::from(hwnd)),
@@ -2531,7 +2531,7 @@ mod tests {
     #[test]
     fn tools_call_frame_filters_and_reports_filter_miss() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let id = Value::from(7701);
         let call = |args: Value| {
@@ -2568,7 +2568,7 @@ mod tests {
     #[test]
     fn tools_call_frame_resolves_ref_and_key_selectors() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let payload = elements_payload(&elements_args(&[("hwnd", Value::from(hwnd))]));
         let ok = payload["elements"]
@@ -2606,7 +2606,7 @@ mod tests {
     #[test]
     fn tools_call_frame_reports_paging_past_the_filtered_end() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let id = Value::from(7703);
         let params = serde_json::json!({
@@ -2627,7 +2627,7 @@ mod tests {
     #[test]
     fn elements_keys_are_unique_on_a_live_walk() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let payload = elements_payload(&elements_args(&[
             ("hwnd", Value::from(hwnd)),
@@ -2650,7 +2650,7 @@ mod tests {
     #[test]
     fn elements_marks_a_control_without_a_rect_offscreen() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         for child in [f.edit(), f.edit_ro(), f.button()] {
             let collapsed = unsafe {
@@ -2710,7 +2710,7 @@ mod tests {
     #[test]
     fn elements_live_detail_keeps_win() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let payload = elements_payload(&elements_args(&[
             ("hwnd", Value::from(hwnd)),

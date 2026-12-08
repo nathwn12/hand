@@ -1712,7 +1712,7 @@ mod tests {
             return;
         }
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let cap = unsafe { capture_window(f.hwnd(), false) }.expect("fixture captures");
         assert!(
             !cap.moved_during_capture,
@@ -1782,7 +1782,7 @@ mod tests {
     #[test]
     fn element_fp_same_control_across_rewalks() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let first = element_model(f.hwnd(), UIA_DEPTH_LIMIT, 0);
         let second = element_model(f.hwnd(), UIA_DEPTH_LIMIT, 0);
         let fp_of = |m: &ElementModel| {
@@ -1868,7 +1868,7 @@ mod tests {
     #[test]
     fn win32_offset_skips_leading_controls() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let (all, _, next_all) =
             win32_element_list(f.hwnd(), 0).expect("fixture window enumerates");
         assert_eq!(all.len(), 3, "fixture exposes three accepted controls");

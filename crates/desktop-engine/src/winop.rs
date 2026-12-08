@@ -596,7 +596,7 @@ mod tests {
     #[test]
     fn window_legacy_hwnd_uses_the_target_lock() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd_i64();
         drop(f);
         let out = do_window(&WinArgs {
@@ -646,7 +646,7 @@ mod tests {
         if !live_visible() {
             return;
         }
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let h = f.hwnd();
         let fg_before = crate::fixture::foreground_now();
         let mut before: RECT = unsafe { std::mem::zeroed() };
@@ -705,7 +705,7 @@ mod tests {
         if !live_visible() {
             return;
         }
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let h = f.hwnd();
         let hi = h as i64;
         let fg_before = crate::fixture::foreground_now();
@@ -932,7 +932,7 @@ mod tests {
     #[test]
     fn maximize_is_refused_even_on_a_message_only_window() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::MessageWindow::new();
+        let f = crate::fixture::MessageWindow::private();
         let h = f.hwnd();
         let hi = h as i64;
         let fg_before = crate::fixture::foreground_now();
@@ -1006,7 +1006,7 @@ mod tests {
     #[test]
     fn maximize_of_an_ordinary_window_is_refused() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let h = f.hwnd();
         {
             let flag = false;
@@ -1123,7 +1123,7 @@ mod tests {
     #[ignore]
     fn live_focus_with_allow_foreground_activates_and_reports() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hi = f.hwnd() as i64;
         let before = crate::fixture::foreground_now();
         let out = do_window(&WinArgs {

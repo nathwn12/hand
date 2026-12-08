@@ -466,6 +466,7 @@ pub struct Fixture {
     edit_ro: HWND,
     button: HWND,
     thread: Option<std::thread::JoinHandle<()>>,
+    desk: Option<crate::private_desk::PrivateDesk>,
 }
 
 impl Default for Fixture {
@@ -613,8 +614,17 @@ impl Fixture {
             edit_ro,
             button,
             thread: Some(thread),
+            desk: None,
         };
         await_ready(hwnd).unwrap_or_else(|e| panic!("fixture never became readable: {e}"));
+        f
+    }
+
+    pub fn private() -> Self {
+        let desk = crate::private_desk::PrivateDesk::start().expect("private desktop must start");
+        desk.enter().expect("test thread must enter private desktop");
+        let mut f = Self::new();
+        f.desk = Some(desk);
         f
     }
 
@@ -672,6 +682,7 @@ pub fn desktop() -> DesktopGuard {
 pub struct MessageWindow {
     hwnd: HWND,
     thread: Option<std::thread::JoinHandle<()>>,
+    desk: Option<crate::private_desk::PrivateDesk>,
 }
 
 impl Default for MessageWindow {
@@ -740,7 +751,16 @@ impl MessageWindow {
         MessageWindow {
             hwnd: h as HWND,
             thread: Some(thread),
+            desk: None,
         }
+    }
+
+    pub fn private() -> Self {
+        let desk = crate::private_desk::PrivateDesk::start().expect("private desktop must start");
+        desk.enter().expect("test thread must enter private desktop");
+        let mut w = Self::new();
+        w.desk = Some(desk);
+        w
     }
 }
 
@@ -753,6 +773,10 @@ impl Drop for MessageWindow {
         }
         if let Some(h) = self.thread.take() {
             let _ = h.join();
+        }
+        if let Some(desk) = self.desk.take() {
+            let _ = desk.leave();
+            let _ = desk.close();
         }
     }
 }
@@ -1098,6 +1122,10 @@ impl Drop for Fixture {
         if let Some(h) = self.thread.take() {
             let _ = h.join();
         }
+        if let Some(desk) = self.desk.take() {
+            let _ = desk.leave();
+            let _ = desk.close();
+        }
     }
 }
 
@@ -1120,7 +1148,7 @@ mod self_tests {
     #[test]
     fn owned_windows_respond_for_fixture_and_children_only() {
         let _g = desktop();
-        let fx = Fixture::new();
+        let fx = Fixture::private();
         let owned = OwnedWindows::new().with_fixture(&fx);
         let top = fx.hwnd_i64();
         assert!(owned.owns(top), "registered top must be owned");
@@ -1211,7 +1239,7 @@ mod self_tests {
     #[test]
     fn gate_classifies_real_windows_without_touching_them() {
         let _g = desktop();
-        let fx = Fixture::new();
+        let fx = Fixture::private();
         let ours = fx.hwnd_i64();
         let owned = OwnedWindows::new().with_fixture(&fx);
         assert_eq!(
@@ -1250,7 +1278,7 @@ mod self_tests {
     #[test]
     fn foreground_self_pid_rule_sees_own_fixture() {
         let _g = desktop();
-        let f = Fixture::new();
+        let f = Fixture::private();
         let top = f.hwnd_i64();
         assert!(
             top != 0 && f.is_alive(),
@@ -1295,7 +1323,7 @@ mod self_tests {
     #[test]
     fn a_window_with_no_composited_frame_is_refused_until_the_wait_sees_one() {
         let _g = desktop();
-        let f = Fixture::new();
+        let f = Fixture::private();
         unsafe {
             ShowWindow(f.hwnd(), SW_HIDE);
         }
@@ -1381,8 +1409,8 @@ mod self_tests {
     #[test]
     fn fixture_creates_offscreen_without_activation() {
         let _g = desktop();
+        let f = Fixture::private();
         let fg_before = unsafe { GetForegroundWindow() };
-        let f = Fixture::new();
         assert!(f.is_alive());
         unsafe {
             let mut rc = std::mem::zeroed::<RECT>();
@@ -1419,7 +1447,7 @@ mod self_tests {
         let _g = desktop();
         reset_events();
         reset_scroll_offset();
-        let f = Fixture::new();
+        let f = Fixture::private();
         let pack = |x: i32, y: i32| ((y as isize) << 16) | ((x as isize) & 0xffff);
         unsafe {
             for (x, y) in [(40, 22), (40, 94), (100, 180)] {

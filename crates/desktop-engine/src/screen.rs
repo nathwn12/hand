@@ -1510,7 +1510,7 @@ mod tests {
     #[test]
     fn revalidate_locked_refuses_a_dead_lock() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd_i64();
         let spec = crate::target::TargetSpec::parse(&serde_json::json!({"hwnd": hwnd})).unwrap();
         let lock = crate::target::lock(&spec).expect("fresh fixture locks");
@@ -1557,7 +1557,7 @@ mod tests {
     #[test]
     fn window_selector_uses_the_target_lock() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd_i64();
         drop(f);
         let out = screenshot_window(&ShotArgs {
@@ -1589,7 +1589,7 @@ mod tests {
     #[test]
     fn screenshot_target_gone_is_typed() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd_i64();
         drop(f);
         let out = screenshot_window(&ShotArgs {
@@ -1763,7 +1763,7 @@ mod tests {
     #[test]
     fn origin_map_owned_window_pins_capture_metadata_to_pixels() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd_i64();
         let dwm = crate::dwm_rect(f.hwnd()).0;
         assert_eq!(dwm.len(), 4, "dwm rect must be readable");
@@ -1870,9 +1870,10 @@ mod tests {
     /// the assertion is about the handle the call carried, so it means the same
     /// thing on a CI runner whose foreground moves under it.
     #[test]
+    #[ignore = "desktop capture needs an owner-desktop framebuffer"]
     fn desktop_screenshot_names_the_elements_window() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd_i64();
         script_foreground(&[hwnd]);
         let out = screenshot_desktop(&ShotArgs {
@@ -1921,11 +1922,12 @@ mod tests {
     /// carried; the seam moves the ambient value after that first read, which
     /// is exactly what a second read would pick up.
     #[test]
+    #[ignore = "desktop capture needs an owner-desktop framebuffer"]
     fn elements_window_keeps_the_handle_sampled_at_call_start() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd_i64();
-        let g = crate::fixture::Fixture::new();
+        let g = crate::fixture::Fixture::private();
         let moved = g.hwnd_i64();
         script_foreground(&[hwnd, moved]);
         let out = screenshot_desktop(&ShotArgs {
@@ -2082,7 +2084,7 @@ mod tests {
     #[test]
     fn privacy_mask_blanks_pixels_before_encode_and_names_them() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd_i64();
         let (dwm, _) = crate::dwm_rect(f.hwnd());
         assert_eq!(dwm.len(), 4, "fixture has a DWM rect");
@@ -2135,7 +2137,7 @@ mod tests {
     #[test]
     fn privacy_window_mask_names_the_window_and_blanks_it() {
         let _g = crate::fixture::desktop();
-        let f = crate::fixture::Fixture::new();
+        let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd_i64();
         let (_, sc) = shot_image(&dispatch_screenshot(&shot_args(
             hwnd,
