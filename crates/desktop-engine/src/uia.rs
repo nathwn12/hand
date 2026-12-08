@@ -1900,6 +1900,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "perf gate; run explicitly with --ignored"]
+    fn cached_walk_beats_raw_walk_median() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::private();
+        let hwnd = fx.hwnd();
+        const RUNS: usize = 30;
+        let mut raw = Vec::with_capacity(RUNS);
+        let mut cached = Vec::with_capacity(RUNS);
+        for i in 0..RUNS + 5 {
+            let force = i < RUNS / 2;
+            FORCE_RAW_WALK.store(force, Ordering::Relaxed);
+            for _ in 0..3 {
+                crate::shot::element_model_matching(hwnd, 8, 0, None, None);
+            }
+            if i >= 5 {
+                let t = Instant::now();
+                crate::shot::element_model_matching(hwnd, 8, 0, None, None);
+                let ns = t.elapsed().as_nanos() as u64;
+                if force { raw.push(ns) } else { cached.push(ns) }
+            }
+        }
+        FORCE_RAW_WALK.store(false, Ordering::Relaxed);
+        raw.sort_unstable();
+        cached.sort_unstable();
+        let r = raw[raw.len() / 2];
+        let c = cached[cached.len() / 2];
+        println!("desktop-enumerate median raw={}ns cached={}ns", r, c);
+        assert!(c <= r, "cached median {c}ns must beat raw median {r}ns");
+    }
+
+    #[test]
     fn pager_collects_first_page_and_reports_no_more() {
         let mut p = Pager::new(0, 200);
         let acts = run(&mut p, &[true; 200]);

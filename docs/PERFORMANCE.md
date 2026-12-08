@@ -44,6 +44,20 @@ Reproduce with "node benchmarks/perf/run.mjs" (optionally --exe <path> --reps N 
 | Toolchain | Node v26.13.1, npm 12.2.3, cargo/rustc 1.100.1 |
 | Binary | target/release/hand.exe, 19,881,984 bytes |
 
+## Desktop cached UIA walk (rung 2, 2026-12-09)
+
+Measured on the repo fixture at depth 8 with
+`cargo test --locked -p desktop-engine --lib cached_walk_beats_raw_walk_median -- --ignored --test-threads=1 --nocapture`.
+Both sources ran in the same process; each median is 15 timed reads after warmup.
+The driver is the desktop-engine unit-test bench location; the CLI `node benchmarks/scripts/bench.mjs --product hand --scenario desktop-enumerate` needs a built release binary and a named target window, so it is not fixture-targetable here.
+
+| Source | Median | Pre/post |
+| --- | ---: | --- |
+| Raw walker (pre-change default) | 12.82 ms | before |
+| Cached walker (post-change default) | 11.11 ms | after |
+
+The served-level golden diff is byte-identical for unfiltered, query, role and offset=200.
+
 ## 0.4.0 results (run C, 2026-11-28T08:21:35Z)
 
 Timings are ms; units for the other rows are in the Metric column. Reps is 10 for all
