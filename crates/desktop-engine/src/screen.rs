@@ -658,20 +658,22 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
     };
     let (dl, dt) = (cap.frame_rect[0] as i64, cap.frame_rect[1] as i64);
     let (sw, sh) = (cap.img.w as i64, cap.img.h as i64);
-    let gwr = [
-        cap.dwm[0] as i64 - cap.rect_delta[0] as i64,
-        cap.dwm[1] as i64 - cap.rect_delta[1] as i64,
-        cap.dwm[2] as i64 - cap.rect_delta[2] as i64,
-        cap.dwm[3] as i64 - cap.rect_delta[3] as i64,
-    ];
+    let frame_box = [dl, dt, dl + sw, dt + sh];
+    let (vx, vy, vr, vb) = virtual_rect();
+    let screen_box = [vx as i64, vy as i64, vr as i64, vb as i64];
     let (kind, cx0, cy0, cx1, cy1) = match region {
-        Some(r) => (
-            "region",
-            dl.max(r[0]),
-            dt.max(r[1]),
-            (dl + sw).min(r[2]),
-            (dt + sh).min(r[3]),
-        ),
+        Some(r) => match intersect(r, frame_box).and_then(|b| intersect(b, screen_box)) {
+            Some(b) => ("region", b[0], b[1], b[2], b[3]),
+            None => {
+                return shot_err_restore(
+                    &witness,
+                    vec![format!(
+                        "error: empty_crop: region [{},{},{},{}] clipped by frame and screen is empty; no image returned",
+                        r[0], r[1], r[2], r[3]
+                    )],
+                )
+            }
+        },
         None => ("window", dl, dt, dl + sw, dt + sh),
     };
     if cx1 <= cx0 || cy1 <= cy0 {
@@ -680,39 +682,40 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
             vec!["error: empty_crop: crop rect is empty/outside the capture".to_string()],
         );
     }
-    let frame_box = [dl, dt, dl + sw, dt + sh];
     let (requested, cover_reason) = match region {
         Some(r) => {
-            let req = intersect(r, frame_box).unwrap_or([cx0, cy0, cx1, cy1]);
             let reason = format!(
-                "captured {kind} {}x{} at [{cx0},{cy0},{cx1},{cy1}] in screen px from frame={} box [{dl},{dt},{},{}]; requested region {}x{} at [{},{},{},{}] in screen px; see list_windows.dwm_rect and client_rect",
-                cx1 - cx0,
-                cy1 - cy0,
-                cap.frame.label(),
-                dl + sw,
-                dt + sh,
+                "region {}x{} at [{},{},{},{}] in screen px clipped to frame {}x{} at [{},{},{},{}] and screen {}x{}; captured {}x{} at [{cx0},{cy0},{cx1},{cy1}] in screen px; see list_windows.dwm_rect and client_rect",
                 r[2] - r[0],
                 r[3] - r[1],
                 r[0],
                 r[1],
                 r[2],
-                r[3]
+                r[3],
+                frame_box[2] - frame_box[0],
+                frame_box[3] - frame_box[1],
+                frame_box[0],
+                frame_box[1],
+                frame_box[2],
+                frame_box[3],
+                screen_box[2] - screen_box[0],
+                screen_box[3] - screen_box[1],
+                cx1 - cx0,
+                cy1 - cy0
             );
-            (Some(req), reason)
+            (Some(r), reason)
         }
-        None => {
-            let (cw, ch) = (cx1 - cx0, cy1 - cy0);
-            let (gw, gh) = (gwr[2] - gwr[0], gwr[3] - gwr[1]);
-            let reason = match cap.frame {
-                CaptureFrame::Window => format!(
-                    "captured dwm_rect {cw}x{ch}, requested rect {gw}x{gh} (GetWindowRect includes the invisible border); see list_windows.dwm_rect"
-                ),
-                CaptureFrame::Client => format!(
-                    "captured client_rect {cw}x{ch}, requested rect {gw}x{gh} (GetWindowRect includes the invisible border and the non-client area); see list_windows.client_rect"
-                ),
-            };
-            (Some(gwr), reason)
-        }
+        None => (
+            Some(frame_box),
+            format!(
+                "captured {} {}x{} in screen px, requested frame {}x{}; see list_windows.dwm_rect and client_rect",
+                cap.frame.label(),
+                cx1 - cx0,
+                cy1 - cy0,
+                frame_box[2] - frame_box[0],
+                frame_box[3] - frame_box[1]
+            ),
+        ),
     };
     let resolved_masks = match resolve_privacy_masks(&mask_specs, [cx0, cy0, cx1, cy1]) {
         Ok(m) => m,
@@ -1148,19 +1151,22 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
     }
     let (requested, cover_reason) = match region {
         Some(r) => {
-            let req = intersect(r, [gl, gt, gl + gw, gt + gh]).unwrap_or([cx0, cy0, cx1, cy1]);
             let reason = format!(
-                "captured {kind} {}x{} at [{cx0},{cy0},{cx1},{cy1}] in screen px from the {grab_scope} frame; requested region {}x{} at [{},{},{},{}] in screen px; no window frame applies",
-                cx1 - cx0,
-                cy1 - cy0,
+                "region {}x{} at [{},{},{},{}] in screen px clipped to the {grab_scope} frame {}x{} at [{gl},{gt},{},{}]; captured {}x{} at [{cx0},{cy0},{cx1},{cy1}] in screen px; no window frame applies",
                 r[2] - r[0],
                 r[3] - r[1],
                 r[0],
                 r[1],
                 r[2],
-                r[3]
+                r[3],
+                gw,
+                gh,
+                gl + gw,
+                gt + gh,
+                cx1 - cx0,
+                cy1 - cy0
             );
-            (Some(req), reason)
+            (Some(r), reason)
         }
         None => (
             None,

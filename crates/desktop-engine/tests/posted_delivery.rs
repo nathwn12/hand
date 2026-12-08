@@ -212,13 +212,14 @@ use desktop_engine::no_steal::{
 fn pointer_facts(
     out: &Value,
     cursor_before: (i64, i64),
+    cursor_after: (i64, i64),
     tick_before: Option<u32>,
     mark: desktop_engine::no_steal::DeliveryMark,
 ) -> PointerFacts {
     assemble_pointer_facts(PointerEvidence::from_payload(
         out.as_object().expect("payload object"),
         Some(cursor_before),
-        Some(cursor()),
+        Some(cursor_after),
         tick_before,
         input_tick(),
         mark.overlapped(),
@@ -286,7 +287,8 @@ fn posted_burst_never_touches_hardware_input_state() {
         }),
     );
     let out = structured(&frame);
-    let facts = pointer_facts(&out, cursor_before, tick_before, mark);
+    let cursor_after = cursor();
+    let facts = pointer_facts(&out, cursor_before, cursor_after, tick_before, mark);
     let attribution = decide_or_skip(
         "posted_burst_never_touches_hardware_input_state",
         facts,
@@ -342,7 +344,10 @@ fn posted_burst_never_touches_hardware_input_state() {
         fg_before,
         "foreground unchanged after the call"
     );
-    assert_eq!(cursor(), cursor_before, "pointer unchanged after the call");
+    assert_eq!(
+        cursor_after, cursor_before,
+        "pointer unchanged after the call"
+    );
 }
 
 #[test]
@@ -351,6 +356,8 @@ fn sendinput_delivery_is_refused_without_an_opt_in() {
     let w = MessageWindow::new();
     let fg_before = foreground();
     let cursor_before = cursor();
+    let tick_before = input_tick();
+    let mark = delivery_mark();
 
     let frame = call(
         "do",
@@ -360,6 +367,25 @@ fn sendinput_delivery_is_refused_without_an_opt_in() {
         }),
     );
     let out = structured(&frame);
+    let cursor_after = cursor();
+    let facts = pointer_facts(&out, cursor_before, cursor_after, tick_before, mark);
+    let attribution = decide_or_skip(
+        "sendinput_delivery_is_refused_without_an_opt_in",
+        facts,
+        &[
+            PointerAttribution::Unchanged,
+            PointerAttribution::SessionInput,
+            PointerAttribution::ForeignMove,
+        ],
+    );
+    if attribution.is_none() {
+        return;
+    }
+    assert_eq!(
+        attribution,
+        Some(PointerAttribution::Unchanged),
+        "a refusal moved the pointer without an external cause"
+    );
     let results = out["results"].as_array().expect("results array");
     let r = &results[0];
     assert_eq!(r["ok"], Value::from(false), "{r}");
@@ -372,7 +398,7 @@ fn sendinput_delivery_is_refused_without_an_opt_in() {
     assert_eq!(out["sendinput_calls"], Value::from(0));
     assert_eq!(out["events"], Value::from(0));
     assert_eq!(foreground(), fg_before);
-    assert_eq!(cursor(), cursor_before);
+    assert_eq!(cursor_after, cursor_before);
 }
 
 /// The skip branch is reachable and named: the observed attribution is
