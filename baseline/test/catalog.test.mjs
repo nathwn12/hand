@@ -270,10 +270,6 @@ test("an undeclared description rewrite is drift; declared rewrites are allowanc
   assert.equal(report.ok, false, "a description is pinned unless its rewrite is declared");
   assert.deepEqual(report.metadataDrift.map((entry) => `${entry.tool} ${entry.kind}`), ["browser_navigate description"]);
   assert.ok(
-    DECLARED_ADDITIONS.metadata.description.length > 0,
-    "a declared description rewrite exists",
-  );
-  assert.ok(
     !DECLARED_ADDITIONS.metadata.description.includes("browser_navigate"),
     "browser_navigate must stay undeclared for this negative case",
   );

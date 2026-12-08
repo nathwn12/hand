@@ -1,9 +1,9 @@
 {
   "args": [],
-  "capturedAtLocal": "Tue Dec 01 2026 06:24:19 GMT+0800 (Philippine Standard Time)",
-  "capturedAtUtc": "2026-11-30T22:24:19.226Z",
+  "capturedAtLocal": "Wed Dec 09 2026 07:18:59 GMT+0800 (Philippine Standard Time)",
+  "capturedAtUtc": "2026-12-08T23:18:59.268Z",
   "catalog": {
-    "canonicalHash": "sha256:75abd0e0abaa6b33f0b5447d73dbc77d4b2103a2a80f6a4192662c01273169c5",
+    "canonicalHash": "sha256:6301aad29d00ea7ba86a8ac40cd8ca2433b2213d7e460200239c9baac1ac47c6",
     "duplicateNames": [],
     "legacyVsModernResultDiff": [
       "cacheScope",
@@ -112,7 +112,7 @@
         "output": null
       },
       "browser_snapshot": {
-        "input": "sha256:7e7b73a71f0893084afded13cce47d102eb5cff01dfc011dcc8b23047a93e33e",
+        "input": "sha256:44a752756d0e852dfa225538bb9943c92faf7cc4712ded4ce7733addbf017248",
         "output": null
       },
       "browser_storage": {
@@ -164,11 +164,11 @@
         "output": null
       },
       "desktop_do": {
-        "input": "sha256:ac5a5937132ce3e36227146fceedd6032f988cfabe9d1cc813029a78e4ffc623",
+        "input": "sha256:3ffcaf716e071d1ba15678a7d31e42570dfa0ca6ee83a991780324f219110457",
         "output": null
       },
       "desktop_elements": {
-        "input": "sha256:45d9bf936d7aacee2f024ff2081f20a89e410b404280cb59ccca12fd31b136c3",
+        "input": "sha256:b7019c385545675e01f8123cd5b25c1593959eb9745f9e24d9056a7731d289f0",
         "output": null
       },
       "desktop_list_windows": {
@@ -180,11 +180,11 @@
         "output": null
       },
       "desktop_screenshot": {
-        "input": "sha256:e48d50b86c8f22395b5d427ead88456b56faaed3dd4020cd7f21b716b7419a49",
+        "input": "sha256:4597402f3c307784c49efdf8920624fb7dad3be64561d81b6142e2a339eda294",
         "output": null
       },
       "desktop_text": {
-        "input": "sha256:bcaa5f3f0b781ea2c520bc76916027c87c0ae62f43cd27a0c046b73acd359206",
+        "input": "sha256:08436b30be6cee80060f06d7e849ba515d38b9eff663f38d131bf9aa16fc8456",
         "output": null
       },
       "desktop_window": {
@@ -241,62 +241,62 @@
       "desktop_text"
     ]
   },
-  "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
+  "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\floorbuild\\release\\hand.exe",
   "cwd": "Q:\\PROJECTS\\PERSONAL\\public\\hand",
   "executable": {
-    "bytes": 13528064,
-    "path": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
-    "sha256": "sha256:1b6b2122a3333be1333c395b44a4ccdb532689158335786f0f6739b06e592eba"
+    "bytes": 13774336,
+    "path": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\floorbuild\\release\\hand.exe",
+    "sha256": "sha256:ae10299e3be09393be2a5bbb1b7affd9223487a5049a6f49c67effcb44c26427"
   },
   "files": {
     "discover.json": {
-      "bytes": 10614,
-      "canonical": "sha256:deb6960bfdd97070551b74c32e048a642b8e32303507f6c410b40df4945404ba",
-      "path": "baseline\\catalog\\hand-token-compact.discover.json",
-      "sha256": "sha256:cbd4d3e46eb2038a8e5eed198616a52956dfad379298f180a4a42336a6b9921b"
+      "bytes": 10790,
+      "canonical": "sha256:3d11a43fe9d01d602a9efdbb9f78b90b0b4fadf08844cc53f884c5eb833f8694",
+      "path": "baseline/catalog/hand-token-compact.discover.json",
+      "sha256": "sha256:210af3715a4931823f7bf4a54944f7c1a60faa3a80317b2e1741fa29a7570344"
     },
     "initialize.json": {
-      "bytes": 10497,
-      "canonical": "sha256:d95b9e46cc1c096829d4c26312a10fb5ed63a2a170f66c171248485ed1b96131",
-      "path": "baseline\\catalog\\hand-token-compact.initialize.json",
-      "sha256": "sha256:8c0211e79d4db40e598d2d0f2354bebda26d53968a7e599fd5b30f2804376439"
+      "bytes": 10673,
+      "canonical": "sha256:9a6cc625076ea46f0eba1f7594a19c4a2c7a536faa59b5f2dd362408937a62f8",
+      "path": "baseline/catalog/hand-token-compact.initialize.json",
+      "sha256": "sha256:8b296670505b18150f35813dabcae7f106fa8f6a772bee8b85b6481791b5b4bc"
     },
     "ping.json": {
       "bytes": 3,
       "canonical": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-      "path": "baseline\\catalog\\hand-token-compact.ping.json",
+      "path": "baseline/catalog/hand-token-compact.ping.json",
       "sha256": "sha256:ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
     },
     "tools.json": {
-      "bytes": 66839,
-      "canonical": "sha256:75abd0e0abaa6b33f0b5447d73dbc77d4b2103a2a80f6a4192662c01273169c5",
-      "path": "baseline\\catalog\\hand-token-compact.tools.json",
-      "sha256": "sha256:33771b6fa8ac9b3234f9bbc5f4209990dcbe116ef8c29139f125e6de5f7e8d5c"
+      "bytes": 69752,
+      "canonical": "sha256:6301aad29d00ea7ba86a8ac40cd8ca2433b2213d7e460200239c9baac1ac47c6",
+      "path": "baseline/catalog/hand-token-compact.tools.json",
+      "sha256": "sha256:0d83352f6dea4780698ddbf63b238da3e291df2069e4ccbbe121c40c52db51a5"
     },
     "tools.modern.json": {
-      "bytes": 66908,
-      "canonical": "sha256:8126dd082ca425ca92f6396ce2dd4df1f57c2ea21f42bfd926f8a1e23aa14c83",
-      "path": "baseline\\catalog\\hand-token-compact.tools.modern.json",
-      "sha256": "sha256:d99041eda51e3150556cfdd8f3f96f17b8850c9f164fb0730b9786b307d5fbd6"
+      "bytes": 69821,
+      "canonical": "sha256:faa0a6c717a173d617101f2519954cf48ef8ddd715d562674629e7c1c4075f2a",
+      "path": "baseline/catalog/hand-token-compact.tools.modern.json",
+      "sha256": "sha256:bbe5d4a27cf9788a26b9c2e367010bbe4b1617decb3fcb8b40aa4121db1e44f4"
     },
     "transcript.jsonl": {
-      "bytes": 93124,
-      "path": "baseline\\catalog\\hand-token-compact.transcript.jsonl",
-      "sha256": "sha256:ad8d15feceda6a0b7137b3ed2534d4187c23ac2210b6076088df063fa6d0b7e1"
+      "bytes": 96840,
+      "path": "baseline/catalog/hand-token-compact.transcript.jsonl",
+      "sha256": "sha256:b5836d5f72d57dad77f76aaaba6ddd3f054d993104c364580d9bc6eecf80c2eb"
     }
   },
-  "label": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
-  "node": "v26.13.1",
+  "label": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\floorbuild\\release\\hand.exe",
+  "node": "v26.14.0",
   "platform": "win32 x64",
   "requests": {
     "modernProtocol": "2026-07-28",
     "protocol": "2025-11-25",
     "timingsMs": {
-      "discoverMs": 4.143,
-      "initializeMs": 17.75,
-      "pingMs": 0.282,
-      "toolsListModernMs": 3.088,
-      "toolsListMs": 3.188
+      "discoverMs": 7.527,
+      "initializeMs": 27.119,
+      "pingMs": 0.242,
+      "toolsListModernMs": 5.916,
+      "toolsListMs": 6.39
     }
   },
   "server": {
@@ -308,6 +308,9 @@
       "capabilities": {
         "extensions": {
           "io.modelcontextprotocol/skills": {}
+        },
+        "prompts": {
+          "listChanged": false
         },
         "resources": {},
         "tools": {
@@ -369,7 +372,7 @@
             "a JS dialog opened by a context page is not auto-handled (Page events are not enabled on context sessions); dispose the context to recover",
             "pages are discovered from Target.getTargets, so a page the site opened appears after the next list/show",
             "frame-scoped refs are legacy-surface only and do not exist for context pages",
-            "destroy closes the context's pages abruptly: `pagehide` fires but never `beforeunload` or `unload` (measured on Chrome 158; pagehide cannot be suppressed from CDP); use close for an orderly page close",
+            "destroy closes the context's pages abruptly: the pages run no teardown handler (`pagehide`, `beforeunload` and `unload` never fire on the pinned chrome-headless-shell 158; full Chrome 158 fires `pagehide` there); use close for an orderly page close",
             "in an attached engine (GLADIUS_CDP_URL) only contexts hand created are touched: a clean detach (Browser::close sends a WebSocket close frame) disposes them, but a hard kill of hand never runs that path - an abrupt socket drop was measured to close the context pages while leaving the context object answering Storage.getCookies, so an external browser may retain it until that engine exits; a lost attached connection is reported UNVERIFIED (kept tracked and excluded, no disposal claimed) and list/show re-establish the configured connection to reconcile; a hard kill is never reported as a disposal",
             "an acquisition is matched by its own token, never by name: destroying and re-creating a name cannot let a stale acquisition write into, or roll back, its successor; an id-less creation can always be destroyed (nothing is named) and its task disposes whatever it later creates",
             "create/open are committed by their own task: a cancelled call leaves tracked state behind (phase 'creating' when it cannot finish) instead of an invisible context, and shutdown reports what it could not dispose",
@@ -383,22 +386,22 @@
             "export": "action export_state with name + absolute path: one JSON artifact with the context's cookies (Storage.getCookies by browserContextId) and localStorage (page read), no UI or clipboard",
             "import": "action import_state with a fresh named context + path: Storage.setCookies under that browserContextId and localStorage on its page, each item read back before success"
           },
-          "teardown": "Target.disposeBrowserContext plus a verified gone-check; on destroy the pages fire `pagehide` but never `beforeunload` or `unload` (measured on Chrome 158; pagehide cannot be suppressed from CDP), and a clean detach (Browser::close sends a WebSocket close frame) disposes hand-created contexts while another client's contexts stay untouched",
+          "teardown": "Target.disposeBrowserContext plus a verified gone-check; on destroy the pages run no teardown handler (no `pagehide`, `beforeunload` or `unload` on the pinned chrome-headless-shell 158; full Chrome 158 fires `pagehide` there), and a clean detach (Browser::close sends a WebSocket close frame) disposes hand-created contexts while another client's contexts stay untouched",
           "tool": "browser_context"
         },
         "name": "hand",
         "platform": "windows-x64",
         "title": "hand",
-        "version": "0.6.1"
+        "version": "0.6.7"
       }
     },
     "stderr": ""
   },
   "unsolicitedFrames": [],
   "version": {
-    "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe --version",
+    "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\floorbuild\\release\\hand.exe --version",
     "status": 0,
     "stderr": "",
-    "stdout": "hand 0.6.1 (327a327118cf5feb9a956290a091cd9a777ae8d3-dirty; release)"
+    "stdout": "hand 0.6.7 (f7852ae771d8273b8fd842213ca8ccea09805e51; release)"
   }
 }
