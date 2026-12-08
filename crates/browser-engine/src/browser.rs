@@ -7260,7 +7260,7 @@ mod tests {
     async fn attached_close_leaves_external_process_alive() {
         let fake = fake_cdp().await;
         let (ext_pid, mut ext_child) = external_sleeper().await;
-        let canary = std::env::temp_dir().join(format!("gladius-2147483646-canary-{ext_pid}"));
+        let canary = std::env::temp_dir().join(format!("hand-attach-canary-{ext_pid}"));
         std::fs::create_dir_all(&canary).expect("plant canary");
         let inner = attach(&fake.ws_url, no_excluded_contexts())
             .await
