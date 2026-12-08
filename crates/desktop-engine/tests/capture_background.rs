@@ -10,6 +10,7 @@
 //! against the same memory-DC PrintWindow render a foreground capture uses.
 
 use desktop_engine::cap::Img;
+use desktop_engine::private_desk::{self, WindowKind};
 use desktop_engine::no_steal::{
     assemble_pointer_facts, classify_pointer, delivery_mark, pointer_test_decision,
     PointerAttribution, PointerEvidence, PointerTestDecision,
@@ -18,22 +19,9 @@ use serde_json::json;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const WM_PAINT: u32 = 0x000F;
-const WM_PAINT_REQUEST: u32 = 0x8000;
-const WM_CLOSE: u32 = 0x0010;
-const WM_QUIT: u32 = 0x0012;
-const WS_OVERLAPPEDWINDOW: u32 = 0x00CF0000;
-const WS_VISIBLE: u32 = 0x10000000;
-const DESKTOP_ALL_ACCESS: u32 = 0x000F_01FF;
 const GW_HWNDPREV: u32 = 3;
-const SMTO_ABORTIFHUNG: u32 = 0x0002;
-const PM_REMOVE: u32 = 0x0001;
-const PUMP_BUDGET: Duration = Duration::from_millis(20);
-const PAINT_TIMEOUT_MS: u32 = 2000;
 const SETTLE_MAX_FRAMES: u32 = 12;
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -48,32 +36,10 @@ struct Rect {
 }
 
 #[repr(C)]
-struct PaintStruct {
-    hdc: *mut c_void,
-    erase: i32,
-    paint: Rect,
-    restore: i32,
-    inc_update: i32,
-    reserved: [u8; 32],
-}
-
-#[repr(C)]
 #[derive(Clone, Copy)]
 struct Point {
     x: i32,
     y: i32,
-}
-
-#[repr(C)]
-struct Msg {
-    hwnd: *mut c_void,
-    message: u32,
-    pad0: u32,
-    wparam: usize,
-    lparam: isize,
-    time: u32,
-    pt: Point,
-    private: u32,
 }
 
 #[repr(C)]
@@ -82,276 +48,14 @@ struct LastInputInfo {
     dw_time: u32,
 }
 
-#[repr(C)]
-struct WndClass {
-    style: u32,
-    proc: Option<unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> isize>,
-    cls_extra: i32,
-    win_extra: i32,
-    instance: *mut c_void,
-    icon: *mut c_void,
-    cursor: *mut c_void,
-    background: *mut c_void,
-    menu: *const u16,
-    class_name: *const u16,
-}
-
 #[link(name = "user32")]
 extern "system" {
-    fn RegisterClassW(wc: *const WndClass) -> u16;
-    fn CreateWindowExW(
-        ex: u32,
-        class: *const u16,
-        title: *const u16,
-        style: u32,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        parent: *mut c_void,
-        menu: *mut c_void,
-        instance: *mut c_void,
-        param: *mut c_void,
-    ) -> *mut c_void;
-    fn DefWindowProcW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> isize;
-    fn DestroyWindow(hwnd: *mut c_void) -> i32;
-    fn PostMessageW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
-    fn PostQuitMessage(code: i32);
-    fn GetMessageW(msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32) -> i32;
-    fn TranslateMessage(msg: *const Msg) -> i32;
-    fn DispatchMessageW(msg: *const Msg) -> isize;
-    fn GetClientRect(hwnd: *mut c_void, rc: *mut Rect) -> i32;
-    fn BeginPaint(hwnd: *mut c_void, ps: *mut PaintStruct) -> *mut c_void;
-    fn EndPaint(hwnd: *mut c_void, ps: *const PaintStruct) -> i32;
     fn GetForegroundWindow() -> *mut c_void;
-    fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
     fn GetWindowRect(hwnd: *mut c_void, rc: *mut Rect) -> i32;
     fn GetLastInputInfo(info: *mut LastInputInfo) -> i32;
     fn GetWindow(hwnd: *mut c_void, cmd: u32) -> *mut c_void;
     fn GetCursorPos(pt: *mut Point) -> i32;
-    fn GetCurrentThreadId() -> u32;
-    fn GetThreadDesktop(thread_id: u32) -> *mut c_void;
-    fn SetThreadDesktop(desktop: *mut c_void) -> i32;
-    fn CreateDesktopW(
-        name: *const u16,
-        reserved: *const u16,
-        device: *const u16,
-        flags: u32,
-        access: u32,
-        security: *const c_void,
-    ) -> *mut c_void;
-    fn CloseDesktop(desktop: *mut c_void) -> i32;
-    fn SendMessageTimeoutW(
-        hwnd: *mut c_void,
-        msg: u32,
-        wparam: usize,
-        lparam: isize,
-        flags: u32,
-        timeout_ms: u32,
-        result: *mut usize,
-    ) -> isize;
-    fn InvalidateRect(hwnd: *mut c_void, rc: *const Rect, erase: i32) -> i32;
-    fn UpdateWindow(hwnd: *mut c_void) -> i32;
-    fn PeekMessageW(msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32, remove: u32) -> i32;
 }
-
-#[link(name = "gdi32")]
-extern "system" {
-    fn CreateSolidBrush(color: u32) -> *mut c_void;
-    fn FillRect(hdc: *mut c_void, rc: *const Rect, brush: *mut c_void) -> i32;
-    fn DeleteObject(obj: *mut c_void) -> i32;
-}
-
-unsafe fn paint(hdc: *mut c_void, hwnd: *mut c_void) {
-    let mut rc = Rect::default();
-    GetClientRect(hwnd, &mut rc);
-    let band = ((rc.right - rc.left).max(4) / 2).max(1);
-    for (i, color) in [0x0000C8C8u32, 0x00C80000].iter().enumerate() {
-        let brush = CreateSolidBrush(*color);
-        let part = Rect {
-            left: rc.left + band * i as i32,
-            top: rc.top,
-            right: rc.left + band * (i as i32 + 1),
-            bottom: rc.bottom,
-        };
-        FillRect(hdc, &part, brush);
-        DeleteObject(brush);
-    }
-}
-
-unsafe extern "system" fn wndproc(h: *mut c_void, m: u32, w: usize, l: isize) -> isize {
-    if m == WM_PAINT {
-        let mut ps: PaintStruct = std::mem::zeroed();
-        let hdc = BeginPaint(h, &mut ps);
-        paint(hdc, h);
-        EndPaint(h, &ps);
-        return 0;
-    }
-    if m == WM_PAINT_REQUEST {
-        unsafe {
-            InvalidateRect(h, std::ptr::null(), 1);
-            UpdateWindow(h);
-            let mut msg: Msg = std::mem::zeroed();
-            let deadline = Instant::now() + PUMP_BUDGET;
-            while Instant::now() < deadline {
-                if PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) == 0 {
-                    break;
-                }
-                if msg.message == WM_QUIT {
-                    PostQuitMessage(0);
-                    break;
-                }
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
-        return 1;
-    }
-    if m == WM_CLOSE {
-        DestroyWindow(h);
-        PostQuitMessage(0);
-        return 0;
-    }
-    DefWindowProcW(h, m, w, l)
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-/// A private desktop with one visible fixture window. Only the test process
-/// sees it; the owner's desktop, foreground and pointer are untouched.
-struct PrivateFixture {
-    hwnds: Vec<i64>,
-    desktop: *mut c_void,
-    original: *mut c_void,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl PrivateFixture {
-    fn new(count: usize) -> Self {
-        let seq = SEQ.fetch_add(1, Ordering::SeqCst);
-        let name = wide(&format!("hand_capture_{}_{}", std::process::id(), seq));
-        let desktop = unsafe {
-            CreateDesktopW(
-                name.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                0,
-                DESKTOP_ALL_ACCESS,
-                std::ptr::null(),
-            )
-        };
-        assert!(!desktop.is_null(), "private desktop creation failed");
-        let original = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
-        let class = format!("HandPrivateCapture-{}-{}", std::process::id(), seq);
-        let desk_raw = desktop as usize;
-        let (tx, rx) = mpsc::channel::<Vec<isize>>();
-        let thread = thread::spawn(move || unsafe {
-            assert_ne!(
-                SetThreadDesktop(desk_raw as *mut c_void),
-                0,
-                "window thread must own the private desktop"
-            );
-            let class_w = wide(&class);
-            let mut wc: WndClass = std::mem::zeroed();
-            wc.proc = Some(wndproc);
-            wc.class_name = class_w.as_ptr();
-            if RegisterClassW(&wc) == 0 {
-                let _ = tx.send(Vec::new());
-                return;
-            }
-            let mut hwnds = Vec::new();
-            for index in 0..count {
-                let w = format!("HandPrivateCaptureWindow-{seq}-{index}");
-                let title_w = wide(&w);
-                let hwnd = CreateWindowExW(
-                    0,
-                    class_w.as_ptr(),
-                    title_w.as_ptr(),
-                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                    20,
-                    20,
-                    320,
-                    240,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                );
-                if hwnd.is_null() {
-                    let _ = tx.send(Vec::new());
-                    return;
-                }
-                hwnds.push(hwnd as isize);
-            }
-            let _ = tx.send(hwnds);
-            let mut msg: Msg = std::mem::zeroed();
-            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                if msg.message == WM_QUIT {
-                    break;
-                }
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        });
-        let hwnds = rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("hwnd ready");
-        assert_eq!(hwnds.len(), count, "fixture window creation failed");
-        PrivateFixture {
-            hwnds: hwnds.into_iter().map(|h| h as i64).collect(),
-            desktop,
-            original,
-            thread: Some(thread),
-        }
-    }
-
-    /// The capture call must run on the private desktop: its memory DC and
-    /// the fixture's window station must agree.
-    fn enter(&self) {
-        assert_ne!(
-            unsafe { SetThreadDesktop(self.desktop) },
-            0,
-            "capture thread must own the private desktop"
-        );
-    }
-
-    /// Hide a fixture without activation or focus: SW_HIDE only, on the
-    /// private desktop.
-    fn hide(&self, hwnd: i64) {
-        assert_ne!(unsafe { ShowWindow(hwnd as *mut c_void, 0) }, 0, "SW_HIDE");
-    }
-
-    fn leave(&self) {
-        assert_ne!(
-            unsafe { SetThreadDesktop(self.original) },
-            0,
-            "capture thread must return to the owner's desktop"
-        );
-    }
-}
-
-impl Drop for PrivateFixture {
-    fn drop(&mut self) {
-        unsafe {
-            // The window thread is still on the private desktop; close it
-            // there. The main thread must be back on the owner's desktop
-            // before the desktop handle is closed.
-            SetThreadDesktop(self.original);
-            for hwnd in &self.hwnds {
-                PostMessageW(*hwnd as *mut c_void, WM_CLOSE, 0, 0);
-            }
-        }
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-        unsafe {
-            CloseDesktop(self.desktop);
-        }
-    }
-}
-
 fn input_tick() -> u32 {
     let mut info = LastInputInfo {
         cb_size: std::mem::size_of::<LastInputInfo>() as u32,
@@ -429,22 +133,7 @@ fn out_path() -> PathBuf {
 }
 
 fn request_paint(hwnd: i64) -> Result<(), String> {
-    let mut result = 0usize;
-    let answered = unsafe {
-        SendMessageTimeoutW(
-            hwnd as *mut c_void,
-            WM_PAINT_REQUEST,
-            0,
-            0,
-            SMTO_ABORTIFHUNG,
-            PAINT_TIMEOUT_MS,
-            &mut result,
-        )
-    };
-    if answered == 0 {
-        return Err(format!("paint request timed out for hwnd {hwnd}"));
-    }
-    Ok(())
+    private_desk::request_paint(hwnd).map_err(|e| e.to_string())
 }
 
 fn settle_frames<F>(mut frame: F, max_frames: u32) -> Result<(Img, u32), String>
@@ -488,12 +177,13 @@ fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
     let cursor_before = cursor();
     let tick_before = input_tick();
     let mark = delivery_mark();
-    let fixture = PrivateFixture::new(1);
-    fixture.enter();
+    let desk = private_desk::PrivateDesk::start().expect("private desk");
+    let fixture = desk.fixture(WindowKind::Paint).expect("paint fixture");
+    desk.enter().expect("enter private desktop");
     let private_fg = foreground();
-    let z_before = unsafe { GetWindow(fixture.hwnds[0] as *mut c_void, GW_HWNDPREV) as i64 };
+    let z_before = unsafe { GetWindow(fixture.hwnd as *mut c_void, GW_HWNDPREV) as i64 };
     assert_ne!(
-        private_fg, fixture.hwnds[0],
+        private_fg, fixture.hwnd,
         "the fixture must not be foreground on its own desktop"
     );
 
@@ -502,7 +192,7 @@ fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
         json!(1),
         "1",
         json!({"name": "screenshot", "arguments": {
-            "target": {"hwnd": fixture.hwnds[0]},
+            "target": {"hwnd": fixture.hwnd},
             "fmt": "png",
             "max_px": null,
             "out": warm_path.to_string_lossy()
@@ -515,7 +205,7 @@ fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
     assert!(probe_w > 0 && probe_h > 0, "a frame was produced: {warm}");
     let probe_flags = warm["capture"]["print_flags"].as_u64().unwrap_or(0) as u32;
     let _pre_settled = settled_frame(
-        fixture.hwnds[0],
+        fixture.hwnd,
         probe_w as i32,
         probe_h as i32,
         probe_flags,
@@ -528,7 +218,7 @@ fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
         json!(1),
         "1",
         json!({"name": "screenshot", "arguments": {
-            "target": {"hwnd": fixture.hwnds[0]},
+            "target": {"hwnd": fixture.hwnd},
             "fmt": "png",
             "max_px": null,
             "out": path.to_string_lossy()
@@ -537,15 +227,15 @@ fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
     .expect("tool answered");
     let out = frame["result"]["structuredContent"].clone();
     let (reference, comparisons) = settled_frame(
-        fixture.hwnds[0],
+        fixture.hwnd,
         probe_w as i32,
         probe_h as i32,
         probe_flags,
     )
     .expect("the fixture reached a stable frame");
-    let z_after = unsafe { GetWindow(fixture.hwnds[0] as *mut c_void, GW_HWNDPREV) as i64 };
+    let z_after = unsafe { GetWindow(fixture.hwnd as *mut c_void, GW_HWNDPREV) as i64 };
     let private_fg_after = foreground();
-    fixture.leave();
+    desk.leave().expect("leave private desktop");
 
     assert_eq!(z_after, z_before, "capture did not change the z order");
     assert_eq!(private_fg_after, private_fg, "no window was activated");
@@ -556,7 +246,7 @@ fn nonforeground_capture_matches_the_memory_dc_render_without_stealing() {
     assert_eq!(out["cursorUnchanged"], json!(true), "{out}");
     assert_ne!(
         out["foreground"]["target"],
-        json!(fixture.hwnds[0]),
+        json!(fixture.hwnd),
         "{out}"
     );
     assert_eq!(foreground(), owner_fg, "owner's foreground never changed");
@@ -619,46 +309,47 @@ fn occluded_target_matches_uncovered_without_touching_the_owner() {
     let cursor_before = cursor();
     let tick_before = input_tick();
     let mark = delivery_mark();
-    let fixture = PrivateFixture::new(2);
-    fixture.enter();
-    let (lower, upper) = (fixture.hwnds[0], fixture.hwnds[1]);
+    let desk = private_desk::PrivateDesk::start().expect("private desk");
+    let lower = desk.fixture(WindowKind::Paint).expect("lower fixture");
+    let upper = desk.fixture(WindowKind::Paint).expect("upper fixture");
+    desk.enter().expect("enter private desktop");
     let private_fg = foreground();
-    let z_before = unsafe { GetWindow(lower as *mut c_void, GW_HWNDPREV) as i64 };
+    let z_before = unsafe { GetWindow(lower.hwnd as *mut c_void, GW_HWNDPREV) as i64 };
     std::thread::sleep(Duration::from_millis(200));
 
     let mut rc = Rect::default();
     assert_ne!(
-        unsafe { GetWindowRect(lower as *mut c_void, &mut rc) },
+        unsafe { GetWindowRect(lower.hwnd as *mut c_void, &mut rc) },
         0,
         "window rect"
     );
     let rect = [rc.left, rc.top, rc.right, rc.bottom];
     assert_eq!(
-        desktop_engine::cap::occlusion_of(lower as *mut c_void, rect),
+        desktop_engine::cap::occlusion_of(lower.hwnd as *mut c_void, rect),
         desktop_engine::cap::Occlusion::Full,
         "the upper fixture must fully cover the lower one"
     );
 
     let covered_path = out_path();
-    let covered = capture_to(lower, &covered_path);
+    let covered = capture_to(lower.hwnd, &covered_path);
     assert_eq!(covered["foregroundUnchanged"], json!(true), "{covered}");
     assert_eq!(covered["cursorUnchanged"], json!(true), "{covered}");
 
-    fixture.hide(upper);
+    desk.hide(upper.hwnd).expect("hide upper fixture");
     assert_eq!(
-        desktop_engine::cap::occlusion_of(lower as *mut c_void, rect),
+        desktop_engine::cap::occlusion_of(lower.hwnd as *mut c_void, rect),
         desktop_engine::cap::Occlusion::Unoccluded,
         "hiding the cover must uncover the lower window"
     );
     // Expire the 2 s reuse memo so the uncovered frame is a real render.
     std::thread::sleep(Duration::from_millis(2200));
     let clear_path = out_path();
-    let clear = capture_to(lower, &clear_path);
+    let clear = capture_to(lower.hwnd, &clear_path);
     assert_eq!(clear["capture"]["reused"], json!(false), "{clear}");
 
-    let z_after = unsafe { GetWindow(lower as *mut c_void, GW_HWNDPREV) as i64 };
+    let z_after = unsafe { GetWindow(lower.hwnd as *mut c_void, GW_HWNDPREV) as i64 };
     let private_fg_after = foreground();
-    fixture.leave();
+    desk.leave().expect("leave private desktop");
     assert_eq!(z_after, z_before, "no z-order change");
     assert_eq!(private_fg_after, private_fg, "no activation");
     assert_eq!(covered["cursorUnchanged"], json!(true), "{covered}");

@@ -40,6 +40,7 @@ macro_rules! err_eprintln {
 }
 
 pub mod pointer_io;
+pub mod private_desk;
 pub mod record;
 pub mod schemas;
 
