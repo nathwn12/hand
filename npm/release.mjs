@@ -5,7 +5,7 @@
 //   node npm/release.mjs --publish    # gate, build, pack, handshake, publish, registry read-back
 //                                     # --publish runs npm login itself when the session is absent
 //   node npm/release.mjs --trust      # bind GitHub Actions as npm trusted publisher
-//   node npm/release.mjs --check      # read-only artifact proof (preflight, build, pack, version, handshake, data: navigation, protocol rules; loopback advisory)
+//   node npm/release.mjs --check      # read-only artifact proof (preflight, build, pack, version, handshake, data: navigation, desktop_do file verbs + list_windows, protocol rules; loopback advisory)
 //                                     # --bin <path> checks an installed launcher or executable instead of the packed tarball
 //   node npm/release.mjs --status     # read-only npm user, registry, tag and trust state
 //   node npm/release.mjs --decide      # CI: emit workflow outputs from registry and tag identity
@@ -72,7 +72,7 @@ if (binIndex >= 0) {
   binOverride = resolve(process.cwd(), value);
   argv.splice(binIndex, 2);
 }
-const KNOWN = new Set(['--initial', '--publish', '--trust', '--check', '--status', '--decide', '--visible', '--ci', '--skip-build', '--bin']);
+const KNOWN = new Set(['--initial', '--publish', '--trust', '--check', '--status', '--decide', '--visible', '--ci', '--local-ci', '--skip-build', '--bin']);
 const unknown = argv.filter((a) => !KNOWN.has(a));
 if (unknown.length) usage(`unknown flag: ${unknown.join(' ')}`);
 const ci = argv.includes('--ci');
@@ -87,6 +87,9 @@ const singleModes = [check, status, decideRequested].filter(Boolean);
 if (singleModes.length > 1) usage('choose one mode: --check, --status and --decide are exclusive');
 if ((check || status || decideRequested) && (chosen.length || ci)) usage('choose one mode: --check, --status and --decide are read-only');
 if (ci && !(chosen.length === 1 && chosen[0] === '--publish')) usage('--ci belongs to --publish only');
+if (ci && process.env.GITHUB_ACTIONS !== 'true' && !argv.includes('--local-ci')) {
+  fail('ci', '--ci refuses outside GitHub Actions (GITHUB_ACTIONS is not true); pass --local-ci only for an explicit local override');
+}
 if (visible && (check || status || decideRequested || ci)) usage('--visible belongs to --initial, --publish or --trust only');
 const modes = singleModes.length ? [] : ['--initial', '--publish', '--trust'].filter((f) => !chosen.length || chosen.includes(f));
 
@@ -229,56 +232,27 @@ export function remoteTagCommit(lsRemote, tag) {
     : { status: 'absent', reason: `no remote tag ${tag}` };
 }
 
-// The registry's gitHead is the authority for a skip and for the commit a tag
-// must name. A conflicting immutable tag is refused before any publish.
-export function releaseIdentityDecision({ version, head, registry, tag, historical = HISTORICAL_RELEASE_IDENTITY }) {
-  const fail = (reason) => ({ action: 'fail', tagMode: 'none', reason });
-  if (registry.status === 'unavailable') return fail(`registry lookup failed: ${registry.reason}`);
-  if (tag.status === 'unavailable') return fail(`tag lookup failed: ${tag.reason}`);
-
-  const pinned = historical[version];
-  if (pinned
-    && registry.status === 'present' && registry.gitHead === pinned.sourceCommit
-    && tag.status === 'present' && tag.commit === pinned.tagCommit) {
-    return {
-      action: 'skip', tagMode: 'leave', historical: true,
-      sourceCommit: pinned.sourceCommit, tagCommit: pinned.tagCommit,
-      reason: `v${version} is the closed historical identity exception: tag ${short(pinned.tagCommit)}, publish ${short(pinned.sourceCommit)}; neither moves`,
-    };
-  }
-
-  if (registry.status === 'present') {
-    // The published gitHead owns this version. A later push HEAD is never a
-    // reason to republish or to move the tag onto an unrelated commit.
-    const source = registry.gitHead;
-    if (tag.status === 'present' && tag.commit !== source) {
-      return fail(`immutable tag v${version} points at ${short(tag.commit)}, not published source ${short(source)}; refusing to retag`);
-    }
-    return { action: 'skip', tagMode: 'tag', sourceCommit: source, tagCommit: source,
-      reason: `v${version} is already published from ${short(source)}${source !== head ? `; current HEAD ${short(head)} is not tagged` : ''}` };
-  }
-  if (tag.status === 'present' && tag.commit !== head) {
-    return fail(`immutable tag v${version} points at ${short(tag.commit)}, not source ${short(head)}; refusing to publish or retag`);
-  }
-  return { action: 'publish', tagMode: 'tag', sourceCommit: head, tagCommit: head,
-    reason: `v${version} is absent from the registry` };
-}
-
-
 function cargoManifestVersion() {
   const cargo = readFileSync(join(repo, 'Cargo.toml'), 'utf8');
   return (cargo.match(/^version\s*=\s*"([^"]+)"/m) || [])[1] ?? null;
 }
 
+function cargoLockVersion() {
+  const lock = readFileSync(join(repo, 'Cargo.lock'), 'utf8');
+  const m = lock.match(/\[\[package\]\]\s+name\s*=\s*"hand"\s+version\s*=\s*"([^"]+)"/);
+  return m ? m[1] : null;
+}
+
 // Fail-closed gate for the tag-only lane: every fact is injected so the rule
 // is testable without git or a registry. Anything absent or mismatched fails,
 // and a failure is emitted before a build or a publish is allowed.
-export function tagReleaseDecision({ tag, version, cargoVersion, tagCommit, onMain, head, registry }) {
+export function tagReleaseDecision({ tag, version, cargoVersion, lockVersion, tagCommit, onMain, head, registry }) {
   const fail = (reason) => ({ action: 'fail', version, sourceCommit: '', reason });
   if (typeof tag !== 'string' || !/^v\d+\.\d+\.\d+$/.test(tag)) return fail(`release tag ${JSON.stringify(tag)} is not vX.Y.Z`);
   const tagged = tag.slice(1);
   if (tagged !== version) return fail(`tag ${tag} names ${tagged}, but npm/package.json is ${version}`);
   if (tagged !== cargoVersion) return fail(`tag ${tag} names ${tagged}, but Cargo.toml is ${cargoVersion}`);
+  if (tagged !== lockVersion) return fail(`tag ${tag} names ${tagged}, but Cargo.lock hand version is ${lockVersion}`);
   if (!tagCommit || !/^[0-9a-f]{40}$/i.test(tagCommit)) return fail(`tag ${tag} has no resolvable commit`);
   const commit = tagCommit.toLowerCase();
   if (!head || head.toLowerCase() !== commit) {
@@ -409,6 +383,8 @@ function preflight({ allowDirty = false, readOnly = false } = {}) {
 
   const cargoVersion = cargoManifestVersion();
   if (cargoVersion !== pkg.version) fail('preflight', `package ${pkg.version} and Cargo ${cargoVersion} disagree`);
+  const lockVersion = cargoLockVersion();
+  if (lockVersion !== pkg.version) fail('preflight', `package ${pkg.version} and Cargo.lock hand version ${lockVersion} disagree`);
   return head;
 }
 
@@ -508,8 +484,8 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
     console.log(`check: --bin ${binLauncher} (installed artifact; build and pack skipped)`);
   } else {
     if (!noBuild) {
-      console.log(`build: cargo build --release (${pkg.version} at ${head.slice(0, 8)})`);
-      step('build', () => execFileSync('cargo', ['build', '--release'], { cwd: repo, stdio: ['ignore', 'inherit', 'inherit'] }));
+      console.log(`build: cargo build --locked --release (${pkg.version} at ${head.slice(0, 8)})`);
+      step('build', () => execFileSync('cargo', ['build', '--locked', '--release'], { cwd: repo, stdio: ['ignore', 'inherit', 'inherit'] }));
     }
     work = mkdtempSync(join(tmpdir(), 'hand-release-'));
     tarballName = step('pack', () => {
@@ -544,6 +520,13 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
   const fixtureUrl = 'http://127.0.0.1:' + fixture.address().port + '/probe';
   // Plain ASCII survives percent-encoding, so the returned URL can be checked
   // without depending on Chrome's canonicalisation of the rest of the payload.
+  const desktopDir = mkdtempSync(join(tmpdir(), 'hand-release-desktop-'));
+  const desktopSrc = join(desktopDir, 'src.txt');
+  const desktopCopied = join(desktopDir, 'copied.txt');
+  const desktopMoved = join(desktopDir, 'moved.txt');
+  const desktopRenamed = join(desktopDir, 'renamed.txt');
+  const DESKTOP_CONTENT = 'release-check-content\n';
+  writeFileSync(desktopSrc, DESKTOP_CONTENT);
   const DATA_MARKER = 'handlauncherdataok';
   const dataUrl = 'data:text/html,' + encodeURIComponent('<!doctype html><title>' + DATA_MARKER + '</title><p id="probe">packaged launcher data ok</p>');
   const navUrl = (body) => {
@@ -582,6 +565,10 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
       { id: 5, label: 'skills/list' },
       { id: 6, label: 'skills/get' },
       { id: 7, label: 'resources/list' },
+      { id: 8, label: 'desktop_list_windows' },
+      { id: 9, label: 'desktop_do file_copy' },
+      { id: 10, label: 'desktop_do file_move' },
+      { id: 11, label: 'desktop_do file_rename' },
     ];
     const request = (id) => {
       if (id === 1) return { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'release-check', version: '0.0.1' } } };
@@ -590,6 +577,10 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
       if (id === 4) return { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'browser_navigate', arguments: { url: dataUrl } } };
       if (id === 5) return { jsonrpc: '2.0', id: 5, method: 'skills/list', params: {} };
       if (id === 6) return { jsonrpc: '2.0', id: 6, method: 'skills/get', params: { uri: 'skill://routing/SKILL.md' } };
+      if (id === 8) return { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'desktop_list_windows', arguments: {} } };
+      if (id === 9) return { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'desktop_do', arguments: { actions: [{ type: 'file_copy', from: desktopSrc, to: desktopCopied }] } } };
+      if (id === 10) return { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'desktop_do', arguments: { actions: [{ type: 'file_move', from: desktopCopied, to: desktopMoved }] } } };
+      if (id === 11) return { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'desktop_do', arguments: { actions: [{ type: 'file_rename', from: desktopMoved, to: desktopRenamed }] } } };
       return { jsonrpc: '2.0', id: 7, method: 'resources/list', params: {} };
     };
     let outstanding = steps[0];
@@ -630,6 +621,10 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
       const skillsList = seen.find((m) => m.id === 5);
       const skillsGet = seen.find((m) => m.id === 6);
       const resourcesList = seen.find((m) => m.id === 7);
+      const desktopList = seen.find((m) => m.id === 8);
+      const fileCopy = seen.find((m) => m.id === 9);
+      const fileMove = seen.find((m) => m.id === 10);
+      const fileRename = seen.find((m) => m.id === 11);
       resolvePromise({
         code,
         protocol: init?.result?.protocolVersion,
@@ -647,6 +642,18 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
         dataError: data?.result?.isError === true,
         dataUrl: navUrl(data?.result),
         dataText: navText(data?.result),
+        desktopListError: desktopList?.result?.isError === true,
+        desktopListText: navText(desktopList?.result),
+        desktopListWindows: desktopList?.result?.structuredContent?.windows?.length,
+        fileCopyError: fileCopy?.result?.isError === true,
+        fileCopyText: navText(fileCopy?.result),
+        fileCopyResult: fileCopy?.result?.structuredContent?.results?.[0],
+        fileMoveError: fileMove?.result?.isError === true,
+        fileMoveText: navText(fileMove?.result),
+        fileMoveResult: fileMove?.result?.structuredContent?.results?.[0],
+        fileRenameError: fileRename?.result?.isError === true,
+        fileRenameText: navText(fileRename?.result),
+        fileRenameResult: fileRename?.result?.structuredContent?.results?.[0],
       });
     });
     send(steps[0]);
@@ -688,6 +695,38 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
   const ruleFailures = protocolRuleFailures(handshake);
   for (const line of ruleFailures) console.error(line);
   if (ruleFailures.length) process.exit(1);
+
+  const desktopProblems = [];
+  if (handshake.desktopListError || handshake.desktopListWindows === undefined) {
+    desktopProblems.push('desktop_list_windows failed: ' + (handshake.desktopListText || 'no windows field'));
+  } else {
+    console.log(`desktop_list_windows: ok windows=${handshake.desktopListWindows}`);
+  }
+  for (const [label, err, text, result] of [
+    ['file_copy', handshake.fileCopyError, handshake.fileCopyText, handshake.fileCopyResult],
+    ['file_move', handshake.fileMoveError, handshake.fileMoveText, handshake.fileMoveResult],
+    ['file_rename', handshake.fileRenameError, handshake.fileRenameText, handshake.fileRenameResult],
+  ]) {
+    if (err || !result || result.ok !== true) {
+      desktopProblems.push('desktop_do ' + label + ' failed: ' + (text || JSON.stringify(result)));
+    } else {
+      console.log(`desktop_do: ${label} ok verb=${result.verb ?? label} items=${result.items ?? 1}`);
+    }
+  }
+  const diskOk = existsSync(desktopSrc)
+    && existsSync(desktopRenamed)
+    && !existsSync(desktopCopied)
+    && !existsSync(desktopMoved)
+    && readFileSync(desktopRenamed, 'utf8') === DESKTOP_CONTENT;
+  if (diskOk) {
+    console.log('desktop_do: disk verified (src kept, copied->moved->renamed chain, content equal)');
+  } else {
+    desktopProblems.push('desktop_do disk verification failed in ' + desktopDir
+      + ': src=' + existsSync(desktopSrc) + ' copied=' + existsSync(desktopCopied)
+      + ' moved=' + existsSync(desktopMoved) + ' renamed=' + existsSync(desktopRenamed));
+  }
+  rmSync(desktopDir, { recursive: true, force: true });
+  if (desktopProblems.length) fail('desktop_do', desktopProblems.join('; '));
 
   console.log(`check: ${tarballName ?? binLauncher} ${pkg.version} ${head.slice(0, 8)} tools=${handshake.tools} protocol=${handshake.protocol} data=${handshake.dataUrl} loopback=${loopbackOk ? 'ok' : 'environmental'} exit=${handshake.code}`);
   if (!binLauncher) {
@@ -778,7 +817,7 @@ async function statusMode() {
 async function decideMode() {
   const ctx = tagContext();
   const registry = await authoritativeVersion(fetch, pkg.name, pkg.version);
-  const result = tagReleaseDecision({ ...ctx, version: pkg.version, cargoVersion: cargoManifestVersion(), registry });
+  const result = tagReleaseDecision({ ...ctx, version: pkg.version, cargoVersion: cargoManifestVersion(), lockVersion: cargoLockVersion(), registry });
   console.log(`decide: tag=${ctx.tag} commit=${short(ctx.tagCommit)} onMain=${ctx.onMain} head=${short(ctx.head)} registry=${registry.status}${registry.gitHead ? ' gitHead=' + short(registry.gitHead) : ''}`);
   console.log(`decide: action=${result.action} reason=${result.reason}`);
   if (result.action === 'fail') fail('decide', result.reason);
@@ -797,7 +836,7 @@ async function publishMode() {
   const head = preflight();
   const ctx = tagContext(head);
   const registry = await authoritativeVersion(fetch, pkg.name, pkg.version);
-  const decision = tagReleaseDecision({ ...ctx, version: pkg.version, cargoVersion: cargoManifestVersion(), registry });
+  const decision = tagReleaseDecision({ ...ctx, version: pkg.version, cargoVersion: cargoManifestVersion(), lockVersion: cargoLockVersion(), registry });
   if (decision.action === 'fail') fail('identity', decision.reason);
   if (decision.action === 'skip') {
     console.log(`publish: ${decision.reason}; nothing to publish`);
@@ -819,8 +858,8 @@ async function publishMode() {
   }
 
   if (!skipBuild) {
-    console.log(`build: cargo build --release (${pkg.version} at ${head.slice(0, 8)})`);
-    step('build', () => execFileSync('cargo', ['build', '--release'], { cwd: repo, stdio: ['ignore', 'inherit', 'inherit'] }));
+    console.log(`build: cargo build --locked --release (${pkg.version} at ${head.slice(0, 8)})`);
+    step('build', () => execFileSync('cargo', ['build', '--locked', '--release'], { cwd: repo, stdio: ['ignore', 'inherit', 'inherit'] }));
   }
 
   const packed = await packAndVerify(head, skipBuild);

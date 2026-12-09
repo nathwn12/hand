@@ -41,6 +41,10 @@ use windows_sys::Win32::UI::Accessibility::{
     UIA_RangeValuePatternId, UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TextPatternId,
     UIA_TogglePatternId, UIA_ValuePatternId,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, IsChild, IsWindow,
+    GUITHREADINFO,
+};
 
 /// Process-wide and never reset. Counts `walk_page` calls only; callers read deltas.
 pub static WALK_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -1753,20 +1757,184 @@ fn uia_element_text_inner(hwnd: i64, path: &str) -> Result<String, String> {
     text_range_get_text(&range)
         .map_err(|hr| format!("uia text read failed: {}", crate::hr_text(hr)))
 }
+/// Identity captured from a burst walk entry, re-verified on the single
+/// element instance the write resolves: role/name/auto_id/invokable (the fp
+/// inputs), bounding rect and path. A sibling inserted between the walk and
+/// the write shifts the path index; the re-verification names the mismatch
+/// typed instead of writing the wrong control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpectedElement {
+    pub role: String,
+    pub name: String,
+    pub auto_id: String,
+    pub rect: Vec<i64>,
+    pub fp: String,
+}
+
+impl ExpectedElement {
+    pub fn from_entry(entry: &Map<String, Value>) -> Self {
+        let get = |k: &str| {
+            entry
+                .get(k)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+        let rect = entry
+            .get("rect")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|v| v.as_i64().unwrap_or(0)).collect())
+            .unwrap_or_default();
+        ExpectedElement {
+            role: get("role"),
+            name: get("name"),
+            auto_id: get("auto_id"),
+            rect,
+            fp: get("fp"),
+        }
+    }
+}
+
+fn role_of(el: &Iface) -> String {
+    let ctn = el_control_type(el)
+        .and_then(control_type_name)
+        .unwrap_or("");
+    let role = if ctn.ends_with("Control") && ctn.len() > "Control".len() {
+        ctn[..ctn.len() - "Control".len()].to_string()
+    } else if let Some(id) = el_control_type(el) {
+        id.to_string()
+    } else {
+        ctn.to_string()
+    };
+    if role.is_empty() {
+        "Unknown".to_string()
+    } else {
+        role
+    }
+}
+
+fn verify_identity(el: &Iface, expected: &ExpectedElement) -> Result<(), String> {
+    let role = role_of(el);
+    let name = el_name(el);
+    let aid = el_aid(el);
+    let inv = el_invokable(el);
+    let fp = crate::shot::element_fp(&role, &name, &aid, inv);
+    let rect = el_rect(el);
+    let fp_ok = expected.fp.is_empty() || fp == expected.fp;
+    let fields_ok = role == expected.role && name == expected.name && aid == expected.auto_id;
+    let rect_ok = expected.rect.is_empty() || rect == expected.rect;
+    if fp_ok && fields_ok && rect_ok {
+        return Ok(());
+    }
+    Err(format!(
+        "stale_ref: element identity changed between snapshot and write (fp {fp} vs {}, rect mismatch={}); Nothing was written. Take a fresh elements snapshot and retry.",
+        expected.fp,
+        !rect_ok
+    ))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FocusSnap {
+    foreground: i64,
+    focus: i64,
+    active: i64,
+}
+
+fn focus_snap(hwnd: i64) -> FocusSnap {
+    unsafe {
+        let foreground = GetForegroundWindow() as i64;
+        let thread = GetWindowThreadProcessId(hwnd as HWND, std::ptr::null_mut());
+        let mut info: GUITHREADINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        let (focus, active) = if thread != 0 && GetGUIThreadInfo(thread, &mut info) != 0 {
+            (info.hwndFocus as i64, info.hwndActive as i64)
+        } else {
+            (0, 0)
+        };
+        FocusSnap {
+            foreground,
+            focus,
+            active,
+        }
+    }
+}
+
+fn in_tree(top: i64, h: i64) -> bool {
+    if h == 0 || top == 0 {
+        return false;
+    }
+    if h == top {
+        return true;
+    }
+    unsafe { IsWindow(top as HWND) != 0 && IsChild(top as HWND, h as HWND) != 0 }
+}
+
+/// A write-window-attributable focus move: the foreground entered the target
+/// tree, or keyboard focus inside the target tree changed while the target
+/// tree held the foreground (the owner's caret lives there). An inactive
+/// target thread's internal focus is not the owner's keyboard focus.
+fn focus_moved(before: &FocusSnap, after: &FocusSnap, target: i64) -> bool {
+    let fg_stole = after.foreground != before.foreground && in_tree(target, after.foreground);
+    let fg_held = in_tree(target, before.foreground) || in_tree(target, after.foreground);
+    let focus_stole = fg_held
+        && after.focus != before.focus
+        && in_tree(target, after.focus)
+        && in_tree(target, before.focus);
+    let active_stole = fg_held
+        && after.active != before.active
+        && in_tree(target, after.active)
+        && in_tree(target, before.active);
+    fg_stole || focus_stole || active_stole
+}
+
+fn focus_moved_text(before: &FocusSnap, after: &FocusSnap) -> String {
+    format!(
+        "focus_moved: keyboard focus or foreground changed during the pattern write attributable to the write window (foreground {} -> {}, focus {} -> {}, active {} -> {}); the value state is reported as read, but the write is not ok",
+        before.foreground, after.foreground, before.focus, after.focus, before.active,
+        after.active
+    )
+}
+
+fn len_of(s: &str) -> usize {
+    s.chars().count()
+}
+
+fn mismatch_text(expected_len: usize, actual: Option<&str>) -> String {
+    match actual {
+        Some(a) => format!(
+            "background_unavailable: uia-set-value read-back mismatch: expected_len={expected_len}, actual_len={}. Values are redacted and never echoed. Nothing was verified.",
+            len_of(a)
+        ),
+        None => format!(
+            "background_unavailable: uia-set-value read-back unreadable: expected_len={expected_len}. Values are redacted and never echoed. Nothing was verified."
+        ),
+    }
+}
+
+fn became_unusable_text(pattern: &str) -> String {
+    format!(
+        "background_unavailable: uia-set-value read-back matched, but the control became disabled or read-only ({pattern}) during the write; reported as written-but-unusable, not a clean ok"
+    )
+}
+
 /// RangeValue fallback for `uia_set_value`: numeric controls (sliders)
 /// expose RangeValue instead of ValuePattern. Parses `text` as f64,
 /// honors read-only and [min, max]; every failure is a typed error.
 /// Via stays `uia-set-value` like the Value path.
-fn uia_set_value_range(el: &Iface, text: &str) -> (bool, String, Option<String>) {
+fn classify_no_setter(has_text_pattern: bool) -> crate::gate::SetterPattern {
+    if has_text_pattern {
+        crate::gate::SetterPattern::TextOnly
+    } else {
+        crate::gate::SetterPattern::Absent
+    }
+}
+
+fn uia_set_value_range(el: &Iface, text: &str, hwnd: i64) -> (bool, String, Option<String>) {
     let via = "uia-set-value".to_string();
     let unk = match el_get_pattern(el, UIA_RangeValuePatternId) {
         Ok(u) => u,
         Err(_) => {
-            let pattern = if el_get_pattern(el, UIA_TextPatternId).is_ok() {
-                crate::gate::SetterPattern::TextOnly
-            } else {
-                crate::gate::SetterPattern::Absent
-            };
+            let pattern = classify_no_setter(el_get_pattern(el, UIA_TextPatternId).is_ok());
             let err = crate::gate::uia_text_write_decision(pattern, true, false)
                 .unwrap_err()
                 .text();
@@ -1780,28 +1948,16 @@ fn uia_set_value_range(el: &Iface, text: &str) -> (bool, String, Option<String>)
                 false,
                 via,
                 Some(format!(
-                    "uia-set-value pattern call failed: {}",
+                    "background_unavailable: uia-set-value pattern call failed: {}",
                     crate::hr_text(hr)
                 )),
             )
         }
     };
-    let read_only = match range_is_readonly(&pat) {
-        Some(v) => v,
-        None => {
-            return (
-                false,
-                via,
-                Some(
-                    "uia-set-value pattern call failed: cannot read RangeValue.IsReadOnly"
-                        .to_string(),
-                ),
-            )
-        }
-    };
-    if let Err(e) = crate::gate::uia_text_write_decision(
+    let read_only = range_is_readonly(&pat);
+    if let Err(e) = crate::gate::uia_text_write_decision_ex(
         crate::gate::SetterPattern::RangeValue,
-        el_is_enabled(el) == Some(true),
+        el_is_enabled(el),
         read_only,
     ) {
         return (false, via, Some(e.text()));
@@ -1815,164 +1971,272 @@ fn uia_set_value_range(el: &Iface, text: &str) -> (bool, String, Option<String>)
             return (
                 false,
                 via,
-                Some("uia-set-value range read failed (cannot read RangeValue bounds)".to_string()),
+                Some("background_unavailable: uia-set-value range read failed (cannot read RangeValue bounds)".to_string()),
             )
         }
     };
     let v = match parse_range_value(text, min, max) {
         Ok(v) => v,
-        Err(e) => return (false, via, Some(e)),
+        Err(e) => return (false, via, Some(format!("background_unavailable: {e}"))),
     };
+    let focus_before = focus_snap(hwnd);
     let hr = range_set(&pat, v);
     if hr != 0 {
         return (
             false,
             via,
             Some(format!(
-                "uia-set-value pattern call failed: {}",
+                "background_unavailable: uia-set-value pattern call failed: {}",
                 crate::hr_text(hr)
             )),
         );
     }
-    match range_f64(&pat, IDX_RANGE_VALUE) {
-        Ok(actual) if (actual - v).abs() <= 1e-9 => (true, via, None),
-        Ok(actual) => (
-            false,
-            via,
-            Some(format!(
-                "background_unavailable: uia-set-value read-back mismatch: expected {v}, actual {actual}. Nothing was verified."
-            )),
-        ),
-        Err(hr) => (
-            false,
-            via,
-            Some(format!(
-                "background_unavailable: uia-set-value read-back mismatch: expected {v}, actual <unreadable: {}>. Nothing was verified.",
-                crate::hr_text(hr)
-            )),
-        ),
+    let first = range_f64(&pat, IDX_RANGE_VALUE);
+    match first {
+        Ok(actual) if (actual - v).abs() <= 1e-9 => {}
+        Ok(actual) => {
+            let actual_s = actual.to_string();
+            return (
+                false,
+                via,
+                Some(mismatch_text(len_of(text), Some(&actual_s))),
+            );
+        }
+        Err(_) => return (false, via, Some(mismatch_text(len_of(text), None))),
     }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    match range_f64(&pat, IDX_RANGE_VALUE) {
+        Ok(actual) if (actual - v).abs() <= 1e-9 => {}
+        Ok(actual) => {
+            let actual_s = actual.to_string();
+            return (
+                false,
+                via,
+                Some(mismatch_text(len_of(text), Some(&actual_s))),
+            );
+        }
+        Err(_) => return (false, via, Some(mismatch_text(len_of(text), None))),
+    }
+    if el_is_enabled(el) == Some(false) || range_is_readonly(&pat) == Some(true) {
+        return (false, via, Some(became_unusable_text("RangeValuePattern")));
+    }
+    let focus_after = focus_snap(hwnd);
+    if focus_moved(&focus_before, &focus_after, hwnd) {
+        return (
+            false,
+            via,
+            Some(focus_moved_text(&focus_before, &focus_after)),
+        );
+    }
+    (true, via, None)
 }
-/// Write `text` into the UIA element at `path` via ValuePattern.SetValue,
-/// falling back to RangeValue.SetValue for numeric controls (sliders)
-/// when ValuePattern is absent.
-/// resolve failures (`UIA resolve failed:` / `went stale`), no ValuePattern,
-/// read-only, and pattern-call failure. Via is `uia-set-value` for every
-/// pattern-level outcome, empty for resolve failures (the caller maps empty
-/// to `none`, mirroring `uia_activate`).
+
 pub fn uia_set_value(hwnd: i64, path: &str, text: &str) -> (bool, String, Option<String>) {
+    uia_set_value_expected(hwnd, path, text, None)
+}
+
+pub fn uia_set_value_expected(
+    hwnd: i64,
+    path: &str,
+    text: &str,
+    expected: Option<ExpectedElement>,
+) -> (bool, String, Option<String>) {
     let (p, t) = (path.to_string(), text.to_string());
     match crate::deadline::bound(crate::deadline::Family::Uia, "uia_set_value", move || {
-        uia_set_value_inner(hwnd, &p, &t)
+        uia_set_value_inner(hwnd, &p, &t, expected.as_ref())
     }) {
         Ok(r) => r,
-        Err(e) => (false, String::new(), Some(e)),
+        Err(e) => (
+            false,
+            "uia-set-value".to_string(),
+            Some(format!(
+                "write_may_land_late: uia_set_value did not return within its deadline; the write may still land late and its effect is unverified ({e})"
+            )),
+        ),
     }
 }
 
-fn uia_set_value_inner(hwnd: i64, path: &str, text: &str) -> (bool, String, Option<String>) {
-    let auto = match automation() {
-        Ok(a) => a,
-        Err(e) => {
-            return (
-                false,
-                String::new(),
-                Some(format!("UIA resolve failed: {e}")),
+pub fn uia_set_value_precheck(
+    hwnd: i64,
+    path: &str,
+    text: &str,
+    expected: Option<&ExpectedElement>,
+) -> Result<(), String> {
+    let (p, t) = (path.to_string(), text.to_string());
+    let exp = expected.cloned();
+    match crate::deadline::bound(
+        crate::deadline::Family::Uia,
+        "uia_set_value_precheck",
+        move || uia_set_value_precheck_inner(hwnd, &p, &t, exp.as_ref()),
+    ) {
+        Ok(r) => r,
+        Err(e) => Err(format!(
+            "write_may_land_late: uia_set_value_precheck timed out ({e})"
+        )),
+    }
+}
+
+fn resolve_for_set(hwnd: i64, path: &str) -> Result<(Iface, Iface), String> {
+    let auto =
+        automation().map_err(|e| format!("background_unavailable: UIA resolve failed: {e}"))?;
+    let el = element_from_handle(&auto, hwnd as HWND).map_err(|hr| {
+        format!(
+            "background_unavailable: UIA resolve failed: {}",
+            crate::hr_text(hr)
+        )
+    })?;
+    let walker = raw_view_walker(&auto).map_err(|hr| {
+        format!(
+            "background_unavailable: UIA resolve failed: {}",
+            crate::hr_text(hr)
+        )
+    })?;
+    let el =
+        resolve_path_el(&walker, el, path).map_err(|m| format!("background_unavailable: {m}"))?;
+    Ok((auto, el))
+}
+
+fn uia_set_value_precheck_inner(
+    hwnd: i64,
+    path: &str,
+    text: &str,
+    expected: Option<&ExpectedElement>,
+) -> Result<(), String> {
+    let (_auto, el) = resolve_for_set(hwnd, path)?;
+    if let Some(exp) = expected {
+        verify_identity(&el, exp)?;
+    }
+    if let Ok(unk) = el_get_pattern(&el, UIA_ValuePatternId) {
+        let pat = unsafe { unk.query(&IID_VALUE_PATTERN) }.map_err(|hr| {
+            format!(
+                "background_unavailable: uia-set-value pattern call failed: {}",
+                crate::hr_text(hr)
             )
-        }
-    };
-    let el = match element_from_handle(&auto, hwnd as HWND) {
-        Ok(e) => e,
-        Err(hr) => {
-            return (
-                false,
-                String::new(),
-                Some(format!("UIA resolve failed: {}", crate::hr_text(hr))),
+        })?;
+        return crate::gate::uia_text_write_decision_ex(
+            crate::gate::SetterPattern::Value,
+            el_is_enabled(&el),
+            value_is_readonly(&pat),
+        )
+        .map_err(|e| e.text());
+    }
+    if let Ok(unk) = el_get_pattern(&el, UIA_RangeValuePatternId) {
+        let pat = unsafe { unk.query(&IID_RANGEVALUE_PATTERN) }.map_err(|hr| {
+            format!(
+                "background_unavailable: uia-set-value pattern call failed: {}",
+                crate::hr_text(hr)
             )
+        })?;
+        crate::gate::uia_text_write_decision_ex(
+            crate::gate::SetterPattern::RangeValue,
+            el_is_enabled(&el),
+            range_is_readonly(&pat),
+        )
+        .map_err(|e| e.text())?;
+        match (
+            range_f64(&pat, IDX_RANGE_MINIMUM),
+            range_f64(&pat, IDX_RANGE_MAXIMUM),
+        ) {
+            (Ok(lo), Ok(hi)) => parse_range_value(text, lo, hi)
+                .map(|_| ())
+                .map_err(|e| format!("background_unavailable: {e}")),
+            _ => Err(
+                "background_unavailable: uia-set-value range read failed (cannot read RangeValue bounds)"
+                    .to_string(),
+            ),
         }
-    };
-    let walker = match raw_view_walker(&auto) {
-        Ok(w) => w,
-        Err(hr) => {
-            return (
-                false,
-                String::new(),
-                Some(format!("UIA resolve failed: {}", crate::hr_text(hr))),
-            )
-        }
-    };
-    let el = match resolve_path_el(&walker, el, path) {
-        Ok(e) => e,
+    } else {
+        let pattern = classify_no_setter(el_get_pattern(&el, UIA_TextPatternId).is_ok());
+        Err(crate::gate::uia_text_write_decision(pattern, true, false)
+            .unwrap_err()
+            .text())
+    }
+}
+
+fn uia_set_value_inner(
+    hwnd: i64,
+    path: &str,
+    text: &str,
+    expected: Option<&ExpectedElement>,
+) -> (bool, String, Option<String>) {
+    let via = "uia-set-value".to_string();
+    let (_auto, el) = match resolve_for_set(hwnd, path) {
+        Ok(v) => v,
         Err(msg) => return (false, String::new(), Some(msg)),
     };
+    if let Some(exp) = expected {
+        if let Err(msg) = verify_identity(&el, exp) {
+            return (false, via, Some(msg));
+        }
+    }
     let unk = match el_get_pattern(&el, UIA_ValuePatternId) {
         Ok(u) => u,
-        Err(_) => return uia_set_value_range(&el, text),
+        Err(_) => return uia_set_value_range(&el, text, hwnd),
     };
     let pat = match unsafe { unk.query(&IID_VALUE_PATTERN) } {
         Ok(p) => p,
         Err(hr) => {
             return (
                 false,
-                "uia-set-value".to_string(),
+                via,
                 Some(format!(
-                    "uia-set-value pattern call failed: {}",
+                    "background_unavailable: uia-set-value pattern call failed: {}",
                     crate::hr_text(hr)
                 )),
             )
         }
     };
-    let read_only = match value_is_readonly(&pat) {
-        Some(v) => v,
-        None => {
-            return (
-                false,
-                "uia-set-value".to_string(),
-                Some(
-                    "uia-set-value pattern call failed: cannot read ValuePattern.IsReadOnly"
-                        .to_string(),
-                ),
-            )
-        }
-    };
-    if let Err(e) = crate::gate::uia_text_write_decision(
+    if let Err(e) = crate::gate::uia_text_write_decision_ex(
         crate::gate::SetterPattern::Value,
-        el_is_enabled(&el) == Some(true),
-        read_only,
+        el_is_enabled(&el),
+        value_is_readonly(&pat),
     ) {
-        return (false, "uia-set-value".to_string(), Some(e.text()));
+        return (false, via, Some(e.text()));
     }
+    let focus_before = focus_snap(hwnd);
     let hr = value_set(&pat, text);
     if hr != 0 {
         return (
             false,
-            "uia-set-value".to_string(),
+            via,
             Some(format!(
-                "uia-set-value pattern call failed: {}",
+                "background_unavailable: uia-set-value pattern call failed: {}",
                 crate::hr_text(hr)
             )),
         );
     }
     match value_current(&pat) {
-        Ok(actual) if actual == text => (true, "uia-set-value".to_string(), None),
-        Ok(actual) => (
-            false,
-            "uia-set-value".to_string(),
-            Some(format!(
-                "background_unavailable: uia-set-value read-back mismatch: expected {text:?}, actual {actual:?}. Nothing was verified."
-            )),
-        ),
-        Err(hr) => (
-            false,
-            "uia-set-value".to_string(),
-            Some(format!(
-                "background_unavailable: uia-set-value read-back mismatch: expected {text:?}, actual <unreadable: {}>. Nothing was verified.",
-                crate::hr_text(hr)
-            )),
-        ),
+        Ok(actual) if actual == text => {}
+        Ok(actual) => {
+            return (false, via, Some(mismatch_text(len_of(text), Some(&actual))));
+        }
+        Err(_) => {
+            return (false, via, Some(mismatch_text(len_of(text), None)));
+        }
     }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    match value_current(&pat) {
+        Ok(actual) if actual == text => {}
+        Ok(actual) => {
+            return (false, via, Some(mismatch_text(len_of(text), Some(&actual))));
+        }
+        Err(_) => {
+            return (false, via, Some(mismatch_text(len_of(text), None)));
+        }
+    }
+    if el_is_enabled(&el) == Some(false) || value_is_readonly(&pat) == Some(true) {
+        return (false, via, Some(became_unusable_text("ValuePattern")));
+    }
+    let focus_after = focus_snap(hwnd);
+    if focus_moved(&focus_before, &focus_after, hwnd) {
+        return (
+            false,
+            via,
+            Some(focus_moved_text(&focus_before, &focus_after)),
+        );
+    }
+    (true, via, None)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2175,6 +2439,30 @@ mod tests {
         assert_eq!(p.next_offset(), None);
         assert!(!p.truncated);
         assert!(!p.finished);
+    }
+
+    #[test]
+    fn mismatch_and_classify_never_echo_values() {
+        let sentinel = "sentinel-secret-9812";
+        let m = mismatch_text(len_of(sentinel), Some(sentinel));
+        assert!(!m.contains(sentinel), "{m}");
+        assert!(
+            m.contains(&format!("expected_len={}", sentinel.len())),
+            "{m}"
+        );
+        assert!(m.contains("actual_len=20"), "{m}");
+        let u = mismatch_text(len_of(sentinel), None);
+        assert!(!u.contains(sentinel), "{u}");
+        assert!(u.contains("read-back unreadable"), "{u}");
+        assert_eq!(
+            classify_no_setter(true),
+            crate::gate::SetterPattern::TextOnly
+        );
+        assert_eq!(
+            classify_no_setter(false),
+            crate::gate::SetterPattern::Absent
+        );
+        assert_ne!(classify_no_setter(true), classify_no_setter(false));
     }
 
     #[test]

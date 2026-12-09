@@ -170,6 +170,14 @@ pub fn uia_text_write_decision(
     is_enabled: bool,
     is_read_only: bool,
 ) -> Result<(), GateError> {
+    uia_text_write_decision_ex(pattern, Some(is_enabled), Some(is_read_only))
+}
+
+pub fn uia_text_write_decision_ex(
+    pattern: SetterPattern,
+    is_enabled: Option<bool>,
+    is_read_only: Option<bool>,
+) -> Result<(), GateError> {
     let refusal = |why: String| {
         Err(GateError {
             code: BACKGROUND_UNAVAILABLE,
@@ -183,22 +191,29 @@ pub fn uia_text_write_decision(
         SetterPattern::TextOnly => refusal(
             "the element has TextPattern only; TextPattern has no text setter, so no background text write exists".to_string(),
         ),
-        SetterPattern::Value | SetterPattern::RangeValue => {
-            if !is_enabled {
-                refusal(format!(
-                    "the element is disabled (IsEnabled=false); {}.SetValue requires IsEnabled=true",
+        SetterPattern::Value | SetterPattern::RangeValue => match is_enabled {
+            None => refusal(format!(
+                "cannot read IsEnabled (unreadable enabled state); {}.SetValue requires IsEnabled=true confirmed",
+                pattern.name()
+            )),
+            Some(false) => refusal(format!(
+                "the element is disabled (IsEnabled=false); {}.SetValue requires IsEnabled=true",
+                pattern.name()
+            )),
+            Some(true) => match is_read_only {
+                None => refusal(format!(
+                    "cannot read {}.IsReadOnly (unreadable read-only state); {}.SetValue requires IsReadOnly=false confirmed",
+                    pattern.name(),
                     pattern.name()
-                ))
-            } else if is_read_only {
-                refusal(format!(
+                )),
+                Some(true) => refusal(format!(
                     "the element is read-only ({}.IsReadOnly=true); {}.SetValue requires IsReadOnly=false",
                     pattern.name(),
                     pattern.name()
-                ))
-            } else {
-                Ok(())
-            }
-        }
+                )),
+                Some(false) => Ok(()),
+            },
+        },
     }
 }
 
@@ -942,6 +957,58 @@ mod tests {
                 "{verb} without a target"
             );
         }
+    }
+
+    #[test]
+    fn uia_text_gate_none_states_fail_closed_and_textonly_is_isolated() {
+        for pattern in [SetterPattern::Value, SetterPattern::RangeValue] {
+            let e = uia_text_write_decision_ex(pattern, None, Some(false)).unwrap_err();
+            assert_eq!(e.code, BACKGROUND_UNAVAILABLE);
+            assert!(
+                e.text()
+                    .contains("cannot read IsEnabled (unreadable enabled state)"),
+                "{}",
+                e.text()
+            );
+            assert!(
+                !e.text().contains("IsEnabled=false"),
+                "unreadable must not claim false: {}",
+                e.text()
+            );
+            let e = uia_text_write_decision_ex(pattern, Some(true), None).unwrap_err();
+            assert!(
+                e.text().contains("unreadable read-only state"),
+                "{}",
+                e.text()
+            );
+            assert!(
+                !e.text().contains("IsReadOnly=true"),
+                "unreadable must not claim true: {}",
+                e.text()
+            );
+            let ro = uia_text_write_decision_ex(pattern, Some(true), Some(true)).unwrap_err();
+            assert!(
+                ro.text().contains(&format!("{}.IsReadOnly=true", {
+                    match pattern {
+                        SetterPattern::Value => "ValuePattern",
+                        _ => "RangeValuePattern",
+                    }
+                })),
+                "{}",
+                ro.text()
+            );
+        }
+        let absent = uia_text_write_decision(SetterPattern::Absent, true, false).unwrap_err();
+        let text_only = uia_text_write_decision(SetterPattern::TextOnly, true, false).unwrap_err();
+        assert!(absent
+            .text()
+            .contains("no ValuePattern or RangeValuePattern"));
+        assert!(!absent.text().contains("TextPattern only"));
+        assert!(text_only.text().contains("TextPattern only"));
+        assert!(!text_only
+            .text()
+            .contains("no ValuePattern or RangeValuePattern"));
+        assert_eq!(absent.code, text_only.code);
     }
 
     #[test]

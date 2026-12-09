@@ -1917,14 +1917,14 @@ mod tests {
         let f = crate::fixture::Fixture::private();
         let (all, _, next_all) =
             win32_element_list(f.hwnd(), 0).expect("fixture window enumerates");
-        assert_eq!(all.len(), 3, "fixture exposes three accepted controls");
+        assert_eq!(all.len(), 10, "fixture exposes ten accepted controls");
         assert_eq!(next_all, None);
         let (page, trunc, next) =
             win32_element_list(f.hwnd(), 1).expect("fixture window enumerates");
-        assert_eq!(page.len(), 2, "offset 1 skips the first control");
+        assert_eq!(page.len(), 9, "offset 1 skips the first control");
         assert!(!trunc);
         assert_eq!(next, None, "short tail has no next page");
-        assert_eq!(page.len(), 2, "offset 1 skips the first control");
+        assert_eq!(page.len(), 9, "offset 1 skips the first control");
         assert!(!trunc);
         assert_eq!(next, None, "short tail has no next page");
         let paths_of = |es: &[Map<String, Value>]| {

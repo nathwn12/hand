@@ -38,7 +38,7 @@ export function applyCompactText(catalog, publishedTools) {
   return {
     ...catalog,
     $comment:
-      "Derived baseline for hand. Names, parameter names and types, top-level and nested required, value bounds, annotations and result bodies are the pinned legacy catalogues with the browser_/desktop_ prefix; descriptions are compacted and outputSchema, title and additionalProperties are not published. The capture (catalog/hand-token-compact.tools.json) records exactly what the built server publishes. Regenerate with: node baseline/scripts/build-hand-catalog.mjs --serve <hand.exe>",
+      "Derived baseline for hand. Names, parameter names and types, top-level and nested required, value bounds, annotations and result bodies are the pinned legacy catalogues with the browser_/desktop_ prefix; descriptions are compacted, outputSchema and title are not published, and additionalProperties is published at the top level of inputSchema only. The capture (catalog/hand-token-compact.tools.json) records exactly what the built server publishes. Regenerate with: node baseline/scripts/build-hand-catalog.mjs --serve <hand.exe>",
     provenance: {
       ...catalog.provenance,
       migration:

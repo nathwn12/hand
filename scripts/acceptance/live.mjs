@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Live acceptance harness: prove the shipped hand.exe over real MCP stdio.
 // Node 22+, no npm deps. Usage: node scripts/acceptance/live.mjs [--exe <path>] [--keep]
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,6 +46,8 @@ const CHECKS = [
   "desktop_record",
   "desktop_do_empty_actions",
   "desktop_window_noop_move_with_allow_foreground",
+  ...(argv.includes("--owner-set-value") ? ["desktop_set_value_owner_fixture"] : []),
+  "desktop_file_verbs",
 ];
 
 const results = new Map();
@@ -275,7 +277,7 @@ const EXPECTED_BROWSER = [
   "key", "upload", "layout", "assert_layout", "visual", "cdp", "close", "fetch_text", "context",
   "wheel", "drag", "form", "download", "assert", "audit", "trace", "run", "metrics", "clipboard",
 ];
-const EXPECTED_DESKTOP = ["screenshot", "diff", "list_windows", "window", "do", "cursor", "elements", "record"];
+const EXPECTED_DESKTOP = ["screenshot", "diff", "list_windows", "window", "do", "cursor", "elements", "record", "text"];
 
 let client = null;
 let fixture = null;
@@ -326,12 +328,12 @@ try {
     const b = names.filter((n) => n.startsWith("browser_")).length;
     const d = names.filter((n) => n.startsWith("desktop_")).length;
     const seen = names.length + " tools (" + b + " browser_, " + d + " desktop_)";
-    requireThat(names.length === 44 && b === 36 && d === 8,
-      "saw " + seen + ", expected 44 (36 browser_, 8 desktop_)");
+    requireThat(names.length === 45 && b === 36 && d === 9,
+      "saw " + seen + ", expected 45 (36 browser_, 9 desktop_)");
     requireThat(names.includes("browser_metrics"), "browser_metrics missing from tools/list (" + seen + ")");
     requireThat(missing.length === 0, "missing tools: " + missing.join(", ") + " (" + seen + ")");
     requireThat(bad.length === 0, "unprefixed tools: " + bad.join(", ") + " (" + seen + ")");
-    return seen + "; exact 44/36/8; all advertised names present incl browser_metrics";
+    return seen + "; exact 45/36/9; all advertised names present incl browser_metrics";
   });
 
   await run("browser_navigate", async () => {
@@ -839,6 +841,102 @@ try {
     return label + " ok:true, rect " + JSON.stringify(before) + " unchanged (max delta " +
       moved + " px), no_foreground_policy absent in " + r.ms + " ms";
   });
+
+  // Owner-desktop pattern write, gated: only with --owner-set-value does this
+  // run compile and spawn the repo's own test fixture (a Win32 window with a
+  // real EDIT, shown without activation). No third-party application is ever
+  // launched. The default run opens no window for this check.
+  if (argv.includes("--owner-set-value")) {
+    await run("desktop_set_value_owner_fixture", async () => {
+      need(client, "MCP child process");
+      need(tempRoot, "temp root");
+      const fixtureSrc = resolve(root, "..", "tests", "desktop_fixture", "fixture_app.rs");
+      const fixtureExe = join(tempRoot, "hand-desktop-fixture.exe");
+      const journal = join(tempRoot, "owner-fixture.journal");
+      const compiled = spawnSync("rustc", [fixtureSrc, "-o", fixtureExe], { encoding: "utf8" });
+      requireThat(compiled.status === 0 && existsSync(fixtureExe),
+        "rustc could not build the test-owned fixture: " + tidy(String(compiled.stderr || compiled.stdout || "")));
+      const proc = spawn(fixtureExe, [journal], { detached: true, stdio: "ignore" });
+      proc.unref();
+      try {
+        const elementsFor = async (h) => {
+          const t = await tool(client, "desktop_elements", { target: { hwnd: h }, detail: true });
+          return Array.isArray(t.sc.elements) ? t.sc.elements : [];
+        };
+        let win = null;
+        let entry = null;
+        for (let i = 0; i < 50 && !entry; i++) {
+          const t = await tool(client, "desktop_list_windows", {});
+          const ws = Array.isArray(t.sc.windows) ? t.sc.windows : [];
+          for (const cand of ws.filter((w) => w && (w.class === "HandDesktopFixture" || String(w.title || "").startsWith("hand-desktop-fixture")))) {
+            let els = [];
+            try { els = await elementsFor(cand.hwnd); } catch { continue; }
+            const hit = els.find((e) => e && e.role === "Edit" && e.path && e.fp);
+            if (hit) { win = cand; entry = hit; break; }
+          }
+          if (!entry) await new Promise((r) => setTimeout(r, 300));
+        }
+        requireThat(win && entry, "no test-owned fixture window with a UIA Edit appeared within 15s");
+        const hwnd = win.hwnd;
+        const foregroundNow = async () => {
+          const t = await tool(client, "desktop_list_windows", {});
+          const fg = (Array.isArray(t.sc.windows) ? t.sc.windows : []).find((w) => w && w.foreground === true);
+          return fg ? fg.hwnd : 0;
+        };
+        const fgBefore = await foregroundNow();
+        requireThat(fgBefore !== 0, "no foreground window before set_value");
+        const sentinel = "hand-accept-" + randomBytes(6).toString("hex");
+        const r = await callRaw(client, "desktop_do", {
+          target: { hwnd },
+          actions: [{ type: "set_value", element: "path:" + entry.path, text: sentinel, expect_fp: entry.fp }],
+        });
+        const a0 = (r.sc.results || [])[0] || {};
+        requireThat(a0.ok === true, "set_value not ok: " + tidy(String(a0.error || r.text)));
+        requireThat(a0.effect === "verified", "set_value effect was " + JSON.stringify(a0.effect));
+        requireThat(!JSON.stringify(r.sc).includes(sentinel) && !r.text.includes(sentinel),
+          "set_value reply echoed the written text");
+        const fgAfter = await foregroundNow();
+        requireThat(fgAfter === fgBefore,
+          "foreground moved during set_value: " + fgBefore + " -> " + fgAfter);
+        const after = (await elementsFor(hwnd)).find((e) => e && e.path === entry.path);
+        requireThat(after && typeof after.text === "string" && after.text.includes(sentinel),
+          "read-back text does not contain the written marker");
+        requireThat(readFileSync(journal, "utf8").includes("edit_hex="),
+          "fixture journal does not record the delivered text");
+        return "test-owned fixture hwnd=" + hwnd + " set_value ok effect=verified, read back, foreground " +
+          fgBefore + " unchanged, reply echo-free in " + r.ms + " ms";
+      } finally {
+        try { proc.kill("SIGKILL"); } catch {}
+      }
+    });
+  }
+  // The three file verbs over the real MCP route, verified on disk.
+  await run("desktop_file_verbs", async () => {
+    need(client, "MCP child process");
+    need(tempRoot, "temp root");
+    const dir = join(tempRoot, "fileverbs");
+    mkdirSync(dir, { recursive: true });
+    const src = join(dir, "src.txt");
+    const copied = join(dir, "copied.txt");
+    const moved = join(dir, "moved.txt");
+    const renamed = join(dir, "renamed.txt");
+    writeFileSync(src, "acceptance-content\n");
+    const doFile = async (type, from, to) => {
+      const r = await callRaw(client, "desktop_do", { actions: [{ type, from, to }] });
+      const a0 = (r.sc.results || [])[0] || {};
+      requireThat(a0.ok === true, type + " not ok: " + tidy(String(a0.error || a0.code || r.text)));
+      return r.ms;
+    };
+    const ms1 = await doFile("file_copy", src, copied);
+    requireThat(existsSync(copied) && readFileSync(copied, "utf8") === "acceptance-content\n", "copy content mismatch");
+    const ms2 = await doFile("file_move", copied, moved);
+    requireThat(!existsSync(copied) && existsSync(moved), "move did not relocate the file");
+    const ms3 = await doFile("file_rename", moved, renamed);
+    requireThat(!existsSync(moved) && readFileSync(renamed, "utf8") === "acceptance-content\n"
+      && readFileSync(src, "utf8") === "acceptance-content\n", "rename/source mismatch");
+    return "file_copy+file_move+file_rename ok on disk in " + ms1 + "+" + ms2 + "+" + ms3 + " ms";
+  });
+
 } catch (e) {
   if (!setupError) setupError = message(e);
 } finally {
