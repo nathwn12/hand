@@ -103,6 +103,11 @@ pub fn plan(verb: &str, ad: &Map<String, Value>) -> Result<FilePlan, String> {
         if src.parent() != dst.parent() {
             return Err("error: bad_path: file_rename to must stay in the source directory; use file_move across directories. Nothing was renamed.".to_string());
         }
+        if dst.exists() {
+            return Err(format!(
+                "error: destination_exists: {destination:?} already exists; file_rename does not overwrite. Nothing was renamed."
+            ));
+        }
     }
     Ok(FilePlan {
         verb: v,
@@ -110,6 +115,26 @@ pub fn plan(verb: &str, ad: &Map<String, Value>) -> Result<FilePlan, String> {
         destination,
         allow_undo,
     })
+}
+
+pub fn destination_item_path(plan: &FilePlan) -> Option<&str> {
+    if plan.verb == FILE_RENAME {
+        None
+    } else {
+        Some(&plan.destination)
+    }
+}
+
+pub fn rename_new_name(plan: &FilePlan) -> Option<&str> {
+    if plan.verb != FILE_RENAME {
+        return None;
+    }
+    Some(
+        Path::new(&plan.destination)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&plan.destination),
+    )
 }
 
 #[derive(Default)]
@@ -316,23 +341,23 @@ pub fn execute(plan: &FilePlan) -> Result<Map<String, Value>, String> {
             .Advise(&sink)
             .map_err(|e| format!("error: file_operation_failed: Advise: {e}"))?;
         let result = (|| -> windows::core::Result<()> {
-            let dst = item_of(&plan.destination)?;
+            let dst = match destination_item_path(plan) {
+                Some(p) => Some(item_of(p)?),
+                None => None,
+            };
             for src in &plan.sources {
                 let item = item_of(src)?;
                 match plan.verb {
                     FILE_COPY => {
                         let arr: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item)?;
-                        op.CopyItems(&arr, &dst)?;
+                        op.CopyItems(&arr, dst.as_ref().unwrap())?;
                     }
                     FILE_MOVE => {
                         let arr: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item)?;
-                        op.MoveItems(&arr, &dst)?;
+                        op.MoveItems(&arr, dst.as_ref().unwrap())?;
                     }
                     FILE_RENAME => {
-                        let just_name = Path::new(&plan.destination)
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or(&plan.destination);
+                        let just_name = rename_new_name(plan).unwrap_or(&plan.destination);
                         let name = wide_of(just_name);
                         op.RenameItem(
                             &item,
@@ -503,6 +528,45 @@ mod tests {
         assert!(!a.exists(), "a.txt must be gone after rename");
         assert!(b.exists(), "b.txt must exist after rename");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "rename me");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_plan_needs_no_destination_item_and_passes_only_new_name() {
+        let ad = act(&[
+            ("from", Value::from("C:\\dir\\a.txt")),
+            ("to", Value::from("C:\\dir\\b.txt")),
+        ]);
+        let p = plan(FILE_RENAME, &ad).unwrap();
+        assert_eq!(destination_item_path(&p), None);
+        assert_eq!(rename_new_name(&p), Some("b.txt"));
+        let ad = act(&[
+            ("from", Value::from("C:\\a.txt")),
+            ("to", Value::from("D:\\dst")),
+        ]);
+        let p = plan(FILE_COPY, &ad).unwrap();
+        assert_eq!(destination_item_path(&p), Some("D:\\dst"));
+        assert_eq!(rename_new_name(&p), None);
+        let p = plan(FILE_MOVE, &ad).unwrap();
+        assert_eq!(destination_item_path(&p), Some("D:\\dst"));
+        assert_eq!(rename_new_name(&p), None);
+    }
+
+    #[test]
+    fn rename_onto_existing_destination_is_refused_and_untouched() {
+        let root = temp_root();
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        std::fs::write(&a, b"source").unwrap();
+        std::fs::write(&b, b"existing").unwrap();
+        let ad = act(&[
+            ("from", Value::from(a.to_string_lossy().to_string())),
+            ("to", Value::from(b.to_string_lossy().to_string())),
+        ]);
+        let err = plan(FILE_RENAME, &ad).unwrap_err();
+        assert!(err.contains("destination_exists"), "got: {err}");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "source");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "existing");
         let _ = std::fs::remove_dir_all(&root);
     }
 

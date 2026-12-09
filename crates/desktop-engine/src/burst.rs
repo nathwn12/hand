@@ -6237,7 +6237,12 @@ pub fn do_burst(args: &DoArgs) -> String {
                 let planned = match crate::fileop::plan(typ, ad) {
                     Ok(p) => p,
                     Err(e) => {
-                        d.insert("code".to_string(), Value::from("bad_path"));
+                        let code = if e.contains("destination_exists") {
+                            "destination_exists"
+                        } else {
+                            "bad_path"
+                        };
+                        d.insert("code".to_string(), Value::from(code));
                         d.insert("error".to_string(), Value::from(e));
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                         return Ok(Some(d));
