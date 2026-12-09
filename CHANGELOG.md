@@ -3,6 +3,22 @@
 All notable changes to this project will be documented in this file.
 
 
+## [0.6.8] - 2026-12-09
+
+Pristine desktop capture is the default, and native file verbs join the desktop surface. No entry was recorded for 0.6.6 or 0.6.7 in this file.
+
+### Added
+
+- Pristine screenshot defaults: omitting `max_px` means native pixels, with no 1280 clamp.
+- Element-targeted capture for a named element.
+- `allow_blank` override for blank capture.
+- Native `file_copy`, `file_move` and `file_rename` with undo opt-in.
+
+### Fixed
+
+- A region that leaves the frame is typed-refused.
+- `file_rename` refuses to overwrite and reports typed `destination_exists`.
+
 ## [0.6.5] - 2026-12-03
 
 Snapshot can report the viewport CSS box of each rendered node, and desktop capture origin mapping gains a pixel-level regression. No tool name or default changed.
