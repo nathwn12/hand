@@ -50,7 +50,7 @@ fn prompts_list_and_get_expose_the_skill_markdown() {
     );
     let listed = &list["result"];
     assert_eq!(listed["resultType"], "complete");
-    assert_eq!(listed["ttlMs"], 0);
+    assert_eq!(listed["ttlMs"], 3600000);
     assert_eq!(listed["cacheScope"], "private");
     let prompts = listed["prompts"].as_array().expect("prompts array");
     let prompt = prompts
@@ -144,7 +144,7 @@ fn skills_list_and_read() {
     // resources/read returns same bytes
     let read_resp = s.request("resources/read", json!({"uri": "skill://routing/SKILL.md"}));
     assert_eq!(read_resp["result"]["resultType"], "complete");
-    assert_eq!(read_resp["result"]["ttlMs"], 0);
+    assert_eq!(read_resp["result"]["ttlMs"], 3600000);
     assert_eq!(read_resp["result"]["cacheScope"], "private");
     let contents = read_resp["result"]["contents"]
         .as_array()
@@ -236,7 +236,7 @@ fn resources_list_answers_with_embedded_skill_resources() {
     );
     let result = &resp["result"];
     assert_eq!(result["resultType"], "complete");
-    assert_eq!(result["ttlMs"], 0);
+    assert_eq!(result["ttlMs"], 3600000);
     assert_eq!(result["cacheScope"], "private");
     let resources = result["resources"].as_array().expect("resources array");
     assert!(!resources.is_empty(), "embedded skills must be listed");
@@ -275,8 +275,8 @@ fn negotiated_modern_revision_marks_every_result() {
     let mut s = Session::spawn();
     assert_eq!(
         s.request("ping", json!({}))["result"],
-        json!({}),
-        "a legacy peer keeps the empty ping result"
+        json!({"resultType": "complete"}),
+        "ping carries the completeness marker for every peer"
     );
     assert!(
         s.request("tools/list", json!({}))["result"]

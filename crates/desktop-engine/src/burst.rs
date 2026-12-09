@@ -2387,11 +2387,26 @@ fn colliding_selector_refusal(
             "ambiguous {kind} \"{selector}\": fingerprint {fp} occurs {collisions} times in \
              this fresh walk. {kind}: is snapshot-local and cannot name one control; fp is \
              identity, not position, so expect_fp cannot disambiguate identical controls. Use \
-             a selector that matches one control (name:, auto_id: or path:). Nothing was sent."
+             name: with an explicit index, or a selector that matches one control. Nothing was sent."
         )),
         Some(candidates),
     ))
 }
+fn positional_collision_refusal(
+    entries: &[Map<String, Value>],
+    selector: &str,
+    kind: &str,
+    chosen: &Map<String, Value>,
+) -> Option<MatchOut> {
+    if kind == "path" || ["auto_id", "autoid", "automationid", "id"].contains(&kind) {
+        let fp = entry_str(chosen, "fp");
+        if !fp.is_empty() {
+            return colliding_selector_refusal(entries, selector, kind, &fp);
+        }
+    }
+    None
+}
+
 fn match_element(
     entries: &[Map<String, Value>],
     spec: Option<&Value>,
@@ -2504,6 +2519,9 @@ fn match_element(
                 Some(cands),
             );
         }
+        if let Some(refusal) = positional_collision_refusal(entries, &s, &kind, &hits[0]) {
+            return refusal;
+        }
         return (Some(hits[0].clone()), None, None);
     }
     let n = match py_int(index.unwrap()) {
@@ -2519,6 +2537,9 @@ fn match_element(
             )),
             None,
         );
+    }
+    if let Some(refusal) = positional_collision_refusal(entries, &s, &kind, &hits[n as usize]) {
+        return refusal;
     }
     (Some(hits[n as usize].clone()), None, None)
 }
@@ -3376,6 +3397,32 @@ fn gate_code_of(msg: &str) -> Option<&'static str> {
     .find(|code| msg.starts_with(code))
 }
 
+fn set_value_code_of(msg: &str) -> Option<&'static str> {
+    if msg.starts_with("write_may_land_late") {
+        Some("write_may_land_late")
+    } else if msg.starts_with("focus_moved") {
+        Some("focus_moved")
+    } else if msg.starts_with("stale_ref") {
+        Some("stale_ref")
+    } else if msg.starts_with(crate::gate::BACKGROUND_UNAVAILABLE) {
+        Some(crate::gate::BACKGROUND_UNAVAILABLE)
+    } else if msg.contains("uia_timeout") {
+        Some("uia_timeout")
+    } else {
+        None
+    }
+}
+
+fn insert_set_value_error(d: &mut Map<String, Value>, e: &str) {
+    if let Some(code) = set_value_code_of(e) {
+        d.insert("code".to_string(), Value::from(code));
+    }
+    if e.starts_with("write_may_land_late") {
+        d.insert("write_may_land_late".to_string(), Value::from(true));
+    }
+    d.insert("error".to_string(), Value::from(e.to_string()));
+}
+
 /// Readable control state used as posted-click proof: the ExpandCollapse
 /// state, the RangeValue, the TextPattern text and the enabled bit. `None`
 /// when the control exposes none of them ÔÇö in that case a posted click is
@@ -3386,11 +3433,11 @@ fn element_state(hwnd: i64, path: &str) -> Option<String> {
         parts.push(format!("expand={}", crate::uia::expand_state_name(s)));
     }
     if let Ok(v) = crate::uia::uia_range_value(hwnd, path) {
-        parts.push(format!("value={v}"));
+        parts.push(redacted_state("value", &v.to_string()));
     }
     if let Ok(t) = crate::uia::uia_element_text(hwnd, path) {
         let (t, _) = crate::shot::cap_text(&t);
-        parts.push(format!("text={t}"));
+        parts.push(redacted_state("text", &t));
     }
     if let Ok(e) = crate::uia::uia_is_enabled(hwnd as HWND, path) {
         parts.push(format!("enabled={e}"));
@@ -3421,16 +3468,33 @@ fn wait_state_change(hwnd: i64, path: &str, before: &str) -> bool {
 /// not move them, so counting them would report a false `unchanged`. `None`
 /// means the control exposes no such state, which is `pattern-returned`, never
 /// a guessed `verified`.
+fn state_hash(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+fn redacted_state(label: &str, v: &str) -> String {
+    format!(
+        "{label}_len={} {label}_hash={}",
+        v.chars().count(),
+        state_hash(v)
+    )
+}
+
 fn action_state(hwnd: i64, path: &str) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     if let Ok(s) = crate::uia::uia_expand_state(hwnd, path) {
         parts.push(format!("expand={}", crate::uia::expand_state_name(s)));
     }
     if let Ok(v) = crate::uia::uia_value(hwnd, path) {
-        parts.push(format!("value={v}"));
+        parts.push(redacted_state("value", &v));
     }
     if let Ok(v) = crate::uia::uia_range_value(hwnd, path) {
-        parts.push(format!("range={v}"));
+        parts.push(redacted_state("range", &v.to_string()));
     }
     if let Ok(s) = crate::uia::uia_toggle_state(hwnd, path) {
         parts.push(format!("toggle={s}"));
@@ -4530,7 +4594,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                 }
                 if dry_run {
                     if let Err(r) = centre {
-                        if model.backend != "uia" {
+                        if model.backend != "uia" || element_click_needs_posted(ad) {
                             d.insert("ok".to_string(), Value::from(false));
                             d.insert("via".to_string(), Value::from("none"));
                             d.insert(
@@ -4754,17 +4818,57 @@ pub fn do_burst(args: &DoArgs) -> String {
                         "value_len".to_string(),
                         Value::from(text.chars().count() as i64),
                     );
-                    if dry_run {
-                        d.insert("ok".to_string(), Value::from(true));
+                    let path = entry_str(&entry, "path");
+                    let expected = crate::uia::ExpectedElement::from_entry(&entry);
+                    if model.backend != "uia" {
+                        d.insert("ok".to_string(), Value::from(false));
+                        d.insert(
+                            "code".to_string(),
+                            Value::from(crate::gate::BACKGROUND_UNAVAILABLE),
+                        );
                         d.insert("via".to_string(), Value::from("none"));
                         d.insert("delivered".to_string(), Value::from("uia"));
                         d.insert("effect".to_string(), Value::from("unverified"));
+                        d.insert(
+                            "error".to_string(),
+                            Value::from(
+                                "background_unavailable: element has no ValuePattern under the Win32 backend (type needs the UIA backend). Nothing was written.",
+                            ),
+                        );
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                         return Ok(Some(d));
                     }
-                    let path = entry_str(&entry, "path");
+                    if dry_run {
+                        d.insert("via".to_string(), Value::from("none"));
+                        d.insert("delivered".to_string(), Value::from("uia"));
+                        d.insert("effect".to_string(), Value::from("unverified"));
+                        match crate::uia::uia_set_value_precheck(tgt, &path, &text, Some(&expected))
+                        {
+                            Ok(()) => {
+                                d.insert("ok".to_string(), Value::from(true));
+                            }
+                            Err(e) => {
+                                d.insert("ok".to_string(), Value::from(false));
+                                insert_set_value_error(&mut d, &e);
+                            }
+                        }
+                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        return Ok(Some(d));
+                    }
                     let before = action_state(tgt, &path);
-                    let (ok_v, via, verr) = crate::uia::uia_set_value(tgt, &path, &text);
+                    let already_present = crate::uia::uia_value(tgt, &path)
+                        .map(|v| v == text)
+                        .unwrap_or(false)
+                        || crate::uia::uia_range_value(tgt, &path)
+                            .map(|v| {
+                                text.trim()
+                                    .parse::<f64>()
+                                    .map(|t| (v - t).abs() <= 1e-9)
+                                    .unwrap_or(false)
+                            })
+                            .unwrap_or(false);
+                    let (ok_v, via, verr) =
+                        crate::uia::uia_set_value_expected(tgt, &path, &text, Some(expected));
                     d.insert("ok".to_string(), Value::from(ok_v));
                     d.insert(
                         "via".to_string(),
@@ -4775,25 +4879,21 @@ pub fn do_burst(args: &DoArgs) -> String {
                         }),
                     );
                     d.insert("delivered".to_string(), Value::from("uia"));
-                    let effect = if ok_v {
+                    let effect = if ok_v && already_present {
+                        "verified"
+                    } else if ok_v {
                         effect_after(tgt, &path, before.clone())
                     } else {
                         "unverified"
                     };
                     d.insert("effect".to_string(), Value::from(effect));
-                    if effect == "unchanged" {
+                    if effect == "unchanged" && !already_present {
                         let b = before.unwrap_or_default();
                         mark_unchanged(&mut d, &b);
                     }
                     if let Some(e) = verr {
                         if !ok_v {
-                            if e.starts_with(crate::gate::BACKGROUND_UNAVAILABLE) {
-                                d.insert(
-                                    "code".to_string(),
-                                    Value::from(crate::gate::BACKGROUND_UNAVAILABLE),
-                                );
-                            }
-                            d.insert("error".to_string(), Value::from(e));
+                            insert_set_value_error(&mut d, &e);
                         }
                     }
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
@@ -6015,31 +6115,58 @@ pub fn do_burst(args: &DoArgs) -> String {
                         }
                     };
                     let value_len = text.chars().count() as i64;
+                    if model.backend != "uia" {
+                        d.insert("ok".to_string(), Value::from(false));
+                        d.insert(
+                            "code".to_string(),
+                            Value::from(crate::gate::BACKGROUND_UNAVAILABLE),
+                        );
+                        d.insert("via".to_string(), Value::from("none"));
+                        d.insert(
+                            "error".to_string(),
+                            Value::from(
+                                "background_unavailable: element has no ValuePattern under the Win32 backend (set_value needs the UIA backend). Nothing was written.",
+                            ),
+                        );
+                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        return Ok(Some(d));
+                    }
+                    let path = entry_str(&entry, "path");
+                    let expected = crate::uia::ExpectedElement::from_entry(&entry);
                     if dry_run {
-                        d.insert("ok".to_string(), Value::from(true));
-                        d.insert("resolution".to_string(), Value::from("found"));
                         d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
+                        d.insert("resolution".to_string(), Value::from("found"));
                         d.insert("via".to_string(), Value::from("none"));
                         d.insert("value_len".to_string(), Value::from(value_len));
+                        match crate::uia::uia_set_value_precheck(tgt, &path, &text, Some(&expected))
+                        {
+                            Ok(()) => {
+                                d.insert("ok".to_string(), Value::from(true));
+                            }
+                            Err(e) => {
+                                d.insert("ok".to_string(), Value::from(false));
+                                insert_set_value_error(&mut d, &e);
+                            }
+                        }
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                         return Ok(Some(d));
                     }
                     d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
                     d.insert("resolution".to_string(), Value::from("found"));
-                    if model.backend != "uia" {
-                        d.insert("via".to_string(), Value::from("none"));
-                        d.insert(
-                        "error".to_string(),
-                        Value::from(
-                            "element has no ValuePattern under the Win32 backend (set_value needs the UIA backend)",
-                        ),
-                    );
-                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
-                        return Ok(Some(d));
-                    }
-                    let path = entry_str(&entry, "path");
                     let before = action_state(tgt, &path);
-                    let (ok_v, via, verr) = crate::uia::uia_set_value(tgt, &path, &text);
+                    let already_present = crate::uia::uia_value(tgt, &path)
+                        .map(|v| v == text)
+                        .unwrap_or(false)
+                        || crate::uia::uia_range_value(tgt, &path)
+                            .map(|v| {
+                                text.trim()
+                                    .parse::<f64>()
+                                    .map(|t| (v - t).abs() <= 1e-9)
+                                    .unwrap_or(false)
+                            })
+                            .unwrap_or(false);
+                    let (ok_v, via, verr) =
+                        crate::uia::uia_set_value_expected(tgt, &path, &text, Some(expected));
                     d.insert("delivered".to_string(), Value::from("uia"));
                     d.insert(
                         "via".to_string(),
@@ -6050,31 +6177,24 @@ pub fn do_burst(args: &DoArgs) -> String {
                         }),
                     );
                     d.insert("ok".to_string(), Value::from(ok_v));
-                    let effect = if ok_v {
+                    let effect = if ok_v && already_present {
+                        "verified"
+                    } else if ok_v {
                         effect_after(tgt, &path, before.clone())
                     } else {
                         "unverified"
                     };
                     d.insert("effect".to_string(), Value::from(effect));
-                    if effect == "unchanged" {
+                    if effect == "unchanged" && !already_present {
                         let b = before.unwrap_or_default();
                         mark_unchanged(&mut d, &b);
                     }
                     if ok_v {
                         d.insert("value_len".to_string(), Value::from(value_len));
-                        if let Ok(v) = crate::uia::uia_range_value(tgt, &path) {
-                            d.insert("value".to_string(), Value::from(v));
-                        }
                     }
                     if let Some(e) = verr {
                         if !ok_v {
-                            if e.starts_with(crate::gate::BACKGROUND_UNAVAILABLE) {
-                                d.insert(
-                                    "code".to_string(),
-                                    Value::from(crate::gate::BACKGROUND_UNAVAILABLE),
-                                );
-                            }
-                            d.insert("error".to_string(), Value::from(e));
+                            insert_set_value_error(&mut d, &e);
                         }
                     }
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
@@ -7251,46 +7371,21 @@ mod tests {
         let _g = crate::fixture::desktop();
         let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
-        for child in [fx.edit(), fx.edit_ro(), fx.button()] {
-            let moved = unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
-                    child,
-                    std::ptr::null_mut(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
-                        | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
-                        | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
-                )
-            };
-            assert_ne!(moved, 0, "collapse a fixture child");
-        }
-        let (path, fp, rect) = {
-            let t0 = std::time::Instant::now();
-            loop {
-                let m = element_model(fx.hwnd(), crate::UIA_DEPTH_LIMIT, 0);
-                let hit = m
-                    .entries
-                    .iter()
-                    .find(|e| e.get("offscreen") == Some(&Value::from(true)));
-                if let Some(e) = hit {
-                    break (
-                        entry_str(e, "path"),
-                        entry_str(e, "fp"),
-                        e.get("rect").cloned().unwrap_or(Value::Null),
-                    );
-                }
-                if t0.elapsed() > std::time::Duration::from_secs(10) {
-                    panic!("no zero-area entry appeared: {:?}", m.entries);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
+        let (fp, rect) = {
+            let m = element_model(fx.hwnd(), crate::UIA_DEPTH_LIMIT, 0);
+            let e = m
+                .entries
+                .iter()
+                .find(|e| entry_str(e, "name") == "Page up")
+                .expect("trackbar Page up button must be listed");
+            (
+                entry_str(e, "fp"),
+                e.get("rect").cloned().unwrap_or(Value::Null),
+            )
         };
         crate::fixture::reset_msg_counts();
         let actions = vec![
-            serde_json::json!({"type": "click", "element": format!("path:{path}"), "expect_fp": fp}),
+            serde_json::json!({"type": "click", "element": "name:Page up", "index": 0, "button": "right", "expect_fp": fp}),
         ];
         let out = do_burst(&DoArgs {
             target: Some(serde_json::json!({ "hwnd": hwnd })),
@@ -7326,41 +7421,17 @@ mod tests {
         let _g = crate::fixture::desktop();
         let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
-        for child in [fx.edit(), fx.edit_ro(), fx.button()] {
-            let moved = unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
-                    child,
-                    std::ptr::null_mut(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
-                        | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
-                        | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
-                )
-            };
-            assert_ne!(moved, 0, "collapse a fixture child");
-        }
-        let (path, fp) = {
-            let t0 = std::time::Instant::now();
-            loop {
-                let m = element_model(fx.hwnd(), crate::UIA_DEPTH_LIMIT, 0);
-                if let Some(e) = m
-                    .entries
-                    .iter()
-                    .find(|e| e.get("offscreen") == Some(&Value::from(true)))
-                {
-                    break (entry_str(e, "path"), entry_str(e, "fp"));
-                }
-                if t0.elapsed() > std::time::Duration::from_secs(10) {
-                    panic!("no zero-area entry appeared: {:?}", m.entries);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
+        let fp = {
+            let m = element_model(fx.hwnd(), crate::UIA_DEPTH_LIMIT, 0);
+            let e = m
+                .entries
+                .iter()
+                .find(|e| entry_str(e, "name") == "Page up")
+                .expect("trackbar Page up button must be listed");
+            entry_str(e, "fp")
         };
         let actions = vec![
-            serde_json::json!({"type": "click", "element": format!("path:{path}"), "expect_fp": fp}),
+            serde_json::json!({"type": "click", "element": "name:Page up", "index": 0, "button": "right", "expect_fp": fp}),
         ];
         let out = do_burst(&DoArgs {
             dry_run: true,
@@ -9162,8 +9233,12 @@ mod tests {
         assert_eq!(first.get("ok"), Some(&Value::from(false)), "{first:?}");
         let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
         assert!(
-            e.contains("no ValuePattern") || e.contains("TextPattern only"),
-            "button has no setter pattern, got: {e}"
+            e.contains("no ValuePattern or RangeValuePattern setter pattern"),
+            "button is pinned Absent (probe: no TextPattern either), got: {e}"
+        );
+        assert!(
+            !e.contains("TextPattern only"),
+            "button must not classify TextOnly, got: {e}"
         );
         assert_eq!(
             first.get("code").and_then(|c| c.as_str()),
@@ -9239,6 +9314,411 @@ mod tests {
         let (_, first) = burst_bg(&actions, &bg, false);
         assert_pattern_refused(&first, "ValuePattern.IsReadOnly=true");
         assert_eq!(fx.edit_text(), "", "the EDIT must be untouched");
+    }
+
+    fn live_entries_by_aid(hwnd: HWND, aid: &str) -> Vec<Map<String, Value>> {
+        let m = element_model(hwnd, crate::UIA_DEPTH_LIMIT, 0);
+        m.entries
+            .iter()
+            .filter(|e| entry_str(e, "auto_id") == aid)
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn range_value_writable_set_value_and_dry_run_never_calls_setter() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg) = fixture_bg();
+        let entries = live_entries_by_aid(fx.hwnd(), "104");
+        assert_eq!(entries.len(), 1, "one writable trackbar");
+        let path = entry_str(&entries[0], "path");
+        let fp = entry_str(&entries[0], "fp");
+        let pos0 = fx.trackbar_pos();
+        let actions = vec![
+            serde_json::json!({"type": "set_value", "element": format!("path:{path}"), "text": "77", "expect_fp": fp}),
+        ];
+        let (_, first) = burst_bg(&actions, &bg, true);
+        assert_eq!(
+            first.get("ok"),
+            Some(&Value::from(true)),
+            "dry precheck must pass: {first:?}"
+        );
+        assert_eq!(
+            fx.trackbar_pos(),
+            pos0,
+            "dry run must never call the setter"
+        );
+        let actions = vec![
+            serde_json::json!({"type": "set_value", "element": format!("path:{path}"), "text": "42", "expect_fp": fp}),
+        ];
+        let (_, first) = burst_bg(&actions, &bg, false);
+        assert_eq!(first.get("ok"), Some(&Value::from(true)), "{first:?}");
+        assert_eq!(
+            first.get("effect"),
+            Some(&Value::from("verified")),
+            "{first:?}"
+        );
+        assert_eq!(fx.trackbar_pos(), 42);
+        assert!(
+            first.get("value").is_none(),
+            "read-back value must never echo: {first:?}"
+        );
+    }
+
+    #[test]
+    fn range_value_disabled_trackbar_refused_live_and_dry() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg) = fixture_bg();
+        let entries = live_entries_by_aid(fx.hwnd(), "105");
+        assert_eq!(entries.len(), 1, "one disabled trackbar");
+        let path = entry_str(&entries[0], "path");
+        let fp = entry_str(&entries[0], "fp");
+        for dry in [false, true] {
+            let actions = vec![
+                serde_json::json!({"type": "set_value", "element": format!("path:{path}"), "text": "42", "expect_fp": fp}),
+            ];
+            let (_, first) = burst_bg(&actions, &bg, dry);
+            assert_pattern_refused(&first, "RangeValuePattern");
+            let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
+            assert!(e.contains("IsEnabled=false"), "got: {e}");
+        }
+        assert_eq!(fx.trackbar_dis_pos(), 20, "setter never called");
+    }
+
+    #[test]
+    fn range_value_bounds_and_nonnumeric_refused_live_never_echo() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg) = fixture_bg();
+        let entries = live_entries_by_aid(fx.hwnd(), "104");
+        assert_eq!(entries.len(), 1, "one writable trackbar");
+        let path = entry_str(&entries[0], "path");
+        let fp = entry_str(&entries[0], "fp");
+        let pos0 = fx.trackbar_pos();
+        for (text, needle) in [
+            ("200", "out of range"),
+            ("range-sentinel-secret", "not a number"),
+        ] {
+            let actions = vec![
+                serde_json::json!({"type": "set_value", "element": format!("path:{path}"), "text": text, "expect_fp": fp}),
+            ];
+            let (out, first) = burst_bg(&actions, &bg, false);
+            assert_pattern_refused(&first, needle);
+            assert!(
+                !out.contains(text),
+                "range refusal must never echo {text:?}: {out}"
+            );
+        }
+        assert_eq!(fx.trackbar_pos(), pos0, "setter never called");
+    }
+
+    #[test]
+    fn unchanged_error_never_echoes_the_before_value() {
+        let sentinel = "unchanged-sentinel-value";
+        let mut d = Map::new();
+        mark_unchanged(&mut d, &redacted_state("value", sentinel));
+        let out = Value::Object(d).to_string();
+        assert!(
+            !out.contains(sentinel),
+            "unchanged path must never echo: {out}"
+        );
+        assert!(out.contains("value_len=24"), "{out}");
+    }
+
+    #[test]
+    fn value_disabled_edit_refused() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg, wpath, _ro) = edit_paths();
+        let fp = live_fp(fx.hwnd(), "path", &wpath);
+        unsafe {
+            EnableWindow(fx.edit(), 0);
+        }
+        let actions = vec![
+            serde_json::json!({"type": "set_value", "element": format!("path:{wpath}"), "text": "disabled-secret", "expect_fp": fp}),
+        ];
+        let (out, first) = burst_bg(&actions, &bg, false);
+        unsafe {
+            EnableWindow(fx.edit(), 1);
+        }
+        assert_pattern_refused(&first, "IsEnabled=false");
+        let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(e.contains("ValuePattern.SetValue"), "got: {e}");
+        assert!(
+            !out.contains("disabled-secret"),
+            "refusal must never echo: {out}"
+        );
+        assert_eq!(fx.edit_text(), "");
+    }
+
+    #[test]
+    fn readback_mismatch_typed_and_never_echoes() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg) = fixture_bg();
+        let entries = live_entries_by_aid(fx.hwnd(), "110");
+        assert_eq!(entries.len(), 1, "one password edit");
+        let path = entry_str(&entries[0], "path");
+        let fp = entry_str(&entries[0], "fp");
+        let sentinel = "sentinel-secret-9";
+        let actions = vec![
+            serde_json::json!({"type": "set_value", "element": format!("path:{path}"), "text": sentinel, "expect_fp": fp}),
+        ];
+        let (out, first) = burst_bg(&actions, &bg, false);
+        assert_eq!(first.get("ok"), Some(&Value::from(false)), "{first:?}");
+        assert_eq!(
+            first.get("code").and_then(|c| c.as_str()),
+            Some("background_unavailable"),
+            "{first:?}"
+        );
+        let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(e.contains("read-back mismatch"), "got: {e}");
+        assert!(
+            e.contains(&format!("expected_len={}", sentinel.chars().count())),
+            "got: {e}"
+        );
+        assert!(
+            !out.contains(sentinel),
+            "mismatch path must never echo the sentinel: {out}"
+        );
+        assert_eq!(
+            fx.pwd_text(),
+            sentinel,
+            "the write landed; only the masked read-back differs"
+        );
+    }
+
+    #[test]
+    fn static_label_is_absent_not_textonly() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg) = fixture_bg();
+        let entries = live_entries_by_aid(fx.hwnd(), "106");
+        assert_eq!(entries.len(), 1, "one static label");
+        let path = entry_str(&entries[0], "path");
+        let fp = entry_str(&entries[0], "fp");
+        let actions = vec![
+            serde_json::json!({"type": "set_value", "element": format!("path:{path}"), "text": "hi", "expect_fp": fp}),
+        ];
+        let (_, first) = burst_bg(&actions, &bg, false);
+        assert_pattern_refused(
+            &first,
+            "no ValuePattern or RangeValuePattern setter pattern",
+        );
+        let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(
+            !e.contains("TextPattern only"),
+            "static is Absent here, got: {e}"
+        );
+    }
+
+    #[test]
+    fn identical_fp_path_and_auto_id_collisions_refused_nothing_written() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg) = fixture_bg();
+        let dups = live_entries_by_aid(fx.hwnd(), "200");
+        assert_eq!(dups.len(), 2, "two identical-fp edits");
+        assert_eq!(entry_str(&dups[0], "fp"), entry_str(&dups[1], "fp"));
+        let fp = entry_str(&dups[0], "fp");
+        let path_b = entry_str(&dups[1], "path");
+        for element in [
+            serde_json::json!(format!("path:{path_b}")),
+            serde_json::json!("auto_id:200"),
+        ] {
+            let mut action = serde_json::json!({"type": "set_value", "element": element, "text": "collision-secret", "expect_fp": fp});
+            if element.as_str() == Some("auto_id:200") {
+                action["index"] = serde_json::json!(1);
+            }
+            let (out, first) = burst_bg(&[action], &bg, false);
+            assert_eq!(first.get("ok"), Some(&Value::from(false)), "{first:?}");
+            let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
+            assert!(
+                e.contains("occurs 2 times") && e.contains("fingerprint"),
+                "collision refusal typed, got: {e}"
+            );
+            assert!(!out.contains("collision-secret"), "{out}");
+        }
+        assert_eq!(fx.dup_a_text(), "");
+        assert_eq!(fx.dup_b_text(), "");
+    }
+
+    #[test]
+    fn wrong_element_identity_reverified_on_resolved_instance() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::private();
+        let dups = live_entries_by_aid(fx.hwnd(), "200");
+        assert_eq!(dups.len(), 2);
+        let expected_a = crate::uia::ExpectedElement::from_entry(&dups[0]);
+        let path_b = entry_str(&dups[1], "path");
+        let sentinel = "wrong-element-secret";
+        let (ok, _via, err) = crate::uia::uia_set_value_expected(
+            fx.hwnd_i64(),
+            &path_b,
+            sentinel,
+            Some(expected_a.clone()),
+        );
+        assert!(!ok);
+        let e = err.expect("typed identity refusal");
+        assert!(e.contains("stale_ref"), "got: {e}");
+        assert!(!e.contains(sentinel), "got: {e}");
+        assert_eq!(fx.dup_a_text(), "");
+        assert_eq!(fx.dup_b_text(), "");
+        fx.nudge_dup_a();
+        let path_a = entry_str(&dups[0], "path");
+        let (ok, _via, err) =
+            crate::uia::uia_set_value_expected(fx.hwnd_i64(), &path_a, sentinel, Some(expected_a));
+        assert!(!ok, "rect shift after snapshot must refuse");
+        let e = err.expect("typed identity refusal");
+        assert!(e.contains("stale_ref"), "got: {e}");
+        assert_eq!(fx.dup_a_text(), "");
+    }
+
+    #[test]
+    fn already_present_value_stays_ok_verified() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg, wpath, _ro) = edit_paths();
+        unsafe {
+            let t: Vec<u16> = "same-value"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            SetWindowTextW(fx.edit(), t.as_ptr());
+        }
+        let fp = live_fp(fx.hwnd(), "path", &wpath);
+        let actions = vec![
+            serde_json::json!({"type": "set_value", "element": format!("path:{wpath}"), "text": "same-value", "expect_fp": fp}),
+        ];
+        let (_, first) = burst_bg(&actions, &bg, false);
+        assert_eq!(first.get("ok"), Some(&Value::from(true)), "{first:?}");
+        assert_eq!(
+            first.get("effect"),
+            Some(&Value::from("verified")),
+            "{first:?}"
+        );
+    }
+
+    #[test]
+    fn dry_run_type_and_set_value_validate_the_gate_writing_nothing() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg, wpath, ropath) = edit_paths();
+        let fp_w = live_fp(fx.hwnd(), "path", &wpath);
+        let fp_ro = live_fp(fx.hwnd(), "path", &ropath);
+        let fp_btn = live_fp(fx.hwnd(), "name", "OK");
+        for (typ, element, fp) in [
+            ("set_value", format!("path:{ropath}"), &fp_ro),
+            ("type", format!("path:{ropath}"), &fp_ro),
+            ("type", "name:OK".to_string(), &fp_btn),
+        ] {
+            let actions = vec![
+                serde_json::json!({"type": typ, "element": element, "text": "dry-secret", "expect_fp": fp}),
+            ];
+            let (out, first) = burst_bg(&actions, &bg, true);
+            assert_eq!(
+                first.get("ok"),
+                Some(&Value::from(false)),
+                "{typ} dry must validate gate: {first:?}"
+            );
+            assert_eq!(
+                first.get("code").and_then(|c| c.as_str()),
+                Some("background_unavailable"),
+                "{first:?}"
+            );
+            assert!(!out.contains("dry-secret"), "{out}");
+        }
+        for typ in ["set_value", "type"] {
+            let actions = vec![
+                serde_json::json!({"type": typ, "element": format!("path:{wpath}"), "text": "dry-ok", "expect_fp": &fp_w}),
+            ];
+            let (_, first) = burst_bg(&actions, &bg, true);
+            assert_eq!(
+                first.get("ok"),
+                Some(&Value::from(true)),
+                "{typ} dry on writable: {first:?}"
+            );
+        }
+        assert_eq!(fx.edit_text(), "", "dry runs must never call a setter");
+        assert_eq!(fx.ro_text(), "");
+    }
+
+    #[test]
+    #[ignore = "live owner-desktop focus-invariance: run with --ignored on an interactive session"]
+    fn owner_desktop_pattern_write_leaves_focus_foreground_and_zorder_unchanged() {
+        let _g = crate::fixture::desktop();
+        let fg_before = crate::fixture::foreground_now();
+        if fg_before == 0 {
+            println!(
+                "SKIP no interactive desktop: foreground window is 0; no owner session to protect"
+            );
+            return;
+        }
+        let fx = crate::fixture::Fixture::new();
+        let hwnd = fx.hwnd_i64();
+        let focus_of = |h: HWND| -> i64 {
+            unsafe {
+                let thread = GetWindowThreadProcessId(h, std::ptr::null_mut());
+                let mut info: GUITHREADINFO = std::mem::zeroed();
+                info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+                if thread != 0 && GetGUIThreadInfo(thread, &mut info) != 0 {
+                    info.hwndFocus as i64
+                } else {
+                    0
+                }
+            }
+        };
+        let z_neighbours =
+            |h: HWND| -> (i64, i64) { unsafe { (GetWindow(h, 3) as i64, GetWindow(h, 2) as i64) } };
+        let entry = live_entries_by_aid(fx.hwnd(), "100")[0].clone();
+        let path = entry_str(&entry, "path");
+        let fp = entry_str(&entry, "fp");
+        let focus_before = focus_of(fx.hwnd());
+        let z_before = z_neighbours(fx.hwnd());
+        crate::fixture::reset_events();
+        let actions = vec![
+            serde_json::json!({"type": "set_value", "element": format!("path:{path}"), "text": "owner-focus-probe", "expect_fp": fp}),
+        ];
+        let out = do_burst(&DoArgs {
+            target: Some(serde_json::json!({ "hwnd": hwnd })),
+            ..DoArgs::new(&actions)
+        });
+        let payload = sc(&out);
+        let results = payload["results"].as_array().expect("results");
+        assert_eq!(results[0]["ok"], Value::from(true), "{out}");
+        assert_eq!(fx.edit_text(), "owner-focus-probe");
+        let fg_after = crate::fixture::foreground_now();
+        assert_eq!(
+            fg_after, fg_before,
+            "owner-desktop foreground changed during pattern write: {fg_before} -> {fg_after}"
+        );
+        let focus_after = focus_of(fx.hwnd());
+        assert_eq!(
+            focus_after, focus_before,
+            "target-thread keyboard focus changed during pattern write: {focus_before} -> {focus_after}"
+        );
+        assert_eq!(
+            z_neighbours(fx.hwnd()),
+            z_before,
+            "z-order neighbours changed"
+        );
+        let activations = crate::fixture::events()
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    crate::fixture::FixtureEvent::Activate { active: true, .. }
+                )
+            })
+            .count();
+        assert_eq!(activations, 0, "fixture window activated during the write");
+        println!("OWNER_FOCUS_OK fg={fg_before} focus={focus_before} z={z_before:?} activations=0");
+    }
+
+    #[test]
+    fn redacted_state_never_contains_the_value() {
+        let sentinel = "redact-sentinel-value";
+        let s = redacted_state("value", sentinel);
+        assert!(!s.contains(sentinel), "{s}");
+        assert!(
+            s.contains(&format!("value_len={}", sentinel.chars().count())),
+            "{s}"
+        );
+        assert_eq!(state_hash("a"), state_hash("a"));
+        assert_ne!(state_hash("a"), state_hash("b"));
     }
 
     /// ROOT-CAUSE REGRESSION: the fixture EDIT refuses real typing.

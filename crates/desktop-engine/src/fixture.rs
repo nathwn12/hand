@@ -242,6 +242,17 @@ unsafe fn guard_edit(hwnd: HWND) {
     }
 }
 
+unsafe fn text_of(h: HWND) -> String {
+    unsafe {
+        let mut buf = vec![0u16; 512];
+        let n = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
+        if n <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..n as usize])
+    }
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -277,6 +288,24 @@ fn control_at(x: i32, y: i32) -> (&'static str, i32) {
     }
     if (10..90).contains(&x) && (80..104).contains(&y) {
         return ("button", 101);
+    }
+    if (10..270).contains(&x) && (114..138).contains(&y) {
+        return ("edit_dup_a", 200);
+    }
+    if (10..270).contains(&x) && (148..172).contains(&y) {
+        return ("edit_dup_b", 200);
+    }
+    if (10..270).contains(&x) && (182..206).contains(&y) {
+        return ("edit_limited", 108);
+    }
+    if (10..270).contains(&x) && (216..244).contains(&y) {
+        return ("trackbar", 104);
+    }
+    if (10..270).contains(&x) && (254..282).contains(&y) {
+        return ("trackbar_dis", 105);
+    }
+    if (10..210).contains(&x) && (292..312).contains(&y) {
+        return ("label", 106);
     }
     if (10..270).contains(&x) && (120..260).contains(&y) {
         return ("scroll", 103);
@@ -465,6 +494,13 @@ pub struct Fixture {
     edit: HWND,
     edit_ro: HWND,
     button: HWND,
+    dup_a: HWND,
+    dup_b: HWND,
+    limited: HWND,
+    trackbar: HWND,
+    trackbar_dis: HWND,
+    label: HWND,
+    pwd: HWND,
     thread: Option<std::thread::JoinHandle<()>>,
     desk: Option<crate::private_desk::PrivateDesk>,
 }
@@ -491,6 +527,62 @@ impl Fixture {
     pub fn button(&self) -> HWND {
         self.button
     }
+    pub fn dup_a(&self) -> HWND {
+        self.dup_a
+    }
+    pub fn dup_b(&self) -> HWND {
+        self.dup_b
+    }
+    pub fn limited(&self) -> HWND {
+        self.limited
+    }
+    pub fn trackbar(&self) -> HWND {
+        self.trackbar
+    }
+    pub fn trackbar_dis(&self) -> HWND {
+        self.trackbar_dis
+    }
+    pub fn label(&self) -> HWND {
+        self.label
+    }
+    pub fn pwd(&self) -> HWND {
+        self.pwd
+    }
+    pub fn dup_a_text(&self) -> String {
+        unsafe { text_of(self.dup_a) }
+    }
+    pub fn dup_b_text(&self) -> String {
+        unsafe { text_of(self.dup_b) }
+    }
+    pub fn pwd_text(&self) -> String {
+        unsafe { text_of(self.pwd) }
+    }
+    pub fn ro_text(&self) -> String {
+        unsafe { text_of(self.edit_ro) }
+    }
+    pub fn trackbar_pos(&self) -> i64 {
+        unsafe { SendMessageW(self.trackbar, 1024, 0, 0) as i64 }
+    }
+    pub fn trackbar_dis_pos(&self) -> i64 {
+        unsafe { SendMessageW(self.trackbar_dis, 1024, 0, 0) as i64 }
+    }
+    pub fn nudge_dup_a(&self) {
+        unsafe {
+            let mut rc = RECT::default();
+            GetWindowRect(self.dup_a, &mut rc);
+            let mut prc = RECT::default();
+            GetWindowRect(self.hwnd, &mut prc);
+            SetWindowPos(
+                self.dup_a,
+                std::ptr::null_mut(),
+                rc.left - prc.left,
+                rc.top - prc.top + 5,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
 
     /// Create the fixture and wait until the pump thread reports HWNDs.
     /// Panics on failure (test-only).
@@ -499,7 +591,19 @@ impl Fixture {
         let pid = std::process::id();
         let class_name = format!("PuppetFixture-{pid}-{seq}");
         let title = format!("puppet-fixture-{pid}-{seq}");
-        let (tx, rx) = mpsc::channel::<(usize, usize, usize, usize)>();
+        let (tx, rx) = mpsc::channel::<(
+            usize,
+            usize,
+            usize,
+            usize,
+            usize,
+            usize,
+            usize,
+            usize,
+            usize,
+            usize,
+            usize,
+        )>();
         let thread = std::thread::spawn(move || unsafe {
             let cls_w = wide(&class_name);
             let mut wc: WNDCLASSW = std::mem::zeroed();
@@ -509,7 +613,7 @@ impl Fixture {
             wc.hbrBackground = std::ptr::null_mut();
             wc.hCursor = LoadCursorW(std::ptr::null_mut(), IDC_ARROW);
             if RegisterClassW(&wc) == 0 {
-                let _ = tx.send((0, 0, 0, 0));
+                let _ = tx.send((0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
                 return;
             }
             let title_w = wide(&title);
@@ -521,14 +625,14 @@ impl Fixture {
                 -4000,
                 -4000,
                 400,
-                300,
+                360,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 std::ptr::null(),
             );
             if hwnd.is_null() {
-                let _ = tx.send((0, 0, 0, 0));
+                let _ = tx.send((0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
                 return;
             }
             let edit_cls = wide("EDIT");
@@ -576,6 +680,112 @@ impl Fixture {
                 std::ptr::null_mut(),
                 std::ptr::null(),
             );
+            let dup_a = CreateWindowExW(
+                0,
+                edit_cls.as_ptr(),
+                std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | WS_BORDER | 0x0080,
+                10,
+                114,
+                260,
+                24,
+                hwnd,
+                200isize as *mut _,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            let dup_b = CreateWindowExW(
+                0,
+                edit_cls.as_ptr(),
+                std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | WS_BORDER | 0x0080,
+                10,
+                148,
+                260,
+                24,
+                hwnd,
+                200isize as *mut _,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            let limited = CreateWindowExW(
+                0,
+                edit_cls.as_ptr(),
+                std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | WS_BORDER | 0x0080,
+                10,
+                182,
+                260,
+                24,
+                hwnd,
+                108isize as *mut _,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            SendMessageW(limited, 0x00C5, 3, 0);
+            let tb_cls = wide("msctls_trackbar32");
+            let trackbar = CreateWindowExW(
+                0,
+                tb_cls.as_ptr(),
+                std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | 0x0002 | 0x0001,
+                10,
+                216,
+                260,
+                28,
+                hwnd,
+                104isize as *mut _,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            SendMessageW(trackbar, 1030, 1, (100 << 16) as isize);
+            SendMessageW(trackbar, 1029, 1, 10);
+            let trackbar_dis = CreateWindowExW(
+                0,
+                tb_cls.as_ptr(),
+                std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | 0x0002 | 0x0001 | 0x08000000,
+                10,
+                254,
+                260,
+                28,
+                hwnd,
+                105isize as *mut _,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            SendMessageW(trackbar_dis, 1030, 1, (100 << 16) as isize);
+            SendMessageW(trackbar_dis, 1029, 1, 20);
+            let label_cls = wide("STATIC");
+            let label_text = wide("fixture-label");
+            let label = CreateWindowExW(
+                0,
+                label_cls.as_ptr(),
+                label_text.as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                10,
+                292,
+                200,
+                20,
+                hwnd,
+                106isize as *mut _,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            let pwd = CreateWindowExW(
+                0,
+                edit_cls.as_ptr(),
+                std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | WS_BORDER | 0x0080 | 0x0020,
+                10,
+                320,
+                260,
+                24,
+                hwnd,
+                110isize as *mut _,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
             guard_edit(edit);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = tx.send((
@@ -583,6 +793,13 @@ impl Fixture {
                 edit as usize,
                 button as usize,
                 edit_ro as usize,
+                dup_a as usize,
+                dup_b as usize,
+                limited as usize,
+                trackbar as usize,
+                trackbar_dis as usize,
+                label as usize,
+                pwd as usize,
             ));
             let mut msg: MSG = std::mem::zeroed();
             loop {
@@ -594,13 +811,32 @@ impl Fixture {
                 DispatchMessageW(&msg);
             }
         });
-        let (hwnd_u, edit_u, button_u, edit_ro_u) = rx
+        let (
+            hwnd_u,
+            edit_u,
+            button_u,
+            edit_ro_u,
+            dup_a_u,
+            dup_b_u,
+            limited_u,
+            trackbar_u,
+            trackbar_dis_u,
+            label_u,
+            pwd_u,
+        ) = rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("fixture thread must report HWNDs");
         let hwnd = hwnd_u as HWND;
         let edit = edit_u as HWND;
         let button = button_u as HWND;
         let edit_ro = edit_ro_u as HWND;
+        let dup_a = dup_a_u as HWND;
+        let dup_b = dup_b_u as HWND;
+        let limited = limited_u as HWND;
+        let trackbar = trackbar_u as HWND;
+        let trackbar_dis = trackbar_dis_u as HWND;
+        let label = label_u as HWND;
+        let pwd = pwd_u as HWND;
         assert!(!hwnd.is_null(), "fixture top-level CreateWindowExW failed");
         assert!(!edit.is_null(), "fixture EDIT CreateWindowExW failed");
         assert!(!button.is_null(), "fixture BUTTON CreateWindowExW failed");
@@ -608,11 +844,46 @@ impl Fixture {
             !edit_ro.is_null(),
             "fixture read-only EDIT CreateWindowExW failed"
         );
+        assert!(
+            !dup_a.is_null(),
+            "fixture duplicate EDIT A CreateWindowExW failed"
+        );
+        assert!(
+            !dup_b.is_null(),
+            "fixture duplicate EDIT B CreateWindowExW failed"
+        );
+        assert!(
+            !limited.is_null(),
+            "fixture limited EDIT CreateWindowExW failed"
+        );
+        assert!(
+            !trackbar.is_null(),
+            "fixture trackbar CreateWindowExW failed"
+        );
+        assert!(
+            !trackbar_dis.is_null(),
+            "fixture disabled trackbar CreateWindowExW failed"
+        );
+        assert!(
+            !label.is_null(),
+            "fixture STATIC label CreateWindowExW failed"
+        );
+        assert!(
+            !pwd.is_null(),
+            "fixture password EDIT CreateWindowExW failed"
+        );
         let f = Fixture {
             hwnd,
             edit,
             edit_ro,
             button,
+            dup_a,
+            dup_b,
+            limited,
+            trackbar,
+            trackbar_dis,
+            label,
+            pwd,
             thread: Some(thread),
             desk: None,
         };
@@ -875,6 +1146,13 @@ impl OwnedWindows {
             .with_top(fx.edit() as i64)
             .with_top(fx.edit_ro() as i64)
             .with_top(fx.button() as i64)
+            .with_top(fx.dup_a() as i64)
+            .with_top(fx.dup_b() as i64)
+            .with_top(fx.limited() as i64)
+            .with_top(fx.trackbar() as i64)
+            .with_top(fx.trackbar_dis() as i64)
+            .with_top(fx.label() as i64)
+            .with_top(fx.pwd() as i64)
     }
 
     /// The registered tops, in registration order (for logs).
@@ -1164,8 +1442,8 @@ mod self_tests {
         );
         assert_eq!(
             owned.tops().len(),
-            4,
-            "top + EDIT + read-only EDIT + BUTTON"
+            11,
+            "top + EDIT + read-only EDIT + BUTTON + dup pair + limited + password + 2 trackbars + STATIC"
         );
         let d = owned.describe(top);
         assert!(

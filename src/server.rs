@@ -125,7 +125,7 @@ fn server_info() -> Value {
 /// a second hand-maintained list going stale.
 fn instructions() -> String {
     let mut text = String::from(
-        "hand is a standalone MCP server. Browser: start with browser_snapshot for @eN refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload.\nParameters (required | [optional]):\n",
+        "hand is a standalone MCP server. Browser: start with browser_snapshot for @eN refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Unknown tools return tool-level isError results by design. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: range 2000..600000, default 90000; desktop n/a.\nParameters (required | [optional]):\n",
     );
     let catalog = catalog::combined_list();
     let Some(tools) = catalog["tools"].as_array() else {
@@ -204,9 +204,9 @@ fn handshake_result(params: &Value) -> Value {
 /// `cacheScope` (`public` or `private`). Zero TTL and private scope are the
 /// conservative values: the body is never served from cache (it is still
 /// stored for the tool index) and is never shared across authorization contexts.
-fn add_cache_hints(result: &mut Value) {
+fn add_cache_hints(result: &mut Value, ttl_ms: u64) {
     if let Some(obj) = result.as_object_mut() {
-        obj.insert("ttlMs".to_string(), json!(0));
+        obj.insert("ttlMs".to_string(), json!(ttl_ms));
         obj.insert("cacheScope".to_string(), json!("private"));
     }
 }
@@ -220,7 +220,7 @@ fn discover_result(modern: bool) -> Value {
         "resultType": "complete",
     });
     if modern {
-        add_cache_hints(&mut result);
+        add_cache_hints(&mut result, 0);
     }
     result
 }
@@ -424,10 +424,10 @@ fn add_result_type(mut result: Value, modern: bool) -> Value {
 /// change within a build. Zero TTL and private scope are the conservative hints;
 /// `resultType` is required by the skills extension on these results whatever
 /// revision the peer negotiated.
-fn static_content_meta(result: &mut Value) {
+fn static_content_meta(result: &mut Value, ttl_ms: u64) {
     if let Some(obj) = result.as_object_mut() {
         obj.insert("resultType".to_string(), json!("complete"));
-        obj.insert("ttlMs".to_string(), json!(0));
+        obj.insert("ttlMs".to_string(), json!(ttl_ms));
         obj.insert("cacheScope".to_string(), json!("private"));
     }
 }
@@ -933,7 +933,7 @@ async fn handle_frame(value: Value, state: &Arc<State>, tx: &mpsc::UnboundedSend
     }
 
     let id = obj.get("id").cloned().unwrap_or(Value::Null);
-    if !(id.is_string() || id.is_number() || id.is_null()) {
+    if !(id.is_string() || id.is_number()) {
         let _ = tx.send(error_frame(&Value::Null, -32600, "Invalid Request"));
         return;
     }
@@ -968,12 +968,12 @@ async fn handle_frame(value: Value, state: &Arc<State>, tx: &mpsc::UnboundedSend
             let _ = tx.send(result_frame(&id, discover_result(modern)));
         }
         "ping" => {
-            let _ = tx.send(result_frame(&id, add_result_type(json!({}), modern)));
+            let _ = tx.send(result_frame(&id, add_result_type(json!({}), true)));
         }
         "tools/list" => {
             let mut result = catalog::combined_list();
             if modern {
-                add_cache_hints(&mut result);
+                add_cache_hints(&mut result, 3600000);
             }
             let _ = tx.send(result_frame(&id, add_result_type(result, modern)));
         }
@@ -1025,6 +1025,11 @@ async fn handle_frame(value: Value, state: &Arc<State>, tx: &mpsc::UnboundedSend
             let params = value.get("params").cloned().unwrap_or(Value::Null);
             let _ = tx.send(result_frame(&id, resources_list_result(&params)));
         }
+        "resources/templates/list" => {
+            let mut result = json!({ "resourceTemplates": Vec::<Value>::new() });
+            static_content_meta(&mut result, 3600000);
+            let _ = tx.send(result_frame(&id, result));
+        }
         "resources/read" => {
             let params = value.get("params").cloned().unwrap_or(Value::Null);
             let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
@@ -1033,7 +1038,13 @@ async fn handle_frame(value: Value, state: &Arc<State>, tx: &mpsc::UnboundedSend
                     let _ = tx.send(result_frame(&id, result));
                 }
                 Err(_) => {
-                    let _ = tx.send(error_frame(&id, -32602, "unknown resource uri"));
+                    let code = if modern { -32602 } else { -32002 };
+                    let _ = tx.send(error_frame_data(
+                        &id,
+                        code,
+                        "Resource not found",
+                        json!({"uri": uri}),
+                    ));
                 }
             }
         }
@@ -1318,7 +1329,7 @@ fn adapt_desktop_frame(mut frame: Value, modern: bool) -> Value {
 
 fn skills_list_result() -> Value {
     let mut result = json!({ "skills": Vec::<Value>::new() });
-    static_content_meta(&mut result);
+    static_content_meta(&mut result, 0);
     let Some(skills) = result.get_mut("skills").and_then(|s| s.as_array_mut()) else {
         return result;
     };
@@ -1349,7 +1360,7 @@ fn skills_get_result(uri: &str) -> Result<Value, ()> {
         return Err(());
     }
     let mut result = json!({ "skill": built });
-    static_content_meta(&mut result);
+    static_content_meta(&mut result, 0);
     Ok(result)
 }
 
@@ -1357,7 +1368,7 @@ fn skills_get_result(uri: &str) -> Result<Value, ()> {
 /// extension stays available alongside them; both are build-time immutable.
 fn prompts_list_result() -> Value {
     let mut result = json!({ "prompts": Vec::<Value>::new() });
-    static_content_meta(&mut result);
+    static_content_meta(&mut result, 3600000);
     let Some(prompts) = result.get_mut("prompts").and_then(|p| p.as_array_mut()) else {
         return result;
     };
@@ -1400,7 +1411,7 @@ fn prompts_get_result(name: &str) -> Result<Value, ()> {
             "content": {"type": "text", "text": text}
         }]
     });
-    static_content_meta(&mut result);
+    static_content_meta(&mut result, 0);
     Ok(result)
 }
 
@@ -1432,7 +1443,7 @@ fn resources_list_result(params: &Value) -> Value {
         ua.cmp(ub)
     });
     let mut result = json!({ "resources": resources });
-    static_content_meta(&mut result);
+    static_content_meta(&mut result, 3600000);
     result
 }
 
@@ -1460,7 +1471,7 @@ fn resources_read_result(uri: &str) -> Result<Value, ()> {
         }])
     };
     let mut result = json!({ "contents": contents });
-    static_content_meta(&mut result);
+    static_content_meta(&mut result, 3600000);
     Ok(result)
 }
 

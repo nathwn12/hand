@@ -470,95 +470,12 @@ test("an annotated tag resolves to its dereferenced commit", () => {
   assert.equal(release.remoteTagCommit(tagAbsent, "v9.9.9").status, "absent");
 });
 
-test("identity decision uses registry source and refuses ordinary mismatches", () => {
-  const base = { version: "9.9.9", head: SOURCE };
-  const publish = release.releaseIdentityDecision({
-    ...base,
-    registry: { status: "absent" },
-    tag: { status: "absent" },
-  });
-  assert.equal(publish.action, "publish");
-  assert.equal(publish.sourceCommit, SOURCE);
-  assert.equal(publish.tagMode, "tag");
-
-  const skip = release.releaseIdentityDecision({
-    ...base,
-    registry: { status: "present", gitHead: SOURCE },
-    tag: { status: "absent" },
-  });
-  assert.equal(skip.action, "skip");
-  assert.equal(skip.sourceCommit, SOURCE);
-
-  const laterHead = release.releaseIdentityDecision({
-    ...base,
-    head: OTHER,
-    registry: { status: "present", gitHead: SOURCE },
-    tag: { status: "absent" },
-  });
-  assert.equal(laterHead.action, "skip");
-  assert.equal(laterHead.sourceCommit, SOURCE, "a later push HEAD is never tagged");
-  assert.equal(laterHead.tagCommit, SOURCE);
-
-  const tagVsRegistry = release.releaseIdentityDecision({
-    ...base,
-    registry: { status: "present", gitHead: SOURCE },
-    tag: { status: "present", commit: OTHER },
-  });
-  assert.equal(tagVsRegistry.action, "fail");
-  assert.match(tagVsRegistry.reason, /immutable tag v9\.9\.9/);
-
-  const tagConflict = release.releaseIdentityDecision({
-    ...base,
-    registry: { status: "absent" },
-    tag: { status: "present", commit: OTHER },
-  });
-  assert.equal(tagConflict.action, "fail");
-  assert.match(tagConflict.reason, /immutable tag v9\.9\.9/);
-
-  const noRegistry = release.releaseIdentityDecision({
-    ...base,
-    registry: { status: "unavailable", reason: "ENOTFOUND" },
-    tag: { status: "absent" },
-  });
-  assert.equal(noRegistry.action, "fail");
-  assert.match(noRegistry.reason, /registry lookup failed/);
-
-  const noTag = release.releaseIdentityDecision({
-    ...base,
-    registry: { status: "absent" },
-    tag: { status: "unavailable", reason: "no origin" },
-  });
-  assert.equal(noTag.action, "fail");
-  assert.match(noTag.reason, /tag lookup failed/);
-});
-
 test("the historical exception is pinned to one version and commit pair", () => {
   const pinned = release.HISTORICAL_RELEASE_IDENTITY["0.3.0"];
-  const historical = release.releaseIdentityDecision({
-    version: "0.3.0",
-    head: shaOf("d"),
-    registry: { status: "present", gitHead: pinned.sourceCommit },
-    tag: { status: "present", commit: pinned.tagCommit },
-  });
-  assert.equal(historical.action, "skip");
-  assert.equal(historical.tagMode, "leave");
-  assert.equal(historical.tagCommit, pinned.tagCommit);
-
-  const wrongTag = release.releaseIdentityDecision({
-    version: "0.3.0",
-    head: shaOf("d"),
-    registry: { status: "present", gitHead: pinned.sourceCommit },
-    tag: { status: "present", commit: OTHER },
-  });
-  assert.equal(wrongTag.action, "fail");
-
-  const wrongVersion = release.releaseIdentityDecision({
-    version: "0.3.1",
-    head: shaOf("d"),
-    registry: { status: "present", gitHead: pinned.sourceCommit },
-    tag: { status: "present", commit: pinned.tagCommit },
-  });
-  assert.equal(wrongVersion.action, "fail");
+  assert.match(pinned.tagCommit, /^[0-9a-f]{40}$/);
+  assert.match(pinned.sourceCommit, /^[0-9a-f]{40}$/);
+  assert.notEqual(pinned.tagCommit, pinned.sourceCommit);
+  assert.deepEqual(Object.keys(release.HISTORICAL_RELEASE_IDENTITY), ["0.3.0"]);
 });
 
 test("release identity is attested only when embedded commit matches the receipt", async () => {
@@ -797,15 +714,18 @@ test("a pending publish resumes on retry with a skip at the verified gitHead", a
     "9.9.9",
   );
   assert.equal(registry.status, "present");
-  const decision = release.releaseIdentityDecision({
+  const decision = release.tagReleaseDecision({
+    tag: "v9.9.9",
     version: "9.9.9",
-    head: OTHER, // a later push HEAD must never be tagged
+    cargoVersion: "9.9.9",
+    lockVersion: "9.9.9",
+    tagCommit: SOURCE,
+    head: SOURCE,
+    onMain: true,
     registry,
-    tag: { status: "absent" },
   });
   assert.equal(decision.action, "skip");
   assert.equal(decision.sourceCommit, SOURCE);
-  assert.equal(decision.tagCommit, SOURCE);
 });
 
 // The decision is a human-owned v* tag. A merge to main never starts this lane;
@@ -844,6 +764,7 @@ test("the workflow publishes only a human-owned v* tag, never a merge to main", 
     tag: "v9.9.9",
     version: "9.9.9",
     cargoVersion: "9.9.9",
+    lockVersion: "9.9.9",
     tagCommit: SOURCE,
     head: SOURCE,
     onMain: true,
@@ -853,6 +774,7 @@ test("the workflow publishes only a human-owned v* tag, never a merge to main", 
   assert.equal(guarded.action, "skip", "a version published from the tagged commit skips");
   assert.equal(release.tagReleaseDecision({ ...facts, onMain: false }).action, "fail", "a tag off main refuses");
   assert.equal(release.tagReleaseDecision({ ...facts, cargoVersion: "9.9.10" }).action, "fail", "a version mismatch refuses");
+  assert.equal(release.tagReleaseDecision({ ...facts, lockVersion: "9.9.10" }).action, "fail", "a lockfile version mismatch refuses");
 
   // Real job graph: no tag job and no second publish after a skip.
   assert.match(jobBlock("ci"), /if: needs\.decide\.outputs\.should_publish == 'true'/);
