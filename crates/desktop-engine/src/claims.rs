@@ -60,6 +60,7 @@ pub const ERROR_CODES: &[&str] = &[
     "bad_region",
     "bad_target",
     "bad_window",
+    "destination_exists",
     "file_operation_failed",
     "file_operation_unavailable",
     "no_delete_verb",
