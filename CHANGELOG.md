@@ -3,6 +3,15 @@
 All notable changes to this project will be documented in this file.
 
 
+## [0.6.9] - 2026-12-09
+
+### Fixed
+
+- Fixed `file_copy`, `file_move` and `file_rename` against real target file paths. In 0.6.8 the destination was resolved as a folder item and the verbs failed with `0x80070057`.
+- The `to` contract is a fully-qualified target file path, never a folder.
+- An existing target refuses with typed `destination_exists`.
+- A malformed target refuses with typed `bad_path`.
+
 ## [0.6.8] - 2026-12-09
 
 Pristine desktop capture is the default, and native file verbs join the desktop surface. No entry was recorded for 0.6.6 or 0.6.7 in this file.
