@@ -104,6 +104,12 @@ pub fn plan(verb: &str, ad: &Map<String, Value>) -> Result<FilePlan, String> {
                 .to_string(),
         ),
     };
+    if v == FILE_RENAME && allow_undo {
+        return Err(
+            "error: bad_args: file_rename has no allow_undo; allow_undo applies to file_copy and file_move only. Nothing was renamed."
+                .to_string(),
+        );
+    }
     if sources.len() != 1 {
         return Err(format!(
             "error: bad_path: {v} takes exactly one from path; to is a fully-qualified target file path for a single file, not a folder for many files. Nothing was copied, moved or renamed."
@@ -641,14 +647,20 @@ mod tests {
     }
 
     fn temp_root() -> std::path::PathBuf {
-        let base = std::env::temp_dir().join("opencode").join("fileop");
-        let _ = std::fs::remove_dir_all(&base);
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir()
+            .join("opencode")
+            .join(format!("fileop-{}-{n}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&base).expect("temp dir");
         base
     }
 
     #[test]
-    #[ignore = "IFileOperation integration test"]
     fn fileop_copy_and_move_round_trip_via_ifileoperation() {
         let root = temp_root();
         let src = root.join("src.txt");
@@ -669,9 +681,9 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let plan = plan(FILE_COPY, &ad).expect("plan");
-        assert!(plan.allow_undo);
-        let result = execute(&plan).expect("copy");
+        let copy_plan = plan(FILE_COPY, &ad).expect("plan");
+        assert!(copy_plan.allow_undo);
+        let result = execute(&copy_plan).expect("copy");
         assert_eq!(result["verb"], FILE_COPY);
         assert_eq!(result["items"], 1);
         assert!(
@@ -681,11 +693,28 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&copied).unwrap(), "hello");
         assert!(src.exists(), "source must still exist after copy");
         assert_eq!(std::fs::read_to_string(&src).unwrap(), "hello");
+        let moved = dst_dir.join("moved.txt");
+        let ad: Map<String, Value> = [
+            (
+                "from".to_string(),
+                Value::from(copied.to_string_lossy().to_string()),
+            ),
+            (
+                "to".to_string(),
+                Value::from(moved.to_string_lossy().to_string()),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let move_plan = plan(FILE_MOVE, &ad).expect("move plan");
+        let result = execute(&move_plan).expect("move");
+        assert_eq!(result["verb"], FILE_MOVE);
+        assert!(!copied.exists(), "copied.txt must be gone after move");
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "hello");
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    #[ignore = "IFileOperation integration test"]
     fn fileop_rename_stays_in_one_directory_via_ifileoperation() {
         let root = temp_root();
         std::fs::create_dir_all(&root).unwrap();
@@ -753,6 +782,24 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "source");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "existing");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_with_allow_undo_is_refused_typed() {
+        let ad = act(&[
+            ("from", Value::from("C:\\dir\\a.txt")),
+            ("to", Value::from("C:\\dir\\b.txt")),
+            ("allow_undo", Value::from(true)),
+        ]);
+        let err = plan(FILE_RENAME, &ad).unwrap_err();
+        assert!(err.contains("bad_args"), "got: {err}");
+        assert!(err.contains("file_rename has no allow_undo"), "got: {err}");
+        let ad2 = act(&[
+            ("from", Value::from("C:\\dir\\a.txt")),
+            ("to", Value::from("C:\\dir\\b.txt")),
+            ("allow_undo", Value::from(false)),
+        ]);
+        assert!(plan(FILE_RENAME, &ad2).is_ok());
     }
 
     #[test]

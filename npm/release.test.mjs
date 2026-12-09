@@ -18,6 +18,7 @@ function facts(overrides = {}) {
     tag: "v1.2.3",
     version: "1.2.3",
     cargoVersion: "1.2.3",
+    lockVersion: "1.2.3",
     tagCommit: SOURCE,
     head: SOURCE,
     onMain: true,
@@ -34,7 +35,7 @@ test("releaseTagFromRef reads the pushed tag, otherwise the package version", ()
 
 test("a tag push with an absent registry publishes from the pushed tag", () => {
   const tag = releaseTagFromRef("refs/tags/v0.6.5", "0.6.5");
-  const decision = tagReleaseDecision(facts({ tag, version: "0.6.5", cargoVersion: "0.6.5" }));
+  const decision = tagReleaseDecision(facts({ tag, version: "0.6.5", cargoVersion: "0.6.5", lockVersion: "0.6.5" }));
   assert.equal(decision.action, "publish");
   assert.equal(decision.version, "0.6.5");
   assert.equal(decision.sourceCommit, SOURCE);
@@ -48,6 +49,14 @@ test("tag/version mismatch refuses before any build", () => {
   const cargoMismatch = tagReleaseDecision(facts({ cargoVersion: "1.2.4" }));
   assert.equal(cargoMismatch.action, "fail");
   assert.match(cargoMismatch.reason, /Cargo\.toml/);
+
+  const lockMismatch = tagReleaseDecision(facts({ lockVersion: "1.2.4" }));
+  assert.equal(lockMismatch.action, "fail");
+  assert.match(lockMismatch.reason, /Cargo\.lock/);
+
+  const lockMissing = tagReleaseDecision(facts({ lockVersion: null }));
+  assert.equal(lockMissing.action, "fail");
+  assert.match(lockMissing.reason, /Cargo\.lock/);
 
   const malformed = tagReleaseDecision(facts({ tag: "v1.2.3-rc1" }));
   assert.equal(malformed.action, "fail");

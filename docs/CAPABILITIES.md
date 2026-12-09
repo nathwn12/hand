@@ -33,7 +33,7 @@ Full Chrome for Testing is an opt-in fallback selected with `GLADIUS_CHROMIUM`; 
 | Out-of-process frame scoping | same test: a cross-site iframe (`127.0.0.1` vs `localhost`, site isolation on) is addressable by its frame id - `browser_snapshot frame=` returns that frame's nodes and `browser_click frame=` lands inside it (proven by the child's own DOM); a frame id no session owns is typed `invalid_target` from snapshot, click and evaluate, never a main-frame action |
 | Desktop window enumeration | `tests/desktop_live.rs`: real `EnumWindows` rows with hwnd, pid, exe, rects, dpi, flags |
 | Desktop semantic inspection of a background window | same test: `desktop_elements` on a real non-foreground window, backend named, `rect_space: "screen"`, explicit empty/UIA state |
-| Pattern text entry on the owner desktop | `crates/desktop-engine/src/burst.rs` tests (`uia_text_entry_succeeds_on_owner_desktop_without_steal`, `set_value_*`): `set_value` and element `type` write through ValuePattern with `IUIAutomation2.AutoSetFocus` disabled on every automation instance (`CUIAutomation8` created, `put_AutoSetFocus(false)` verified by read-back), read the value back and compare before reporting ok; read-only, disabled, no-setter-pattern and TextPattern-only elements refuse typed `background_unavailable` naming the pattern state. Live on this machine against the release binary and Notepad: `set_value` into the Document edit returned ok/effect verified with foreground hwnd 196746 before and after |
+| Pattern text entry on the owner desktop | `crates/desktop-engine/src/{burst,gate,uia}.rs` tests: `set_value` and element `type` write through ValuePattern/RangeValuePattern with `IUIAutomation2.AutoSetFocus` disabled on every automation instance (`CUIAutomation8` created, `put_AutoSetFocus(false)` verified by read-back), identity (fp fields + rect) re-verified on the single resolved element before any setter call, read back twice and compared before ok, with a post-write focus probe (typed `focus_moved`). Covered branches: Value writable/read-only/disabled (live fixture EDIT), RangeValue writable/disabled/bounds/non-numeric-refused (live trackbars, lengths only, sentinel never echoed; RangeValue read-only pinned at the gate, no Win32 trackbar readonly style exists), read-back mismatch/unreadable (password EDIT, lengths only, sentinel never echoed), unreadable IsReadOnly/IsEnabled (gate `None` semantics fail closed without claiming false/true), TextOnly isolated from Absent at the gate and classifier (no Win32 fixture control exposes TextPattern without a setter: button/static probe Absent, RichEdit/EDIT expose Value), identical-fingerprint `path:`/`auto_id:` collisions refused, already-present value stays `verified`, dry-run `set_value`/`type` run the same precheck and never call a setter. Owner-desktop focus invariance is automated as the ignored test `owner_desktop_pattern_write_leaves_focus_foreground_and_zorder_unchanged` (asserts foreground, `hwndFocus`, z-order neighbours and zero activations with no re-baselining; skip only on foreground 0) and as the gated `desktop_set_value_owner_fixture` check in `scripts/acceptance/live.mjs` (only under `--owner-set-value`; it compiles and spawns the repo's own `tests/desktop_fixture/fixture_app.rs` test-owned Win32 window, never a third-party application) |
 | Desktop typed missing-target refusal | same test: unknown `titleContains` → tool error containing `target_gone`/`bad_target` |
 | Private-desktop act and effect | `tests/desktop_fixture.rs`: controlled app receives posted input and independently records the resulting state; the tool's unverified delivery verdict is not promoted to proof |
 | Hidden launch cleanup | `tests/hidden_cleanup.rs`: hard server kill reaps the controlled target and child; a failed launch reports `ok:false` and `isError:true`; the test cleanup terminates only identity-verified processes (image plus creation time) |
@@ -61,7 +61,7 @@ Full Chrome for Testing is an opt-in fallback selected with `GLADIUS_CHROMIUM`; 
 | Desktop recording | `crates/desktop-engine/src/record.rs` unit tests and the live fixture test: one targeted window to a playable MJPEG AVI, with `capturedFrames` for fresh captures, `frames` for every chunk and overrun slots dropped or repeating the previous frame; a vanished target names the frames written, and a first-slot overrun writes no file |
 | Desktop opt-ins and clipboard | `crates/desktop-engine/src/gate.rs`, `src/burst.rs` and `src/winop.rs` unit tests: `allow_cursor`, `allow_foreground` and `allow_clipboard` are the only gates to real pointer, focus and `CF_UNICODETEXT` writes; a point off the locked target is `point_not_target`; `restore_clipboard` restores the prior text; `clipboard_get` distinguishes `no_text_format` (checked before `OpenClipboard`) from `clipboard_unavailable` after the bounded retry; empty `actions[]` is typed `invalid_args` and a dry run reports `delivered:"none"`. `desktop_window` gives `allow_foreground` to focus/maximize only |
 | Per-monitor v2 DPI awareness | the process sets per-monitor v2 DPI awareness and reads it back at startup; `doctor` reports it |
-| Native file verbs via IFileOperation | `crates/desktop-engine/src/fileop.rs` and `burst.rs` tests: `file_copy`, `file_move`, `file_rename` are the only file verbs; they use `IFileOperation` with `CopyItem`/`MoveItem`/`RenameItem` + `PerformOperations`: `from` is one fully-qualified source file path and `to` is one fully-qualified target FILE path for all three verbs, never a folder (copy/move resolve the destination folder from the parent of `to` and pass the file name to the operation); the target file must not exist or the verb refuses typed `destination_exists`, and a folder-shaped or malformed `to` refuses typed naming the target-file shape; `FOF_ALLOWUNDO` only when `allow_undo:true` is passed, a progress/error sink, and on-disk destination verification before ok; `file_delete` does not exist; typed refusals for relative paths and cross-directory renames; no Explorer keystroke automation |\n| Pristine screenshot capture | `crates/desktop-engine/src/{cap,screen,serve,schemas}.rs` tests: omitted `max_px` publishes no clamp and returns native pixels; a region that overlaps the frame only partially is a typed `bad_region`, and `covers:true` means the exact requested rect; `element:<ref\|key>` resolves to one element's exact screen rect; `allow_blank:true` is the only override of the full-frame blank refusal and the reply still reports `blank_check` and the detector verdict; a minimized window stays refused `window_minimized` |
+| Native file verbs via IFileOperation | `crates/desktop-engine/src/fileop.rs` and `burst.rs` tests: `file_copy`, `file_move`, `file_rename` are the only file verbs; they use `IFileOperation` with `CopyItem`/`MoveItem`/`RenameItem` + `PerformOperations`: `from` is one fully-qualified source file path and `to` is one fully-qualified target FILE path for all three verbs, never a folder (copy/move resolve the destination folder from the parent of `to` and pass the file name to the operation); the target file must not exist or the verb refuses typed `destination_exists`, and a folder-shaped or malformed `to` refuses typed naming the target-file shape; `FOF_ALLOWUNDO` only when `allow_undo:true` is passed, a progress/error sink, and on-disk destination verification before ok; `file_delete` does not exist; typed refusals for relative paths and cross-directory renames; no Explorer keystroke automation; the real `IFileOperation` copy/move/rename round-trips run un-ignored and serially as the `fileop IFileOperation integration (serial)` step of the publish `ci` job (the parallel desktop-engine line skips those two tests by name), `npm/release.mjs --check` drives `desktop_do` file_copy/file_move/file_rename plus `desktop_list_windows` against the packaged server and verifies content on disk, and `desktop_file_verbs` in `scripts/acceptance/live.mjs` proves the verbs over the shipped binary |\n| Pristine screenshot capture | `crates/desktop-engine/src/{cap,screen,serve,schemas}.rs` tests: omitted `max_px` publishes no clamp and returns native pixels; a region that overlaps the frame only partially is a typed `bad_region`, and `covers:true` means the exact requested rect; `element:<ref\|key>` resolves to one element's exact screen rect; `allow_blank:true` is the only override of the full-frame blank refusal and the reply still reports `blank_check` and the detector verdict; a minimized window stays refused `window_minimized` |
 | Typed capture codes for frame and no-steal faults | `blank_frame`, `stale_frame`, `too_large` and `no_steal_violation` are typed codes; `no_steal_violation` fails closed and returns no pixels |
 | Repeatable browser task suite | `node fixtures/run-tasks.mjs`: pass=30 pending=0 fail=0, exit 0, including t30 trace/HAR/cancel; t30 was red (`PEND waits for browser_trace`) before row B6 landed; B13: `--repeat 3` → three consecutive clean runs, pass=90 pending=0 fail=0, exit 0 |
 | Network interception | red-line-then-green tests: `browser_network` `route`/`mock`/`abort`/`offline`/`restore` plus `blockedUrls`, state keyed per context and removed at every verified teardown point; a context's route dies with its context; t17/t18/t19 PASS; `net_rows` ten-run 10/0/0 |
@@ -133,6 +133,63 @@ These are not implemented, not exercised, or not safe to claim from this slice.
 ### Desktop additions from the specification
 
 - UIA pattern actuation with a proven state change on a private desktop.
+#### App-class live matrix (desktop UIA pattern writes)
+
+Only classes exercised through `desktop_do` `set_value`/`type` in this lane
+are claimed. Everything else is unproven, with the exact reason per class.
+
+| Class | Status | Exact reason |
+| --- | --- | --- |
+| Win32 | Proven | Test-owned fixture EDIT/trackbar/dup-pair/password controls in `crates/desktop-engine/src/burst.rs` tests (private desktop), the ignored owner-desktop invariance test on the same test-owned fixture, and the gated `desktop_set_value_owner_fixture` check in `scripts/acceptance/live.mjs` (`--owner-set-value` only) |
+| Chromium (desktop UIA) | Unproven | Browser coverage is CDP AX through `browser_*`, a different surface; no `desktop_do` pattern write was run against a Chromium desktop window in this lane |
+| Electron | Unproven | VS Code is installed on this host, but no Electron app was launched and driven through `desktop_do` in this lane; no Electron fixture exists in the harness |
+| WPF | Unproven | The .NET runtime is present, but no WPF fixture app was built or driven through `desktop_do` in this lane |
+| Qt | Unproven | No Qt runtime or `qmake` on this host, and no Qt fixture app exists |
+| Java (Swing/AWT) | Unproven | JDK 21 is present on this host, but no Swing fixture app was built or driven through `desktop_do` in this lane |
+| VCL (Delphi) | Unproven | No Delphi/VCL runtime or app on this host |
+| Tk | Unproven | Python is present on this host, but no Tk fixture app was built or driven through `desktop_do` in this lane |
+| UWP | Unproven | UWP activation takes the foreground by design, so launching one would break the background-write invariant this proof guards; not attempted |
+
+Residual limits of the pattern-write proof itself: identity re-verification
+compares fingerprint fields plus bounding rect on the resolved element, so
+two overlapping controls with identical fingerprint and identical rect stay
+indistinguishable (the collision refusal covers identical fingerprints in
+the walk); cross-process writers are detected at write time by the same
+re-verification but are not serialized against hand, so another writer can
+still interleave between resolve and `SetValue`; a provider that settles
+its value asynchronously after the second read-back is reported by the
+`effect` read, not by the write verdict.
+
+#### Flake masking that remains after this lane
+
+- Official MCP conformance suite (`@modelcontextprotocol/conformance`) is
+  not wired into CI: its server mode is HTTP-only (`--url` is required;
+  `--stdio "hand.exe mcp"` answers "required option '--url <url>' not
+  specified") and hand ships stdio only (`hand` subcommands are `mcp`,
+  `doctor`, `--version`). Wiring it needs an HTTP transport hand does not
+  ship. The closest honest equivalent in tree is the protocol suite in
+  `tests/discovery.rs` plus the packaged-artifact handshake in
+  `npm/release.mjs --check`.
+- `.github/workflows/ci.yml:197` `env-suites` job
+  (`continue-on-error: true`); `.github/workflows/flake-rate.yml:63` also
+  carries `continue-on-error: true` by design. In the ci.yml job,
+  `browser-engine`, `browser_rows` and `desktop_matrix` failures do
+  not block a pull request. Removing the advisory flag without fixing the
+  runner environment (loopback aborts, no interactive desktop) would block
+  every PR, so it stays as a named residual. The publish lane is not
+  advisory: `desktop_matrix` required rows and the serial fileop step run
+  blocking in `publish.yml`.
+- `crates/desktop-engine/src/fixture.rs:1263` `assert_foreground_held_owned`
+  re-baselines third-party foreground changes (by design, so owner activity
+  is not blamed on the tool), and `fixture.rs:1364`
+  `check_foreground_left_clean` never fails. Same pattern:
+  `tests/desktop_matrix.rs:517` logs external foreground as re-baselined;
+  `tests/no_steal.rs:868` and `tests/no_steal.rs:957` re-baseline a
+  third-party taker. A real steal that coincides with owner activity in
+  tests using those helpers can still classify as external churn. The
+  owner-desktop pattern-write test and the runtime `focus_moved` probe do
+  not re-baseline.
+
 - Verifying `effect` separately from `satisfied` over hand's endpoint.
 - Semantic-tree paging past one page, menus/dialogs/lists navigation evidence.
 - Visual-change waits, window-lifecycle waits, cancellation of a long desktop

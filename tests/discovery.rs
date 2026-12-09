@@ -116,6 +116,10 @@ fn initialize_identifies_version_platform_and_both_engines() {
         "never the foreground window",
         "outcome:unknown, retry:unsafe",
         "typed tool results",
+        "Unknown tools return tool-level isError",
+        "_budgetMs",
+        "2000..600000",
+        "90000",
     ] {
         assert!(
             instructions.contains(needle),
@@ -264,6 +268,210 @@ fn catalog_is_the_floor_plus_hand_additions() {
             .iter()
             .any(|n| !n.starts_with("browser_") && !n.starts_with("desktop_")),
         "every name must be namespaced: {names:?}"
+    );
+}
+
+#[test]
+fn served_annotations_schemas_and_desktop_do_text_are_honest() {
+    let mut s = Session::spawn();
+    let tools = s.list_tools();
+    for (name, ro, de, idem) in [
+        ("browser_screenshot", false, true, false),
+        ("desktop_screenshot", false, true, false),
+        ("desktop_diff", false, true, false),
+        ("browser_assert_layout", false, false, false),
+    ] {
+        let t = tool(&tools, name);
+        let a = &t["annotations"];
+        assert_eq!(a["readOnlyHint"], json!(ro), "{name} annotations: {a}");
+        assert_eq!(a["destructiveHint"], json!(de), "{name} annotations: {a}");
+        assert_eq!(a["idempotentHint"], json!(idem), "{name} annotations: {a}");
+        assert!(
+            a["openWorldHint"].is_boolean(),
+            "{name} openWorldHint present: {a}"
+        );
+    }
+    for t in &tools {
+        assert_eq!(
+            t["inputSchema"]["additionalProperties"],
+            json!(false),
+            "{} top-level inputSchema additionalProperties",
+            t["name"]
+        );
+    }
+    let desc = tool(&tools, "desktop_do")["description"]
+        .as_str()
+        .expect("desktop_do description");
+    for needle in [
+        "ValuePattern",
+        "RangeValuePattern",
+        "AutoSetFocus",
+        "read back",
+        "background_unavailable",
+        "stale_ref",
+        "focus_moved",
+        "write_may_land_late",
+        "hidden (private) desktop",
+        "file_rename",
+        "no allow_undo",
+        "destination_exists",
+    ] {
+        assert!(
+            desc.contains(needle),
+            "desktop_do served text must name {needle:?}: {desc}"
+        );
+    }
+    assert!(
+        !desc.contains("element mutations need expect_fp."),
+        "the false absolute expect_fp claim must not be served: {desc}"
+    );
+}
+
+#[test]
+fn protocol_errors_for_null_id_and_unknown_resource() {
+    let mut s = Session::spawn();
+    s.send(&json!({"jsonrpc": "2.0", "id": null, "method": "ping", "params": {}}));
+    let r = s.recv();
+    assert_eq!(r["error"]["code"], json!(-32600), "null id: {r}");
+    let r = s.request("resources/read", json!({"uri": "nope://missing"}));
+    assert_eq!(r["error"]["code"], json!(-32002), "unknown resource: {r}");
+    assert_eq!(r["error"]["data"]["uri"], json!("nope://missing"), "{r}");
+}
+
+#[test]
+fn tools_list_order_is_deterministic_and_matches_the_floor() {
+    let mut s = Session::spawn();
+    let names_of = |tools: &Vec<Value>| -> Vec<String> {
+        tools
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect()
+    };
+    let first = names_of(&s.list_tools());
+    let second = names_of(&s.list_tools());
+    assert_eq!(
+        first, second,
+        "two tools/list calls must return identical order"
+    );
+    let first_tools = s.list_tools();
+    let second_tools = s.list_tools();
+    assert_eq!(
+        first_tools, second_tools,
+        "two tools/list calls must return byte-identical tool bodies"
+    );
+    let expected: Vec<String> = [
+        "navigate",
+        "snapshot",
+        "screenshot",
+        "click",
+        "type",
+        "evaluate",
+        "wait_for",
+        "targets",
+        "dialog",
+        "history",
+        "network",
+        "cdp",
+        "console",
+        "upload",
+        "fetch_text",
+        "hover",
+        "select",
+        "key",
+        "viewport",
+        "tabs",
+        "storage",
+        "assert_layout",
+        "layout",
+        "visual",
+        "drag",
+        "wheel",
+        "close",
+        "download",
+        "assert",
+        "audit",
+        "trace",
+        "metrics",
+        "clipboard",
+        "run",
+        "form",
+        "context",
+    ]
+    .iter()
+    .map(|n| format!("browser_{n}"))
+    .chain(DESKTOP_TOOLS.iter().map(|n| format!("desktop_{n}")))
+    .collect();
+    assert_eq!(
+        first, expected,
+        "served order must equal the catalog floor order"
+    );
+}
+
+#[test]
+fn cache_hints_and_result_type_by_family() {
+    let mut s = Session::spawn();
+    let check = |resp: &Value, ttl: u64, what: &str| {
+        let r = resp
+            .get("result")
+            .unwrap_or_else(|| panic!("{what} result: {resp}"));
+        assert_eq!(r["ttlMs"], json!(ttl), "{what} ttlMs: {r}");
+        assert_eq!(r["cacheScope"], json!("private"), "{what} cacheScope: {r}");
+        assert_eq!(r["resultType"], json!("complete"), "{what} resultType: {r}");
+    };
+    check(
+        &s.request("prompts/list", json!({})),
+        3600000,
+        "prompts/list",
+    );
+    let list = s.request("resources/list", json!({}));
+    check(&list, 3600000, "resources/list");
+    let uri = list["result"]["resources"][0]["uri"]
+        .as_str()
+        .expect("resources/list carries a uri")
+        .to_string();
+    check(
+        &s.request("resources/read", json!({"uri": uri})),
+        3600000,
+        "resources/read",
+    );
+    check(
+        &s.request("resources/templates/list", json!({})),
+        3600000,
+        "resources/templates/list",
+    );
+    check(&s.request("skills/list", json!({})), 0, "skills/list");
+    let ping = s.request("ping", json!({}));
+    assert_eq!(
+        ping["result"]["resultType"],
+        json!("complete"),
+        "legacy ping resultType: {ping}"
+    );
+
+    let mut m = Session::spawn_modern();
+    let checkm = |resp: &Value, ttl: u64, what: &str| {
+        let r = resp
+            .get("result")
+            .unwrap_or_else(|| panic!("{what} result: {resp}"));
+        assert_eq!(r["ttlMs"], json!(ttl), "{what} ttlMs: {r}");
+        assert_eq!(r["cacheScope"], json!("private"), "{what} cacheScope: {r}");
+        assert_eq!(r["resultType"], json!("complete"), "{what} resultType: {r}");
+    };
+    checkm(&m.request("tools/list", json!({})), 3600000, "tools/list");
+    checkm(
+        &m.request("server/discover", json!({})),
+        0,
+        "server/discover",
+    );
+    let gone = m.request("resources/read", json!({"uri": "nope://modern"}));
+    assert_eq!(
+        gone["error"]["code"],
+        json!(-32602),
+        "modern unknown resource: {gone}"
+    );
+    assert_eq!(
+        gone["error"]["data"]["uri"],
+        json!("nope://modern"),
+        "{gone}"
     );
 }
 
@@ -551,7 +759,11 @@ fn tool_bodies_are_engine_bodies_under_the_prefix() {
 fn ping_is_an_empty_result_and_unknown_methods_are_protocol_errors() {
     let mut s = Session::spawn();
     let pong = s.request("ping", json!({}));
-    assert_eq!(pong["result"], json!({}), "ping result must be {{}}");
+    assert_eq!(
+        pong["result"],
+        json!({"resultType": "complete"}),
+        "ping result carries only the completeness marker"
+    );
 
     let missing = s.request("no/such/method", json!({}));
     assert_eq!(missing["error"]["code"], json!(-32601));
@@ -585,7 +797,7 @@ fn unknown_tool_is_a_typed_tool_error_and_the_session_survives() {
     );
 
     let pong = s.request("ping", json!({}));
-    assert_eq!(pong["result"], json!({}));
+    assert_eq!(pong["result"]["resultType"], json!("complete"));
 }
 
 #[test]
@@ -619,9 +831,9 @@ fn modern_peer_gets_result_type_and_a_bad_version_is_refused_before_dispatch() {
 /// OpenCode 2.4.1 validates 2026-07-28 `tools/list` and `server/discover`
 /// results against a schema that requires `ttlMs` (a non-negative integer) and
 /// `cacheScope` (`public` or `private`) beside `resultType`. hand sent only
-/// `resultType`, which OpenCode rejected. Zero TTL and private scope are the
-/// conservative values: the body is never served from cache (it is still
-/// stored for the tool index) and is never shared across authorization contexts.
+/// `resultType`, which OpenCode rejected. Private scope is the conservative
+/// value: the body is never shared across authorization contexts. The static
+/// catalog carries a one-hour TTL; `server/discover` keeps zero TTL.
 /// A peer without the modern marker keeps the original result, byte for byte.
 #[test]
 fn modern_tools_list_and_discover_carry_cache_hints_and_legacy_does_not() {
@@ -632,7 +844,7 @@ fn modern_tools_list_and_discover_carry_cache_hints_and_legacy_does_not() {
         json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}),
     );
     assert_eq!(modern["result"]["resultType"].as_str(), Some("complete"));
-    assert_eq!(modern["result"]["ttlMs"].as_u64(), Some(0));
+    assert_eq!(modern["result"]["ttlMs"].as_u64(), Some(3600000));
     assert_eq!(modern["result"]["cacheScope"].as_str(), Some("private"));
 
     let discover = s.request(

@@ -1256,8 +1256,14 @@ impl Drop for Cover<'_> {
 }
 
 fn live_desktop() -> bool {
+    let required = std::env::var("HAND_MATRIX_REQUIRED").as_deref() == Ok("1");
     if std::env::var("HAND_LIVE_DESKTOP").as_deref() == Ok("0") {
         println!("SKIP capture matrix: HAND_LIVE_DESKTOP=0 names no usable desktop");
+        if required {
+            panic!(
+                "MATRIX_REQUIRED_FAILED: HAND_MATRIX_REQUIRED=1 but no usable desktop (HAND_LIVE_DESKTOP=0); missing required rows D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D14 D13"
+            );
+        }
         return false;
     }
     match PrivateDesk::start() {
@@ -1265,11 +1271,21 @@ fn live_desktop() -> bool {
             let proven = desk.close().proven;
             if !proven {
                 println!("SKIP capture matrix: the private desktop did not prove teardown");
+                if required {
+                    panic!(
+                        "MATRIX_REQUIRED_FAILED: HAND_MATRIX_REQUIRED=1 but the private desktop did not prove teardown; missing required rows D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D14 D13"
+                    );
+                }
             }
             proven
         }
         Err(e) => {
             println!("SKIP capture matrix: no private desktop is creatable here: {e}");
+            if required {
+                panic!(
+                    "MATRIX_REQUIRED_FAILED: HAND_MATRIX_REQUIRED=1 but no private desktop is creatable here ({e}); missing required rows D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D14 D13"
+                );
+            }
             false
         }
     }

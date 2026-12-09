@@ -38,7 +38,15 @@ impl Session {
     /// Explicit `env` entries are applied AFTER the removals, because a test
     /// that deliberately starts an external fixture (`context_wire`) must still
     /// be able to pass its own URL. Inherited values never win.
+    pub fn spawn_modern() -> Self {
+        Self::spawn_impl(&[], "2026-07-28")
+    }
+
     pub fn spawn_with_env(env: &[(&str, &str)]) -> Self {
+        Self::spawn_impl(env, "2025-11-25")
+    }
+
+    fn spawn_impl(env: &[(&str, &str)], protocol: &str) -> Self {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_hand"));
         cmd.env("HAND_TOOL_BUDGET_MS", "90000");
         cmd.env("GLADIUS_TOOL_BUDGET_MS", "90000");
@@ -80,7 +88,7 @@ impl Session {
             rx,
             next_id: 1,
         };
-        session.initialize();
+        session.initialize(protocol);
         session
     }
 
@@ -154,10 +162,10 @@ impl Session {
             .unwrap_or_else(|| panic!("tools/list must carry tools, got: {resp}"))
     }
 
-    fn initialize(&mut self) {
+    fn initialize(&mut self, protocol: &str) {
         let resp = self.request(
             "initialize",
-            json!({"protocolVersion": "2025-11-25",
+            json!({"protocolVersion": protocol,
                    "capabilities": {},
                    "clientInfo": {"name": "hand-tests", "version": "0"}}),
         );
