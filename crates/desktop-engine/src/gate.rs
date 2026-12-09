@@ -146,30 +146,60 @@ pub(crate) fn no_clipboard_policy(verb: &str) -> GateError {
     }
 }
 
-/// UIA text entry (`ValuePattern.SetValue`) can make the provider focus the
-/// control: refused under the background-only policy ÔÇö no flag can buy a
-/// focus change. The control selector is named so the caller knows what was
-/// left untouched.
-pub(crate) fn uia_text_unavailable(element: &str) -> GateError {
-    GateError {
-        code: BACKGROUND_UNAVAILABLE,
-        message: format!(
-            "set_value/type on element \"{element}\" may take the \
-             foreground (the UIA provider can focus its control): refused under the \
-             background-only policy ÔÇö the owner may be playing a fullscreen game, so puppet \
-             works purely in the background or says it cannot. Nothing was written."
-        ),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetterPattern {
+    Value,
+    RangeValue,
+    TextOnly,
+    Absent,
+}
+
+impl SetterPattern {
+    fn name(self) -> &'static str {
+        match self {
+            SetterPattern::Value => "ValuePattern",
+            SetterPattern::RangeValue => "RangeValuePattern",
+            SetterPattern::TextOnly => "TextPattern",
+            SetterPattern::Absent => "ValuePattern",
+        }
     }
 }
 
-/// One policy, two scopes: ValuePattern.SetValue may focus its control, so UIA
-/// text entry is refused on the owner's desktop and no flag buys it out. A
-/// private hidden desktop has no owner to steal focus from, so the same policy
-/// permits it there and only there. Because that desktop is created inside the
-/// call, no `elements` snapshot can be taken in advance, so `expect_fp` is not
-/// required there; the owner's desktop keeps its fingerprint discipline.
-pub(crate) fn uia_text_permitted(private_desktop: bool) -> bool {
-    private_desktop
+pub fn uia_text_write_decision(
+    pattern: SetterPattern,
+    is_enabled: bool,
+    is_read_only: bool,
+) -> Result<(), GateError> {
+    let refusal = |why: String| {
+        Err(GateError {
+            code: BACKGROUND_UNAVAILABLE,
+            message: format!("set_value/type refused: {why}. Nothing was written."),
+        })
+    };
+    match pattern {
+        SetterPattern::Absent => refusal(
+            "the element has no ValuePattern or RangeValuePattern setter pattern, so no background text write exists".to_string(),
+        ),
+        SetterPattern::TextOnly => refusal(
+            "the element has TextPattern only; TextPattern has no text setter, so no background text write exists".to_string(),
+        ),
+        SetterPattern::Value | SetterPattern::RangeValue => {
+            if !is_enabled {
+                refusal(format!(
+                    "the element is disabled (IsEnabled=false); {}.SetValue requires IsEnabled=true",
+                    pattern.name()
+                ))
+            } else if is_read_only {
+                refusal(format!(
+                    "the element is read-only ({}.IsReadOnly=true); {}.SetValue requires IsReadOnly=false",
+                    pattern.name(),
+                    pattern.name()
+                ))
+            } else {
+                Ok(())
+            }
+        }
+    }
 }
 
 fn target_refusal(verb: &str) -> GateError {
@@ -358,14 +388,10 @@ impl Gate {
             }
             "type" | "key" | "hotkey" => {
                 if verb == "type" && has_element {
-                    if uia_text_permitted(self.private_desktop) {
-                        return Ok(Delivery::Uia);
+                    if !self.has_target {
+                        return Err(target_refusal("type on an element"));
                     }
-                    return Err(background_refusal(
-                        "type on an element",
-                        "UIA ValuePattern.SetValue may focus the control; use the per-action \
-                         refusal naming the element",
-                    ));
+                    return Ok(Delivery::Uia);
                 }
                 if self.has_target {
                     return Ok(Delivery::Posted);
@@ -382,13 +408,7 @@ impl Gate {
                 if !self.has_target {
                     return Err(target_refusal(verb));
                 }
-                if uia_text_permitted(self.private_desktop) {
-                    return Ok(Delivery::Uia);
-                }
-                Err(background_refusal(
-                    "set_value",
-                    "UIA ValuePattern.SetValue may focus the control",
-                ))
+                Ok(Delivery::Uia)
             }
             "focus_window" => {
                 if !self.allow_foreground {
@@ -599,9 +619,9 @@ mod tests {
         );
         let gated_target = g(true, false, false).allow_clipboard(true);
         assert_eq!(
-            code(gated_target.decide("set_value", false, true)),
-            Some(BACKGROUND_UNAVAILABLE),
-            "the flag must not unlock UIA text entry"
+            gated_target.decide("set_value", false, true),
+            Ok(Delivery::Uia),
+            "the clipboard flag changes no text-entry path; the pattern gate decides at the write site"
         );
         let both = g(true, true, true).allow_clipboard(true);
         for (verb, coords, element, want) in [
@@ -691,10 +711,7 @@ mod tests {
         assert_eq!(gate.decide("key", false, false), Ok(Delivery::Posted));
         assert_eq!(gate.decide("hotkey", false, false), Ok(Delivery::Posted));
         assert_eq!(gate.decide("click", false, true), Ok(Delivery::Uia));
-        assert_eq!(
-            code(gate.decide("set_value", false, true)),
-            Some(BACKGROUND_UNAVAILABLE)
-        );
+        assert_eq!(gate.decide("set_value", false, true), Ok(Delivery::Uia));
         assert_eq!(
             code(gate.decide("clipboard_set", false, false)),
             Some(NO_CLIPBOARD_POLICY)
@@ -825,10 +842,7 @@ mod tests {
         assert_eq!(gate.decide("drag", false, false), Ok(Delivery::Posted));
         assert_eq!(gate.decide("scroll", true, false), Ok(Delivery::Posted));
         assert_eq!(gate.decide("scroll", false, true), Ok(Delivery::Uia));
-        assert_eq!(
-            code(gate.decide("type", false, true)),
-            Some(BACKGROUND_UNAVAILABLE)
-        );
+        assert_eq!(gate.decide("type", false, true), Ok(Delivery::Uia));
         for verb in ["type", "key", "hotkey"] {
             assert_eq!(
                 gate.decide(verb, false, false),
@@ -843,25 +857,20 @@ mod tests {
         let private = g(true, false, false).private_desktop(true);
         assert_eq!(private.decide("type", false, false), Ok(Delivery::Posted));
         assert_eq!(private.decide("key", false, false), Ok(Delivery::Posted));
-        // One policy, two scopes: UIA text entry is UIA on a private desktop,
-        // refused on the owner's desktop whatever the flags say.
-        assert!(!uia_text_permitted(false));
-        assert!(uia_text_permitted(true));
         assert_eq!(private.decide("type", false, true), Ok(Delivery::Uia));
         assert_eq!(private.decide("set_value", false, true), Ok(Delivery::Uia));
         assert_eq!(gate.decide("invoke", false, true), Ok(Delivery::Uia));
         assert_eq!(
-            code(gate.decide("set_value", false, true)),
-            Some(BACKGROUND_UNAVAILABLE)
+            gate.decide("set_value", false, true),
+            Ok(Delivery::Uia),
+            "owner-desktop text entry reaches the pattern gate at the write site"
         );
         assert_eq!(
-            code(
-                g(true, true, true)
-                    .allow_clipboard(true)
-                    .decide("set_value", false, true)
-            ),
-            Some(BACKGROUND_UNAVAILABLE),
-            "no flag buys UIA text entry on the owner's desktop"
+            g(true, true, true)
+                .allow_clipboard(true)
+                .decide("set_value", false, true),
+            Ok(Delivery::Uia),
+            "no flag changes the pattern-gated text-entry path"
         );
         let e = gate.decide("move", true, false).unwrap_err();
         assert_eq!(e.code, NO_CURSOR_POLICY);
@@ -871,6 +880,68 @@ mod tests {
         assert!(e.text().contains("needs exact client x/y"), "{}", e.text());
         let e = gate.decide("scroll", false, false).unwrap_err();
         assert_eq!(e.code, BACKGROUND_UNAVAILABLE);
+    }
+
+    #[test]
+    fn uia_text_gate_allows_only_writable_setter_patterns_on_owner_desktop() {
+        assert_eq!(
+            uia_text_write_decision(SetterPattern::Value, true, false),
+            Ok(())
+        );
+        assert_eq!(
+            uia_text_write_decision(SetterPattern::RangeValue, true, false),
+            Ok(())
+        );
+        let readonly = uia_text_write_decision(SetterPattern::Value, true, true).unwrap_err();
+        assert_eq!(readonly.code, BACKGROUND_UNAVAILABLE);
+        assert!(
+            readonly.text().contains("ValuePattern.IsReadOnly=true"),
+            "{}",
+            readonly.text()
+        );
+        assert!(
+            readonly.text().contains("Nothing was written."),
+            "{}",
+            readonly.text()
+        );
+        let disabled = uia_text_write_decision(SetterPattern::Value, false, false).unwrap_err();
+        assert_eq!(disabled.code, BACKGROUND_UNAVAILABLE);
+        assert!(
+            disabled.text().contains("IsEnabled=false"),
+            "{}",
+            disabled.text()
+        );
+        let absent = uia_text_write_decision(SetterPattern::Absent, true, false).unwrap_err();
+        assert_eq!(absent.code, BACKGROUND_UNAVAILABLE);
+        assert!(
+            absent.text().contains("no ValuePattern"),
+            "{}",
+            absent.text()
+        );
+        let text_only = uia_text_write_decision(SetterPattern::TextOnly, true, false).unwrap_err();
+        assert_eq!(text_only.code, BACKGROUND_UNAVAILABLE);
+        assert!(
+            text_only.text().contains("TextPattern only"),
+            "{}",
+            text_only.text()
+        );
+        assert!(
+            text_only.text().contains("no text setter"),
+            "{}",
+            text_only.text()
+        );
+        for verb in ["set_value", "type"] {
+            assert_eq!(
+                g(true, false, false).decide(verb, false, true),
+                Ok(Delivery::Uia),
+                "{verb} on an element reaches the pattern gate on the owner desktop"
+            );
+            assert_eq!(
+                code(g(false, false, false).decide(verb, false, verb == "type")),
+                Some(TARGET_REQUIRED),
+                "{verb} without a target"
+            );
+        }
     }
 
     #[test]

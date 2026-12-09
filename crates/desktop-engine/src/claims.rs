@@ -120,7 +120,7 @@ pub const REFUSALS: &[(&str, &str, &str)] = &[
     ("scroll", "cursor", "point_not_target"),
     ("scroll", "pattern", "target_required"),
     ("type", "posted", "target_required"),
-    ("type", "refused", "background_unavailable"),
+    ("type", "pattern", "background_unavailable"),
     ("key", "posted", "target_required"),
     ("hotkey", "posted", "target_required"),
     ("wait", "read", ""),
@@ -128,7 +128,7 @@ pub const REFUSALS: &[(&str, &str, &str)] = &[
     ("focus_window", "refused", "no_foreground_policy"),
     ("focus_window", "foreground", "target_required"),
     ("invoke", "pattern", "target_required"),
-    ("set_value", "refused", "background_unavailable"),
+    ("set_value", "pattern", "background_unavailable"),
     ("clipboard_set", "gated", "no_clipboard_policy"),
     ("clipboard_get", "read", ""),
 ];

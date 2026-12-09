@@ -3896,27 +3896,6 @@ pub fn do_burst(args: &DoArgs) -> String {
             st.results.push(m);
             continue;
         }
-        if !crate::gate::uia_text_permitted(private_desktop)
-            && (typ == "set_value" || (typ == "type" && has_element))
-        {
-            let sel = ad.get("element").map(py_str).unwrap_or_default();
-            let e = crate::gate::uia_text_unavailable(sel.trim());
-            let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-            m.insert("code".to_string(), Value::from(e.code));
-            m.insert("error".to_string(), Value::from(e.text()));
-            if bg_mode {
-                m.insert("mode".to_string(), Value::from("background"));
-                m.insert(
-                    "bg_hwnd".to_string(),
-                    bg_hwnd.map(Value::from).unwrap_or(Value::Null),
-                );
-            }
-            if dry_run {
-                m.insert("dry_run".to_string(), Value::from(true));
-            }
-            st.results.push(m);
-            continue;
-        }
         let delivery = match ad.get("delivery") {
             None | Some(Value::Null) => "auto".to_string(),
             Some(Value::String(s)) => s.to_lowercase(),
@@ -4701,14 +4680,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                 return Ok(Some(d));
             }
             if typ == "type" && has_element {
-                if !crate::gate::uia_text_permitted(private_desktop) {
-                    let sel = ad.get("element").map(py_str).unwrap_or_default();
-                    let e = crate::gate::uia_text_unavailable(sel.trim());
-                    let mut dd = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                    dd.insert("code".to_string(), Value::from(e.code));
-                    dd.insert("error".to_string(), Value::from(e.text()));
-                    return Ok(Some(dd));
-                }
                 #[allow(unreachable_code)]
                 {
                     let (_, ferr) = st.flush();
@@ -4767,7 +4738,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         ad,
                         &entry,
                         &py_str(ad.get("element").unwrap_or(&Value::Null)),
-                        !crate::gate::uia_text_permitted(private_desktop),
+                        !private_desktop,
                     ) {
                         d.insert("ok".to_string(), Value::from(false));
                         d.insert("code".to_string(), Value::from(se.code));
@@ -4816,6 +4787,12 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                     if let Some(e) = verr {
                         if !ok_v {
+                            if e.starts_with(crate::gate::BACKGROUND_UNAVAILABLE) {
+                                d.insert(
+                                    "code".to_string(),
+                                    Value::from(crate::gate::BACKGROUND_UNAVAILABLE),
+                                );
+                            }
                             d.insert("error".to_string(), Value::from(e));
                         }
                     }
@@ -5489,12 +5466,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         return Ok(Some(d));
                     }
                     let entry = entry.unwrap();
-                    if let Some(se) = check_expect_fp(
-                        ad,
-                        &entry,
-                        &sel,
-                        !crate::gate::uia_text_permitted(private_desktop),
-                    ) {
+                    if let Some(se) = check_expect_fp(ad, &entry, &sel, !private_desktop) {
                         let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                         d.insert("code".to_string(), Value::from(se.code));
                         d.insert("error".to_string(), Value::from(se.text));
@@ -5910,14 +5882,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                 return Ok(Some(d));
             }
             if typ == "set_value" {
-                if !crate::gate::uia_text_permitted(private_desktop) {
-                    let sel = ad.get("element").map(py_str).unwrap_or_default();
-                    let e = crate::gate::uia_text_unavailable(sel.trim());
-                    let mut dd = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                    dd.insert("code".to_string(), Value::from(e.code));
-                    dd.insert("error".to_string(), Value::from(e.text()));
-                    return Ok(Some(dd));
-                }
                 #[allow(unreachable_code)]
                 {
                     let (_, ferr) = st.flush();
@@ -6020,7 +5984,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         ad,
                         &entry,
                         &py_str(ad.get("element").unwrap_or(&Value::Null)),
-                        !crate::gate::uia_text_permitted(private_desktop),
+                        !private_desktop,
                     ) {
                         d.insert("ok".to_string(), Value::from(false));
                         d.insert("code".to_string(), Value::from(se.code));
@@ -6104,6 +6068,12 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                     if let Some(e) = verr {
                         if !ok_v {
+                            if e.starts_with(crate::gate::BACKGROUND_UNAVAILABLE) {
+                                d.insert(
+                                    "code".to_string(),
+                                    Value::from(crate::gate::BACKGROUND_UNAVAILABLE),
+                                );
+                            }
                             d.insert("error".to_string(), Value::from(e));
                         }
                     }
@@ -9109,25 +9079,18 @@ mod tests {
         (f, bg)
     }
 
-    /// Background-only policy: every set_value/type-on-element is refused
-    /// with background_unavailable naming the element, before any provider
-    /// call ÔÇö dry_run included. The EDIT must be untouched.
-    fn assert_set_value_refused(first: &Map<String, Value>, element: &str) {
-        assert_eq!(first.get("ok"), Some(&Value::from(false)));
+    /// Pattern-state refusals are typed background_unavailable and name the
+    /// pattern state; the EDIT must stay untouched.
+    fn assert_pattern_refused(first: &Map<String, Value>, needle: &str) {
+        assert_eq!(first.get("ok"), Some(&Value::from(false)), "{first:?}");
         assert_eq!(
             first.get("code").and_then(|c| c.as_str()),
             Some("background_unavailable"),
-            "set_value must name the policy, got: {first:?}"
+            "pattern refusal must be typed, got: {first:?}"
         );
         let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
-        assert!(
-            e.contains(element),
-            "refusal must name the element {element:?}, got: {e}"
-        );
-        assert!(
-            e.contains("background-only policy"),
-            "refusal must name the rule, got: {e}"
-        );
+        assert!(e.contains(needle), "refusal must name {needle:?}, got: {e}");
+        assert!(e.contains("Nothing was written."), "got: {e}");
     }
 
     #[test]
@@ -9137,7 +9100,9 @@ mod tests {
         let _ = fx.hwnd();
         let actions = vec![serde_json::json!({"type": "set_value", "text": "hi"})];
         let (_, first) = burst_bg(&actions, &bg, true);
-        assert_set_value_refused(&first, "");
+        assert_eq!(first.get("ok"), Some(&Value::from(false)), "{first:?}");
+        let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(e.contains("set_value needs \"element\""), "got: {e}");
         assert_eq!(fx.edit_text(), "", "no provider call may have written");
     }
 
@@ -9146,20 +9111,27 @@ mod tests {
         let _g = crate::fixture::desktop();
         let (fx, bg) = fixture_bg();
         let _ = fx.hwnd();
-        let actions = vec![serde_json::json!({"type": "set_value", "element": "name:OK"})];
+        let fp = live_fp(fx.hwnd(), "name", "OK");
+        let actions =
+            vec![serde_json::json!({"type": "set_value", "element": "name:OK", "expect_fp": fp})];
         let (_, first) = burst_bg(&actions, &bg, true);
-        assert_set_value_refused(&first, "name:OK");
+        assert_eq!(first.get("ok"), Some(&Value::from(false)), "{first:?}");
+        let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(e.contains("set_value needs \"text\""), "got: {e}");
     }
 
     #[test]
-    fn set_value_ref_still_refused_on_owner_desktop() {
+    fn set_value_bad_ref_rejected_on_owner_desktop() {
         let _g = crate::fixture::desktop();
         let (fx, bg) = fixture_bg();
         let _ = fx.hwnd();
         let actions =
             vec![serde_json::json!({"type": "set_value", "element": "ref:123.0", "text": "hi"})];
         let (_, first) = burst_bg(&actions, &bg, true);
-        assert_set_value_refused(&first, "ref:123.0");
+        assert_eq!(first.get("ok"), Some(&Value::from(false)), "{first:?}");
+        let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(e.contains("ref:123.0"), "got: {e}");
+        assert_eq!(fx.edit_text(), "", "no provider call may have written");
     }
 
     #[test]
@@ -9171,7 +9143,10 @@ mod tests {
             serde_json::json!({"type": "set_value", "element": "name:NoSuchControlXYZ123", "text": "hi"}),
         ];
         let (_, first) = burst_bg(&actions, &bg, true);
-        assert_set_value_refused(&first, "name:NoSuchControlXYZ123");
+        assert_eq!(first.get("ok"), Some(&Value::from(false)), "{first:?}");
+        let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(e.contains("name:NoSuchControlXYZ123"), "got: {e}");
+        assert_eq!(fx.edit_text(), "", "no provider call may have written");
     }
 
     #[test]
@@ -9179,10 +9154,22 @@ mod tests {
         let _g = crate::fixture::desktop();
         let (fx, bg) = fixture_bg();
         let _ = fx.hwnd();
-        let actions =
-            vec![serde_json::json!({"type": "set_value", "element": "name:OK", "text": "hi"})];
+        let fp = live_fp(fx.hwnd(), "name", "OK");
+        let actions = vec![
+            serde_json::json!({"type": "set_value", "element": "name:OK", "text": "hi", "expect_fp": fp}),
+        ];
         let (_, first) = burst_bg(&actions, &bg, false);
-        assert_set_value_refused(&first, "name:OK");
+        assert_eq!(first.get("ok"), Some(&Value::from(false)), "{first:?}");
+        let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(
+            e.contains("no ValuePattern") || e.contains("TextPattern only"),
+            "button has no setter pattern, got: {e}"
+        );
+        assert_eq!(
+            first.get("code").and_then(|c| c.as_str()),
+            Some("background_unavailable"),
+            "{first:?}"
+        );
     }
 
     /// The live fingerprint of one control from a fresh walk. W2.1 makes it
@@ -9245,11 +9232,12 @@ mod tests {
         let _g = crate::fixture::desktop();
         let (fx, bg, _w, ro) = edit_paths();
         let _ = fx.hwnd();
+        let fp = live_fp(fx.hwnd(), "path", &ro);
         let actions = vec![
-            serde_json::json!({"type": "set_value", "element": format!("path:{ro}"), "text": "hi"}),
+            serde_json::json!({"type": "set_value", "element": format!("path:{ro}"), "text": "hi", "expect_fp": fp}),
         ];
         let (_, first) = burst_bg(&actions, &bg, false);
-        assert_set_value_refused(&first, &format!("path:{ro}"));
+        assert_pattern_refused(&first, "ValuePattern.IsReadOnly=true");
         assert_eq!(fx.edit_text(), "", "the EDIT must be untouched");
     }
 
@@ -9344,8 +9332,8 @@ mod tests {
         println!("SETVALUE_SEMANTICS_OK replace=xyz keystrokes=0");
     }
 
-    /// Gap-1 proof: the value is never written and never echoed. The refusal
-    /// names the control, not the secret; the EDIT stays empty.
+    /// Gap-1 proof: a writable EDIT is written through the pattern on the
+    /// owner's desktop, read back equal, and the value is never echoed.
     #[test]
     fn set_value_success_writes_and_never_echoes() {
         let _g = crate::fixture::desktop();
@@ -9357,37 +9345,48 @@ mod tests {
             "the fixture EDIT must start empty (external typing is refused)"
         );
         let secret = "fixture-secret-4821";
+        let fp = live_fp(fx.hwnd(), "path", &wpath);
         let actions = vec![
-            serde_json::json!({"type": "set_value", "element": format!("path:{wpath}"), "text": secret}),
+            serde_json::json!({"type": "set_value", "element": format!("path:{wpath}"), "text": secret, "expect_fp": fp}),
         ];
         let (out, first) = burst_bg(&actions, &bg, false);
-        assert_set_value_refused(&first, &format!("path:{wpath}"));
+        assert_eq!(first.get("ok"), Some(&Value::from(true)), "{first:?}");
+        assert_eq!(
+            first.get("effect"),
+            Some(&Value::from("verified")),
+            "{first:?}"
+        );
+        assert!(first.get("code").is_none(), "{first:?}");
         assert!(
             !out.contains(secret),
-            "refusal must never echo the text value"
+            "the write must never echo the text value"
         );
-        assert_eq!(fx.edit_text(), "");
-        println!("SET_VALUE_READBACK= (refused, untouched)");
+        assert_eq!(fx.edit_text(), secret);
+        println!("SET_VALUE_READBACK=verified");
+        crate::fixture::check_foreground_left_clean(fx.hwnd_i64(), fg_before, "set_value:success");
         println!(
-            "FG_INFO: set_value: before={fg_before} after={} fixture={} (refused)",
+            "FG_INFO: set_value: before={fg_before} after={} fixture={} (written)",
             fg_now(),
             fx.hwnd_i64()
         );
     }
 
-    /// Puppet-side "no activation" gate: the policy refusal runs before any
-    /// provider call, so the foreground contract IS stable here.
+    /// Dry-run on a writable EDIT validates the pattern path and writes
+    /// nothing; the foreground contract is stable.
     #[test]
     fn set_value_dry_run_leaves_foreground_clean() {
         let _g = crate::fixture::desktop();
         let fg_before = crate::fixture::foreground_now();
         let (fx, bg, wpath, _ro) = edit_paths();
         let _ = fx.hwnd();
+        let fp = live_fp(fx.hwnd(), "path", &wpath);
         let actions = vec![
-            serde_json::json!({"type": "set_value", "element": format!("path:{wpath}"), "text": "no-focus-probe"}),
+            serde_json::json!({"type": "set_value", "element": format!("path:{wpath}"), "text": "no-focus-probe", "expect_fp": fp}),
         ];
         let (_, first) = burst_bg(&actions, &bg, true);
-        assert_set_value_refused(&first, &format!("path:{wpath}"));
+        assert_eq!(first.get("ok"), Some(&Value::from(true)), "{first:?}");
+        assert_eq!(first.get("dry_run"), Some(&Value::from(true)), "{first:?}");
+        assert_eq!(fx.edit_text(), "", "dry_run must write nothing");
         crate::fixture::check_foreground_left_clean(fx.hwnd_i64(), fg_before, "set_value:dry_run");
     }
 
@@ -9422,9 +9421,8 @@ mod tests {
         assert_eq!(first.get("resolution"), Some(&Value::from("stale")));
     }
 
-    /// Background-only policy: the UIA write never happens, so a stale
-    /// fingerprint refuses with background_unavailable (not stale_ref) ÔÇö
-    /// the policy check runs before any resolution.
+    /// A stale fingerprint on the owner desktop refuses with typed
+    /// stale_ref before any pattern call, exactly like invoke.
     #[test]
     fn set_value_stale_fp_refused_with_typed_error() {
         let _g = crate::fixture::desktop();
@@ -9435,7 +9433,16 @@ mod tests {
             serde_json::json!({"type": "set_value", "element": "name:OK", "text": "hi", "expect_fp": "definitely-wrong-fingerprint"}),
         ];
         let (_, first) = burst_bg(&actions, &bg, true);
-        assert_set_value_refused(&first, "name:OK");
+        assert_eq!(first.get("ok"), Some(&Value::from(false)), "{first:?}");
+        assert_eq!(
+            first.get("code").and_then(|c| c.as_str()),
+            Some("stale_ref"),
+            "{first:?}"
+        );
+        let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(e.contains("stale_ref"), "got: {e}");
+        assert!(e.contains("fresh"), "got: {e}");
+        assert_eq!(first.get("resolution"), Some(&Value::from("stale")));
     }
 
     #[test]
@@ -9551,9 +9558,10 @@ mod tests {
         let _g = crate::fixture::desktop();
         let (fx, bg, wpath, _ro) = edit_paths();
         let _ = fx.hwnd();
+        let fp = live_fp(fx.hwnd(), "path", &wpath);
         let actions = vec![
             serde_json::json!({"type": "set_value", "element": "name:NoSuchXYZ", "text": "x"}),
-            serde_json::json!({"type": "set_value", "element": format!("path:{wpath}"), "text": "after-failure"}),
+            serde_json::json!({"type": "set_value", "element": format!("path:{wpath}"), "text": "after-failure", "expect_fp": fp}),
         ];
         let out = do_burst(&DoArgs {
             background: Some(bg.to_string()),
@@ -9563,13 +9571,9 @@ mod tests {
         let payload = outer["structuredContent"].clone();
         let res = payload["results"].as_array().expect("results");
         assert_eq!(res.len(), 2);
-        assert_eq!(res[0].get("ok"), Some(&Value::from(false)));
-        assert_eq!(res[1].get("ok"), Some(&Value::from(false)));
-        assert_eq!(
-            res[1].get("code").and_then(|c| c.as_str()),
-            Some("background_unavailable")
-        );
-        assert_eq!(fx.edit_text(), "");
+        assert_eq!(res[0].get("ok"), Some(&Value::from(false)), "{res:?}");
+        assert_eq!(res[1].get("ok"), Some(&Value::from(true)), "{res:?}");
+        assert_eq!(fx.edit_text(), "after-failure");
     }
 
     fn sc(out: &str) -> Value {
@@ -9621,17 +9625,20 @@ mod tests {
         f()
     }
 
-    /// LIVE no-steal proof: set_value and type-on-element are refused with
-    /// background_unavailable naming the control ÔÇö no provider call, no
-    /// value written. No flags, no pointer, no focus.
+    /// LIVE no-steal proof (stronger claim): set_value and type-on-element
+    /// write through the pattern on the owner's desktop, read back equal,
+    /// and the foreground window does not move. No flags, no pointer, no
+    /// SendInput.
     #[test]
-    fn uia_text_entry_is_refused_by_policy() {
+    fn uia_text_entry_succeeds_on_owner_desktop_without_steal() {
         let _g = crate::fixture::desktop();
         let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
+        let fg_before = crate::fixture::foreground_now();
+        let fp = live_fp(fx.hwnd(), "auto_id", "100");
         let actions = vec![
-            serde_json::json!({"type": "set_value", "element": "auto_id:100", "text": "secret"}),
-            serde_json::json!({"type": "type", "element": "auto_id:100", "text": "secret"}),
+            serde_json::json!({"type": "set_value", "element": "auto_id:100", "text": "pattern-text-1", "expect_fp": fp}),
+            serde_json::json!({"type": "type", "element": "auto_id:100", "text": "pattern-text-2", "expect_fp": fp}),
         ];
         let out = do_burst(&DoArgs {
             target: Some(serde_json::json!({ "hwnd": hwnd })),
@@ -9640,30 +9647,22 @@ mod tests {
         let payload = sc(&out);
         let results = payload["results"].as_array().expect("results");
         for (k, r) in results.iter().enumerate() {
-            assert_eq!(r["ok"], Value::from(false), "action {k}: {r}");
-            assert_eq!(
-                r["code"],
-                Value::from("background_unavailable"),
-                "action {k} must name the policy: {r}"
-            );
-            assert!(
-                r["error"].as_str().unwrap_or("").contains("auto_id:100"),
-                "action {k} must name the control: {r}"
-            );
-            assert!(r.get("via").is_none(), "no provider path may run: {r}");
+            assert_eq!(r["ok"], Value::from(true), "action {k}: {r}");
+            assert_eq!(r["via"], Value::from("uia-set-value"), "action {k}: {r}");
+            assert_eq!(r["effect"], Value::from("verified"), "action {k}: {r}");
         }
-        assert_eq!(
-            fx.edit_text(),
-            "",
-            "no provider call may have written the control"
-        );
+        assert_eq!(fx.edit_text(), "pattern-text-2");
         assert_eq!(payload["sendinput_calls"], Value::from(0));
         assert_eq!(payload["events"], Value::from(0));
-        println!("UIA_TEXT_POLICY_OK refusals=2 text=\"\"");
-
-        // Scope: `desktop:"hidden"` WITH an explicit ordinary target is
-        // target-wins, not a private desktop. Both verbs stay refused exactly
-        // as on the owner's desktop; the flag buys nothing there either.
+        assert_eq!(
+            crate::fixture::foreground_now(),
+            fg_before,
+            "pattern writes must not move the foreground window"
+        );
+        println!(
+            "UIA_TEXT_OWNER_OK writes=2 fg_before={fg_before} fg_after={}",
+            crate::fixture::foreground_now()
+        );
         let scoped = do_burst(&DoArgs {
             target: Some(serde_json::json!({ "hwnd": hwnd })),
             desktop: Some("hidden".to_string()),
@@ -9672,24 +9671,15 @@ mod tests {
         let sp = sc(&scoped);
         let sr = sp["results"].as_array().expect("results");
         for (k, r) in sr.iter().enumerate() {
-            assert_eq!(r["ok"], Value::from(false), "scoped action {k}: {r}");
-            assert_eq!(
-                r["code"],
-                Value::from("background_unavailable"),
-                "scoped action {k}: {r}"
-            );
-            assert!(
-                r["error"].as_str().unwrap_or("").contains("auto_id:100"),
-                "scoped action {k} must name the control: {r}"
-            );
-            assert!(r.get("via").is_none(), "no provider path may run: {r}");
+            assert_eq!(r["ok"], Value::from(true), "scoped action {k}: {r}");
         }
         assert!(
             sp.get("hidden_desktop").is_none(),
             "target-wins must not launch a hidden program: {sp}"
         );
-        assert_eq!(fx.edit_text(), "", "no provider call may have written");
-        println!("UIA_TEXT_SCOPE_OK owner refusals=2 hidden-with-target refusals=2");
+        assert_eq!(fx.edit_text(), "pattern-text-2");
+        assert_eq!(crate::fixture::foreground_now(), fg_before);
+        println!("UIA_TEXT_SCOPE_OK owner writes=2 hidden-with-target writes=2");
     }
 
     /// SAFETY: `desktop:"hidden"` plus an explicit ordinary target is just
