@@ -3,6 +3,14 @@
 All notable changes to this project will be documented in this file.
 
 
+## [0.6.10] - 2026-12-09
+
+### Fixed
+
+- UIA auto-focus is disabled so pattern writes no longer steal focus.
+- Verified pattern-based text entry on the owner desktop with `set_value` and `type` to an element, with read-back comparison after every pattern write.
+- Typed refusals for disabled, read-only, or pattern-less elements.
+
 ## [0.6.9] - 2026-12-09
 
 ### Fixed
