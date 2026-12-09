@@ -412,10 +412,7 @@ mod tests {
     #[test]
     fn plan_requires_both_qualified_endpoints_and_batches_sources() {
         let ad = act(&[
-            (
-                "from",
-                serde_json::json!(["C:\\a.txt", "C:\\b.txt"]),
-            ),
+            ("from", serde_json::json!(["C:\\a.txt", "C:\\b.txt"])),
             ("to", Value::from("D:\\dst")),
         ]);
         let p = plan(FILE_COPY, &ad).unwrap();
