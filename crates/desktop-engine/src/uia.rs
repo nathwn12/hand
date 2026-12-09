@@ -37,9 +37,9 @@ use windows_sys::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows_sys::Win32::UI::Accessibility::{
-    CUIAutomation, UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_RangeValuePatternId,
-    UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId,
+    CUIAutomation, CUIAutomation8, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
+    UIA_RangeValuePatternId, UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TextPatternId,
+    UIA_TogglePatternId, UIA_ValuePatternId,
 };
 
 /// Process-wide and never reset. Counts `walk_page` calls only; callers read deltas.
@@ -54,6 +54,7 @@ pub static FORCE_RAW_WALK: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 const IID_IUIAUTOMATION: GUID = GUID::from_u128(0x30cbe57d_d9d0_452a_ab13_7ac5ac4825ee);
+const IID_IUIAUTOMATION2: GUID = GUID::from_u128(0x34723aff_0c9d_49d0_9896_7ab52df8cd8a);
 const IID_INVOKE_PATTERN: GUID = GUID::from_u128(0xfb377fbe_8ea6_46d5_9c73_6499642d3059);
 const IID_SELECTIONITEM_PATTERN: GUID = GUID::from_u128(0xa8efa66a_0fda_421a_9194_38021f3578ea);
 const IID_TOGGLE_PATTERN: GUID = GUID::from_u128(0x94cf8058_9b8d_4ab9_8bfd_4cd0a33c8c70);
@@ -119,6 +120,8 @@ const IDX_CURRENT_IS_ENABLED: usize = 28;
 const IDX_CREATE_TREE_WALKER: usize = 13;
 const IDX_CREATE_TRUE_CONDITION: usize = 21;
 const IDX_CREATE_CACHE_REQUEST: usize = 20;
+const IDX_GET_AUTO_SET_FOCUS: usize = 58;
+const IDX_SET_AUTO_SET_FOCUS: usize = 59;
 /// IUIAutomationCacheRequest: AddProperty(3), AddPattern(4), put_AutomationElementMode(11).
 const IDX_ADD_PROPERTY: usize = 3;
 const IDX_ADD_PATTERN: usize = 4;
@@ -216,27 +219,64 @@ pub(crate) fn ensure_com() {
     }
 }
 
-fn automation() -> Result<Iface, String> {
-    ensure_com();
+fn cocreate(clsid: &GUID, iid: &GUID) -> Result<Iface, HRESULT> {
     unsafe {
         let mut out: *mut c_void = std::ptr::null_mut();
-        let hr = CoCreateInstance(
-            &CUIAutomation,
-            std::ptr::null_mut(),
-            CLSCTX_ALL,
-            &IID_IUIAUTOMATION,
-            &mut out,
-        );
+        let hr = CoCreateInstance(clsid, std::ptr::null_mut(), CLSCTX_ALL, iid, &mut out);
         if hr == 0 {
-            Iface::adopt(out)
-                .ok_or_else(|| format!("UIA CoCreateInstance failed: {}", crate::hr_text(hr)))
+            Iface::adopt(out).ok_or(hr)
         } else {
-            Err(format!(
-                "UIA CoCreateInstance failed: {}",
-                crate::hr_text(hr)
-            ))
+            Err(hr)
         }
     }
+}
+
+fn automation() -> Result<Iface, String> {
+    ensure_com();
+    match cocreate(&CUIAutomation8, &IID_IUIAUTOMATION2) {
+        Ok(iface) => {
+            disable_auto_set_focus(&iface)?;
+            Ok(iface)
+        }
+        Err(hr8) => {
+            let iface = cocreate(&CUIAutomation, &IID_IUIAUTOMATION).map_err(|hr| {
+                format!(
+                    "UIA CoCreateInstance failed: {} (CUIAutomation8/IUIAutomation2: {})",
+                    crate::hr_text(hr),
+                    crate::hr_text(hr8)
+                )
+            })?;
+            let auto2 = unsafe { iface.query(&IID_IUIAUTOMATION2) }
+                .map_err(|hr| format!("UIA AutoSetFocus disable failed: {}", crate::hr_text(hr)))?;
+            disable_auto_set_focus(&auto2)?;
+            Ok(iface)
+        }
+    }
+}
+
+fn disable_auto_set_focus(auto: &Iface) -> Result<(), String> {
+    unsafe {
+        type PutAutoSetFocus = unsafe extern "system" fn(*mut c_void, i32) -> HRESULT;
+        let put: PutAutoSetFocus = auto.slot(IDX_SET_AUTO_SET_FOCUS);
+        let hr = put(auto.0, 0);
+        if hr != 0 {
+            return Err(format!(
+                "UIA AutoSetFocus disable failed: {}",
+                crate::hr_text(hr)
+            ));
+        }
+        type GetAutoSetFocus = unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT;
+        let get: GetAutoSetFocus = auto.slot(IDX_GET_AUTO_SET_FOCUS);
+        let mut v: i32 = 1;
+        let hr = get(auto.0, &mut v);
+        if hr != 0 || v != 0 {
+            return Err(format!(
+                "UIA AutoSetFocus disable failed: {} (AutoSetFocus={v})",
+                crate::hr_text(hr)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Import-check analogue of puppet.py `_uia_available` (no window touched).
@@ -340,6 +380,19 @@ fn el_get_pattern(el: &Iface, pattern_id: i32) -> Result<Iface, HRESULT> {
         let mut out: *mut c_void = std::ptr::null_mut();
         let hr = f(el.0, pattern_id, &mut out);
         adopt_out(out, hr)
+    }
+}
+
+fn el_is_enabled(el: &Iface) -> Option<bool> {
+    unsafe {
+        type GetEnabled = unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT;
+        let f: GetEnabled = el.slot(IDX_CURRENT_IS_ENABLED);
+        let mut v: i32 = 0;
+        if f(el.0, &mut v) != 0 {
+            None
+        } else {
+            Some(v != 0)
+        }
     }
 }
 
@@ -1709,14 +1762,15 @@ fn uia_set_value_range(el: &Iface, text: &str) -> (bool, String, Option<String>)
     let unk = match el_get_pattern(el, UIA_RangeValuePatternId) {
         Ok(u) => u,
         Err(_) => {
-            return (
-                false,
-                via,
-                Some(
-                    "element has no ValuePattern (control is not editable via ValuePattern)"
-                        .to_string(),
-                ),
-            )
+            let pattern = if el_get_pattern(el, UIA_TextPatternId).is_ok() {
+                crate::gate::SetterPattern::TextOnly
+            } else {
+                crate::gate::SetterPattern::Absent
+            };
+            let err = crate::gate::uia_text_write_decision(pattern, true, false)
+                .unwrap_err()
+                .text();
+            return (false, via, Some(err));
         }
     };
     let pat = match unsafe { unk.query(&IID_RANGEVALUE_PATTERN) } {
@@ -1732,12 +1786,25 @@ fn uia_set_value_range(el: &Iface, text: &str) -> (bool, String, Option<String>)
             )
         }
     };
-    if range_is_readonly(&pat) == Some(true) {
-        return (
-            false,
-            via,
-            Some("element is read-only (RangeValue.IsReadOnly)".to_string()),
-        );
+    let read_only = match range_is_readonly(&pat) {
+        Some(v) => v,
+        None => {
+            return (
+                false,
+                via,
+                Some(
+                    "uia-set-value pattern call failed: cannot read RangeValue.IsReadOnly"
+                        .to_string(),
+                ),
+            )
+        }
+    };
+    if let Err(e) = crate::gate::uia_text_write_decision(
+        crate::gate::SetterPattern::RangeValue,
+        el_is_enabled(el) == Some(true),
+        read_only,
+    ) {
+        return (false, via, Some(e.text()));
     }
     let (min, max) = match (
         range_f64(&pat, IDX_RANGE_MINIMUM),
@@ -1757,17 +1824,33 @@ fn uia_set_value_range(el: &Iface, text: &str) -> (bool, String, Option<String>)
         Err(e) => return (false, via, Some(e)),
     };
     let hr = range_set(&pat, v);
-    if hr == 0 {
-        (true, via, None)
-    } else {
-        (
+    if hr != 0 {
+        return (
             false,
             via,
             Some(format!(
                 "uia-set-value pattern call failed: {}",
                 crate::hr_text(hr)
             )),
-        )
+        );
+    }
+    match range_f64(&pat, IDX_RANGE_VALUE) {
+        Ok(actual) if (actual - v).abs() <= 1e-9 => (true, via, None),
+        Ok(actual) => (
+            false,
+            via,
+            Some(format!(
+                "background_unavailable: uia-set-value read-back mismatch: expected {v}, actual {actual}. Nothing was verified."
+            )),
+        ),
+        Err(hr) => (
+            false,
+            via,
+            Some(format!(
+                "background_unavailable: uia-set-value read-back mismatch: expected {v}, actual <unreadable: {}>. Nothing was verified.",
+                crate::hr_text(hr)
+            )),
+        ),
     }
 }
 /// Write `text` into the UIA element at `path` via ValuePattern.SetValue,
@@ -1839,32 +1922,60 @@ fn uia_set_value_inner(hwnd: i64, path: &str, text: &str) -> (bool, String, Opti
             )
         }
     };
-    if value_is_readonly(&pat) == Some(true) {
-        return (
-            false,
-            "uia-set-value".to_string(),
-            Some("element is read-only (ValuePattern.IsReadOnly)".to_string()),
-        );
+    let read_only = match value_is_readonly(&pat) {
+        Some(v) => v,
+        None => {
+            return (
+                false,
+                "uia-set-value".to_string(),
+                Some(
+                    "uia-set-value pattern call failed: cannot read ValuePattern.IsReadOnly"
+                        .to_string(),
+                ),
+            )
+        }
+    };
+    if let Err(e) = crate::gate::uia_text_write_decision(
+        crate::gate::SetterPattern::Value,
+        el_is_enabled(&el) == Some(true),
+        read_only,
+    ) {
+        return (false, "uia-set-value".to_string(), Some(e.text()));
     }
     let hr = value_set(&pat, text);
-    if hr == 0 {
-        (true, "uia-set-value".to_string(), None)
-    } else {
-        (
+    if hr != 0 {
+        return (
             false,
             "uia-set-value".to_string(),
             Some(format!(
                 "uia-set-value pattern call failed: {}",
                 crate::hr_text(hr)
             )),
-        )
+        );
+    }
+    match value_current(&pat) {
+        Ok(actual) if actual == text => (true, "uia-set-value".to_string(), None),
+        Ok(actual) => (
+            false,
+            "uia-set-value".to_string(),
+            Some(format!(
+                "background_unavailable: uia-set-value read-back mismatch: expected {text:?}, actual {actual:?}. Nothing was verified."
+            )),
+        ),
+        Err(hr) => (
+            false,
+            "uia-set-value".to_string(),
+            Some(format!(
+                "background_unavailable: uia-set-value read-back mismatch: expected {text:?}, actual <unreadable: {}>. Nothing was verified.",
+                crate::hr_text(hr)
+            )),
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     /// Drive a pager through an accepted-run with holes (unaccepted visits
     /// interleaved, as anonymous layout nodes appear in a real walk).
     fn run(pager: &mut Pager, pattern: &[bool]) -> Vec<PageAction> {
