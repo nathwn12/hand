@@ -83,6 +83,8 @@ fn resolve_operand(side: &str, v: &Value) -> Result<(Img, Value), String> {
     }
     let shot = match v {
         Value::String(s) => ShotArgs {
+            element: None,
+            allow_blank: false,
             display: -1,
             region: None,
             window: Some(s.clone()),
@@ -145,6 +147,8 @@ fn resolve_operand(side: &str, v: &Value) -> Result<(Img, Value), String> {
                 }
             };
             ShotArgs {
+                element: None,
+                allow_blank: false,
                 display,
                 region,
                 window,
