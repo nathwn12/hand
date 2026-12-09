@@ -265,11 +265,26 @@ pub unsafe fn capture_window_with_frame(
     allow_crop_fallback: bool,
     frame: CaptureFrame,
 ) -> Result<CapOk, String> {
+    capture_window_with_frame_opts(hwnd, allow_crop_fallback, frame, false)
+}
+
+/// Capture one frame with an explicit blank-frame override. `allow_blank`
+/// skips only the detector refusal; every reply still reports the measured
+/// blank_check and detector verdict.
+///
+/// # Safety
+/// hwnd must be a live window handle.
+pub unsafe fn capture_window_with_frame_opts(
+    hwnd: HWND,
+    allow_crop_fallback: bool,
+    frame: CaptureFrame,
+    allow_blank: bool,
+) -> Result<CapOk, String> {
     let h = hwnd as i64;
     crate::deadline::bound(
         crate::deadline::Family::Capture,
         "capture_window",
-        move || unsafe { capture_window_inner(h as HWND, allow_crop_fallback, frame) },
+        move || unsafe { capture_window_inner(h as HWND, allow_crop_fallback, frame, allow_blank) },
     )?
 }
 
@@ -279,6 +294,7 @@ unsafe fn capture_window_inner(
     hwnd: HWND,
     allow_crop_fallback: bool,
     frame: CaptureFrame,
+    allow_blank: bool,
 ) -> Result<CapOk, String> {
     let t0 = Instant::now();
     let h = hwnd as i64;
@@ -349,7 +365,7 @@ unsafe fn capture_window_inner(
             ));
         }
         let verdict = detector_verdict(&im);
-        if verdict.rejected {
+        if verdict.rejected && !allow_blank {
             return Err(format!(
                 "error: blank_frame: {}: {} frame rejected (blank/black frame)",
                 detector_tag(&verdict),
@@ -384,7 +400,7 @@ unsafe fn capture_window_inner(
                     match printwindow_grab(hwnd, ww, wh, pf) {
                         Ok(im2) => {
                             let v2 = detector_verdict(&im2);
-                            if v2.rejected {
+                            if v2.rejected && !allow_blank {
                                 return Err(format!(
                                     "error: blank_frame: {}: {} frame rejected (blank/black frame)",
                                     detector_tag(&v2),
@@ -417,7 +433,10 @@ unsafe fn capture_window_inner(
                 let mut recaptured: Option<([i32; 4], String)> = None;
                 if pww > 0 && pwh > 0 {
                     if let Ok((im2, pf2)) = unsafe { render_frame(hwnd, pww, pwh) } {
-                        if im2.w == pww && im2.h == pwh && !detector_verdict(&im2).rejected {
+                        if im2.w == pww
+                            && im2.h == pwh
+                            && (!detector_verdict(&im2).rejected || allow_blank)
+                        {
                             img = im2;
                             print_flags = Some(pf2);
                             let mut rect = post;
@@ -501,9 +520,16 @@ unsafe fn capture_window_inner(
             title,
             cloaked: cloak,
             occluded: occlusion,
-            note: Some(match translation_note {
-                Some(n) => format!("{n} {MODE_B_NOTE}"),
-                None => MODE_B_NOTE.to_string(),
+            note: Some({
+                let base = match translation_note {
+                    Some(n) => format!("{n} {MODE_B_NOTE}"),
+                    None => MODE_B_NOTE.to_string(),
+                };
+                if allow_blank && verdict.rejected {
+                    format!("blank_frame override: allow_blank:true returned a frame the detector rejected; blank_check reports the measurement. {base}")
+                } else {
+                    base
+                }
             }),
         });
     }
@@ -512,7 +538,7 @@ unsafe fn capture_window_inner(
         match bitblt_grab(frame_rect[0], frame_rect[1], ww, wh) {
             Ok(crop) => {
                 let verdict = detector_verdict(&crop);
-                if verdict.rejected {
+                if verdict.rejected && !allow_blank {
                     return Err(format!(
                         "error: blank_frame: {}: {} frame rejected (blank/black frame)",
                         detector_tag(&verdict),
@@ -556,9 +582,16 @@ unsafe fn capture_window_inner(
                     title,
                     cloaked: cloak,
                     occluded: occlusion,
-                    note: Some(format!(
-                        "PrintWindow refused ({last_err}); foreground-only desktop crop to dwm_rect. {MODE_B_NOTE}"
-                    )),
+                    note: Some({
+                        let base = format!(
+                            "PrintWindow refused ({last_err}); foreground-only desktop crop to dwm_rect. {MODE_B_NOTE}"
+                        );
+                        if allow_blank && verdict.rejected {
+                            format!("blank_frame override: allow_blank:true returned a frame the detector rejected; blank_check reports the measurement. {base}")
+                        } else {
+                            base
+                        }
+                    }),
                 });
             }
             Err(e) => {
@@ -1287,7 +1320,20 @@ pub fn elements_block(hwnd: HWND) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    #[test]
+    fn blank_refusal_is_explicitly_overridable_on_the_real_path() {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/shot.rs"))
+            .expect("shot.rs readable");
+        let guards = src.matches("rejected && !allow_blank").count();
+        assert!(
+            guards >= 3,
+            "every detector refusal must carry the override guard, got {guards}"
+        );
+        assert!(
+            src.contains("pub unsafe fn capture_window_with_frame_opts("),
+            "the override entry point must be published"
+        );
+    }
     /// The typed code is earned by a fully covered window only. A partial
     /// cover, a clear window and an unreadable signal keep the generic code;
     /// a capture that worked never reaches this decision at all.

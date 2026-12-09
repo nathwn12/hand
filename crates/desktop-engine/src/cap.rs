@@ -1413,6 +1413,17 @@ mod tests {
     }
 
     #[test]
+    fn finalize_none_max_px_preserves_a_large_native_frame() {
+        let big = solid_rgb(2000, 10, 40, 80, 120);
+        let (data, iw, ih, scale, f, _) =
+            finalize(big, None, "png", None, false).expect("pristine finalize");
+        assert_eq!((iw, ih), (2000, 10));
+        assert_eq!(scale, 1.0);
+        assert_eq!(f, "png");
+        assert!(!data.is_empty());
+    }
+
+    #[test]
     fn finalize_accepts_sane_max_px() {
         let (data, iw, ih, _, f, q) =
             finalize(tiny(), Some(1280), "jpeg", Some(80), false).expect("sane max_px");

@@ -1167,6 +1167,8 @@ fn verify_capture(hwnd: i64) -> Result<crate::cap::Img, String> {
 /// One verify capture attempt.
 fn verify_capture_once(hwnd: i64) -> Result<crate::cap::Img, String> {
     let args = crate::screen::ShotArgs {
+        element: None,
+        allow_blank: false,
         display: -1,
         region: None,
         window: None,
@@ -6228,6 +6230,48 @@ pub fn do_burst(args: &DoArgs) -> String {
                 if dry_run {
                     d.insert("dry_run".to_string(), Value::from(true));
                 }
+                return Ok(Some(d));
+            }
+            if matches!(typ, "file_copy" | "file_move" | "file_rename") {
+                let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                let planned = match crate::fileop::plan(typ, ad) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        d.insert("code".to_string(), Value::from("bad_path"));
+                        d.insert("error".to_string(), Value::from(e));
+                        d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        return Ok(Some(d));
+                    }
+                };
+                if dry_run {
+                    d.insert("ok".to_string(), Value::from(true));
+                    d.insert("dry_run".to_string(), Value::from(true));
+                    d.insert("delivery".to_string(), Value::from("filesystem"));
+                    d.insert("effect".to_string(), Value::from("unverified"));
+                    d.insert(
+                        "items".to_string(),
+                        Value::from(planned.sources.len() as i64),
+                    );
+                    d.insert("allow_undo".to_string(), Value::from(planned.allow_undo));
+                    d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    return Ok(Some(d));
+                }
+                match crate::fileop::execute(&planned) {
+                    Ok(result) => {
+                        for (k, v) in result {
+                            d.insert(k, v);
+                        }
+                        d.insert("ok".to_string(), Value::from(true));
+                        d.insert("delivery".to_string(), Value::from("filesystem"));
+                        d.insert("effect".to_string(), Value::from("unverified"));
+                    }
+                    Err(e) => {
+                        d.insert("code".to_string(), Value::from("file_operation_failed"));
+                        d.insert("error".to_string(), Value::from(e));
+                        d.insert("delivery".to_string(), Value::from("none"));
+                    }
+                }
+                d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                 return Ok(Some(d));
             }
             let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));

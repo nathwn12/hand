@@ -415,6 +415,11 @@ impl Gate {
                     Err(target_refusal("paste"))
                 }
             }
+            "file_copy" | "file_move" | "file_rename" => Ok(Delivery::None),
+            "file_delete" => Err(GateError {
+                code: "no_delete_verb",
+                message: "file_delete does not exist; only file_copy, file_move and file_rename are available. Nothing was deleted.".to_string(),
+            }),
             "clipboard_set" if self.allow_clipboard => Ok(Delivery::None),
             "clipboard_set" => Err(no_clipboard_policy("clipboard_set")),
             _ => Ok(Delivery::None),

@@ -1530,14 +1530,23 @@
         "readOnlyHint": true,
         "title": "Screenshot"
       },
-      "description": "Use instead of PowerShell/UIA: desktop screenshot.\nDesktop|monitor|window|region without focus; scope with window or target. Returns image+invariants.",
+      "description": "Use instead of PowerShell/UIA: desktop screenshot.\nDesktop|monitor|window|region without focus; scope with window or target. Omitted max_px means native pixels and no downscale. region must lie wholly inside the frame or it is typed bad_region, never silently clipped; covers:true means exact. element:<ref|key> crops to one element's exact screen rect; allow_blank:true explicitly overrides the blank-frame refusal and still reports the measurement. Returns image+invariants.",
       "inputSchema": {
         "properties": {
+          "allow_blank": {
+            "type": "boolean"
+          },
           "allow_crop_fallback": {
             "type": "boolean"
           },
           "display": {
             "type": "integer"
+          },
+          "element": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "elements": {
             "type": "boolean"
@@ -1859,7 +1868,7 @@
         "readOnlyHint": false,
         "title": "Do"
       },
-      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. paste sets clipboard (allow_clipboard+text) then Ctrl+V, else Ctrl+V of current clipboard; hover posts one WM_MOUSEMOVE (x/y or element); click count>=2 second click is WM_LBUTTONDBLCLK; element click button!=left or count>1 posts, never Invoke, receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
+      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. file_copy/file_move/file_rename use IFileOperation (CopyItems/MoveItems/RenameItem then PerformOperations) with FOF_ALLOWUNDO only when allow_undo:true is passed; all paths must be fully-qualified (drive: or UNC); no delete verb exists. paste sets clipboard (allow_clipboard+text) then Ctrl+V, else Ctrl+V of current clipboard; hover posts one WM_MOUSEMOVE (x/y or element); click count>=2 second click is WM_LBUTTONDBLCLK; element click button!=left or count>1 posts, never Invoke, receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
       "inputSchema": {
         "properties": {
           "actions": {
@@ -2278,6 +2287,71 @@
                     },
                     "y": {
                       "type": "integer"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "allow_undo": {
+                      "type": "boolean"
+                    },
+                    "from": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      ]
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "file_copy"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "allow_undo": {
+                      "type": "boolean"
+                    },
+                    "from": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      ]
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "file_move"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "file_rename"
                     }
                   }
                 }

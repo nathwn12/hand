@@ -2,7 +2,7 @@
 
 use crate::cap::{bitblt_grab, finalize, scale_notice, Img, SCALE_KIND_CLAMP};
 use crate::dxgi::{dxgi_grab, dxgi_outputs, pick_output};
-use crate::shot::{capture_window_with_frame, elements_block, CaptureFrame, REUSE_WINDOW_MS};
+use crate::shot::{capture_window_with_frame_opts, elements_block, CaptureFrame, REUSE_WINDOW_MS};
 use crate::{
     display_monitor_handles, display_monitors, image_block, monitor_device, py_round_n,
     screenshot_ok, text_block, virtual_rect, FORMULA,
@@ -44,6 +44,10 @@ pub struct ShotArgs {
     /// bytes never reach the image. `{rect:[l,t,r,b]}` uses screen pixels;
     /// `{window:<selector>}` resolves through the target machinery.
     pub privacy_masks: Vec<Value>,
+    /// Element ref or key from desktop_elements: crops to that exact screen rect.
+    pub element: Option<String>,
+    /// Explicit opt-in to return a frame the blank detector rejected.
+    pub allow_blank: bool,
 }
 
 /// Revalidate a resolved target immediately before acting on its handle.
@@ -426,6 +430,40 @@ fn insert_coverage(
     );
 }
 
+fn within_rect(inner: [i64; 4], outer: [i64; 4]) -> bool {
+    inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3]
+}
+
+fn element_rect_of(entries: &[Map<String, Value>], selector: &str) -> Result<[i64; 4], String> {
+    let hit = entries
+        .iter()
+        .find(|e| {
+            e.get("ref").and_then(Value::as_str) == Some(selector)
+                || e.get("key").and_then(Value::as_str) == Some(selector)
+        })
+        .ok_or_else(|| {
+            format!(
+                "error: bad_element: no element ref/key {selector:?} on this window; next_action: call desktop_elements for a current ref or key. next_action: capture window without element."
+            )
+        })?;
+    let vals: Vec<i64> = hit
+        .get("rect")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(|v| v.as_i64().unwrap_or(0)).collect())
+        .unwrap_or_default();
+    if vals.len() != 4 || vals[2] <= 0 || vals[3] <= 0 {
+        return Err(format!(
+            "error: offscreen_element: element {selector:?} has no usable rect [{vals:?}]; next_action: capture the whole window."
+        ));
+    }
+    Ok([vals[0], vals[1], vals[0] + vals[2], vals[1] + vals[3]])
+}
+
+fn element_region(hwnd: HWND, selector: &str) -> Result<[i64; 4], String> {
+    let model = crate::shot::element_model(hwnd, crate::UIA_DEPTH_LIMIT, 0);
+    element_rect_of(&model.entries, selector)
+}
+
 /// Resolve each mask against the capture's screen rect. A window mask goes
 /// through the same `TargetSpec`/`TargetLock` machinery as `window=`, so a
 /// vanished or ambiguous selector is the same typed refusal; a window whose
@@ -641,7 +679,7 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
         return shot_err_restore(&witness, items);
     }
     let hwnd = hwnd.unwrap();
-    let region = match parse_region(&a.region) {
+    let mut region = match parse_region(&a.region) {
         Ok(r) => r,
         Err(e) => return shot_err_restore(&witness, vec![e]),
     };
@@ -652,7 +690,24 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
     if let Err(e) = revalidate_locked(&locked) {
         return shot_err_restore(&witness, vec![format!("error: {}", e)]);
     }
-    let cap = match unsafe { capture_window_with_frame(hwnd, a.allow_crop_fallback, frame) } {
+    if let Some(sel) = a.element.as_deref() {
+        if region.is_some() {
+            return shot_err_restore(
+                &witness,
+                vec![
+                    "error: bad_element: element and region are mutually exclusive; pass one crop"
+                        .to_string(),
+                ],
+            );
+        }
+        match element_region(hwnd, sel) {
+            Ok(r) => region = Some(r),
+            Err(e) => return shot_err_restore(&witness, vec![e]),
+        }
+    }
+    let cap = match unsafe {
+        capture_window_with_frame_opts(hwnd, a.allow_crop_fallback, frame, a.allow_blank)
+    } {
         Ok(c) => c,
         Err(e) => return shot_err_restore(&witness, vec![e]),
     };
@@ -662,18 +717,20 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
     let (vx, vy, vr, vb) = virtual_rect();
     let screen_box = [vx as i64, vy as i64, vr as i64, vb as i64];
     let (kind, cx0, cy0, cx1, cy1) = match region {
-        Some(r) => match intersect(r, frame_box).and_then(|b| intersect(b, screen_box)) {
-            Some(b) => ("region", b[0], b[1], b[2], b[3]),
-            None => {
-                return shot_err_restore(
-                    &witness,
-                    vec![format!(
-                        "error: empty_crop: region [{},{},{},{}] clipped by frame and screen is empty; no image returned",
-                        r[0], r[1], r[2], r[3]
-                    )],
-                )
-            }
-        },
+        Some(r) if within_rect(r, frame_box) && within_rect(r, screen_box) => {
+            ("region", r[0], r[1], r[2], r[3])
+        }
+        Some(r) => {
+            return shot_err_restore(
+                &witness,
+                vec![format!(
+                    "error: bad_region: region [{},{},{},{}] is not wholly inside the captured frame [{},{},{},{}] and the screen [{},{},{},{}]; refusing a silent clip. next_action: pass a region inside the frame, or capture window without region.",
+                    r[0], r[1], r[2], r[3],
+                    frame_box[0], frame_box[1], frame_box[2], frame_box[3],
+                    screen_box[0], screen_box[1], screen_box[2], screen_box[3]
+                )],
+            )
+        }
         None => ("window", dl, dt, dl + sw, dt + sh),
     };
     if cx1 <= cx0 || cy1 <= cy0 {
@@ -685,7 +742,7 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
     let (requested, cover_reason) = match region {
         Some(r) => {
             let reason = format!(
-                "region {}x{} at [{},{},{},{}] in screen px clipped to frame {}x{} at [{},{},{},{}] and screen clip [{vx},{vy},{vr},{vb}]; captured {}x{} at [{cx0},{cy0},{cx1},{cy1}] in screen px; see list_windows.dwm_rect and client_rect",
+                "region {}x{} at [{},{},{},{}] in screen px honoured exactly inside frame {}x{} at [{},{},{},{}]; captured {}x{} at [{cx0},{cy0},{cx1},{cy1}] in screen px; see list_windows.dwm_rect and client_rect",
                 r[2] - r[0],
                 r[3] - r[1],
                 r[0],
@@ -1130,13 +1187,18 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
         }
     }
     let (cx0, cy0, cx1, cy1, kind): (i64, i64, i64, i64, String) = match region {
-        Some(r) => (
-            gl.max(r[0]),
-            gt.max(r[1]),
-            (gl + gw).min(r[2]),
-            (gt + gh).min(r[3]),
-            "region".to_string(),
-        ),
+        Some(r) if within_rect(r, [gl, gt, gl + gw, gt + gh]) => {
+            (r[0], r[1], r[2], r[3], "region".to_string())
+        }
+        Some(r) => {
+            return shot_err_restore(
+                &witness,
+                vec![format!(
+                    "error: bad_region: region [{},{},{},{}] is not wholly inside the {grab_scope} frame [{},{},{},{}]; refusing a silent clip. next_action: pass a region inside the frame, or capture without region.",
+                    r[0], r[1], r[2], r[3], gl, gt, gl + gw, gt + gh
+                )],
+            )
+        }
         None => (gl, gt, gl + gw, gt + gh, kind),
     };
     if cx1 <= cx0 || cy1 <= cy0 {
@@ -1148,7 +1210,7 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
     let (requested, cover_reason) = match region {
         Some(r) => {
             let reason = format!(
-                "region {}x{} at [{},{},{},{}] in screen px clipped to the {grab_scope} frame {}x{} at [{gl},{gt},{},{}]; captured {}x{} at [{cx0},{cy0},{cx1},{cy1}] in screen px; no window frame applies",
+                "region {}x{} at [{},{},{},{}] in screen px honoured exactly inside the {grab_scope} frame {}x{} at [{gl},{gt},{},{}]; captured {}x{} at [{cx0},{cy0},{cx1},{cy1}] in screen px; no window frame applies",
                 r[2] - r[0],
                 r[3] - r[1],
                 r[0],
@@ -1271,7 +1333,7 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
     // result the capture contract bans: re-grab the same full rect with GDI,
     // and only a second blank is a typed blank_frame failure. GDI region grabs
     // are never retried - a caller can legitimately ask for a dark region.
-    if backend == "dxgi" && crate::cap::max_channel_of(&img) < 8 {
+    if !a.allow_blank && backend == "dxgi" && crate::cap::max_channel_of(&img) < 8 {
         match bitblt_grab(gl as i32, gt as i32, gw as i32, gh as i32) {
             Ok(gdi) if crate::cap::max_channel_of(&gdi) >= 8 => {
                 note = Some(match note {
@@ -1503,6 +1565,101 @@ pub fn dispatch_screenshot_with_frame(a: &ShotArgs, frame: CaptureFrame) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pristine_default_omits_max_px_and_reports_native_pixels() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::private();
+        let hwnd = f.hwnd_i64();
+        let out = screenshot_window(&ShotArgs {
+            element: None,
+            allow_blank: false,
+            display: -1,
+            region: None,
+            window: None,
+            max_px: None,
+            fmt: "png".to_string(),
+            quality: None,
+            grid: false,
+            allow_crop_fallback: false,
+            elements: false,
+            target: Some(serde_json::json!({"hwnd": hwnd})),
+            out: None,
+            privacy_masks: vec![],
+        });
+        let v: Value = serde_json::from_str(&out).expect("screenshot is JSON");
+        let sc = &v["structuredContent"];
+        assert_eq!(
+            sc["capture"]["scale_notice"]["max_px"],
+            Value::Null,
+            "no clamp was requested, got: {sc}"
+        );
+        assert_eq!(sc["capture"]["scale_notice"]["applied"], Value::from(false));
+        assert_eq!(sc["image"]["w"], sc["source"]["w"]);
+        assert_eq!(sc["image"]["h"], sc["source"]["h"]);
+    }
+
+    #[test]
+    fn region_partially_outside_the_frame_is_a_typed_refusal() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::private();
+        let hwnd = f.hwnd_i64();
+        let (dwm, _) = crate::dwm_rect(hwnd as HWND);
+        let bad = vec![
+            Value::from(dwm[0] - 8),
+            Value::from(dwm[1]),
+            Value::from(dwm[2]),
+            Value::from(dwm[3]),
+        ];
+        let out = screenshot_window(&ShotArgs {
+            element: None,
+            allow_blank: false,
+            display: -1,
+            region: Some(bad),
+            window: None,
+            max_px: None,
+            fmt: "png".to_string(),
+            quality: None,
+            grid: false,
+            allow_crop_fallback: false,
+            elements: false,
+            target: Some(serde_json::json!({"hwnd": hwnd})),
+            out: None,
+            privacy_masks: vec![],
+        });
+        assert!(
+            out.contains("bad_region") && out.contains("refusing a silent clip"),
+            "a partial region must be refused, got: {out}"
+        );
+        assert!(
+            out.contains("\"isError\":true"),
+            "typed refusal must be a tool error, got: {out}"
+        );
+    }
+
+    #[test]
+    fn element_rect_of_resolves_ref_and_key_and_refuses_unknown() {
+        let mut e = Map::new();
+        e.insert("ref".to_string(), Value::from("42.3"));
+        e.insert("key".to_string(), Value::from("abc#0"));
+        e.insert("rect".to_string(), Value::from(vec![10, 20, 30, 40]));
+        let entries = vec![e];
+        assert_eq!(element_rect_of(&entries, "42.3").unwrap(), [10, 20, 40, 60]);
+        assert_eq!(
+            element_rect_of(&entries, "abc#0").unwrap(),
+            [10, 20, 40, 60]
+        );
+        let err = element_rect_of(&entries, "nope").expect_err("unknown ref refused");
+        assert!(err.contains("bad_element"), "typed refusal, got: {err}");
+    }
+
+    #[test]
+    fn within_rect_is_exact_containment() {
+        let outer = [0, 0, 100, 100];
+        assert!(within_rect([10, 10, 20, 20], outer));
+        assert!(within_rect(outer, outer));
+        assert!(!within_rect([-1, 10, 20, 20], outer));
+        assert!(!within_rect([10, 10, 101, 20], outer));
+    }
 
     /// TOCTOU guard, unit level: a lock whose window died is refused by the
     /// exact helper the capture and elements paths call immediately before
@@ -1536,7 +1693,7 @@ mod tests {
         let call = "if let Err(e) = revalidate_locked(&locked)";
         let rev_cap = src.find(call).expect("capture-path revalidate");
         let cap = src[rev_cap..]
-            .find("capture_window_with_frame(hwnd")
+            .find("capture_window_with_frame_opts(hwnd")
             .map(|i| rev_cap + i)
             .expect("capture call");
         assert!(
@@ -1561,6 +1718,8 @@ mod tests {
         let hwnd = f.hwnd_i64();
         drop(f);
         let out = screenshot_window(&ShotArgs {
+            element: None,
+            allow_blank: false,
             display: -1,
             region: None,
             window: Some(format!("hwnd:{hwnd}")),
@@ -1593,6 +1752,8 @@ mod tests {
         let hwnd = f.hwnd_i64();
         drop(f);
         let out = screenshot_window(&ShotArgs {
+            element: None,
+            allow_blank: false,
             display: -1,
             region: None,
             window: None,
@@ -1769,6 +1930,8 @@ mod tests {
         assert_eq!(dwm.len(), 4, "dwm rect must be readable");
         let client = crate::target::client_rect_screen(hwnd).expect("client rect readable");
         let args = |max_px: Option<i64>| ShotArgs {
+            element: None,
+            allow_blank: false,
             display: -1,
             region: None,
             window: None,
@@ -1877,6 +2040,8 @@ mod tests {
         let hwnd = f.hwnd_i64();
         script_foreground(&[hwnd]);
         let out = screenshot_desktop(&ShotArgs {
+            element: None,
+            allow_blank: false,
             display: -1,
             region: Some(vec![
                 Value::from(0),
@@ -1931,6 +2096,8 @@ mod tests {
         let moved = g.hwnd_i64();
         script_foreground(&[hwnd, moved]);
         let out = screenshot_desktop(&ShotArgs {
+            element: None,
+            allow_blank: false,
             display: -1,
             region: Some(vec![
                 Value::from(0),
@@ -2046,6 +2213,8 @@ mod tests {
 
     fn shot_args(hwnd: i64, masks: Vec<Value>) -> ShotArgs {
         ShotArgs {
+            element: None,
+            allow_blank: false,
             display: -1,
             region: None,
             window: None,

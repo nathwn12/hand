@@ -101,6 +101,8 @@ fn shot_args(hwnd: i64, out: Option<&str>) -> desktop_engine::screen::ShotArgs {
         out: out.map(|s| s.to_string()),
         target: Some(json!({"hwnd": hwnd})),
         privacy_masks: vec![],
+        element: None,
+        allow_blank: false,
     }
 }
 

@@ -1,0 +1,518 @@
+use serde_json::{Map, Value};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use windows::core::{implement, GUID, PCWSTR};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::UI::Shell::{
+    IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem,
+    IShellItemArray, SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem,
+    FILEOPERATION_FLAGS, FOF_ALLOWUNDO,
+};
+
+pub const FILE_COPY: &str = "file_copy";
+pub const FILE_MOVE: &str = "file_move";
+pub const FILE_RENAME: &str = "file_rename";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilePlan {
+    pub verb: &'static str,
+    pub sources: Vec<String>,
+    pub destination: String,
+    pub allow_undo: bool,
+}
+
+pub fn validate_path(raw: &str) -> Result<String, String> {
+    let p = Path::new(raw);
+    let b = raw.as_bytes();
+    let drive = b.len() > 2
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b[2] == b'\\' || b[2] == b'/');
+    let qualified = raw.starts_with("\\\\") || drive;
+    if raw.is_empty() || !p.is_absolute() || !qualified {
+        return Err(format!(
+            "error: bad_path: {raw:?} is not a fully-qualified Windows path; next_action: pass an absolute drive path (C:\\dir\\file) or a UNC path (\\\\host\\share\\file). Nothing was copied, moved or renamed."
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+fn path_array(v: &Value, field: &str) -> Result<Vec<String>, String> {
+    match v {
+        Value::String(s) => Ok(vec![validate_path(s)?]),
+        Value::Array(a) if !a.is_empty() => a
+            .iter()
+            .map(|x| match x {
+                Value::String(s) => validate_path(s),
+                _ => Err(format!(
+                    "error: bad_path: {field}[] must hold path strings. Nothing was copied, moved or renamed."
+                )),
+            })
+            .collect(),
+        _ => Err(format!(
+            "error: bad_path: {field} must be a fully-qualified path string or a non-empty array of them. Nothing was copied, moved or renamed."
+        )),
+    }
+}
+
+pub fn plan(verb: &str, ad: &Map<String, Value>) -> Result<FilePlan, String> {
+    let v = match verb {
+        FILE_COPY => FILE_COPY,
+        FILE_MOVE => FILE_MOVE,
+        FILE_RENAME => FILE_RENAME,
+        _ => {
+            return Err(format!(
+                "error: no_delete_verb: {verb:?} is not a file verb; only file_copy, file_move and file_rename exist. Nothing was copied, moved or renamed."
+            ))
+        }
+    };
+    let sources = match ad.get("from") {
+        Some(x) => path_array(x, "from")?,
+        None => {
+            return Err(
+                "error: bad_path: from is required. Nothing was copied, moved or renamed."
+                    .to_string(),
+            )
+        }
+    };
+    let destination = match ad.get("to") {
+        Some(Value::String(s)) => validate_path(s)?,
+        _ => {
+            return Err("error: bad_path: to must be a fully-qualified path string. Nothing was copied, moved or renamed.".to_string())
+        }
+    };
+    let allow_undo = match ad.get("allow_undo") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(
+            "error: bad_args: allow_undo must be a boolean. Nothing was copied, moved or renamed."
+                .to_string(),
+        ),
+    };
+    if v == FILE_RENAME {
+        if sources.len() != 1 {
+            return Err(
+                "error: bad_path: file_rename takes exactly one from path. Nothing was renamed."
+                    .to_string(),
+            );
+        }
+        let src = Path::new(&sources[0]);
+        let dst = Path::new(&destination);
+        if src.parent() != dst.parent() {
+            return Err("error: bad_path: file_rename to must stay in the source directory; use file_move across directories. Nothing was renamed.".to_string());
+        }
+    }
+    Ok(FilePlan {
+        verb: v,
+        sources,
+        destination,
+        allow_undo,
+    })
+}
+
+#[derive(Default)]
+struct SinkStats {
+    started: u32,
+    finished: u32,
+    progress: u32,
+    errors: Vec<String>,
+}
+
+#[implement(IFileOperationProgressSink)]
+struct Sink(Arc<Mutex<SinkStats>>);
+
+impl IFileOperationProgressSink_Impl for Sink_Impl {
+    fn StartOperations(&self) -> windows::core::Result<()> {
+        self.0.lock().unwrap().started += 1;
+        Ok(())
+    }
+    fn FinishOperations(&self, hrresult: windows::core::HRESULT) -> windows::core::Result<()> {
+        let mut s = self.0.lock().unwrap();
+        s.finished += 1;
+        if hrresult.0 < 0 {
+            s.errors.push(format!("finish:0x{:08X}", hrresult.0 as u32));
+        }
+        Ok(())
+    }
+    fn PreRenameItem(
+        &self,
+        _dwflags: u32,
+        _psiitem: windows::core::Ref<IShellItem>,
+        _psznewname: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PostRenameItem(
+        &self,
+        _dwflags: u32,
+        _psiitem: windows::core::Ref<IShellItem>,
+        _psznewname: &PCWSTR,
+        hrrename: windows::core::HRESULT,
+        _psinewlycreated: windows::core::Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        if hrrename.0 < 0 {
+            self.0
+                .lock()
+                .unwrap()
+                .errors
+                .push(format!("rename:0x{:08X}", hrrename.0 as u32));
+        }
+        Ok(())
+    }
+    fn PreMoveItem(
+        &self,
+        _dwflags: u32,
+        _psiitem: windows::core::Ref<IShellItem>,
+        _psidestinationfolder: windows::core::Ref<IShellItem>,
+        _psznewname: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PostMoveItem(
+        &self,
+        _dwflags: u32,
+        _psiitem: windows::core::Ref<IShellItem>,
+        _psidestinationfolder: windows::core::Ref<IShellItem>,
+        _psznewname: &PCWSTR,
+        hrmove: windows::core::HRESULT,
+        _psinewlycreated: windows::core::Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        if hrmove.0 < 0 {
+            self.0
+                .lock()
+                .unwrap()
+                .errors
+                .push(format!("move:0x{:08X}", hrmove.0 as u32));
+        }
+        Ok(())
+    }
+    fn PreCopyItem(
+        &self,
+        _dwflags: u32,
+        _psiitem: windows::core::Ref<IShellItem>,
+        _psidestinationfolder: windows::core::Ref<IShellItem>,
+        _psznewname: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PostCopyItem(
+        &self,
+        _dwflags: u32,
+        _psiitem: windows::core::Ref<IShellItem>,
+        _psidestinationfolder: windows::core::Ref<IShellItem>,
+        _psznewname: &PCWSTR,
+        hrcopy: windows::core::HRESULT,
+        _psinewlycreated: windows::core::Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        if hrcopy.0 < 0 {
+            self.0
+                .lock()
+                .unwrap()
+                .errors
+                .push(format!("copy:0x{:08X}", hrcopy.0 as u32));
+        }
+        Ok(())
+    }
+    fn PreDeleteItem(
+        &self,
+        _dwflags: u32,
+        _psiitem: windows::core::Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PostDeleteItem(
+        &self,
+        _dwflags: u32,
+        _psiitem: windows::core::Ref<IShellItem>,
+        hrdelete: windows::core::HRESULT,
+        _psinewlycreated: windows::core::Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        if hrdelete.0 < 0 {
+            self.0
+                .lock()
+                .unwrap()
+                .errors
+                .push(format!("delete:0x{:08X}", hrdelete.0 as u32));
+        }
+        Ok(())
+    }
+    fn PreNewItem(
+        &self,
+        _dwflags: u32,
+        _psidestinationfolder: windows::core::Ref<IShellItem>,
+        _psznewname: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PostNewItem(
+        &self,
+        _dwflags: u32,
+        _psidestinationfolder: windows::core::Ref<IShellItem>,
+        _psznewname: &PCWSTR,
+        _psztemplatename: &PCWSTR,
+        _dwfileattributes: u32,
+        hrnew: windows::core::HRESULT,
+        _psinewitem: windows::core::Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        if hrnew.0 < 0 {
+            self.0
+                .lock()
+                .unwrap()
+                .errors
+                .push(format!("new:0x{:08X}", hrnew.0 as u32));
+        }
+        Ok(())
+    }
+    fn UpdateProgress(&self, iworktotal: u32, iworksofar: u32) -> windows::core::Result<()> {
+        let mut s = self.0.lock().unwrap();
+        s.progress += 1;
+        let _ = (iworktotal, iworksofar);
+        Ok(())
+    }
+    fn ResetTimer(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
+unsafe fn item_of(path: &str) -> windows::core::Result<IShellItem> {
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) }
+}
+
+unsafe fn wide_of(path: &str) -> Vec<u16> {
+    path.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn execute(plan: &FilePlan) -> Result<Map<String, Value>, String> {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let op: IFileOperation = unsafe {
+        CoCreateInstance(
+            &GUID::from_u128(0x3AD05575_8857_4850_9277_11B85BDB8E09),
+            None,
+            CLSCTX_ALL,
+        )
+    }
+    .map_err(|e| format!("error: file_operation_unavailable: {e}"))?;
+    let stats = Arc::new(Mutex::new(SinkStats::default()));
+    let sink_impl = Sink(Arc::clone(&stats));
+    let sink: IFileOperationProgressSink = sink_impl.into();
+    let flags = if plan.allow_undo {
+        FOF_ALLOWUNDO
+    } else {
+        FILEOPERATION_FLAGS(0)
+    };
+    unsafe {
+        op.SetOperationFlags(flags)
+            .map_err(|e| format!("error: file_operation_failed: SetOperationFlags: {e}"))?;
+        let cookie = op
+            .Advise(&sink)
+            .map_err(|e| format!("error: file_operation_failed: Advise: {e}"))?;
+        let result = (|| -> windows::core::Result<()> {
+            let dst = item_of(&plan.destination)?;
+            for src in &plan.sources {
+                let item = item_of(src)?;
+                match plan.verb {
+                    FILE_COPY => {
+                        let arr: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item)?;
+                        op.CopyItems(&arr, &dst)?;
+                    }
+                    FILE_MOVE => {
+                        let arr: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item)?;
+                        op.MoveItems(&arr, &dst)?;
+                    }
+                    FILE_RENAME => {
+                        let just_name = Path::new(&plan.destination)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(&plan.destination);
+                        let name = wide_of(just_name);
+                        op.RenameItem(
+                            &item,
+                            PCWSTR(name.as_ptr()),
+                            None::<&IFileOperationProgressSink>,
+                        )?;
+                    }
+                    _ => unreachable!("plan() only returns the three file verbs"),
+                }
+            }
+            op.PerformOperations()
+        })();
+        let _ = op.Unadvise(cookie);
+        result.map_err(|e| format!("error: file_operation_failed: {e}"))?;
+        let aborted = op
+            .GetAnyOperationsAborted()
+            .map(|v| v.as_bool())
+            .unwrap_or(false);
+        let stats = stats.lock().unwrap();
+        let mut out = Map::new();
+        out.insert("verb".to_string(), Value::from(plan.verb));
+        out.insert("items".to_string(), Value::from(plan.sources.len() as i64));
+        out.insert("allow_undo".to_string(), Value::from(plan.allow_undo));
+        out.insert("started".to_string(), Value::from(stats.started as i64));
+        out.insert("finished".to_string(), Value::from(stats.finished as i64));
+        out.insert("progress".to_string(), Value::from(stats.progress as i64));
+        out.insert("aborted".to_string(), Value::from(aborted));
+        out.insert(
+            "sink_errors".to_string(),
+            Value::from(
+                stats
+                    .errors
+                    .iter()
+                    .map(|s| Value::from(s.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+        );
+        drop(stats);
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn act(pairs: &[(&str, Value)]) -> Map<String, Value> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn relative_and_device_paths_are_refused_before_any_operation() {
+        for bad in ["file.txt", ".\\file.txt", "C:file.txt", "\\\\host\\"] {
+            let err = validate_path(bad).expect_err("relative path must be refused");
+            assert!(err.contains("bad_path"), "typed refusal, got: {err}");
+        }
+    }
+
+    #[test]
+    fn fully_qualified_drive_and_unc_paths_are_accepted() {
+        assert_eq!(validate_path("C:\\tmp\\a.txt").unwrap(), "C:\\tmp\\a.txt");
+        assert_eq!(
+            validate_path("\\\\host\\share\\a.txt").unwrap(),
+            "\\\\host\\share\\a.txt"
+        );
+    }
+
+    #[test]
+    fn no_delete_verb_exists() {
+        let err = plan("file_delete", &act(&[("from", Value::from("C:\\a"))])).unwrap_err();
+        assert!(err.contains("no_delete_verb"), "got: {err}");
+    }
+
+    #[test]
+    fn plan_requires_both_qualified_endpoints_and_batches_sources() {
+        let ad = act(&[
+            ("from", serde_json::json!(["C:\\a.txt", "C:\\b.txt"])),
+            ("to", Value::from("D:\\dst")),
+        ]);
+        let p = plan(FILE_COPY, &ad).unwrap();
+        assert_eq!(p.verb, FILE_COPY);
+        assert_eq!(p.sources, ["C:\\a.txt", "C:\\b.txt"]);
+        assert_eq!(p.destination, "D:\\dst");
+        assert!(!p.allow_undo);
+    }
+
+    #[test]
+    fn rename_stays_in_one_directory() {
+        let ad = act(&[
+            ("from", Value::from("C:\\dir\\a.txt")),
+            ("to", Value::from("D:\\dir\\b.txt")),
+        ]);
+        let err = plan(FILE_RENAME, &ad).unwrap_err();
+        assert!(
+            err.contains("bad_path"),
+            "cross-directory rename must refuse, got: {err}"
+        );
+    }
+
+    fn temp_root() -> std::path::PathBuf {
+        let base = std::env::temp_dir().join("opencode").join("fileop");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("temp dir");
+        base
+    }
+
+    #[test]
+    #[ignore = "IFileOperation integration test"]
+    fn fileop_copy_and_move_round_trip_via_ifileoperation() {
+        let root = temp_root();
+        let src = root.join("src.txt");
+        let dst_dir = root.join("dst");
+        std::fs::create_dir_all(&dst_dir).unwrap();
+        std::fs::write(&src, b"hello").unwrap();
+        let ad: Map<String, Value> = [
+            (
+                "from".to_string(),
+                Value::from(src.to_string_lossy().to_string()),
+            ),
+            (
+                "to".to_string(),
+                Value::from(dst_dir.to_string_lossy().to_string()),
+            ),
+            ("allow_undo".to_string(), Value::from(true)),
+        ]
+        .into_iter()
+        .collect();
+        let plan = plan(FILE_COPY, &ad).expect("plan");
+        assert!(plan.allow_undo);
+        let result = execute(&plan).expect("copy");
+        assert_eq!(result["verb"], FILE_COPY);
+        assert_eq!(result["items"], 1);
+        let copied = dst_dir.join("src.txt");
+        assert!(
+            copied.exists(),
+            "dst/src.txt must exist after copy: {copied:?}"
+        );
+        assert!(src.exists(), "source must still exist after copy");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore = "IFileOperation integration test"]
+    fn fileop_rename_stays_in_one_directory_via_ifileoperation() {
+        let root = temp_root();
+        std::fs::create_dir_all(&root).unwrap();
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        std::fs::write(&a, b"rename me").unwrap();
+        let ad: Map<String, Value> = [
+            (
+                "from".to_string(),
+                Value::from(a.to_string_lossy().to_string()),
+            ),
+            (
+                "to".to_string(),
+                Value::from(b.to_string_lossy().to_string()),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let plan = plan(FILE_RENAME, &ad).expect("plan");
+        let result = execute(&plan).expect("rename");
+        assert_eq!(result["verb"], FILE_RENAME);
+        assert!(!a.exists(), "a.txt must be gone after rename");
+        assert!(b.exists(), "b.txt must exist after rename");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "rename me");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn undo_flag_is_explicit_in_the_plan() {
+        let ad = act(&[
+            ("from", Value::from("C:\\a.txt")),
+            ("to", Value::from("C:\\dst")),
+            ("allow_undo", Value::from(true)),
+        ]);
+        assert!(plan(FILE_MOVE, &ad).unwrap().allow_undo);
+    }
+}
