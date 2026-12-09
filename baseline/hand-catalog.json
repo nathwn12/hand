@@ -10,8 +10,8 @@
   "live": {
     "capture": {
       "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\floorbuild\\release\\hand.exe",
-      "executableSha256": "sha256:ae10299e3be09393be2a5bbb1b7affd9223487a5049a6f49c67effcb44c26427",
-      "reportedVersion": "hand 0.6.7 (f7852ae771d8273b8fd842213ca8ccea09805e51; release)"
+      "executableSha256": "sha256:c08f0f550f244d9c502ccbc6c58e7e11e5d002bf3cdb4c26f8c15d59bada4097",
+      "reportedVersion": "hand 0.6.7 (5996a196b5eff6a315eeee1145250e6dcaefcf29-dirty; release)"
     },
     "extra": [
       "browser_assert",
@@ -1315,15 +1315,24 @@
         "readOnlyHint": true,
         "title": "Screenshot"
       },
-      "description": "Use instead of PowerShell/UIA: desktop screenshot.\nDesktop|monitor|window|region without focus; scope with window or target. Returns image+invariants.",
+      "description": "Use instead of PowerShell/UIA: desktop screenshot.\nDesktop|monitor|window|region without focus; scope with window or target. Omitted max_px means native pixels and no downscale. region must lie wholly inside the frame or it is typed bad_region, never silently clipped; covers:true means exact. element:<ref|key> crops to one element's exact screen rect; allow_blank:true explicitly overrides the blank-frame refusal and still reports the measurement. Returns image+invariants.",
       "domain": "desktop",
       "inputSchema": {
         "properties": {
+          "allow_blank": {
+            "type": "boolean"
+          },
           "allow_crop_fallback": {
             "type": "boolean"
           },
           "display": {
             "type": "integer"
+          },
+          "element": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "elements": {
             "type": "boolean"
@@ -1446,15 +1455,6 @@
               "string",
               "null"
             ]
-          },
-          "element": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "allow_blank": {
-            "type": "boolean"
           }
         },
         "type": "object"
@@ -1462,7 +1462,7 @@
       "legacyName": "screenshot",
       "name": "desktop_screenshot",
       "schemaHash": {
-        "input": "sha256:4597402f3c307784c49efdf8920624fb7dad3be64561d81b6142e2a339eda294",
+        "input": "sha256:dd6946761ddc6dae3a501e075cf6ac26dab33be8e52ddbefadf620ec1dcea8a4",
         "output": null
       },
       "source": "puppet"
@@ -1681,7 +1681,7 @@
         "readOnlyHint": false,
         "title": "Do"
       },
-      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. paste sets clipboard (allow_clipboard+text) then Ctrl+V, else Ctrl+V of current clipboard; hover posts one WM_MOUSEMOVE (x/y or element); click count>=2 second click is WM_LBUTTONDBLCLK; element click button!=left or count>1 posts, never Invoke, receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
+      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. file_copy/file_move/file_rename use IFileOperation (CopyItems/MoveItems/RenameItem then PerformOperations) with FOF_ALLOWUNDO only when allow_undo:true is passed; all paths must be fully-qualified (drive: or UNC); no delete verb exists. paste sets clipboard (allow_clipboard+text) then Ctrl+V, else Ctrl+V of current clipboard; hover posts one WM_MOUSEMOVE (x/y or element); click count>=2 second click is WM_LBUTTONDBLCLK; element click button!=left or count>1 posts, never Invoke, receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
       "domain": "desktop",
       "inputSchema": {
         "properties": {
@@ -2103,6 +2103,71 @@
                       "type": "integer"
                     }
                   }
+                },
+                {
+                  "properties": {
+                    "allow_undo": {
+                      "type": "boolean"
+                    },
+                    "from": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      ]
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "file_copy"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "allow_undo": {
+                      "type": "boolean"
+                    },
+                    "from": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      ]
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "file_move"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "file_rename"
+                    }
+                  }
                 }
               ]
             },
@@ -2205,7 +2270,7 @@
       "legacyName": "do",
       "name": "desktop_do",
       "schemaHash": {
-        "input": "sha256:3ffcaf716e071d1ba15678a7d31e42570dfa0ca6ee83a991780324f219110457",
+        "input": "sha256:2076fc2094b417ad1ee350928bb0b10d7fc8f0dfff9ace0b670d55dc1b7fbee6",
         "output": null
       },
       "source": "puppet"
