@@ -19,7 +19,7 @@ npx -y hand-mcp
 Pin an exact version when you need a repeatable build:
 
 ```powershell
-npx -y hand-mcp@0.6.6
+npx -y hand-mcp@0.6.10
 ```
 
 Check the launcher with `npx -y hand-mcp --version`. A healthy run prints no terminal output during MCP work.
@@ -54,7 +54,7 @@ For Claude Desktop, add this entry to `%APPDATA%\Claude\claude_desktop_config.js
   "mcpServers": {
     "hand": {
       "command": "npx",
-      "args": ["-y", "hand-mcp@0.6.6", "mcp"]
+      "args": ["-y", "hand-mcp@0.6.10", "mcp"]
     }
   }
 }

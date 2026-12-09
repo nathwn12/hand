@@ -3,13 +3,18 @@
 All notable changes to this project will be documented in this file.
 
 
-## [0.6.10] - 2026-12-09
+## [0.6.10] - 2026-12-10
 
 ### Fixed
 
 - UIA auto-focus is disabled so pattern writes no longer steal focus.
 - Verified pattern-based text entry on the owner desktop with `set_value` and `type` to an element, with read-back comparison after every pattern write.
 - Typed refusals for disabled, read-only, or pattern-less elements.
+- A pattern write whose read-back matches but whose post-write `IsEnabled` or `IsReadOnly` state is unreadable now refuses typed as written-but-unverified, instead of reporting a clean ok.
+
+### Changed
+
+- Served MCP contract corrections from #77: four tool annotation corrections, top-level `additionalProperties:false` on every `inputSchema`, cache hints (`ttlMs`/`cacheScope`) and the `resultType` sweep, version-aware resource-not-found replies (`-32002`/`-32602`), refusal of a null request id, deterministic `tools/list` order, the `desktop_do` pattern-write contract text, and a `resources/templates/list` handler.
 
 ## [0.6.9] - 2026-12-09
 
