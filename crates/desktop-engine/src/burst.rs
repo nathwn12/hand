@@ -9386,6 +9386,45 @@ mod tests {
     }
 
     #[test]
+    fn range_value_bounds_and_nonnumeric_refused_live_never_echo() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg) = fixture_bg();
+        let entries = live_entries_by_aid(fx.hwnd(), "104");
+        assert_eq!(entries.len(), 1, "one writable trackbar");
+        let path = entry_str(&entries[0], "path");
+        let fp = entry_str(&entries[0], "fp");
+        let pos0 = fx.trackbar_pos();
+        for (text, needle) in [
+            ("200", "out of range"),
+            ("range-sentinel-secret", "not a number"),
+        ] {
+            let actions = vec![
+                serde_json::json!({"type": "set_value", "element": format!("path:{path}"), "text": text, "expect_fp": fp}),
+            ];
+            let (out, first) = burst_bg(&actions, &bg, false);
+            assert_pattern_refused(&first, needle);
+            assert!(
+                !out.contains(text),
+                "range refusal must never echo {text:?}: {out}"
+            );
+        }
+        assert_eq!(fx.trackbar_pos(), pos0, "setter never called");
+    }
+
+    #[test]
+    fn unchanged_error_never_echoes_the_before_value() {
+        let sentinel = "unchanged-sentinel-value";
+        let mut d = Map::new();
+        mark_unchanged(&mut d, &redacted_state("value", sentinel));
+        let out = Value::Object(d).to_string();
+        assert!(
+            !out.contains(sentinel),
+            "unchanged path must never echo: {out}"
+        );
+        assert!(out.contains("value_len=24"), "{out}");
+    }
+
+    #[test]
     fn value_disabled_edit_refused() {
         let _g = crate::fixture::desktop();
         let (fx, bg, wpath, _ro) = edit_paths();

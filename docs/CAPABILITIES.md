@@ -33,7 +33,7 @@ Full Chrome for Testing is an opt-in fallback selected with `GLADIUS_CHROMIUM`; 
 | Out-of-process frame scoping | same test: a cross-site iframe (`127.0.0.1` vs `localhost`, site isolation on) is addressable by its frame id - `browser_snapshot frame=` returns that frame's nodes and `browser_click frame=` lands inside it (proven by the child's own DOM); a frame id no session owns is typed `invalid_target` from snapshot, click and evaluate, never a main-frame action |
 | Desktop window enumeration | `tests/desktop_live.rs`: real `EnumWindows` rows with hwnd, pid, exe, rects, dpi, flags |
 | Desktop semantic inspection of a background window | same test: `desktop_elements` on a real non-foreground window, backend named, `rect_space: "screen"`, explicit empty/UIA state |
-| Pattern text entry on the owner desktop | `crates/desktop-engine/src/{burst,gate,uia}.rs` tests: `set_value` and element `type` write through ValuePattern/RangeValuePattern with `IUIAutomation2.AutoSetFocus` disabled on every automation instance (`CUIAutomation8` created, `put_AutoSetFocus(false)` verified by read-back), identity (fp fields + rect) re-verified on the single resolved element before any setter call, read back twice and compared before ok, with a post-write focus probe (typed `focus_moved`). Covered branches: Value writable/read-only/disabled (live fixture EDIT), RangeValue writable/disabled (live trackbars; RangeValue read-only pinned at the gate, no Win32 trackbar readonly style exists), read-back mismatch/unreadable (password EDIT, lengths only, sentinel never echoed), unreadable IsReadOnly/IsEnabled (gate `None` semantics fail closed without claiming false/true), TextOnly isolated from Absent at the gate and classifier (no Win32 fixture control exposes TextPattern without a setter: button/static probe Absent, RichEdit/EDIT expose Value), identical-fingerprint `path:`/`auto_id:` collisions refused, already-present value stays `verified`, dry-run `set_value`/`type` run the same precheck and never call a setter. Owner-desktop focus invariance is automated as the ignored test `owner_desktop_pattern_write_leaves_focus_foreground_and_zorder_unchanged` (asserts foreground, `hwndFocus`, z-order neighbours and zero activations with no re-baselining; skip only on foreground 0) and as the gated `desktop_set_value_owner_fixture` check in `scripts/acceptance/live.mjs` (only under `--owner-set-value`; it compiles and spawns the repo's own `tests/desktop_fixture/fixture_app.rs` test-owned Win32 window, never a third-party application) |
+| Pattern text entry on the owner desktop | `crates/desktop-engine/src/{burst,gate,uia}.rs` tests: `set_value` and element `type` write through ValuePattern/RangeValuePattern with `IUIAutomation2.AutoSetFocus` disabled on every automation instance (`CUIAutomation8` created, `put_AutoSetFocus(false)` verified by read-back), identity (fp fields + rect) re-verified on the single resolved element before any setter call, read back twice and compared before ok, with a post-write focus probe (typed `focus_moved`). Covered branches: Value writable/read-only/disabled (live fixture EDIT), RangeValue writable/disabled/bounds/non-numeric-refused (live trackbars, lengths only, sentinel never echoed; RangeValue read-only pinned at the gate, no Win32 trackbar readonly style exists), read-back mismatch/unreadable (password EDIT, lengths only, sentinel never echoed), unreadable IsReadOnly/IsEnabled (gate `None` semantics fail closed without claiming false/true), TextOnly isolated from Absent at the gate and classifier (no Win32 fixture control exposes TextPattern without a setter: button/static probe Absent, RichEdit/EDIT expose Value), identical-fingerprint `path:`/`auto_id:` collisions refused, already-present value stays `verified`, dry-run `set_value`/`type` run the same precheck and never call a setter. Owner-desktop focus invariance is automated as the ignored test `owner_desktop_pattern_write_leaves_focus_foreground_and_zorder_unchanged` (asserts foreground, `hwndFocus`, z-order neighbours and zero activations with no re-baselining; skip only on foreground 0) and as the gated `desktop_set_value_owner_fixture` check in `scripts/acceptance/live.mjs` (only under `--owner-set-value`; it compiles and spawns the repo's own `tests/desktop_fixture/fixture_app.rs` test-owned Win32 window, never a third-party application) |
 | Desktop typed missing-target refusal | same test: unknown `titleContains` → tool error containing `target_gone`/`bad_target` |
 | Private-desktop act and effect | `tests/desktop_fixture.rs`: controlled app receives posted input and independently records the resulting state; the tool's unverified delivery verdict is not promoted to proof |
 | Hidden launch cleanup | `tests/hidden_cleanup.rs`: hard server kill reaps the controlled target and child; a failed launch reports `ok:false` and `isError:true`; the test cleanup terminates only identity-verified processes (image plus creation time) |
@@ -170,19 +170,25 @@ its value asynchronously after the second read-back is reported by the
   ship. The closest honest equivalent in tree is the protocol suite in
   `tests/discovery.rs` plus the packaged-artifact handshake in
   `npm/release.mjs --check`.
-- `.github/workflows/ci.yml` `env-suites` job (`continue-on-error: true`):
-  `browser-engine`, `browser_rows` and `desktop_matrix` failures there do
+- `.github/workflows/ci.yml:197` `env-suites` job
+  (`continue-on-error: true`); `.github/workflows/flake-rate.yml:63` also
+  carries `continue-on-error: true` by design. In the ci.yml job,
+  `browser-engine`, `browser_rows` and `desktop_matrix` failures do
   not block a pull request. Removing the advisory flag without fixing the
   runner environment (loopback aborts, no interactive desktop) would block
   every PR, so it stays as a named residual. The publish lane is not
   advisory: `desktop_matrix` required rows and the serial fileop step run
   blocking in `publish.yml`.
-- `crates/desktop-engine/src/fixture.rs` `assert_foreground_held_owned`
+- `crates/desktop-engine/src/fixture.rs:1263` `assert_foreground_held_owned`
   re-baselines third-party foreground changes (by design, so owner activity
-  is not blamed on the tool), and `check_foreground_left_clean` never
-  fails. A real steal that coincides with owner activity in tests using
-  those helpers can still classify as external churn. The owner-desktop
-  pattern-write test and the runtime `focus_moved` probe do not re-baseline.
+  is not blamed on the tool), and `fixture.rs:1364`
+  `check_foreground_left_clean` never fails. Same pattern:
+  `tests/desktop_matrix.rs:517` logs external foreground as re-baselined;
+  `tests/no_steal.rs:868` and `tests/no_steal.rs:957` re-baseline a
+  third-party taker. A real steal that coincides with owner activity in
+  tests using those helpers can still classify as external churn. The
+  owner-desktop pattern-write test and the runtime `focus_moved` probe do
+  not re-baseline.
 
 - Verifying `effect` separately from `satisfied` over hand's endpoint.
 - Semantic-tree paging past one page, menus/dialogs/lists navigation evidence.

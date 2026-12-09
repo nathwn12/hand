@@ -604,16 +604,23 @@ fn range_is_readonly(pat: &Iface) -> Option<bool> {
 /// Typed errors name the bound, mirroring the scroll clamp style.
 pub fn parse_range_value(text: &str, min: f64, max: f64) -> Result<f64, String> {
     let t = text.trim();
-    let v: f64 = t
-        .parse()
-        .map_err(|_| format!("range value {text:?} is not a number (want {min}..{max})"))?;
+    let v: f64 = t.parse().map_err(|_| {
+        format!(
+            "range value is not a number (len={}, want {min}..{max}). Nothing was written.",
+            t.chars().count()
+        )
+    })?;
     if !v.is_finite() {
         return Err(format!(
-            "range value {text:?} is not finite (want {min}..{max})"
+            "range value is not finite (len={}, want {min}..{max}). Nothing was written.",
+            t.chars().count()
         ));
     }
     if v < min || v > max {
-        return Err(format!("range value {v} out of range {min}..{max}"));
+        return Err(format!(
+            "range value out of range {min}..{max} (len={}). Nothing was written.",
+            t.chars().count()
+        ));
     }
     Ok(v)
 }
@@ -2491,6 +2498,20 @@ mod tests {
         assert!(
             e.contains("out of range") && e.contains("0..100"),
             "range error must name the bound, got: {e}"
+        );
+        assert!(
+            !e.contains("200"),
+            "range error must never echo the value: {e}"
+        );
+        let sentinel = "range-sentinel-secret";
+        let e = parse_range_value(sentinel, 0.0, 100.0).unwrap_err();
+        assert!(
+            !e.contains(sentinel),
+            "non-numeric error must never echo: {e}"
+        );
+        assert!(
+            e.contains(&format!("len={}", sentinel.len())),
+            "length only, got: {e}"
         );
         assert!(parse_range_value("-1", 0.0, 100.0).is_err());
     }

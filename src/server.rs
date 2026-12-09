@@ -1025,6 +1025,11 @@ async fn handle_frame(value: Value, state: &Arc<State>, tx: &mpsc::UnboundedSend
             let params = value.get("params").cloned().unwrap_or(Value::Null);
             let _ = tx.send(result_frame(&id, resources_list_result(&params)));
         }
+        "resources/templates/list" => {
+            let mut result = json!({ "resourceTemplates": Vec::<Value>::new() });
+            static_content_meta(&mut result, 3600000);
+            let _ = tx.send(result_frame(&id, result));
+        }
         "resources/read" => {
             let params = value.get("params").cloned().unwrap_or(Value::Null);
             let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");

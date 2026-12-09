@@ -353,6 +353,12 @@ fn tools_list_order_is_deterministic_and_matches_the_floor() {
         first, second,
         "two tools/list calls must return identical order"
     );
+    let first_tools = s.list_tools();
+    let second_tools = s.list_tools();
+    assert_eq!(
+        first_tools, second_tools,
+        "two tools/list calls must return byte-identical tool bodies"
+    );
     let expected: Vec<String> = [
         "navigate",
         "snapshot",
@@ -427,6 +433,11 @@ fn cache_hints_and_result_type_by_family() {
         &s.request("resources/read", json!({"uri": uri})),
         3600000,
         "resources/read",
+    );
+    check(
+        &s.request("resources/templates/list", json!({})),
+        3600000,
+        "resources/templates/list",
     );
     check(&s.request("skills/list", json!({})), 0, "skills/list");
     let ping = s.request("ping", json!({}));
