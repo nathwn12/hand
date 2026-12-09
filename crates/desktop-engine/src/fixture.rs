@@ -579,7 +579,7 @@ impl Fixture {
                 rc.top - prc.top + 5,
                 0,
                 0,
-                0x0001 | 0x0004,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
     }
