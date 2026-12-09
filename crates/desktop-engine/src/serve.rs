@@ -710,6 +710,8 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
             "out",
             "privacyMasks",
             "frame",
+            "element",
+            "allow_blank",
         ],
     );
     let display = req_int(args, &mut errs, "display", -1);
@@ -729,6 +731,8 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
     };
     let window = opt_str(args, &mut errs, "window");
     let frame_arg = opt_str(args, &mut errs, "frame");
+    let element = opt_str(args, &mut errs, "element");
+    let allow_blank = req_bool(args, &mut errs, "allow_blank");
     let target = opt_target(args, &mut errs);
     let privacy_masks: Vec<Value> = match args.get("privacyMasks") {
         None | Some(Value::Null) => Vec::new(),
@@ -745,7 +749,7 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
         }
     };
     let max_px: Option<Option<i64>> = match args.get("max_px") {
-        None => Some(Some(1280)),
+        None => Some(None),
         Some(Value::Null) => Some(None),
         Some(v) => match coerce_int(v) {
             Ok(i) => Some(Some(i)),
@@ -796,6 +800,8 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
             out: out.unwrap(),
             target: target.unwrap(),
             privacy_masks,
+            element: element.unwrap(),
+            allow_blank: allow_blank.unwrap(),
         },
         frame,
     )
@@ -2064,6 +2070,24 @@ mod tests {
             m.insert((*k).to_string(), v.clone());
         }
         m
+    }
+
+    #[test]
+    fn screenshot_omitted_max_px_publishes_no_clamp() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::private();
+        let mut m = Map::new();
+        m.insert(
+            "target".to_string(),
+            serde_json::json!({"hwnd": f.hwnd_i64()}),
+        );
+        let s = call_screenshot(&m);
+        let outer: Value = serde_json::from_str(&s).expect("screenshot result is JSON");
+        assert_eq!(
+            outer["structuredContent"]["capture"]["scale_notice"]["max_px"],
+            Value::Null,
+            "an omitted max_px must mean native pixels, got: {s}"
+        );
     }
 
     #[test]
