@@ -1446,6 +1446,15 @@
               "string",
               "null"
             ]
+          },
+          "element": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "allow_blank": {
+            "type": "boolean"
           }
         },
         "type": "object"
