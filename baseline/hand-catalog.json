@@ -9,9 +9,9 @@
   },
   "live": {
     "capture": {
-      "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\floorbuild\\release\\hand.exe",
-      "executableSha256": "sha256:c08f0f550f244d9c502ccbc6c58e7e11e5d002bf3cdb4c26f8c15d59bada4097",
-      "reportedVersion": "hand 0.6.7 (5996a196b5eff6a315eeee1145250e6dcaefcf29-dirty; release)"
+      "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
+      "executableSha256": "sha256:7c3201d89b6f6a61268c32f6e3e25262336f5eb49d826c1f2e54b3659996699d",
+      "reportedVersion": "hand 0.6.8 (3bf9c89cfce737a6c7a031e3c6b184a36d3121c6-dirty; release)"
     },
     "extra": [
       "browser_assert",
@@ -79,7 +79,7 @@
     "toolCount": 45
   },
   "notes": [
-    "live: 45 tools published by Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\floorbuild\\release\\hand.exe; the floor is 32",
+    "live: 45 tools published by Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe; the floor is 32",
     "live: beyond the 32-tool floor: browser_assert, browser_audit, browser_clipboard, browser_context, browser_download, browser_drag, browser_form, browser_metrics, browser_run, browser_trace, browser_wheel, desktop_record, desktop_text"
   ],
   "provenance": {
@@ -1681,7 +1681,7 @@
         "readOnlyHint": false,
         "title": "Do"
       },
-      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. file_copy/file_move/file_rename use IFileOperation (CopyItems/MoveItems/RenameItem then PerformOperations) with FOF_ALLOWUNDO only when allow_undo:true is passed; all paths must be fully-qualified (drive: or UNC); no delete verb exists. paste sets clipboard (allow_clipboard+text) then Ctrl+V, else Ctrl+V of current clipboard; hover posts one WM_MOUSEMOVE (x/y or element); click count>=2 second click is WM_LBUTTONDBLCLK; element click button!=left or count>1 posts, never Invoke, receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
+      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. file_copy/file_move/file_rename use IFileOperation (CopyItem/MoveItem/RenameItem then PerformOperations): from is one fully-qualified source file path and to is one fully-qualified target FILE path, never a folder (parent folder must exist, target file must not exist or destination_exists); FOF_ALLOWUNDO only when allow_undo:true is passed; no delete verb exists. paste sets clipboard (allow_clipboard+text) then Ctrl+V, else Ctrl+V of current clipboard; hover posts one WM_MOUSEMOVE (x/y or element); click count>=2 second click is WM_LBUTTONDBLCLK; element click button!=left or count>1 posts, never Invoke, receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
       "domain": "desktop",
       "inputSchema": {
         "properties": {
@@ -2110,19 +2110,10 @@
                       "type": "boolean"
                     },
                     "from": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "items": {
-                            "type": "string"
-                          },
-                          "type": "array"
-                        }
-                      ]
+                      "type": "string"
                     },
                     "to": {
+                      "description": "Fully-qualified target FILE path, never a folder; parent folder must exist and the file must not exist (destination_exists).",
                       "type": "string"
                     },
                     "type": {
@@ -2136,19 +2127,10 @@
                       "type": "boolean"
                     },
                     "from": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "items": {
-                            "type": "string"
-                          },
-                          "type": "array"
-                        }
-                      ]
+                      "type": "string"
                     },
                     "to": {
+                      "description": "Fully-qualified target FILE path, never a folder; parent folder must exist and the file must not exist (destination_exists).",
                       "type": "string"
                     },
                     "type": {
@@ -2162,6 +2144,7 @@
                       "type": "string"
                     },
                     "to": {
+                      "description": "Fully-qualified target FILE path in the source directory, never a folder; the file must not exist (destination_exists).",
                       "type": "string"
                     },
                     "type": {
@@ -2270,7 +2253,7 @@
       "legacyName": "do",
       "name": "desktop_do",
       "schemaHash": {
-        "input": "sha256:2076fc2094b417ad1ee350928bb0b10d7fc8f0dfff9ace0b670d55dc1b7fbee6",
+        "input": "sha256:4f8c4df3537059a2cd8569fb444fc52590cf74227d9c7900fe3c965950779f1b",
         "output": null
       },
       "source": "puppet"

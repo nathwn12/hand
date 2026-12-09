@@ -1870,7 +1870,7 @@
         "readOnlyHint": false,
         "title": "Do"
       },
-      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. file_copy/file_move/file_rename use IFileOperation (CopyItems/MoveItems/RenameItem then PerformOperations) with FOF_ALLOWUNDO only when allow_undo:true is passed; all paths must be fully-qualified (drive: or UNC); no delete verb exists. paste sets clipboard (allow_clipboard+text) then Ctrl+V, else Ctrl+V of current clipboard; hover posts one WM_MOUSEMOVE (x/y or element); click count>=2 second click is WM_LBUTTONDBLCLK; element click button!=left or count>1 posts, never Invoke, receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
+      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window; element mutations need expect_fp. file_copy/file_move/file_rename use IFileOperation (CopyItem/MoveItem/RenameItem then PerformOperations): from is one fully-qualified source file path and to is one fully-qualified target FILE path, never a folder (parent folder must exist, target file must not exist or destination_exists); FOF_ALLOWUNDO only when allow_undo:true is passed; no delete verb exists. paste sets clipboard (allow_clipboard+text) then Ctrl+V, else Ctrl+V of current clipboard; hover posts one WM_MOUSEMOVE (x/y or element); click count>=2 second click is WM_LBUTTONDBLCLK; element click button!=left or count>1 posts, never Invoke, receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
       "inputSchema": {
         "properties": {
           "actions": {
@@ -2298,19 +2298,10 @@
                       "type": "boolean"
                     },
                     "from": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "items": {
-                            "type": "string"
-                          },
-                          "type": "array"
-                        }
-                      ]
+                      "type": "string"
                     },
                     "to": {
+                      "description": "Fully-qualified target FILE path, never a folder; parent folder must exist and the file must not exist (destination_exists).",
                       "type": "string"
                     },
                     "type": {
@@ -2324,19 +2315,10 @@
                       "type": "boolean"
                     },
                     "from": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "items": {
-                            "type": "string"
-                          },
-                          "type": "array"
-                        }
-                      ]
+                      "type": "string"
                     },
                     "to": {
+                      "description": "Fully-qualified target FILE path, never a folder; parent folder must exist and the file must not exist (destination_exists).",
                       "type": "string"
                     },
                     "type": {
@@ -2350,6 +2332,7 @@
                       "type": "string"
                     },
                     "to": {
+                      "description": "Fully-qualified target FILE path in the source directory, never a folder; the file must not exist (destination_exists).",
                       "type": "string"
                     },
                     "type": {

@@ -7,8 +7,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{
     IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem,
-    IShellItemArray, SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem,
-    FILEOPERATION_FLAGS, FOF_ALLOWUNDO,
+    SHCreateItemFromParsingName, FILEOPERATION_FLAGS, FOF_ALLOWUNDO,
 };
 
 pub const FILE_COPY: &str = "file_copy";
@@ -57,6 +56,20 @@ fn path_array(v: &Value, field: &str) -> Result<Vec<String>, String> {
     }
 }
 
+fn validate_target_shape(destination: &str, verb: &str) -> Result<(), String> {
+    let folder_shaped = destination.ends_with('\\') || destination.ends_with('/');
+    let has_file_name = Path::new(destination)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| !s.is_empty());
+    if folder_shaped || !has_file_name {
+        return Err(format!(
+            "error: bad_path: {verb} to {destination:?} is not a target file path; to must be a fully-qualified target file path (for example C:\\dir\\b.txt), never a folder or a trailing-separator path. Nothing was copied, moved or renamed."
+        ));
+    }
+    Ok(())
+}
+
 pub fn plan(verb: &str, ad: &Map<String, Value>) -> Result<FilePlan, String> {
     let v = match verb {
         FILE_COPY => FILE_COPY,
@@ -91,22 +104,27 @@ pub fn plan(verb: &str, ad: &Map<String, Value>) -> Result<FilePlan, String> {
                 .to_string(),
         ),
     };
+    if sources.len() != 1 {
+        return Err(format!(
+            "error: bad_path: {v} takes exactly one from path; to is a fully-qualified target file path for a single file, not a folder for many files. Nothing was copied, moved or renamed."
+        ));
+    }
+    validate_target_shape(&destination, v)?;
+    let dst = Path::new(&destination);
+    if dst.is_dir() {
+        return Err(format!(
+            "error: bad_path: {v} to {destination:?} is a folder; to must be a fully-qualified target file path (for example C:\\dir\\b.txt) in an existing folder. Nothing was copied, moved or renamed."
+        ));
+    }
+    if dst.exists() {
+        return Err(format!(
+            "error: destination_exists: {destination:?} already exists; {v} does not overwrite. Nothing was copied, moved or renamed."
+        ));
+    }
     if v == FILE_RENAME {
-        if sources.len() != 1 {
-            return Err(
-                "error: bad_path: file_rename takes exactly one from path. Nothing was renamed."
-                    .to_string(),
-            );
-        }
         let src = Path::new(&sources[0]);
-        let dst = Path::new(&destination);
         if src.parent() != dst.parent() {
             return Err("error: bad_path: file_rename to must stay in the source directory; use file_move across directories. Nothing was renamed.".to_string());
-        }
-        if dst.exists() {
-            return Err(format!(
-                "error: destination_exists: {destination:?} already exists; file_rename does not overwrite. Nothing was renamed."
-            ));
         }
     }
     Ok(FilePlan {
@@ -117,12 +135,27 @@ pub fn plan(verb: &str, ad: &Map<String, Value>) -> Result<FilePlan, String> {
     })
 }
 
-pub fn destination_item_path(plan: &FilePlan) -> Option<&str> {
+pub fn destination_folder_path(plan: &FilePlan) -> Option<&str> {
     if plan.verb == FILE_RENAME {
-        None
-    } else {
-        Some(&plan.destination)
+        return None;
     }
+    Path::new(&plan.destination)
+        .parent()
+        .and_then(|p| p.to_str())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn destination_file_name(plan: &FilePlan) -> Option<&str> {
+    if plan.verb == FILE_RENAME {
+        return None;
+    }
+    Path::new(&plan.destination)
+        .file_name()
+        .and_then(|s| s.to_str())
+}
+
+pub fn destination_item_path(plan: &FilePlan) -> Option<&str> {
+    destination_folder_path(plan)
 }
 
 pub fn rename_new_name(plan: &FilePlan) -> Option<&str> {
@@ -316,7 +349,55 @@ unsafe fn wide_of(path: &str) -> Vec<u16> {
     path.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn verify_destination(plan: &FilePlan) -> Result<(), String> {
+    let destination = Path::new(&plan.destination);
+    let source = Path::new(&plan.sources[0]);
+    let verified = match plan.verb {
+        FILE_COPY => destination.is_file() && source.exists(),
+        FILE_MOVE | FILE_RENAME => destination.exists() && !source.exists(),
+        _ => false,
+    };
+    if !verified {
+        return Err(format!(
+            "error: file_operation_failed: {} destination {:?} was not verified on disk after the operation.",
+            plan.verb, plan.destination
+        ));
+    }
+    Ok(())
+}
+
 pub fn execute(plan: &FilePlan) -> Result<Map<String, Value>, String> {
+    validate_target_shape(&plan.destination, plan.verb)?;
+    let destination = Path::new(&plan.destination);
+    if destination.is_dir() {
+        return Err(format!(
+            "error: bad_path: {} to {:?} is a folder; to must be a fully-qualified target file path (for example C:\\dir\\b.txt) in an existing folder. Nothing was copied, moved or renamed.",
+            plan.verb, plan.destination
+        ));
+    }
+    if destination.exists() {
+        return Err(format!(
+            "error: destination_exists: {:?} already exists; {} does not overwrite. Nothing was copied, moved or renamed.",
+            plan.destination, plan.verb
+        ));
+    }
+    if plan.verb != FILE_RENAME {
+        let folder = destination.parent().and_then(|p| p.to_str()).unwrap_or("");
+        if !Path::new(folder).is_dir() {
+            return Err(format!(
+                "error: bad_path: {} destination folder {folder:?} does not exist or is not a folder; to must be a fully-qualified target file path in an existing folder. Nothing was copied, moved or renamed.",
+                plan.verb
+            ));
+        }
+    }
+    for source in &plan.sources {
+        if !Path::new(source).exists() {
+            return Err(format!(
+                "error: bad_path: {} source {source:?} does not exist. Nothing was copied, moved or renamed.",
+                plan.verb
+            ));
+        }
+    }
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     let op: IFileOperation = unsafe {
         CoCreateInstance(
@@ -341,7 +422,7 @@ pub fn execute(plan: &FilePlan) -> Result<Map<String, Value>, String> {
             .Advise(&sink)
             .map_err(|e| format!("error: file_operation_failed: Advise: {e}"))?;
         let result = (|| -> windows::core::Result<()> {
-            let dst = match destination_item_path(plan) {
+            let dst = match destination_folder_path(plan) {
                 Some(p) => Some(item_of(p)?),
                 None => None,
             };
@@ -349,12 +430,22 @@ pub fn execute(plan: &FilePlan) -> Result<Map<String, Value>, String> {
                 let item = item_of(src)?;
                 match plan.verb {
                     FILE_COPY => {
-                        let arr: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item)?;
-                        op.CopyItems(&arr, dst.as_ref().unwrap())?;
+                        let new_name = wide_of(destination_file_name(plan).unwrap());
+                        op.CopyItem(
+                            &item,
+                            dst.as_ref().unwrap(),
+                            PCWSTR(new_name.as_ptr()),
+                            None::<&IFileOperationProgressSink>,
+                        )?;
                     }
                     FILE_MOVE => {
-                        let arr: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item)?;
-                        op.MoveItems(&arr, dst.as_ref().unwrap())?;
+                        let new_name = wide_of(destination_file_name(plan).unwrap());
+                        op.MoveItem(
+                            &item,
+                            dst.as_ref().unwrap(),
+                            PCWSTR(new_name.as_ptr()),
+                            None::<&IFileOperationProgressSink>,
+                        )?;
                     }
                     FILE_RENAME => {
                         let just_name = rename_new_name(plan).unwrap_or(&plan.destination);
@@ -376,6 +467,23 @@ pub fn execute(plan: &FilePlan) -> Result<Map<String, Value>, String> {
             .GetAnyOperationsAborted()
             .map(|v| v.as_bool())
             .unwrap_or(false);
+        if aborted {
+            return Err(format!(
+                "error: file_operation_failed: {} was aborted before completion; destination {:?} was not verified on disk.",
+                plan.verb, plan.destination
+            ));
+        }
+        {
+            let locked = stats.lock().unwrap();
+            if !locked.errors.is_empty() {
+                let detail = locked.errors.join(", ");
+                return Err(format!(
+                    "error: file_operation_failed: {} reported errors ({detail}); destination {:?} was not verified on disk.",
+                    plan.verb, plan.destination
+                ));
+            }
+        }
+        verify_destination(plan)?;
         let stats = stats.lock().unwrap();
         let mut out = Map::new();
         out.insert("verb".to_string(), Value::from(plan.verb));
@@ -435,16 +543,88 @@ mod tests {
     }
 
     #[test]
-    fn plan_requires_both_qualified_endpoints_and_batches_sources() {
+    fn plan_requires_both_qualified_endpoints_and_one_source() {
         let ad = act(&[
-            ("from", serde_json::json!(["C:\\a.txt", "C:\\b.txt"])),
-            ("to", Value::from("D:\\dst")),
+            ("from", Value::from("C:\\a.txt")),
+            ("to", Value::from("C:\\dst\\b.txt")),
         ]);
         let p = plan(FILE_COPY, &ad).unwrap();
         assert_eq!(p.verb, FILE_COPY);
-        assert_eq!(p.sources, ["C:\\a.txt", "C:\\b.txt"]);
-        assert_eq!(p.destination, "D:\\dst");
+        assert_eq!(p.sources, ["C:\\a.txt"]);
+        assert_eq!(p.destination, "C:\\dst\\b.txt");
         assert!(!p.allow_undo);
+        let ad = act(&[
+            ("from", serde_json::json!(["C:\\a.txt", "C:\\b.txt"])),
+            ("to", Value::from("C:\\dst\\c.txt")),
+        ]);
+        let err = plan(FILE_COPY, &ad).unwrap_err();
+        assert!(err.contains("bad_path"), "got: {err}");
+        assert!(err.contains("target file path"), "got: {err}");
+        let err = plan(FILE_MOVE, &ad).unwrap_err();
+        assert!(err.contains("bad_path"), "got: {err}");
+    }
+
+    #[test]
+    fn copy_and_move_plan_resolve_destination_folder_and_file_name() {
+        let ad = act(&[
+            ("from", Value::from("C:\\dir\\a.txt")),
+            ("to", Value::from("D:\\other\\b.txt")),
+        ]);
+        let p = plan(FILE_COPY, &ad).unwrap();
+        assert_eq!(destination_folder_path(&p), Some("D:\\other"));
+        assert_eq!(destination_item_path(&p), Some("D:\\other"));
+        assert_eq!(destination_file_name(&p), Some("b.txt"));
+        let p = plan(FILE_MOVE, &ad).unwrap();
+        assert_eq!(destination_folder_path(&p), Some("D:\\other"));
+        assert_eq!(destination_file_name(&p), Some("b.txt"));
+    }
+
+    #[test]
+    fn folder_shaped_and_malformed_to_are_refused_naming_target_file_path() {
+        for bad in ["C:\\dir\\", "C:\\dir/", "C:\\", "D:\\dst\\"] {
+            let ad = act(&[("from", Value::from("C:\\a.txt")), ("to", Value::from(bad))]);
+            for verb in [FILE_COPY, FILE_MOVE, FILE_RENAME] {
+                let err = plan(verb, &ad).unwrap_err();
+                assert!(err.contains("bad_path"), "{verb} {bad} got: {err}");
+                assert!(err.contains("target file path"), "got: {err}");
+            }
+        }
+        let root = temp_root();
+        let dst_dir = root.join("dst");
+        std::fs::create_dir_all(&dst_dir).unwrap();
+        let ad = act(&[
+            ("from", Value::from("C:\\a.txt")),
+            ("to", Value::from(dst_dir.to_string_lossy().to_string())),
+        ]);
+        for verb in [FILE_COPY, FILE_MOVE] {
+            let err = plan(verb, &ad).unwrap_err();
+            assert!(
+                err.contains("bad_path"),
+                "{verb} existing folder got: {err}"
+            );
+            assert!(err.contains("target file path"), "got: {err}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copy_and_move_onto_existing_file_are_refused_and_untouched() {
+        let root = temp_root();
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        std::fs::write(&a, b"source").unwrap();
+        std::fs::write(&b, b"existing").unwrap();
+        for verb in [FILE_COPY, FILE_MOVE] {
+            let ad = act(&[
+                ("from", Value::from(a.to_string_lossy().to_string())),
+                ("to", Value::from(b.to_string_lossy().to_string())),
+            ]);
+            let err = plan(verb, &ad).unwrap_err();
+            assert!(err.contains("destination_exists"), "{verb} got: {err}");
+            assert_eq!(std::fs::read_to_string(&a).unwrap(), "source");
+            assert_eq!(std::fs::read_to_string(&b).unwrap(), "existing");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -475,6 +655,7 @@ mod tests {
         let dst_dir = root.join("dst");
         std::fs::create_dir_all(&dst_dir).unwrap();
         std::fs::write(&src, b"hello").unwrap();
+        let copied = dst_dir.join("copied.txt");
         let ad: Map<String, Value> = [
             (
                 "from".to_string(),
@@ -482,7 +663,7 @@ mod tests {
             ),
             (
                 "to".to_string(),
-                Value::from(dst_dir.to_string_lossy().to_string()),
+                Value::from(copied.to_string_lossy().to_string()),
             ),
             ("allow_undo".to_string(), Value::from(true)),
         ]
@@ -493,12 +674,13 @@ mod tests {
         let result = execute(&plan).expect("copy");
         assert_eq!(result["verb"], FILE_COPY);
         assert_eq!(result["items"], 1);
-        let copied = dst_dir.join("src.txt");
         assert!(
             copied.exists(),
-            "dst/src.txt must exist after copy: {copied:?}"
+            "dst/copied.txt must exist after copy: {copied:?}"
         );
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), "hello");
         assert!(src.exists(), "source must still exist after copy");
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), "hello");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -539,13 +721,16 @@ mod tests {
         ]);
         let p = plan(FILE_RENAME, &ad).unwrap();
         assert_eq!(destination_item_path(&p), None);
+        assert_eq!(destination_folder_path(&p), None);
+        assert_eq!(destination_file_name(&p), None);
         assert_eq!(rename_new_name(&p), Some("b.txt"));
         let ad = act(&[
             ("from", Value::from("C:\\a.txt")),
-            ("to", Value::from("D:\\dst")),
+            ("to", Value::from("D:\\dst\\b.txt")),
         ]);
         let p = plan(FILE_COPY, &ad).unwrap();
         assert_eq!(destination_item_path(&p), Some("D:\\dst"));
+        assert_eq!(destination_file_name(&p), Some("b.txt"));
         assert_eq!(rename_new_name(&p), None);
         let p = plan(FILE_MOVE, &ad).unwrap();
         assert_eq!(destination_item_path(&p), Some("D:\\dst"));
@@ -574,7 +759,7 @@ mod tests {
     fn undo_flag_is_explicit_in_the_plan() {
         let ad = act(&[
             ("from", Value::from("C:\\a.txt")),
-            ("to", Value::from("C:\\dst")),
+            ("to", Value::from("C:\\dst\\b.txt")),
             ("allow_undo", Value::from(true)),
         ]);
         assert!(plan(FILE_MOVE, &ad).unwrap().allow_undo);

@@ -6271,7 +6271,14 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("effect".to_string(), Value::from("unverified"));
                     }
                     Err(e) => {
-                        d.insert("code".to_string(), Value::from("file_operation_failed"));
+                        let code = if e.contains("destination_exists") {
+                            "destination_exists"
+                        } else if e.contains("bad_path") {
+                            "bad_path"
+                        } else {
+                            "file_operation_failed"
+                        };
+                        d.insert("code".to_string(), Value::from(code));
                         d.insert("error".to_string(), Value::from(e));
                         d.insert("delivery".to_string(), Value::from("none"));
                     }
