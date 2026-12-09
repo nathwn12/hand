@@ -1924,6 +1924,24 @@ fn became_unusable_text(pattern: &str) -> String {
     )
 }
 
+fn post_write_gate_text(
+    pattern: &str,
+    expected_len: usize,
+    is_enabled: Option<bool>,
+    is_read_only: Option<bool>,
+) -> Option<String> {
+    match (is_enabled, is_read_only) {
+        (Some(false), _) | (_, Some(true)) => Some(became_unusable_text(pattern)),
+        (None, _) => Some(format!(
+            "background_unavailable: uia-set-value read-back matched (expected_len={expected_len}), but IsEnabled is unreadable (unreadable enabled state); {pattern}.SetValue requires IsEnabled=true confirmed during the write; reported as written-but-unverified, not a clean ok. Values are redacted and never echoed."
+        )),
+        (_, None) => Some(format!(
+            "background_unavailable: uia-set-value read-back matched (expected_len={expected_len}), but {pattern}.IsReadOnly is unreadable (unreadable read-only state); {pattern}.SetValue requires IsReadOnly=false confirmed during the write; reported as written-but-unverified, not a clean ok. Values are redacted and never echoed."
+        )),
+        (Some(true), Some(false)) => None,
+    }
+}
+
 /// RangeValue fallback for `uia_set_value`: numeric controls (sliders)
 /// expose RangeValue instead of ValuePattern. Parses `text` as f64,
 /// honors read-only and [min, max]; every failure is a typed error.
@@ -2024,8 +2042,13 @@ fn uia_set_value_range(el: &Iface, text: &str, hwnd: i64) -> (bool, String, Opti
         }
         Err(_) => return (false, via, Some(mismatch_text(len_of(text), None))),
     }
-    if el_is_enabled(el) == Some(false) || range_is_readonly(&pat) == Some(true) {
-        return (false, via, Some(became_unusable_text("RangeValuePattern")));
+    if let Some(msg) = post_write_gate_text(
+        "RangeValuePattern",
+        len_of(text),
+        el_is_enabled(el),
+        range_is_readonly(&pat),
+    ) {
+        return (false, via, Some(msg));
     }
     let focus_after = focus_snap(hwnd);
     if focus_moved(&focus_before, &focus_after, hwnd) {
@@ -2231,8 +2254,13 @@ fn uia_set_value_inner(
             return (false, via, Some(mismatch_text(len_of(text), None)));
         }
     }
-    if el_is_enabled(&el) == Some(false) || value_is_readonly(&pat) == Some(true) {
-        return (false, via, Some(became_unusable_text("ValuePattern")));
+    if let Some(msg) = post_write_gate_text(
+        "ValuePattern",
+        len_of(text),
+        el_is_enabled(&el),
+        value_is_readonly(&pat),
+    ) {
+        return (false, via, Some(msg));
     }
     let focus_after = focus_snap(hwnd);
     if focus_moved(&focus_before, &focus_after, hwnd) {
@@ -2470,6 +2498,54 @@ mod tests {
             crate::gate::SetterPattern::Absent
         );
         assert_ne!(classify_no_setter(true), classify_no_setter(false));
+    }
+
+    #[test]
+    fn post_write_gate_unreadable_refuses_typed_without_echo() {
+        let sentinel = "sentinel-secret-9812";
+        for pattern in ["ValuePattern", "RangeValuePattern"] {
+            assert_eq!(
+                post_write_gate_text(pattern, len_of(sentinel), Some(true), Some(false)),
+                None,
+                "{pattern} writable post-write state stays a clean ok"
+            );
+            for (enabled, readonly, needle, forbidden) in [
+                (
+                    None,
+                    Some(false),
+                    "unreadable enabled state",
+                    "IsEnabled=false",
+                ),
+                (
+                    Some(true),
+                    None,
+                    "unreadable read-only state",
+                    ".IsReadOnly=true",
+                ),
+                (None, None, "unreadable enabled state", "IsEnabled=false"),
+            ] {
+                let msg = post_write_gate_text(pattern, len_of(sentinel), enabled, readonly)
+                    .unwrap_or_else(|| panic!("{pattern} unreadable post-write state must refuse"));
+                assert!(msg.starts_with("background_unavailable:"), "{msg}");
+                assert!(msg.contains(needle), "{msg}");
+                assert!(
+                    msg.contains(&format!("expected_len={}", sentinel.len())),
+                    "{msg}"
+                );
+                assert!(msg.contains("not a clean ok"), "{msg}");
+                assert!(!msg.contains(sentinel), "sentinel echoed: {msg}");
+                assert!(
+                    !msg.contains(forbidden),
+                    "unreadable claimed a value: {msg}"
+                );
+            }
+            for (enabled, readonly) in [(Some(false), Some(false)), (Some(true), Some(true))] {
+                let msg = post_write_gate_text(pattern, len_of(sentinel), enabled, readonly)
+                    .unwrap_or_else(|| panic!("{pattern} unusable post-write state must refuse"));
+                assert_eq!(msg, became_unusable_text(pattern), "{msg}");
+                assert!(!msg.contains(sentinel), "sentinel echoed: {msg}");
+            }
+        }
     }
 
     #[test]

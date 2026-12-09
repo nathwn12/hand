@@ -5,8 +5,7 @@
 //! one-to-one mapping `hand` = `browser_` + Gladius name (or `desktop_` +
 //! Puppet name). Published prose is compacted locally, and two metadata keys
 //! with no runtime consumer (`outputSchema`, `title`) are not repeated in every
-//! model request. `additionalProperties:false` is likewise omitted: unknown
-//! keys are still refused by name at dispatch.
+//! model request. `additionalProperties:false` is published at the top level of every `inputSchema`; unknown keys are still refused by name at dispatch.
 
 use serde_json::{json, Value};
 

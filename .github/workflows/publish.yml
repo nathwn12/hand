@@ -91,8 +91,8 @@ jobs:
       - name: fileop IFileOperation integration (serial)
         run: cargo test --locked -p desktop-engine --lib fileop_ -- --test-threads=1
       - run: cargo test --locked -p desktop-engine -- --skip live_ --skip fileop_copy_and_move_round_trip_via_ifileoperation --skip fileop_rename_stays_in_one_directory_via_ifileoperation
-      - run: cargo test -p hand --test discovery
-      - run: cargo test -p hand --test no_steal
+      - run: cargo test --locked -p hand --test discovery
+      - run: cargo test --locked -p hand --test no_steal
       # Required capture-matrix rows: with HAND_MATRIX_REQUIRED=1 a private
       # desktop that cannot be created or proven fails typed naming the
       # missing rows instead of passing on SKIP.

@@ -125,7 +125,7 @@ fn server_info() -> Value {
 /// a second hand-maintained list going stale.
 fn instructions() -> String {
     let mut text = String::from(
-        "hand is a standalone MCP server. Browser: start with browser_snapshot for @eN refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Unknown tools return tool-level isError results by design. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: range 2000..600000, default 90000; desktop n/a.\nParameters (required | [optional]):\n",
+        "hand is a standalone MCP server. Browser: start with browser_snapshot for @eN refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Unknown tools return tool-level isError results by design. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: range 2000..600000, default 90000 unless HAND_TOOL_BUDGET_MS (or GLADIUS_TOOL_BUDGET_MS) override set; desktop n/a.\nParameters (required | [optional]):\n",
     );
     let catalog = catalog::combined_list();
     let Some(tools) = catalog["tools"].as_array() else {
@@ -1673,6 +1673,7 @@ mod tests {
             "outcome:unknown, retry:unsafe",
             "Verification is separate from delivery",
             "No telemetry or upload",
+            "default 90000 unless HAND_TOOL_BUDGET_MS",
         ] {
             assert!(
                 text.contains(needle),
