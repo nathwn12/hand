@@ -139,6 +139,10 @@ const IDX_CACHED_CONTROL_TYPE: usize = 53;
 const IDX_CACHED_NAME: usize = 55;
 const IDX_CACHED_AUTOMATION_ID: usize = 61;
 const IDX_CACHED_BOUNDING_RECT: usize = 75;
+/// Current/CachedIsOffscreen slots (windows 0.58/0.62 generated vtbls,
+/// calibrated +2 over the base-collapsed field index like the slots above).
+const IDX_CURRENT_IS_OFFSCREEN: usize = 38;
+const IDX_CACHED_IS_OFFSCREEN: usize = 70;
 /// UIAutomation property IDs (windows 0.58 generated constants).
 const UIA_BOUNDING_RECTANGLE_PROPERTY_ID: i32 = 30001;
 const UIA_CONTROL_TYPE_PROPERTY_ID: i32 = 30003;
@@ -879,6 +883,20 @@ fn source_rect(source: &Source, el: &Iface) -> Vec<i64> {
     }
 }
 
+fn source_is_offscreen(source: &Source, el: &Iface) -> Option<bool> {
+    match source {
+        Source::Raw { .. } => el_i32_at(el, IDX_CURRENT_IS_OFFSCREEN).map(|v| v != 0),
+        Source::Cached { .. } => el_i32_at(el, IDX_CACHED_IS_OFFSCREEN).map(|v| v != 0),
+    }
+}
+
+/// Walk offscreen flag: the UIA IsOffscreen property when readable
+/// (scrolled-out, virtualized and cloaked controls with a positive rect
+/// still report true), else the rect-area fallback.
+pub(crate) fn offscreen_flag(prop: Option<bool>, rect: [i64; 4]) -> bool {
+    prop.unwrap_or(rect[2] <= 0 || rect[3] <= 0)
+}
+
 fn source_invokable(source: &Source, el: &Iface) -> bool {
     match source {
         Source::Raw { .. } => el_invokable(el),
@@ -1038,7 +1056,14 @@ impl<'a> Walk<'a> {
                 PageAction::Skip => {}
                 PageAction::Collect => {
                     let rect = source_rect(&self.source, k);
-                    let offscreen = rect[2] <= 0 || rect[3] <= 0;
+                    let rect4 = [
+                        rect.first().copied().unwrap_or(0),
+                        rect.get(1).copied().unwrap_or(0),
+                        rect.get(2).copied().unwrap_or(0),
+                        rect.get(3).copied().unwrap_or(0),
+                    ];
+                    let offscreen =
+                        offscreen_flag(source_is_offscreen(&self.source, k), rect4);
                     let mut e = Map::new();
                     e.insert("win".to_string(), Value::from(self.win));
                     e.insert("role".to_string(), Value::from(role.clone()));
@@ -1057,7 +1082,7 @@ impl<'a> Walk<'a> {
                     );
                     e.insert(
                         "fp".to_string(),
-                        Value::from(crate::shot::element_fp(&role, &name, &aid, inv)),
+                        Value::from(crate::shot::element_fp(&role, &name, &aid, inv, rect4)),
                     );
                     self.entries.push(e);
                 }
@@ -1250,6 +1275,712 @@ fn uia_is_enabled_inner(hwnd: HWND, path: &str) -> Result<bool, String> {
         }
         Ok(v != 0)
     }
+}
+
+/// Parsed checks for assert_layout (the desktop mirror of the browser
+/// geometry vocabulary). `exists` defaults to true and is always emitted;
+/// every other check is emitted only when the caller names it. Pure input
+/// policy over JSON: no COM, unit-tested without a window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutBox {
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub w: Option<f64>,
+    pub h: Option<f64>,
+    pub tolerance: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutChecks {
+    pub expect_exists: bool,
+    pub enabled: Option<bool>,
+    pub in_window: Option<bool>,
+    pub offscreen: Option<bool>,
+    pub overlaps: Option<bool>,
+    pub expected_box: Option<LayoutBox>,
+}
+
+impl Default for LayoutChecks {
+    fn default() -> Self {
+        LayoutChecks {
+            expect_exists: true,
+            enabled: None,
+            in_window: None,
+            offscreen: None,
+            overlaps: None,
+            expected_box: None,
+        }
+    }
+}
+
+/// One assert_layout target: an element selector in the desktop_do
+/// grammar (name:/auto_id:/path:/ref:/key:, bare = name:), an optional
+/// index for an ambiguous selector, and an optional expect_fp
+/// fingerprint from a prior elements snapshot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutTarget {
+    pub selector: String,
+    pub expect_fp: Option<String>,
+    pub index: Option<i64>,
+}
+
+fn layout_bad(arg: &str, msg: String) -> (String, String) {
+    (arg.to_string(), msg)
+}
+
+/// Parse the checks object. Err is (arg, message) for the typed
+/// invalid_args reply; unknown keys refuse by name.
+pub fn parse_layout_checks(v: Option<&Value>) -> Result<LayoutChecks, (String, String)> {
+    let mut c = LayoutChecks::default();
+    let Some(v) = v.filter(|v| !v.is_null()) else {
+        return Ok(c);
+    };
+    let Some(obj) = v.as_object() else {
+        return Err(layout_bad(
+            "checks",
+            "assert_layout: 'checks' must be an object".to_string(),
+        ));
+    };
+    for (k, val) in obj {
+        match k.as_str() {
+            "exists" | "enabled" | "inWindow" | "offscreen" | "overlaps" => {
+                let Some(b) = val.as_bool() else {
+                    return Err(layout_bad(
+                        k,
+                        format!("assert_layout: check '{k}' must be boolean"),
+                    ));
+                };
+                match k.as_str() {
+                    "exists" => c.expect_exists = b,
+                    "enabled" => c.enabled = Some(b),
+                    "inWindow" => c.in_window = Some(b),
+                    "offscreen" => c.offscreen = Some(b),
+                    _ => c.overlaps = Some(b),
+                }
+            }
+            "box" => {
+                let Some(b) = val.as_object() else {
+                    return Err(layout_bad(
+                        "box",
+                        "assert_layout: check 'box' must be object {x,y,w,h,tolerance}"
+                            .to_string(),
+                    ));
+                };
+                let mut bx = LayoutBox {
+                    x: None,
+                    y: None,
+                    w: None,
+                    h: None,
+                    tolerance: 0.5,
+                };
+                for (bk, bv) in b {
+                    let slot = match bk.as_str() {
+                        "x" => &mut bx.x,
+                        "y" => &mut bx.y,
+                        "w" => &mut bx.w,
+                        "h" => &mut bx.h,
+                        "tolerance" => {
+                            let Some(n) = bv.as_f64().filter(|n| n.is_finite()) else {
+                                return Err(layout_bad(
+                                    "box",
+                                    format!("assert_layout: box field '{bk}' must be a finite number"),
+                                ));
+                            };
+                            if n < 0.0 {
+                                return Err(layout_bad(
+                                    "box",
+                                    "assert_layout: box tolerance must be >= 0".to_string(),
+                                ));
+                            }
+                            bx.tolerance = n;
+                            continue;
+                        }
+                        other => {
+                            return Err(layout_bad(
+                                "box",
+                                format!(
+                                    "assert_layout: unknown box field '{other}' (want x|y|w|h|tolerance)"
+                                ),
+                            ))
+                        }
+                    };
+                    let Some(n) = bv.as_f64().filter(|n| n.is_finite()) else {
+                        return Err(layout_bad(
+                            "box",
+                            format!("assert_layout: box field '{bk}' must be a finite number"),
+                        ));
+                    };
+                    *slot = Some(n);
+                }
+                c.expected_box = Some(bx);
+            }
+            other => {
+                return Err(layout_bad(
+                    other,
+                    format!("assert_layout: unknown check '{other}'"),
+                ))
+            }
+        }
+    }
+    Ok(c)
+}
+
+/// Parse the targets array: strings, or objects
+/// {selector|element, expect_fp?, index?}. Err is (arg, message).
+pub fn parse_layout_targets(v: &Value) -> Result<Vec<LayoutTarget>, (String, String)> {
+    let Some(arr) = v.as_array() else {
+        return Err(layout_bad(
+            "targets",
+            "assert_layout: 'targets' must be an array".to_string(),
+        ));
+    };
+    if arr.is_empty() {
+        return Err(layout_bad(
+            "targets",
+            "assert_layout: 'targets' must name at least one element".to_string(),
+        ));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for (i, item) in arr.iter().enumerate() {
+        match item {
+            Value::String(s) if !s.trim().is_empty() => out.push(LayoutTarget {
+                selector: s.clone(),
+                expect_fp: None,
+                index: None,
+            }),
+            Value::Object(o) => {
+                for k in o.keys() {
+                    if !["selector", "element", "expect_fp", "index"].contains(&k.as_str()) {
+                        return Err(layout_bad(
+                            "targets",
+                            format!(
+                                "assert_layout: targets[{i}] has unknown field '{k}' (want selector|expect_fp|index)"
+                            ),
+                        ));
+                    }
+                }
+                let sel = o
+                    .get("selector")
+                    .or_else(|| o.get("element"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        layout_bad(
+                            "targets",
+                            format!(
+                                "assert_layout: targets[{i}] needs a non-empty 'selector' string"
+                            ),
+                        )
+                    })?;
+                let expect_fp = match o.get("expect_fp") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) => Some(s.clone()),
+                    Some(_) => {
+                        return Err(layout_bad(
+                            "targets",
+                            format!(
+                                "assert_layout: targets[{i}] 'expect_fp' must be a string"
+                            ),
+                        ))
+                    }
+                };
+                let index = match o.get("index") {
+                    None | Some(Value::Null) => None,
+                    Some(n) => match n.as_i64() {
+                        Some(v) if v >= 0 => Some(v),
+                        _ => {
+                            return Err(layout_bad(
+                                "targets",
+                                format!(
+                                    "assert_layout: targets[{i}] 'index' must be an integer >= 0"
+                                ),
+                            ))
+                        }
+                    },
+                };
+                out.push(LayoutTarget {
+                    selector: sel.to_string(),
+                    expect_fp,
+                    index,
+                });
+            }
+            _ => {
+                return Err(layout_bad(
+                    "targets",
+                    format!(
+                        "assert_layout: targets[{i}] must be a selector string or an object"
+                    ),
+                ))
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn layout_entry_str(e: &Map<String, Value>, key: &str) -> String {
+    e.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+fn layout_entry_rect(e: &Map<String, Value>) -> [i64; 4] {
+    let r: Vec<i64> = match e.get("rect") {
+        Some(Value::Array(a)) => a.iter().map(|v| v.as_i64().unwrap_or(0)).collect(),
+        _ => Vec::new(),
+    };
+    [
+        r.first().copied().unwrap_or(0),
+        r.get(1).copied().unwrap_or(0),
+        r.get(2).copied().unwrap_or(0),
+        r.get(3).copied().unwrap_or(0),
+    ]
+}
+
+fn layout_candidate(e: &Map<String, Value>) -> Map<String, Value> {
+    let mut m = Map::new();
+    for k in ["name", "role", "auto_id", "ref", "fp"] {
+        m.insert(k.to_string(), Value::from(layout_entry_str(e, k)));
+    }
+    m.insert(
+        "rect".to_string(),
+        e.get("rect").cloned().unwrap_or(Value::from(vec![0, 0, 0, 0])),
+    );
+    m
+}
+
+/// The snapshot-local collision rule from desktop_do, as refusal text:
+/// when the chosen entry's fingerprint repeats in this walk, a positional
+/// selector cannot name one control.
+fn layout_collision(
+    entries: &[Map<String, Value>],
+    selector: &str,
+    kind: &str,
+    fp: &str,
+) -> Option<String> {
+    if fp.is_empty() {
+        return None;
+    }
+    let same = entries
+        .iter()
+        .filter(|e| layout_entry_str(e, "fp") == fp)
+        .count();
+    if same < 2 {
+        return None;
+    }
+    Some(format!(
+        "ambiguous {kind} \"{selector}\": fingerprint {fp} occurs {same} times in this fresh walk. {kind}: is snapshot-local and cannot name one control; fp is identity, not position, so expect_fp cannot disambiguate identical controls. Use name: with an explicit index, or a selector that matches one control."
+    ))
+}
+
+/// Outcome of resolving one selector against one walk.
+#[derive(Clone, Debug)]
+pub enum LayoutResolve {
+    Found(usize),
+    Missing,
+    Ambiguous(Vec<Map<String, Value>>),
+    Refused(String),
+}
+
+/// Resolve one selector over entries with the desktop_do grammar and
+/// precedence. Pure: the same walk the verdict reads.
+pub fn resolve_layout_entry(
+    entries: &[Map<String, Value>],
+    selector: &str,
+    index: Option<i64>,
+) -> LayoutResolve {
+    let s = selector.trim();
+    let (role_prefix, body) = crate::shot::split_role_prefix(s);
+    let (kind, val) = if role_prefix.is_some() && body.trim().is_empty() {
+        ("role".to_string(), String::new())
+    } else {
+        match body.find(':') {
+            Some(p) => (
+                body[..p].trim().to_lowercase(),
+                body[p + 1..].trim().to_string(),
+            ),
+            None => ("name".to_string(), body.to_string()),
+        }
+    };
+    if !["name", "auto_id", "autoid", "automationid", "id", "path", "ref", "key", "role"]
+        .contains(&kind.as_str())
+    {
+        return LayoutResolve::Refused(format!(
+            "unknown element selector kind \"{kind}\" (want name:|auto_id:|path:|ref:|key:) or role:<Role>[;<body>]{}",
+            match role_prefix {
+                Some(r) if !r.is_empty() => format!(" (role \"{r}\")"),
+                _ => String::new(),
+            }
+        ));
+    }
+    let mut hits: Vec<usize> = if kind == "role" {
+        (0..entries.len()).collect()
+    } else if kind == "path" {
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| layout_entry_str(e, "path") == val)
+            .map(|(i, _)| i)
+            .collect()
+    } else if ["auto_id", "autoid", "automationid", "id"].contains(&kind.as_str()) {
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| layout_entry_str(e, "auto_id") == val)
+            .map(|(i, _)| i)
+            .collect()
+    } else if kind == "name" {
+        let exact: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| layout_entry_str(e, "name") == val)
+            .map(|(i, _)| i)
+            .collect();
+        if exact.is_empty() {
+            let low = val.to_lowercase();
+            entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| layout_entry_str(e, "name").to_lowercase().contains(&low))
+                .map(|(i, _)| i)
+                .collect()
+        } else {
+            exact
+        }
+    } else {
+        let keys = crate::shot::element_keys(entries);
+        let fp = if kind == "key" {
+            val.split('#').next().unwrap_or("").to_string()
+        } else {
+            entries
+                .iter()
+                .find(|e| layout_entry_str(e, "ref") == val)
+                .map(|e| layout_entry_str(e, "fp"))
+                .unwrap_or_default()
+        };
+        if let Some(msg) = layout_collision(entries, s, &kind, &fp) {
+            return LayoutResolve::Refused(msg);
+        }
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| {
+                if kind == "ref" {
+                    layout_entry_str(e, "ref") == val
+                } else {
+                    keys.get(*i).is_some_and(|k| k == &val)
+                }
+            })
+            .map(|(i, _)| i)
+            .collect()
+    };
+    if let Some(role) = role_prefix {
+        if !role.is_empty() {
+            hits.retain(|&i| crate::shot::entry_matches(&entries[i], None, Some(role)));
+        }
+    }
+    if hits.is_empty() {
+        return LayoutResolve::Missing;
+    }
+    let chosen = match index {
+        None => {
+            if hits.len() > 1 {
+                return LayoutResolve::Ambiguous(
+                    hits.iter().map(|&i| layout_candidate(&entries[i])).collect(),
+                );
+            }
+            hits[0]
+        }
+        Some(n) => {
+            if n < 0 || n as usize >= hits.len() {
+                return LayoutResolve::Refused(format!(
+                    "element index {n} out of range: {} element(s) match \"{s}\"",
+                    hits.len()
+                ));
+            }
+            hits[n as usize]
+        }
+    };
+    if kind == "path" || ["auto_id", "autoid", "automationid", "id"].contains(&kind.as_str()) {
+        let fp = layout_entry_str(&entries[chosen], "fp");
+        if let Some(msg) = layout_collision(entries, s, &kind, &fp) {
+            return LayoutResolve::Refused(msg);
+        }
+    }
+    LayoutResolve::Found(chosen)
+}
+
+/// Verdict outcome: either the boolean verdict with per-check detail, or the
+/// first typed refusal (stale_ref / ambiguous / refused selector), which
+/// the caller returns as a tool error instead of a verdict.
+#[derive(Clone, Debug)]
+pub enum LayoutOutcome {
+    Verdict {
+        pass: bool,
+        checks: Vec<Value>,
+        targets: Vec<Value>,
+    },
+    StaleRef {
+        selector: String,
+        expected: String,
+        actual: String,
+    },
+    Ambiguous {
+        selector: String,
+        candidates: Vec<Map<String, Value>>,
+    },
+    Refused {
+        selector: String,
+        error: String,
+    },
+}
+
+fn layout_push(
+    out: &mut Vec<Value>,
+    target: &str,
+    check: &str,
+    pass: bool,
+    expected: Value,
+    actual: Value,
+    delta: Option<f64>,
+) {
+    out.push(serde_json::json!({
+        "target": target, "check": check, "pass": pass,
+        "expected": expected, "actual": actual, "delta": delta,
+    }));
+}
+
+fn rects_overlap(a: [i64; 4], b: [i64; 4]) -> bool {
+    a[2] > 0
+        && a[3] > 0
+        && b[2] > 0
+        && b[3] > 0
+        && a[0] < b[0].saturating_add(b[2])
+        && b[0] < a[0].saturating_add(a[2])
+        && a[1] < b[1].saturating_add(b[3])
+        && b[1] < a[1].saturating_add(a[3])
+}
+
+/// Evaluate every check over one fresh walk. window_rect is the locked
+/// window as [x,y,w,h] screen pixels; an entry's enabled field (bool or
+/// null, absent = unreadable) is read as-is, never guessed. Pure geometry:
+/// no COM beyond the caller's walk.
+pub fn evaluate_layout(
+    entries: &[Map<String, Value>],
+    targets: &[LayoutTarget],
+    checks: &LayoutChecks,
+    window_rect: [i64; 4],
+) -> LayoutOutcome {
+    let mut results: Vec<Value> = Vec::new();
+    let mut views: Vec<Value> = Vec::new();
+    let mut found_rects: Vec<(String, usize, [i64; 4])> = Vec::new();
+    for t in targets {
+        let label = t.selector.clone();
+        let idx = match resolve_layout_entry(entries, &label, t.index) {
+            LayoutResolve::Found(i) => i,
+            LayoutResolve::Missing => {
+                layout_push(
+                    &mut results,
+                    &label,
+                    "exists",
+                    !checks.expect_exists,
+                    Value::from(checks.expect_exists),
+                    Value::from(false),
+                    None,
+                );
+                views.push(serde_json::json!({
+                    "target": label, "found": false, "ref": Value::Null,
+                    "path": Value::Null, "fp": Value::Null, "key": Value::Null,
+                    "role": Value::Null, "name": Value::Null, "auto_id": Value::Null,
+                    "rect": Value::Null, "enabled": Value::Null,
+                    "offscreen": Value::Null, "inWindow": Value::Null,
+                }));
+                continue;
+            }
+            LayoutResolve::Ambiguous(cands) => {
+                return LayoutOutcome::Ambiguous {
+                    selector: label,
+                    candidates: cands,
+                }
+            }
+            LayoutResolve::Refused(msg) => {
+                return LayoutOutcome::Refused {
+                    selector: label,
+                    error: msg,
+                }
+            }
+        };
+        let e = &entries[idx];
+        let fp = layout_entry_str(e, "fp");
+        if let Some(want) = &t.expect_fp {
+            if want.trim().is_empty() || *want != fp {
+                return LayoutOutcome::StaleRef {
+                    selector: label,
+                    expected: want.clone(),
+                    actual: fp,
+                };
+            }
+        }
+        let rect = layout_entry_rect(e);
+        let has_area = rect[2] > 0 && rect[3] > 0;
+        let offscreen = e
+            .get("offscreen")
+            .and_then(Value::as_bool)
+            .unwrap_or(!has_area);
+        let overshoot = [
+            window_rect[0] - rect[0],
+            window_rect[1] - rect[1],
+            rect[0].saturating_add(rect[2]) - window_rect[0].saturating_add(window_rect[2]),
+            rect[1].saturating_add(rect[3]) - window_rect[1].saturating_add(window_rect[3]),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        let in_window = has_area && overshoot <= 0;
+        let enabled = e.get("enabled").and_then(Value::as_bool);
+        if !found_rects.iter().any(|(_, i, _)| *i == idx) {
+            found_rects.push((label.clone(), idx, rect));
+        }
+        views.push(serde_json::json!({
+            "target": label, "found": true,
+            "ref": e.get("ref").cloned().unwrap_or(Value::Null),
+            "path": e.get("path").cloned().unwrap_or(Value::Null),
+            "fp": e.get("fp").cloned().unwrap_or(Value::Null),
+            "key": e.get("key").cloned().unwrap_or(Value::Null),
+            "role": e.get("role").cloned().unwrap_or(Value::Null),
+            "name": e.get("name").cloned().unwrap_or(Value::Null),
+            "auto_id": e.get("auto_id").cloned().unwrap_or(Value::Null),
+            "rect": e.get("rect").cloned().unwrap_or(Value::Null),
+            "enabled": enabled.map(Value::from).unwrap_or(Value::Null),
+            "offscreen": Value::from(offscreen),
+            "inWindow": Value::from(in_window),
+        }));
+        layout_push(
+            &mut results,
+            &label,
+            "exists",
+            checks.expect_exists,
+            Value::from(checks.expect_exists),
+            Value::from(true),
+            None,
+        );
+        if let Some(want) = checks.enabled {
+            layout_push(
+                &mut results,
+                &label,
+                "enabled",
+                enabled == Some(want),
+                Value::from(want),
+                enabled.map(Value::from).unwrap_or(Value::Null),
+                None,
+            );
+        }
+        if let Some(want) = checks.in_window {
+            layout_push(
+                &mut results,
+                &label,
+                "inWindow",
+                in_window == want,
+                serde_json::json!(want),
+                serde_json::json!({
+                    "inWindow": in_window, "hasArea": has_area,
+                    "rect": rect, "window": window_rect,
+                    "overshoot": overshoot.max(0),
+                }),
+                Some(overshoot.max(0) as f64),
+            );
+        }
+        if let Some(want) = checks.offscreen {
+            layout_push(
+                &mut results,
+                &label,
+                "offscreen",
+                offscreen == want,
+                Value::from(want),
+                Value::from(offscreen),
+                None,
+            );
+        }
+        if let Some(spec) = &checks.expected_box {
+            let measured = [
+                rect[0] as f64,
+                rect[1] as f64,
+                rect[2] as f64,
+                rect[3] as f64,
+            ];
+            let wants = [spec.x, spec.y, spec.w, spec.h];
+            let mut pass = has_area;
+            let mut delta = 0.0f64;
+            for (got, want) in measured.iter().zip(wants.iter()) {
+                if let Some(w) = want {
+                    let d = got - w;
+                    pass &= d.abs() <= spec.tolerance;
+                    if d.abs() > delta.abs() {
+                        delta = d;
+                    }
+                }
+            }
+            let mut expected = Map::new();
+            for (k, want) in [
+                ("x", spec.x),
+                ("y", spec.y),
+                ("w", spec.w),
+                ("h", spec.h),
+            ] {
+                if let Some(w) = want {
+                    expected.insert(k.to_string(), serde_json::json!(w));
+                }
+            }
+            expected.insert("tolerance".to_string(), serde_json::json!(spec.tolerance));
+            layout_push(
+                &mut results,
+                &label,
+                "box",
+                pass,
+                Value::Object(expected),
+                serde_json::json!({
+                    "x": measured[0], "y": measured[1],
+                    "w": measured[2], "h": measured[3],
+                }),
+                Some(delta),
+            );
+        }
+    }
+    if let Some(want) = checks.overlaps {
+        let mut pairs: Vec<Value> = Vec::new();
+        for i in 0..found_rects.len() {
+            for j in (i + 1)..found_rects.len() {
+                if rects_overlap(found_rects[i].2, found_rects[j].2) {
+                    pairs.push(serde_json::json!([found_rects[i].0, found_rects[j].0]));
+                }
+            }
+        }
+        let any = !pairs.is_empty();
+        layout_push(
+            &mut results,
+            "*",
+            "overlaps",
+            any == want,
+            Value::from(want),
+            serde_json::json!({"overlapping": any, "pairs": pairs}),
+            None,
+        );
+    }
+    let pass = !results.is_empty()
+        && results
+            .iter()
+            .all(|c| c.get("pass").and_then(Value::as_bool).unwrap_or(false));
+    LayoutOutcome::Verdict {
+        pass,
+        checks: results,
+        targets: views,
+    }
+}
+
+/// The fresh whole-tree walk assert_layout reads: the uncapped UIA walk,
+/// or the Win32 fallback element_model serves when UIA yields nothing.
+/// Returns entries, backend, truncated and depth-capped as reported.
+pub fn layout_walk(hwnd: HWND, max_depth: i64) -> (Vec<Map<String, Value>>, String, bool, bool) {
+    let m = crate::shot::cached_model(hwnd, max_depth);
+    let dcapped = m.detail.get("depth_capped").and_then(Value::as_bool).unwrap_or(false);
+    (m.entries.clone(), m.backend.clone(), m.truncated, dcapped)
 }
 
 /// Shared path-walk resolver: follow `path` (`"0.1.2"`) from `el` through
@@ -1825,8 +2556,8 @@ fn verify_identity(el: &Iface, expected: &ExpectedElement) -> Result<(), String>
     let name = el_name(el);
     let aid = el_aid(el);
     let inv = el_invokable(el);
-    let fp = crate::shot::element_fp(&role, &name, &aid, inv);
     let rect = el_rect(el);
+    let fp = crate::shot::element_fp(&role, &name, &aid, inv, [rect.first().copied().unwrap_or(0), rect.get(1).copied().unwrap_or(0), rect.get(2).copied().unwrap_or(0), rect.get(3).copied().unwrap_or(0)]);
     let fp_ok = expected.fp.is_empty() || fp == expected.fp;
     let fields_ok = role == expected.role && name == expected.name && aid == expected.auto_id;
     let rect_ok = expected.rect.is_empty() || rect == expected.rect;
@@ -2601,6 +3332,285 @@ mod tests {
         assert_eq!(expand_state_name(99), "Unknown");
     }
 
+
+    fn layout_entry(
+        name: &str,
+        aid: &str,
+        path: &str,
+        rect: [i64; 4],
+        fp: &str,
+        enabled: Option<bool>,
+    ) -> Map<String, Value> {
+        let mut e = Map::new();
+        e.insert("role".to_string(), Value::from("Button"));
+        e.insert("name".to_string(), Value::from(name));
+        e.insert("auto_id".to_string(), Value::from(aid));
+        e.insert(
+            "rect".to_string(),
+            Value::from(rect.iter().map(|v| Value::from(*v)).collect::<Vec<_>>()),
+        );
+        e.insert(
+            "offscreen".to_string(),
+            Value::from(rect[2] <= 0 || rect[3] <= 0),
+        );
+        e.insert("invokable".to_string(), Value::from(true));
+        e.insert("path".to_string(), Value::from(path));
+        e.insert("ref".to_string(), Value::from(format!("42.{path}")));
+        e.insert("fp".to_string(), Value::from(fp));
+        e.insert(
+            "enabled".to_string(),
+            enabled.map(Value::from).unwrap_or(Value::Null),
+        );
+        e
+    }
+
+    fn layout_target(selector: &str) -> LayoutTarget {
+        LayoutTarget {
+            selector: selector.to_string(),
+            expect_fp: None,
+            index: None,
+        }
+    }
+
+    #[test]
+    fn layout_checks_parse_defaults_and_refuse_unknown() {
+        let d = parse_layout_checks(None).unwrap();
+        assert!(d.expect_exists && d.enabled.is_none() && d.expected_box.is_none());
+        let c = parse_layout_checks(Some(&serde_json::json!({
+            "exists": false, "enabled": true, "inWindow": true,
+            "offscreen": false, "overlaps": false,
+            "box": {"w": 80, "tolerance": 2}
+        })))
+        .unwrap();
+        assert!(!c.expect_exists && c.enabled == Some(true) && c.in_window == Some(true));
+        assert_eq!(c.expected_box.as_ref().unwrap().w, Some(80.0));
+        assert_eq!(c.expected_box.as_ref().unwrap().tolerance, 2.0);
+        let (arg, _) = parse_layout_checks(Some(&serde_json::json!({"bogus": true}))).unwrap_err();
+        assert_eq!(arg, "bogus");
+        let (arg, _) = parse_layout_checks(Some(&serde_json::json!({"exists": 1}))).unwrap_err();
+        assert_eq!(arg, "exists");
+        let (arg, _) =
+            parse_layout_checks(Some(&serde_json::json!({"box": {"tolerance": -1}}))).unwrap_err();
+        assert_eq!(arg, "box");
+        let (arg, _) = parse_layout_checks(Some(&serde_json::json!({"box": {"z": 1}}))).unwrap_err();
+        assert_eq!(arg, "box");
+    }
+
+    #[test]
+    fn layout_targets_parse_strings_and_objects() {
+        let ts = parse_layout_targets(&serde_json::json!([
+            "name:OK",
+            {"selector": "auto_id:cancel", "expect_fp": "abc", "index": 0},
+            {"element": "path:0.1"}
+        ]))
+        .unwrap();
+        assert_eq!(ts.len(), 3);
+        assert_eq!(ts[1].expect_fp.as_deref(), Some("abc"));
+        assert_eq!(ts[1].index, Some(0));
+        assert_eq!(ts[2].selector, "path:0.1");
+        assert!(parse_layout_targets(&serde_json::json!([])).is_err());
+        assert!(parse_layout_targets(&serde_json::json!([{"index": 0}])).is_err());
+        assert!(parse_layout_targets(&serde_json::json!([{"selector": "x", "bogus": 1}])).is_err());
+        assert!(parse_layout_targets(&serde_json::json!([{"selector": "x", "index": -1}])).is_err());
+        assert!(parse_layout_targets(&Value::from(3)).is_err());
+    }
+
+    #[test]
+    fn layout_verdict_covers_exists_enabled_box_inwindow_offscreen() {
+        let entries = vec![
+            layout_entry("OK", "ok", "0", [110, 120, 80, 24], "fp-ok", Some(true)),
+            layout_entry("Far", "far", "1", [900, 900, 10, 10], "fp-far", None),
+            layout_entry("Flat", "flat", "2", [100, 100, 0, 0], "fp-flat", Some(false)),
+        ];
+        let checks = parse_layout_checks(Some(&serde_json::json!({
+            "enabled": true, "inWindow": true, "offscreen": false,
+            "box": {"x": 111, "w": 80, "tolerance": 2}
+        })))
+        .unwrap();
+        let out = evaluate_layout(
+            &entries,
+            &[layout_target("name:OK")],
+            &checks,
+            [100, 100, 400, 300],
+        );
+        let LayoutOutcome::Verdict { pass, checks: cs, .. } = out else {
+            panic!("expected verdict");
+        };
+        assert!(pass, "all checks must pass: {cs:?}");
+        let kinds: Vec<&str> = cs.iter().map(|c| c["check"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["exists", "enabled", "inWindow", "offscreen", "box"]);
+
+        let out = evaluate_layout(
+            &entries,
+            &[layout_target("name:Far"), layout_target("name:Flat")],
+            &checks,
+            [100, 100, 400, 300],
+        );
+        let LayoutOutcome::Verdict { pass, checks: cs, .. } = out else {
+            panic!("expected verdict");
+        };
+        assert!(!pass, "unreadable enabled and outside window must fail: {cs:?}");
+
+        let miss = parse_layout_checks(Some(&serde_json::json!({"exists": false}))).unwrap();
+        let out = evaluate_layout(&entries, &[layout_target("name:Nope")], &miss, [0, 0, 9, 9]);
+        let LayoutOutcome::Verdict { pass, .. } = out else {
+            panic!("expected verdict");
+        };
+        assert!(pass, "missing with exists:false must pass");
+    }
+
+    #[test]
+    fn layout_box_tolerance_and_delta_are_reported() {
+        let entries = vec![layout_entry("OK", "ok", "0", [110, 120, 80, 24], "fp-ok", Some(true))];
+        let checks = parse_layout_checks(Some(&serde_json::json!({
+            "box": {"x": 100, "y": 120, "w": 80, "h": 24, "tolerance": 5}
+        })))
+        .unwrap();
+        let LayoutOutcome::Verdict { pass, checks: cs, .. } =
+            evaluate_layout(&entries, &[layout_target("OK")], &checks, [0, 0, 999, 999])
+        else {
+            panic!("expected verdict");
+        };
+        assert!(!pass);
+        let bx = cs.iter().find(|c| c["check"] == "box").unwrap();
+        assert_eq!(bx["delta"], serde_json::json!(10.0));
+        assert_eq!(bx["actual"]["x"], serde_json::json!(110.0));
+    }
+
+    #[test]
+    fn layout_overlaps_reports_pairs_and_stale_fp_refuses() {
+        let entries = vec![
+            layout_entry("A", "a", "0", [100, 100, 50, 50], "fp-a", Some(true)),
+            layout_entry("B", "b", "1", [120, 120, 50, 50], "fp-b", Some(true)),
+            layout_entry("C", "c", "2", [300, 300, 10, 10], "fp-c", Some(true)),
+        ];
+        let checks = parse_layout_checks(Some(&serde_json::json!({"overlaps": true}))).unwrap();
+        let LayoutOutcome::Verdict { pass, checks: cs, .. } = evaluate_layout(
+            &entries,
+            &[layout_target("name:A"), layout_target("name:B"), layout_target("name:C")],
+            &checks,
+            [0, 0, 999, 999],
+        ) else {
+            panic!("expected verdict");
+        };
+        assert!(pass, "A/B overlap must satisfy overlaps:true: {cs:?}");
+        let ov = cs.iter().find(|c| c["check"] == "overlaps").unwrap();
+        assert_eq!(ov["actual"]["pairs"][0][0], serde_json::json!("name:A"));
+        assert_eq!(ov["actual"]["pairs"][0][1], serde_json::json!("name:B"));
+
+        let stale = LayoutTarget {
+            selector: "name:A".to_string(),
+            expect_fp: Some("fp-old".to_string()),
+            index: None,
+        };
+        match evaluate_layout(&entries, &[stale], &checks, [0, 0, 9, 9]) {
+            LayoutOutcome::StaleRef { expected, actual, .. } => {
+                assert_eq!(expected, "fp-old");
+                assert_eq!(actual, "fp-a");
+            }
+            other => panic!("expected stale_ref, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn layout_resolve_ambiguous_collision_and_index() {
+        let entries = vec![
+            layout_entry("Dup", "d1", "0", [100, 100, 10, 10], "fp-dup", Some(true)),
+            layout_entry("Dup", "d2", "1", [200, 100, 10, 10], "fp-dup", Some(true)),
+        ];
+        match resolve_layout_entry(&entries, "name:Dup", None) {
+            LayoutResolve::Ambiguous(c) => assert_eq!(c.len(), 2),
+            other => panic!("expected ambiguous, got: {other:?}"),
+        }
+        assert!(matches!(
+            resolve_layout_entry(&entries, "name:Dup", Some(1)),
+            LayoutResolve::Found(1)
+        ));
+        match resolve_layout_entry(&entries, "path:1", None) {
+            LayoutResolve::Refused(m) => assert!(m.contains("occurs 2 times"), "{m}"),
+            other => panic!("expected collision refusal, got: {other:?}"),
+        }
+        assert!(matches!(
+            resolve_layout_entry(&entries, "bogus:x", None),
+            LayoutResolve::Refused(_)
+        ));
+        assert!(matches!(
+            resolve_layout_entry(&entries, "name:None", None),
+            LayoutResolve::Missing
+        ));
+    }
+    #[test]
+    fn layout_role_prefix_parity_with_desktop_do() {
+        let mut entries = vec![
+            layout_entry("Field", "f0", "0", [100, 100, 10, 10], "fp-text", Some(true)),
+            layout_entry("Field", "f1", "1", [200, 100, 10, 10], "fp-combo", Some(true)),
+            layout_entry("Field", "f2", "2", [300, 100, 10, 10], "fp-edit", Some(true)),
+            layout_entry("Field", "f3", "3", [400, 100, 10, 10], "fp-edit2", Some(true)),
+        ];
+        for (e, role) in entries.iter_mut().zip(["Text", "ComboBox", "Edit", "Edit"]) {
+            e.insert("role".to_string(), Value::from(role));
+        }
+        assert!(matches!(
+            resolve_layout_entry(&entries, "role:ComboBox;name:Field", None),
+            LayoutResolve::Found(1)
+        ));
+        assert!(matches!(
+            resolve_layout_entry(&entries, "ROLE:comboBOX;name:Field", None),
+            LayoutResolve::Found(1)
+        ));
+        match resolve_layout_entry(&entries, "role:Edit;name:Field", None) {
+            LayoutResolve::Ambiguous(c) => assert_eq!(c.len(), 2),
+            other => panic!("expected ambiguous for two same-role Edits, got: {other:?}"),
+        }
+        match resolve_layout_entry(&entries, "role:Edit", None) {
+            LayoutResolve::Ambiguous(c) => assert_eq!(c.len(), 2),
+            other => panic!("expected ambiguous for bare role:Edit, got: {other:?}"),
+        }
+        assert!(matches!(
+            resolve_layout_entry(&entries, "role:Edit;name:Field", Some(1)),
+            LayoutResolve::Found(3)
+        ));
+        match resolve_layout_entry(&entries, "role:Edit;bogus:Field", None) {
+            LayoutResolve::Refused(m) => {
+                assert!(m.contains("unknown element selector kind"), "{m}");
+                assert!(m.contains("bogus"), "{m}");
+                assert!(m.contains("Edit"), "{m}");
+            }
+            other => panic!("expected refusal naming the role, got: {other:?}"),
+        }
+        match resolve_layout_entry(&entries, "name:Field", None) {
+            LayoutResolve::Ambiguous(c) => assert_eq!(c.len(), 4),
+            other => panic!("expected plain name: to stay ambiguous, got: {other:?}"),
+        }
+    }
+    #[test]
+    fn offscreen_flag_prefers_uia_property_over_rect_area() {
+        assert!(offscreen_flag(Some(true), [100, 100, 80, 24]));
+        assert!(!offscreen_flag(Some(false), [100, 100, 80, 24]));
+        assert!(offscreen_flag(None, [100, 100, 0, 24]));
+        assert!(offscreen_flag(None, [100, 100, 80, 0]));
+        assert!(!offscreen_flag(None, [100, 100, 80, 24]));
+    }
+
+    #[test]
+    fn layout_empty_expect_fp_is_a_stale_mismatch_not_a_skip() {
+        let entries = vec![layout_entry("A", "a", "0", [100, 100, 50, 50], "fp-a", Some(true))];
+        let checks = LayoutChecks::default();
+        for want in ["", "   "] {
+            let t = LayoutTarget {
+                selector: "name:A".to_string(),
+                expect_fp: Some(want.to_string()),
+                index: None,
+            };
+            match evaluate_layout(&entries, &[t], &checks, [0, 0, 999, 999]) {
+                LayoutOutcome::StaleRef { expected, actual, .. } => {
+                    assert_eq!(expected, want);
+                    assert_eq!(actual, "fp-a");
+                }
+                other => panic!("supplied-empty expect_fp {want:?} must refuse stale_ref, got: {other:?}"),
+            }
+        }
+    }
     #[test]
     fn scroll_pattern_args_map_sign_to_small_step() {
         assert_eq!(scroll_pattern_args("v", 1), Ok((2, 4)));

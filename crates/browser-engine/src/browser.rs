@@ -598,6 +598,7 @@ pub struct SnapshotCache {
 /// context-scoped tool call. `session` is the child session that reads and
 /// evaluates on that page; the legacy page session is untouched.
 pub struct ContextPage {
+    pub browser_context_id: String,
     pub context: String,
     pub target: String,
     pub session: String,
@@ -1071,6 +1072,7 @@ impl Browser {
             }
         };
         Ok(ContextPage {
+            browser_context_id: context_id.clone(),
             context: name.to_string(),
             target,
             session,

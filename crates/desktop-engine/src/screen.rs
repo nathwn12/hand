@@ -34,7 +34,8 @@ pub struct ShotArgs {
     pub elements: bool,
     /// Optional absolute path: the exact encoded bytes are also written to
     /// this path (parent dirs created) and the payload gains
-    /// `out:{path,bytes,fmt}`. PNG when `out` is set and `fmt` is omitted
+    /// `out:{path,bytes,fmt,sha256}`. An existing target refuses unless the
+    /// overwrite entry points are used with overwrite=true. PNG when `out` is set and `fmt` is omitted
     /// (a diff needs lossless pixels). The inline image still returns.
     pub out: Option<String>,
     /// Structured target lock (object or selector string); wins over
@@ -634,6 +635,11 @@ pub fn screenshot_window(a: &ShotArgs) -> String {
 /// One capture of one explicit frame, through the same handler the tool uses.
 /// A client request never silently falls back to the window frame.
 pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String {
+    screenshot_window_with_frame_overwrite(a, frame, false)
+}
+
+/// Window capture whose out write may clobber an existing file only when overwrite is true.
+pub fn screenshot_window_with_frame_overwrite(a: &ShotArgs, frame: CaptureFrame, overwrite: bool) -> String {
     use windows_sys::Win32::Foundation::HWND;
     let witness = RestoreWitness::begin();
     if no_steal_violated() {
@@ -641,6 +647,11 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
             "error: no_steal_violation: the no-steal evidence check failed (banned pointer/foreground import or unreadable import table); refusing to return pixels"
                 .to_string(),
         ]);
+    }
+    if let Some(path) = a.out.as_deref() {
+        if let Err(e) = crate::cap::check_out_overwrite(path, overwrite) {
+            return shot_err_restore(&witness, vec![e]);
+        }
     }
     let spec_v: Option<Value> = match (a.target.as_ref(), a.window.as_ref()) {
         (Some(v), _) => Some(v.clone()),
@@ -808,8 +819,8 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
     let scaled = (iw, ih) != (src_w, src_h);
     let out_obj: Option<Map<String, Value>> = match a.out.as_deref() {
         None => None,
-        Some(path) => match crate::cap::write_bytes_out(path, &data) {
-            Ok(()) => Some(crate::cap::out_object(path, data.len(), &f)),
+        Some(path) => match crate::cap::write_bytes_out_overwrite(path, &data, overwrite) {
+            Ok(sha) => Some(crate::cap::out_object_with_sha(path, data.len(), &f, &sha)),
             Err(e) => return shot_err_restore(&witness, vec![e]),
         },
     };
@@ -1033,13 +1044,10 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
     } else {
         "image/jpeg"
     };
-    let mut blocks = vec![
-        image_block(
-            &base64::engine::general_purpose::STANDARD.encode(&data),
-            mime,
-        ),
-        text_block(&crate::py_dumps(&Value::Object(cmap.clone()))),
-    ];
+    let mut blocks = vec![text_block(&crate::py_dumps(&Value::Object(cmap.clone())))];
+    if a.out.is_none() {
+        blocks.insert(0, image_block(&base64::engine::general_purpose::STANDARD.encode(&data), mime));
+    }
     if a.elements {
         if let Err(e) = revalidate_locked(&locked) {
             return shot_err_restore(&witness, vec![format!("error: {}", e)]);
@@ -1116,6 +1124,11 @@ fn foreground_window() -> HWND {
 }
 
 pub fn screenshot_desktop(a: &ShotArgs) -> String {
+    screenshot_desktop_overwrite(a, false)
+}
+
+/// Desktop capture whose out write may clobber an existing file only when overwrite is true.
+pub fn screenshot_desktop_overwrite(a: &ShotArgs, overwrite: bool) -> String {
     let fg_at_entry = foreground_window();
     let witness = RestoreWitness::begin();
     if no_steal_violated() {
@@ -1123,6 +1136,11 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
             "error: no_steal_violation: the no-steal evidence check failed (banned pointer/foreground import or unreadable import table); refusing to return pixels"
                 .to_string(),
         ]);
+    }
+    if let Some(path) = a.out.as_deref() {
+        if let Err(e) = crate::cap::check_out_overwrite(path, overwrite) {
+            return shot_err_restore(&witness, vec![e]);
+        }
     }
     let (vx, vy, vr, vb) = virtual_rect();
     let mons = display_monitors();
@@ -1406,8 +1424,8 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
     let scaled = (iw, ih) != (sw as i64, sh as i64);
     let out_obj: Option<Map<String, Value>> = match a.out.as_deref() {
         None => None,
-        Some(path) => match crate::cap::write_bytes_out(path, &data) {
-            Ok(()) => Some(crate::cap::out_object(path, data.len(), &f)),
+        Some(path) => match crate::cap::write_bytes_out_overwrite(path, &data, overwrite) {
+            Ok(sha) => Some(crate::cap::out_object_with_sha(path, data.len(), &f, &sha)),
             Err(e) => return shot_err_restore(&witness, vec![e]),
         },
     };
@@ -1537,13 +1555,10 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
     } else {
         "image/jpeg"
     };
-    let mut blocks = vec![
-        image_block(
-            &base64::engine::general_purpose::STANDARD.encode(&data),
-            mime,
-        ),
-        text_block(&crate::py_dumps(&Value::Object(cmap.clone()))),
-    ];
+    let mut blocks = vec![text_block(&crate::py_dumps(&Value::Object(cmap.clone())))];
+    if a.out.is_none() {
+        blocks.insert(0, image_block(&base64::engine::general_purpose::STANDARD.encode(&data), mime));
+    }
     if let Some(fg) = elements_hwnd {
         blocks.push(text_block(&elements_block(fg)));
     }
@@ -1555,16 +1570,35 @@ pub fn dispatch_screenshot(a: &ShotArgs) -> String {
 }
 
 pub fn dispatch_screenshot_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String {
+    dispatch_screenshot_with_frame_overwrite(a, frame, false)
+}
+
+pub fn dispatch_screenshot_with_frame_overwrite(a: &ShotArgs, frame: CaptureFrame, overwrite: bool) -> String {
     if a.window.is_some() || a.target.is_some() {
-        screenshot_window_with_frame(a, frame)
+        screenshot_window_with_frame_overwrite(a, frame, overwrite)
     } else {
-        screenshot_desktop(a)
+        screenshot_desktop_overwrite(a, overwrite)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn existing_out_refuses_before_capture_without_overwrite() {
+        let dir = std::env::temp_dir().join(format!("puppet-screen-out-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("exists.png");
+        std::fs::write(&path, b"keep").expect("seed");
+        let p = path.to_string_lossy().to_string();
+        let out = screenshot_window_with_frame_overwrite(&ShotArgs { element: None, allow_blank: false, display: -1, region: None, window: None, max_px: None, fmt: "png".to_string(), quality: None, grid: false, allow_crop_fallback: false, elements: false, target: None, out: Some(p.clone()), privacy_masks: vec![] }, CaptureFrame::Window, false);
+        assert!(out.contains("bad_out") && out.contains("refusing to overwrite"), "typed refusal, got: {out}");
+        assert_eq!(std::fs::read(&path).expect("read back"), b"keep");
+        let out2 = screenshot_desktop_overwrite(&ShotArgs { element: None, allow_blank: false, display: -1, region: None, window: None, max_px: None, fmt: "png".to_string(), quality: None, grid: false, allow_crop_fallback: false, elements: false, target: None, out: Some(p.clone()), privacy_masks: vec![] }, false);
+        assert!(out2.contains("refusing to overwrite"), "desktop refusal, got: {out2}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn pristine_default_omits_max_px_and_reports_native_pixels() {
         let _g = crate::fixture::desktop();

@@ -11,8 +11,9 @@
 //!   overlapping pair for each match of a selector or ref list.
 //!
 //! Every measured value comes from the engine: `DOM.getBoxModel` /
-//! `DOM.getContentQuads` for boxes (page coordinates, converted to viewport
-//! coordinates by the live scroll offset) and `Runtime.evaluate` for
+//! `DOM.getContentQuads` for boxes (Chrome's border quad is viewport-relative,
+//! so the live scroll offset is added to reach page coordinates and removed
+//! again for the viewport box) and `Runtime.evaluate` for
 //! `getBoundingClientRect`, scroll sizes, computed styles, paint order and
 //! hit-testing. Nothing is estimated, and the two geometry sources are
 //! reported side by side (`box` vs `rect`) so a disagreement is visible
@@ -323,9 +324,14 @@ async fn frontend_node(
     Ok(node_id)
 }
 
-/// Border box from `DOM.getBoxModel` (page coordinates) plus the content quad
-/// count from `DOM.getContentQuads`. `None` means the node has no layout box
-/// (display:none, detached, zero-size) - a measurement, not an error.
+/// Border box from `DOM.getBoxModel`, in page coordinates, plus the content
+/// quad count from `DOM.getContentQuads`. Chrome reports the border quad in
+/// viewport CSS px - it moves with the page when scrolled, so the
+/// `scrolled_element_visual` regression captures the wrong region at
+/// scrollY>0 without the offset - and the live scroll offset is added here. A
+/// scroll read that fails is a typed error, never `[0, 0]`: a guessed origin
+/// is a wrong region. `None` means the node has no layout box (display:none,
+/// detached, zero-size) - a measurement, not an error.
 async fn box_geom(
     browser: &Browser,
     node_id: i64,
@@ -358,6 +364,27 @@ async fn box_geom(
         .unwrap_or(Value::Null);
     let Some(rect) = quad_rect(&quad) else {
         return Ok(None);
+    };
+    let scroll = browser
+        .eval("[window.scrollX, window.scrollY]")
+        .await
+        .map_err(ToolErr::from)?;
+    let offset = |i: usize, axis: &str| -> Result<f64, ToolErr> {
+        scroll.get(i).and_then(|v| v.as_f64()).ok_or_else(|| {
+            ToolErr::typed(
+                format!("scroll offset read returned no numeric {axis} offset: {scroll}"),
+                json!({"code": ToolCode::NotActionable.as_str(),
+                       "reason": ToolReason::UndefinedResult.as_str()}),
+            )
+        })
+    };
+    let sx = offset(0, "x")?;
+    let sy = offset(1, "y")?;
+    let rect = Rect {
+        x: rect.x + sx,
+        y: rect.y + sy,
+        w: rect.w,
+        h: rect.h,
     };
     let quads = browser
         .command("DOM.getContentQuads", json!({"nodeId": node_id}), true)

@@ -12,7 +12,7 @@
 //! |------|--------------|-------------------|
 //! | `allow_cursor:true` | real pointer move (`SetCursorPos`/`SendInput`) for `move` and coordinate pointer verbs | never calls `SetForegroundWindow`; a point not on the target or its descendants is refused `point_not_target`; without a locked target it refuses `target_required` |
 //! | `allow_foreground:true` | `focus_window` calls `SetForegroundWindow` on the locked target | no other verb takes focus; `focus_guard:true` restores the entry foreground when it can |
-//! | `allow_clipboard:true` | one real CF_UNICODETEXT write | never changes focus or pointer; `restore_clipboard:true` restores the prior text |
+//! | `allow_clipboard:true` | one real clipboard write (`clipboard_set` CF_UNICODETEXT, `clipboard_set_image` CF_DIB) | never changes focus or pointer; `restore_clipboard:true` restores the prior text and/or image |
 //!
 //! `cursor_restore:true` (the default) restores the entry pointer after the
 //! last action of an `allow_cursor` burst, including a partial or failed one.
@@ -457,6 +457,9 @@ impl Gate {
             }),
             "clipboard_set" if self.allow_clipboard => Ok(Delivery::None),
             "clipboard_set" => Err(no_clipboard_policy("clipboard_set")),
+            "clipboard_set_image" if self.allow_clipboard => Ok(Delivery::None),
+            "clipboard_set_image" => Err(no_clipboard_policy("clipboard_set_image")),
+            "clipboard_get_image" | "retarget" => Ok(Delivery::None),
             _ => Ok(Delivery::None),
         }
     }
@@ -1069,5 +1072,43 @@ mod tests {
                 e.text()
             );
         }
+    }
+
+    #[test]
+    fn clipboard_image_write_is_gated_by_allow_clipboard_only() {
+        assert_eq!(
+            code(g(false, false, false).decide("clipboard_set_image", false, false)),
+            Some(NO_CLIPBOARD_POLICY)
+        );
+        assert_eq!(
+            code(g(true, true, true).decide("clipboard_set_image", false, false)),
+            Some(NO_CLIPBOARD_POLICY),
+            "foreground and cursor flags never buy an image write"
+        );
+        let e = g(false, false, false)
+            .decide("clipboard_set_image", false, false)
+            .unwrap_err();
+        assert!(e.text().contains("clipboard_set_image"), "{}", e.text());
+        assert!(e.text().contains("Nothing was written."), "{}", e.text());
+        let allow = g(false, false, false).allow_clipboard(true);
+        assert_eq!(
+            allow.decide("clipboard_set_image", false, false),
+            Ok(Delivery::None)
+        );
+        assert_eq!(
+            g(false, false, false).decide("clipboard_get_image", false, false),
+            Ok(Delivery::None),
+            "image reads never need the clipboard flag"
+        );
+        assert_eq!(
+            g(false, false, false).decide("retarget", false, false),
+            Ok(Delivery::None),
+            "retarget locks a window and delivers no input"
+        );
+        assert_eq!(
+            g(true, false, false).decide("retarget", false, false),
+            Ok(Delivery::None)
+        );
+        println!("GATE_CLIP_IMAGE_RETARGET_OK");
     }
 }

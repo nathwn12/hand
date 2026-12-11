@@ -2,10 +2,11 @@
 
 use crate::burst::do_burst;
 use crate::schemas::{
-    TOOL_CURSOR, TOOL_DIFF, TOOL_DO, TOOL_ELEMENTS, TOOL_LIST_WINDOWS, TOOL_RECORD,
+    TOOL_ASSERT_LAYOUT, TOOL_CURSOR, TOOL_DIFF, TOOL_DO, TOOL_ELEMENTS, TOOL_LIST_WINDOWS,
+    TOOL_RECORD,
     TOOL_SCREENSHOT, TOOL_WINDOW,
 };
-use crate::screen::{dispatch_screenshot_with_frame, ShotArgs};
+use crate::screen::{dispatch_screenshot_with_frame_overwrite, ShotArgs};
 use crate::shot::{compact_entry, elements_object, CaptureFrame};
 use crate::winop::{do_cursor, do_window, WinArgs};
 use crate::{
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 
 /// Local perception schema, defined here rather than in the pinned
 /// schemas.rs because it is a hand addition, not a Puppet tool body.
-pub const TOOL_TEXT: &str = r#"{"name":"text","title":"Text","annotations":{"title":"Text","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"description":"Local OCR and perception for a canvas-drawn window with no native controls.\nProbes the UIA tree first; a window exposing native controls is refused with one cause and one next_action (use desktop_elements). Refuses a minimized window, a failed capture, or a missing OCR language pack the same way.\nReturns text words with box/centre/confidence, lines and blocks, layout classes each with the evidence rule that earned them, client x/y/w/h plus the same rect in screen px and the window dpi, z (null with a reason when paint order is unobservable), the pixel grid and measured capture/OCR/total ms. Confidence is a named pixel heuristic: Windows.Media.Ocr exposes no per-word score. Read-only: no focus, no input, no network. Optional snapshot_id pins a historical UIA probe (2 s expiry, cap 4); omit it, or pass a cross-window, cross-depth, stale-generation or expired id: those ids miss silently and walk fresh. The caller asserts no change since issue: this process's desktop_do retires ids, window identity is revalidated on hits, and ids are unique per process. No detection of external changes, typing, animation, background updates or a do from another process; a stale id returns stale data. The response names the id used, or 0 when the probe failed.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"title":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},"hwnd":{"anyOf":[{"type":"integer"},{"type":"null"}],"default":null},"max_depth":{"type":"integer","minimum":1,"maximum":32,"default":8},"snapshot_id":{"anyOf":[{"type":"integer"},{"type":"null"}],"default":null},"target":{"anyOf":[{"type":"object","additionalProperties":false,"properties":{"hwnd":{"type":"integer"},"pid":{"type":"integer"},"exe":{"type":"string"},"appId":{"type":"string"},"titleContains":{"type":"string"},"className":{"type":"string"}}},{"type":"string"},{"type":"null"}],"default":null}}}}"#;
+pub const TOOL_TEXT: &str = r#"{"name":"text","title":"Text","annotations":{"title":"Text","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"description":"Local OCR and perception for a canvas-drawn window with no native controls.\nProbes the UIA tree first; a window exposing native controls is refused with one cause and one next_action (use desktop_elements). Refuses a minimized window, a failed capture, or a missing OCR language pack the same way.\nReturns text words with box/centre/confidence, lines and blocks, layout classes each with the evidence rule that earned them, client x/y/w/h plus the same rect in screen px and the window dpi, z (null with a reason when paint order is unobservable), the pixel grid and measured capture/OCR/total ms. Confidence is a named pixel heuristic: Windows.Media.Ocr exposes no per-word score. Read-only: no focus, no input, no network. Optional snapshot_id pins a historical UIA probe (30 s expiry, cap 4); omit it, or pass a cross-window, cross-depth, stale-generation or expired id: those ids miss silently and walk fresh. The caller asserts no change since issue: this process's desktop_do retires ids, window identity is revalidated on hits, and ids are unique per process. No detection of external changes, typing, animation, background updates or a do from another process; a stale id returns stale data. The response names the id used, or 0 when the probe failed.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"title":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},"hwnd":{"anyOf":[{"type":"integer"},{"type":"null"}],"default":null},"max_depth":{"type":"integer","minimum":1,"maximum":32,"default":8},"snapshot_id":{"anyOf":[{"type":"integer"},{"type":"null"}],"default":null},"target":{"anyOf":[{"type":"object","additionalProperties":false,"properties":{"hwnd":{"type":"integer"},"pid":{"type":"integer"},"exe":{"type":"string"},"appId":{"type":"string"},"titleContains":{"type":"string"},"className":{"type":"string"}}},{"type":"string"},{"type":"null"}],"default":null}}}}"#;
 
 /// Worker pool: four workers drain `tools/call` jobs so one long call
 /// (a 60s `wait`, a 300s `wait_for`, a 60s settle) never blocks `ping`,
@@ -125,7 +126,7 @@ fn init_result(params: &Value) -> String {
 }
 
 fn tools_list_result() -> String {
-    format!("{{\"tools\":[{TOOL_SCREENSHOT},{TOOL_DIFF},{TOOL_LIST_WINDOWS},{TOOL_WINDOW},{TOOL_DO},{TOOL_CURSOR},{TOOL_ELEMENTS},{TOOL_RECORD},{TOOL_TEXT}]}}")
+    format!("{{\"tools\":[{TOOL_SCREENSHOT},{TOOL_DIFF},{TOOL_LIST_WINDOWS},{TOOL_WINDOW},{TOOL_DO},{TOOL_CURSOR},{TOOL_ELEMENTS},{TOOL_ASSERT_LAYOUT},{TOOL_RECORD},{TOOL_TEXT}]}}")
 }
 
 /// `server/discover` (2026-07-28 discovery path): the full known-version
@@ -261,6 +262,12 @@ fn call_elements(args: &Map<String, Value>) -> String {
             "query",
             "role",
             "snapshot_id",
+        "since_hash",
+        "since_generation",
+        "delta",
+        "fields",
+        "projection",
+        "terse",
         ],
     );
     let title = opt_str(args, &mut errs, "title");
@@ -272,6 +279,19 @@ fn call_elements(args: &Map<String, Value>) -> String {
     let query = opt_str(args, &mut errs, "query");
     let role = opt_str(args, &mut errs, "role");
     let snapshot_id = opt_int(args, &mut errs, "snapshot_id");
+    let since_hash = opt_str(args, &mut errs, "since_hash");
+    let since_generation = opt_int(args, &mut errs, "since_generation");
+    let delta_flag = req_bool(args, &mut errs, "delta");
+    let terse_flag = req_bool(args, &mut errs, "terse");
+    let fields_arg: Option<Vec<String>> = match args.get("fields").or_else(|| args.get("projection")) {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(a)) => Some(a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()),
+        Some(Value::String(s)) => Some(s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()),
+        Some(other) => {
+            errs.push(crate::VErr { loc: "fields".to_string(), msg: "Input should be a valid list of strings".to_string(), typ: "list_type".to_string(), iv: crate::render_iv(other), it: crate::input_type_of(other).to_string() });
+            None
+        }
+    };
     if !errs.is_empty() {
         return err_result_text(&verr_text("elements", &errs));
     }
@@ -286,6 +306,10 @@ fn call_elements(args: &Map<String, Value>) -> String {
         role.unwrap(),
         snapshot_id.unwrap().filter(|v| *v > 0).map(|v| v as u64),
     );
+    let since_hash_v = since_hash.unwrap().filter(|s| !s.trim().is_empty());
+    let since_gen_v = since_generation.unwrap().filter(|x| *x > 0).map(|x| x as u64);
+    let delta_v = delta_flag.unwrap_or(false);
+    let terse_v = terse_flag.unwrap_or(false);
     if !(1..=32).contains(&md) {
         let mut payload = Map::new();
         payload.insert("ok".to_string(), Value::from(false));
@@ -358,7 +382,7 @@ fn call_elements(args: &Map<String, Value>) -> String {
         if d { None } else { sid },
     );
     crate::shot::attach_element_keys(&mut model.entries);
-    let entries: Vec<Value> = if d {
+    let mut entries: Vec<Value> = if d {
         model
             .entries
             .into_iter()
@@ -384,6 +408,13 @@ fn call_elements(args: &Map<String, Value>) -> String {
             .map(Value::Object)
             .collect()
     };
+    if let Some(fields) = &fields_arg {
+        if !fields.is_empty() {
+            for entry_v in entries.iter_mut() {
+                if let Value::Object(m) = entry_v { m.retain(|k, _| fields.iter().any(|f| f == k)); }
+            }
+        }
+    }
     let mut o = elements_object(
         &model.backend,
         model.truncated,
@@ -392,6 +423,23 @@ fn call_elements(args: &Map<String, Value>) -> String {
         model.next_offset,
     );
     o.insert("snapshot_id".to_string(), Value::from(snapshot_out));
+    let cur_hash = o.get("tree_hash").and_then(Value::as_str).map(str::to_string);
+    let cur_gen = o.get("generation").and_then(Value::as_u64).unwrap_or(0);
+    if let Some(sh) = &since_hash_v {
+        let gen_ok = since_gen_v.is_none_or(|g| g == cur_gen);
+        if gen_ok && cur_hash.as_deref() == Some(sh.as_str()) {
+            let mut tiny = Map::new();
+            tiny.insert("ok".to_string(), Value::from(true));
+            tiny.insert("unchanged".to_string(), Value::from(true));
+            tiny.insert("tree_hash".to_string(), Value::from(cur_hash.clone().unwrap_or_default()));
+            tiny.insert("generation".to_string(), Value::from(cur_gen));
+            tiny.insert("snapshot_id".to_string(), Value::from(snapshot_out));
+            return wrapped_text(&py_dumps(&Value::Object(tiny)));
+        }
+        o.insert("unchanged".to_string(), Value::from(false));
+    } else if delta_v {
+        o.insert("unchanged".to_string(), Value::from(false));
+    }
     // A canvas-drawn window yields an empty list that reads like "no elements".
     // Make it typed: the agent must see why, and the depth/count actually tried.
     if o.get("elements")
@@ -450,16 +498,276 @@ fn call_elements(args: &Map<String, Value>) -> String {
             o.insert("hostHwnd".to_string(), Value::from(h.hwnd));
         }
     }
+    if !terse_v {
+        let cur_after = crate::no_steal::Evidence::cursor_now();
+        evidence.finish(
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as i64 },
+            cur_after,
+            hwnd_r.unwrap() as i64,
+            &mut o,
+        );
+    }
+    wrapped_text(&py_dumps(&Value::Object(o)))
+}
+
+fn assert_layout_typed(arg: &str, msg: String) -> String {
+    let mut payload = Map::new();
+    payload.insert("ok".to_string(), Value::from(false));
+    payload.insert("code".to_string(), Value::from("invalid_args"));
+    payload.insert("reason".to_string(), Value::from("bad_value"));
+    payload.insert("tool".to_string(), Value::from("assert_layout"));
+    payload.insert("arg".to_string(), Value::from(arg));
+    payload.insert("error".to_string(), Value::from(msg));
+    wrapped_text(&py_dumps(&Value::Object(payload)))
+}
+
+/// Geometry assertions over one fresh walk of a locked window: the desktop
+/// mirror of browser assert_layout. Read-only like `elements` (no input
+/// lock, evidence measured); the verdict logic itself is pure in
+/// `uia::evaluate_layout`.
+fn call_assert_layout(args: &Map<String, Value>) -> String {
+    let mut errs = Vec::new();
+    let fg_before =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as i64 };
+    let mut cur_before = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    let cursor_before =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cur_before) != 0 }
+            .then_some((cur_before.x as i64, cur_before.y as i64));
+    let evidence = crate::no_steal::Evidence::begin(fg_before, cursor_before);
+    check_no_extra(
+        args,
+        &mut errs,
+        &["title", "hwnd", "target", "max_depth", "targets", "checks"],
+    );
+    let title = opt_str(args, &mut errs, "title");
+    let hwnd = opt_int(args, &mut errs, "hwnd");
+    let target = opt_target(args, &mut errs);
+    let max_depth = req_int(args, &mut errs, "max_depth", 8);
+    if !errs.is_empty() {
+        return err_result_text(&verr_text("assert_layout", &errs));
+    }
+    let (t, h, tg, md) = (
+        title.unwrap(),
+        hwnd.unwrap(),
+        target.unwrap(),
+        max_depth.unwrap(),
+    );
+    if !(1..=32).contains(&md) {
+        let mut payload = Map::new();
+        payload.insert("ok".to_string(), Value::from(false));
+        payload.insert(
+            "error".to_string(),
+            Value::from(format!("max_depth must be an integer 1..32 (got {md})")),
+        );
+        return wrapped_text(&py_dumps(&Value::Object(payload)));
+    }
+    let targets = match args.get("targets") {
+        None => {
+            return assert_layout_typed(
+                "targets",
+                "assert_layout: 'targets' is required (name at least one element selector)"
+                    .to_string(),
+            )
+        }
+        Some(v) => match crate::uia::parse_layout_targets(v) {
+            Ok(ts) => ts,
+            Err((arg, msg)) => return assert_layout_typed(&arg, msg),
+        },
+    };
+    let checks = match args.get("checks") {
+        None => crate::uia::LayoutChecks::default(),
+        Some(v) => match crate::uia::parse_layout_checks(Some(v)) {
+            Ok(c) => c,
+            Err((arg, msg)) => return assert_layout_typed(&arg, msg),
+        },
+    };
+    let mut locked: Option<crate::target::TargetLock> = None;
+    let (hwnd_r, err, cands) = match tg {
+        Some(v) => match crate::target::TargetSpec::parse(&v) {
+            Err(e) => (None, Some(e.text()), e.candidates.clone()),
+            Ok(spec) => match crate::target::lock(&spec) {
+                Err(e) => (None, Some(e.text()), e.candidates.clone()),
+                Ok(l) => {
+                    let h = l.hwnd as windows_sys::Win32::Foundation::HWND;
+                    locked = Some(l);
+                    (Some(h), None, None)
+                }
+            },
+        },
+        None => match crate::cap::lock_legacy(h, t.as_deref()) {
+            Ok(l) => {
+                let hw = l.hwnd as windows_sys::Win32::Foundation::HWND;
+                locked = Some(l);
+                (Some(hw), None, None)
+            }
+            Err(e) => (None, Some(e.text()), e.candidates.clone()),
+        },
+    };
+    if hwnd_r.is_none() {
+        let mut payload = Map::new();
+        payload.insert("ok".to_string(), Value::from(false));
+        payload.insert("error".to_string(), Value::from(err.unwrap()));
+        if let Some(c) = cands {
+            payload.insert(
+                "candidates".to_string(),
+                Value::from(c.into_iter().map(Value::Object).collect::<Vec<_>>()),
+            );
+        }
+        return wrapped_text(&py_dumps(&Value::Object(payload)));
+    }
+    let hwnd_h = hwnd_r.unwrap();
+    if let Err(e) = crate::screen::revalidate_locked(&locked) {
+        let mut payload = Map::new();
+        payload.insert("ok".to_string(), Value::from(false));
+        payload.insert("code".to_string(), Value::from("target_gone"));
+        payload.insert("error".to_string(), Value::from(e));
+        return wrapped_text(&py_dumps(&Value::Object(payload)));
+    }
+    let revalidate = |payload: &mut Map<String, Value>| {
+        if let Some(l) = &locked {
+            payload.insert("target_locked".to_string(), Value::from(l.hwnd));
+            payload.insert("hwnd".to_string(), Value::from(l.hwnd));
+            if let Some(id) = &l.app_id {
+                payload.insert("appId".to_string(), Value::from(id.clone()));
+            }
+            if let Some(hh) = &l.host {
+                payload.insert("hostHwnd".to_string(), Value::from(hh.hwnd));
+            }
+        } else {
+            payload.insert("hwnd".to_string(), Value::from(hwnd_h as i64));
+        }
+    };
+    let (mut entries, backend, truncated, depth_capped) =
+        crate::uia::layout_walk(hwnd_h, md);
+    crate::shot::attach_element_keys(&mut entries);
+    if checks.enabled.is_some() {
+        let mut seen: Vec<usize> = Vec::new();
+        for t in &targets {
+            if let crate::uia::LayoutResolve::Found(i) =
+                crate::uia::resolve_layout_entry(&entries, &t.selector, t.index)
+            {
+                if seen.contains(&i) {
+                    continue;
+                }
+                seen.push(i);
+                let enabled = if backend == "uia" {
+                    match entries[i].get("path").and_then(Value::as_str) {
+                        Some(p) => crate::uia::uia_is_enabled(hwnd_h, p).ok(),
+                        None => None,
+                    }
+                } else {
+                    match entries[i].get("hwnd").and_then(Value::as_i64) {
+                        Some(ch) => Some(
+                            unsafe {
+                                windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(
+                                    ch as windows_sys::Win32::Foundation::HWND,
+                                ) != 0
+                            },
+                        ),
+                        None => None,
+                    }
+                };
+                entries[i].insert(
+                    "enabled".to_string(),
+                    enabled.map(Value::from).unwrap_or(Value::Null),
+                );
+            }
+        }
+    }
+    let mut rc = windows_sys::Win32::Foundation::RECT::default();
+    let window_rect: [i64; 4] =
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd_h, &mut rc) } != 0
+        {
+            [
+                rc.left as i64,
+                rc.top as i64,
+                (rc.right - rc.left) as i64,
+                (rc.bottom - rc.top) as i64,
+            ]
+        } else {
+            [0, 0, 0, 0]
+        };
+    let outcome = crate::uia::evaluate_layout(&entries, &targets, &checks, window_rect);
+    let mut payload = Map::new();
+    match outcome {
+        crate::uia::LayoutOutcome::Verdict {
+            pass,
+            checks: cs,
+            targets: ts,
+        } => {
+            payload.insert("ok".to_string(), Value::from(true));
+            payload.insert("pass".to_string(), Value::from(pass));
+            payload.insert(
+                "checks".to_string(),
+                Value::from(cs.iter().cloned().collect::<Vec<_>>()),
+            );
+            payload.insert(
+                "targets".to_string(),
+                Value::from(ts.iter().cloned().collect::<Vec<_>>()),
+            );
+            payload.insert("backend".to_string(), Value::from(backend));
+            payload.insert("truncated".to_string(), Value::from(truncated));
+            payload.insert("depth_capped".to_string(), Value::from(depth_capped));
+            payload.insert("depth_limit".to_string(), Value::from(md));
+        }
+        crate::uia::LayoutOutcome::StaleRef {
+            selector,
+            expected,
+            actual,
+        } => {
+            payload.insert("ok".to_string(), Value::from(false));
+            payload.insert("code".to_string(), Value::from("stale_ref"));
+            payload.insert(
+                "error".to_string(),
+                Value::from(format!(
+                    "stale_ref: element \"{selector}\" changed since its snapshot (expected fp {expected}, now {actual}). Take a fresh `elements` snapshot and retry with the new ref/fp."
+                )),
+            );
+            payload.insert("target".to_string(), Value::from(selector));
+            payload.insert("expected_fp".to_string(), Value::from(expected));
+            payload.insert("actual_fp".to_string(), Value::from(actual));
+        }
+        crate::uia::LayoutOutcome::Ambiguous {
+            selector,
+            candidates,
+        } => {
+            payload.insert("ok".to_string(), Value::from(false));
+            payload.insert("code".to_string(), Value::from("ambiguous_target"));
+            payload.insert(
+                "error".to_string(),
+                Value::from(format!(
+                    "ambiguous_target: {} elements match \"{selector}\" (pass \"index\" to choose). Nothing was asserted.",
+                    candidates.len()
+                )),
+            );
+            payload.insert("target".to_string(), Value::from(selector));
+            payload.insert(
+                "candidates".to_string(),
+                Value::from(candidates.into_iter().map(Value::Object).collect::<Vec<_>>()),
+            );
+        }
+        crate::uia::LayoutOutcome::Refused { selector, error } => {
+            let code =
+                if error.starts_with("ambiguous ") { "ambiguous_target" } else { "invalid_args" };
+            payload.insert("ok".to_string(), Value::from(false));
+            payload.insert("code".to_string(), Value::from(code));
+            payload.insert("error".to_string(), Value::from(error));
+            payload.insert("target".to_string(), Value::from(selector));
+            if code == "invalid_args" {
+                payload.insert("arg".to_string(), Value::from("targets"));
+            }
+        }
+    }
+    revalidate(&mut payload);
     let cur_after = crate::no_steal::Evidence::cursor_now();
     evidence.finish(
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as i64 },
         cur_after,
-        hwnd_r.unwrap() as i64,
-        &mut o,
+        hwnd_h as i64,
+        &mut payload,
     );
-    wrapped_text(&py_dumps(&Value::Object(o)))
+    wrapped_text(&py_dumps(&Value::Object(payload)))
 }
-
 fn text_refusal(code: &str, error: String, next_action: &str) -> String {
     text_refusal_with_snapshot(code, error, next_action, None)
 }
@@ -712,6 +1020,8 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
             "frame",
             "element",
             "allow_blank",
+            "overwrite",
+            "purpose",
         ],
     );
     let display = req_int(args, &mut errs, "display", -1);
@@ -733,6 +1043,7 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
     let frame_arg = opt_str(args, &mut errs, "frame");
     let element = opt_str(args, &mut errs, "element");
     let allow_blank = req_bool(args, &mut errs, "allow_blank");
+    let overwrite = req_bool(args, &mut errs, "overwrite");
     let target = opt_target(args, &mut errs);
     let privacy_masks: Vec<Value> = match args.get("privacyMasks") {
         None | Some(Value::Null) => Vec::new(),
@@ -772,6 +1083,12 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
     let grid = req_bool(args, &mut errs, "grid");
     let allow_crop_fallback = req_bool(args, &mut errs, "allow_crop_fallback");
     let elements = req_bool(args, &mut errs, "elements");
+    let purpose = opt_str(args, &mut errs, "purpose");
+    if let Some(Some(p)) = purpose.as_ref() {
+        if p != "view" && p != "proof" {
+            errs.push(crate::VErr { loc: "purpose".to_string(), msg: "Input should be 'view' or 'proof'".to_string(), typ: "literal_error".to_string(), iv: crate::render_iv(&Value::String(p.clone())), it: "str".to_string() });
+        }
+    }
     if !errs.is_empty() {
         return err_result_text(&verr_text("screenshot", &errs));
     }
@@ -782,12 +1099,14 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
             Err(e) => return err_result_text(&e),
         },
     };
-    dispatch_screenshot_with_frame(
+    let purpose_v = purpose.unwrap().unwrap_or_default();
+    let max_px_eff: Option<i64> = if purpose_v == "view" && max_px.as_ref().is_some_and(|m| m.is_none()) { Some(1024) } else { max_px.clone().unwrap() };
+    dispatch_screenshot_with_frame_overwrite(
         &ShotArgs {
             display: display.unwrap(),
             region: region.unwrap(),
             window: window.unwrap(),
-            max_px: max_px.unwrap(),
+            max_px: max_px_eff,
             fmt: fmt.unwrap(),
             quality: if quality_supplied {
                 Some(quality.unwrap())
@@ -804,6 +1123,7 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
             allow_blank: allow_blank.unwrap(),
         },
         frame,
+        overwrite.unwrap_or(false),
     )
 }
 
@@ -895,6 +1215,54 @@ fn empty_burst_refusal() -> String {
     wrapped_text(&py_dumps(&Value::Object(payload)))
 }
 
+/// True only when a finished burst's retarget snapshot is still valid at
+/// burst end: payload `retargets>0`, never for dry_run, the LAST retarget
+/// entry itself succeeded (`ok:true` with `snapshot_id>0`; a failed last
+/// retarget means an earlier snapshot may already be stale), and no
+/// mutating step after it (a later mutation would leave the memo serving
+/// the pre-mutation tree of the new target). Unknown step types count as
+/// mutating, so doubt retires.
+fn burst_retargeted(out: &str, dry_run: bool) -> bool {
+    if dry_run {
+        return false;
+    }
+    let Some(v) = serde_json::from_str::<Value>(out).ok() else {
+        return false;
+    };
+    let Some(sc) = v.get("structuredContent") else {
+        return false;
+    };
+    if sc.get("retargets").and_then(Value::as_i64).is_none_or(|n| n <= 0) {
+        return false;
+    }
+    let Some(results) = sc.get("results").and_then(Value::as_array) else {
+        return false;
+    };
+    let Some(last) = results
+        .iter()
+        .rposition(|r| r.get("type").and_then(Value::as_str) == Some("retarget"))
+    else {
+        return false;
+    };
+    let last_ok = results[last].get("ok").and_then(Value::as_bool) == Some(true);
+    let last_sid = results[last]
+        .get("snapshot_id")
+        .and_then(Value::as_i64)
+        .is_some_and(|n| n > 0);
+    if !last_ok || !last_sid {
+        return false;
+    }
+    !results[last + 1..]
+        .iter()
+        .any(|r| step_mutates(r.get("type").and_then(Value::as_str)))
+}
+
+fn step_mutates(typ: Option<&str>) -> bool {
+    !matches!(
+        typ,
+        Some("retarget" | "wait" | "wait_for" | "clipboard_get" | "clipboard_get_image")
+    )
+}
 fn call_do(args: &Map<String, Value>) -> String {
     let mut errs = Vec::new();
     check_no_extra(
@@ -914,6 +1282,8 @@ fn call_do(args: &Map<String, Value>) -> String {
             "allow_clipboard",
             "restore_clipboard",
             "cursor_restore",
+            "auto_postcondition",
+            "max_depth",
         ],
     );
     let actions: Option<Vec<Value>> = match args.get("actions") {
@@ -1012,6 +1382,11 @@ fn call_do(args: &Map<String, Value>) -> String {
         None => Some(true),
         Some(_) => do_bool(args, &mut errs, "cursor_restore"),
     };
+    let auto_postcondition = match args.get("auto_postcondition") {
+        None => Some(true),
+        Some(_) => do_bool(args, &mut errs, "auto_postcondition"),
+    };
+    let max_depth = req_int(args, &mut errs, "max_depth", 0);
     if !errs.is_empty() {
         return err_result_text(&verr_text("do", &errs));
     }
@@ -1032,10 +1407,16 @@ fn call_do(args: &Map<String, Value>) -> String {
         allow_clipboard: allow_clipboard.unwrap(),
         restore_clipboard: restore_clipboard.unwrap(),
         cursor_restore: cursor_restore.unwrap(),
+        auto_postcondition: auto_postcondition.unwrap(),
+        max_depth: max_depth.unwrap(),
     });
     // Any completed burst retires read snapshots, including a dry run or a
     // partial failure: those calls may still have observed live tree state.
-    crate::shot::retire_snapshots();
+    // Exempt only a burst whose retarget snapshot is still valid at burst
+    // end (see burst_retargeted); every other burst retires as before.
+    if !burst_retargeted(&out, dry_run.unwrap_or(false)) {
+        crate::shot::retire_snapshots();
+    }
     out
 }
 
@@ -1145,12 +1526,27 @@ fn call_noargs(tool: &str, args: &Map<String, Value>) -> Option<String> {
 
 fn call_list_windows(args: &Map<String, Value>) -> String {
     let mut errs = Vec::new();
-    check_no_extra(args, &mut errs, &["include_app_ids"]);
+    check_no_extra(args, &mut errs, &["include_app_ids", "exe", "titleContains", "title_contains", "class_contains", "classContains", "since_hash"]);
     let include_app_ids = req_bool(args, &mut errs, "include_app_ids");
+    let exe = opt_str(args, &mut errs, "exe");
+    let title_contains = opt_str(args, &mut errs, "titleContains");
+    let title_contains_alt = opt_str(args, &mut errs, "title_contains");
+    let class_contains = opt_str(args, &mut errs, "class_contains");
+    let class_contains_alt = opt_str(args, &mut errs, "classContains");
+    let since_hash = opt_str(args, &mut errs, "since_hash");
     if !errs.is_empty() {
         return err_result_text(&verr_text("list_windows", &errs));
     }
-    crate::winop::do_list_windows(include_app_ids.unwrap())
+    let pick = |o: &Option<Option<String>>| o.as_ref().and_then(|x| x.as_deref()).filter(|s| !s.trim().is_empty()).map(str::to_string);
+    let title_v = pick(&title_contains).or_else(|| pick(&title_contains_alt));
+    let class_v = pick(&class_contains).or_else(|| pick(&class_contains_alt));
+    crate::winop::do_list_windows_filtered(
+        include_app_ids.unwrap(),
+        pick(&exe).as_deref(),
+        title_v.as_deref(),
+        class_v.as_deref(),
+        pick(&since_hash).as_deref(),
+    )
 }
 
 fn tools_call(params: &Value) -> String {
@@ -1170,6 +1566,7 @@ fn tools_call(params: &Value) -> String {
             None => do_cursor(),
         },
         "elements" => call_elements(&args),
+        "assert_layout" => call_assert_layout(&args),
         "text" => call_text(&args),
         "record" => crate::record::dispatch_record(&args),
         _ => err_result_text(&format!("Unknown tool: '{name}'")),
@@ -1541,8 +1938,56 @@ pub fn monitor_count() -> i64 {
 
 /// hand integration: the tool catalog body, unchanged from Puppet's own
 /// `tools/list` result.
+
+fn patch_tool_schemas(v: &mut Value) {
+    let Some(tools) = v.get_mut("tools").and_then(Value::as_array_mut) else { return; };
+    for tool in tools.iter_mut() {
+        let name = tool.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        let props_to_add: Vec<(&str, Value)> = match name.as_str() {
+            "list_windows" => vec![
+                ("exe", serde_json::json!({"type": ["string", "null"], "default": null})),
+                ("titleContains", serde_json::json!({"type": ["string", "null"], "default": null})),
+                ("class_contains", serde_json::json!({"type": ["string", "null"], "default": null})),
+                ("since_hash", serde_json::json!({"type": ["string", "null"], "default": null})),
+            ],
+            "elements" => vec![
+                ("since_hash", serde_json::json!({"type": ["string", "null"], "default": null})),
+                ("since_generation", serde_json::json!({"type": ["integer", "null"], "default": null})),
+                ("delta", serde_json::json!({"type": "boolean", "default": false})),
+                ("fields", serde_json::json!({"type": "array", "items": {"type": "string"}})),
+                ("projection", serde_json::json!({"type": "array", "items": {"type": "string"}})),
+                ("terse", serde_json::json!({"type": "boolean", "default": false})),
+            ],
+            "screenshot" => vec![("purpose", serde_json::json!({"type": ["string", "null"], "default": null}))],
+            "do" => vec![
+                ("auto_postcondition", serde_json::json!({"type": "boolean", "default": true})),
+                ("max_depth", serde_json::json!({"type": "integer", "default": 0})),
+            ],
+            _ => continue,
+        };
+        let note = match name.as_str() {
+            "list_windows" => " Filters exe/titleContains/class_contains narrow the list; every reply carries windows_hash; since_hash equal to the current hash returns {unchanged:true, windows:[]} tiny.",
+            "elements" => " since_hash/since_generation with delta returns a tiny {unchanged:true, tree_hash, generation} reply when the walked tree hash is unchanged; fields/projection project entry keys; terse:true drops the noSteal audit block.",
+            "screenshot" => " When out is set the reply carries path+sha256 only and no base64 image block; purpose view defaults max_px to 1024 when omitted, purpose proof keeps native pixels.",
+            "do" => " auto_postcondition (default true) appends a bounded stable wait after a posted click whose effect is unverified; a settle timeout reports ok:false code effect_unverified with next_action; pass auto_postcondition:false to skip. max_depth sets element resolution depth (0=auto 8, auto-deepens on not-found up to 20).",
+            _ => "",
+        };
+        if let Some(obj) = tool.as_object_mut() {
+            if let Some(schema) = obj.get_mut("inputSchema").and_then(Value::as_object_mut) {
+                let props = schema.entry("properties").or_insert_with(|| serde_json::json!({}));
+                if let Value::Object(pmap) = props {
+                    for (k, val) in props_to_add { pmap.entry(k.to_string()).or_insert(val); }
+                }
+            }
+            if let Some(Value::String(d)) = obj.get_mut("description") { d.push_str(note); }
+        }
+    }
+}
+
 pub fn hand_tools_list() -> Value {
-    serde_json::from_str(&tools_list_result()).unwrap_or_else(|_| serde_json::json!({"tools": []}))
+    let mut v: Value = serde_json::from_str(&tools_list_result()).unwrap_or_else(|_| serde_json::json!({"tools": []}));
+    patch_tool_schemas(&mut v);
+    v
 }
 
 /// hand integration: run one `tools/call` through Puppet's production job
@@ -1602,6 +2047,150 @@ mod tests {
         }
     }
 
+    #[test]
+    fn assert_layout_tool_is_published_with_a_targets_schema() {
+        let t: Value =
+            serde_json::from_str(crate::schemas::TOOL_ASSERT_LAYOUT).expect("schema JSON");
+        assert_eq!(t["name"].as_str(), Some("assert_layout"));
+        let list = hand_tools_list();
+        assert!(
+            list["tools"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x["name"] == "assert_layout")),
+            "assert_layout must be published in tools/list"
+        );
+        let props = t["inputSchema"]["properties"]
+            .as_object()
+            .expect("properties");
+        for key in ["title", "hwnd", "target", "max_depth", "targets", "checks"] {
+            assert!(props.contains_key(key), "assert_layout schema needs {key}");
+        }
+    }
+
+    #[test]
+    fn assert_layout_rejects_unknown_arg_and_missing_targets() {
+        let bogus = call_assert_layout(&elements_args(&[
+            ("title", Value::from("x")),
+            ("targets", serde_json::json!(["name:OK"])),
+            ("bogus", Value::from(1)),
+        ]));
+        assert!(
+            bogus.contains("validation error for call[assert_layout]"),
+            "unknown arg must be a validation error, got: {bogus}"
+        );
+        let missing = call_assert_layout(&elements_args(&[("title", Value::from("x"))]));
+        let v: Value = serde_json::from_str(&missing).expect("envelope");
+        assert_eq!(v["isError"], Value::from(true), "missing targets: {missing}");
+        let sc = v.get("structuredContent").expect("typed payload");
+        assert_eq!(sc["code"], Value::from("invalid_args"), "{sc}");
+        assert_eq!(sc["arg"], Value::from("targets"), "{sc}");
+    }
+
+    fn assert_layout_payload(args: &Map<String, Value>) -> (Value, Value) {
+        let out = call_assert_layout(args);
+        let outer: Value = serde_json::from_str(&out).expect("assert_layout result is JSON");
+        let sc = outer
+            .get("structuredContent")
+            .expect("structuredContent is the verdict object")
+            .clone();
+        (outer, sc)
+    }
+
+    #[test]
+    fn assert_layout_live_ok_button_passes_and_stale_fp_refuses() {
+        let _g = crate::fixture::desktop();
+        let fg_before = crate::fixture::foreground_now();
+        let f = crate::fixture::Fixture::private();
+        let hwnd = f.hwnd() as i64;
+        let els_payload = elements_payload(&elements_args(&[("hwnd", Value::from(hwnd))]));
+        let els = els_payload["elements"].as_array().expect("elements");
+        let ok_entry = els
+            .iter()
+            .find(|e| e.get("name").and_then(Value::as_str) == Some("OK"))
+            .expect("fixture must expose the OK button")
+            .clone();
+        let fp = ok_entry["fp"].as_str().expect("fp").to_string();
+        let rect = ok_entry["rect"].as_array().expect("rect").clone();
+        let (w, h) = (rect[2].as_i64().unwrap(), rect[3].as_i64().unwrap());
+
+        let args = elements_args(&[
+            ("hwnd", Value::from(hwnd)),
+            (
+                "targets",
+                serde_json::json!([{"selector": "name:OK", "expect_fp": fp}]),
+            ),
+            (
+                "checks",
+                serde_json::json!({
+                    "exists": true, "enabled": true, "inWindow": true,
+                    "offscreen": false, "box": {"w": w, "h": h, "tolerance": 2}
+                }),
+            ),
+        ]);
+        let (outer, sc) = assert_layout_payload(&args);
+        assert_eq!(outer["isError"], Value::from(false), "verdict reply: {sc}");
+        assert_eq!(sc["ok"], Value::from(true), "{sc}");
+        assert_eq!(sc["pass"], Value::from(true), "OK button must pass: {sc}");
+        assert_eq!(sc["foregroundUnchanged"], Value::from(true), "{sc}");
+
+        let wrong = elements_args(&[
+            ("hwnd", Value::from(hwnd)),
+            ("targets", serde_json::json!(["name:OK"])),
+            ("checks", serde_json::json!({"box": {"w": w + 5000, "tolerance": 0}})),
+        ]);
+        let (outer, sc) = assert_layout_payload(&wrong);
+        assert_eq!(outer["isError"], Value::from(false), "a false verdict still ran: {sc}");
+        assert_eq!(sc["pass"], Value::from(false), "wrong box must fail the verdict: {sc}");
+
+        let stale = elements_args(&[
+            ("hwnd", Value::from(hwnd)),
+            (
+                "targets",
+                serde_json::json!([{"selector": "name:OK", "expect_fp": "0000000000000000"}]),
+            ),
+            ("checks", serde_json::json!({"exists": true})),
+        ]);
+        let (outer, sc) = assert_layout_payload(&stale);
+        assert_eq!(outer["isError"], Value::from(true), "stale fp is a tool error: {sc}");
+        assert_eq!(sc["code"], Value::from("stale_ref"), "{sc}");
+        assert_eq!(sc["actual_fp"], Value::from(fp.as_str()), "{sc}");
+
+        crate::fixture::check_foreground_left_clean(hwnd, fg_before, "assert_layout");
+    }
+    #[test]
+    fn burst_retargeted_reads_payload_retargets_only() {
+        let env = |sc: Value| {
+            serde_json::json!({"content": [], "isError": false, "structuredContent": sc})
+                .to_string()
+        };
+        let step = |t: &str| serde_json::json!({"type": t, "ok": true});
+        let retarget_ok = serde_json::json!({"type": "retarget", "ok": true, "snapshot_id": 7});
+        let retarget_failed = serde_json::json!({"type": "retarget", "ok": false});
+        assert!(burst_retargeted(
+            &env(serde_json::json!({"retargets": 1, "results": [step("click"), retarget_ok.clone()]})),
+            false
+        ));
+        assert!(burst_retargeted(
+            &env(serde_json::json!({"retargets": 1, "results": [retarget_ok.clone(), step("wait")]})),
+            false
+        ));
+        assert!(!burst_retargeted(
+            &env(serde_json::json!({"retargets": 1, "results": [retarget_ok.clone(), step("click")]})),
+            false
+        ));
+        assert!(!burst_retargeted(
+            &env(serde_json::json!({"retargets": 2, "results": [retarget_ok.clone(), step("click"), retarget_failed.clone()]})),
+            false
+        ));
+        assert!(!burst_retargeted(
+            &env(serde_json::json!({"retargets": 1, "results": [retarget_ok.clone()]})),
+            true
+        ));
+        assert!(!burst_retargeted(&env(serde_json::json!({"retargets": 0, "results": [retarget_ok.clone()]})), false));
+        assert!(!burst_retargeted(&env(serde_json::json!({"ok": true})), false));
+        assert!(!burst_retargeted("not json", false));
+        assert!(!burst_retargeted(&env(serde_json::json!({"retargets": 1})), false));
+    }
     #[test]
     fn parse_error_gets_reply() {
         let (code, s) = run_pump(b"not-json\n");
@@ -2169,6 +2758,26 @@ mod tests {
     }
 
     #[test]
+    fn elements_since_hash_delta_reply_is_tiny_and_fields_project() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::private();
+        let base = elements_payload(&elements_args(&[("hwnd", Value::from(f.hwnd_i64()))]));
+        let hash = base["tree_hash"].as_str().expect("tree_hash").to_string();
+        let gen = base["generation"].as_u64().expect("generation");
+        let delta = call_elements(&elements_args(&[("hwnd", Value::from(f.hwnd_i64())), ("since_hash", Value::from(hash.clone())), ("since_generation", Value::from(gen)), ("delta", Value::from(true))]));
+        let outer: Value = serde_json::from_str(&delta).expect("delta frame");
+        assert_eq!(outer["structuredContent"]["unchanged"], Value::from(true), "{delta}");
+        assert!(delta.len() <= 1024, "delta reply must be tiny, got {} bytes: {delta}", delta.len());
+        let proj = elements_payload(&elements_args(&[("hwnd", Value::from(f.hwnd_i64())), ("fields", serde_json::json!(["ref", "name", "fp"]))]));
+        let els = proj["elements"].as_array().expect("elements array");
+        assert!(!els.is_empty(), "projection keeps entries");
+        for e in els {
+            for k in e.as_object().expect("entry").keys() {
+                assert!(["ref", "name", "fp"].contains(&k.as_str()), "unexpected projected key {k}");
+            }
+        }
+    }
+    #[test]
     fn elements_rejects_unknown_arg_like_neighbours() {
         let args = elements_args(&[("title", Value::from("x")), ("bogus", Value::from(1))]);
         let s = call_elements(&args);
@@ -2438,6 +3047,8 @@ mod tests {
                 "empty",
                 "depth_capped",
                 "depth_limit",
+                "generation",
+                "tree_hash",
                 "next_offset",
                 "snapshot_id",
                 "targetLocked",
