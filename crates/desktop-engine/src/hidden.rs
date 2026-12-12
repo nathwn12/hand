@@ -1,40 +1,3 @@
-//! Hidden-desktop target mode for the `do` tool (`desktop:"hidden"`).
-//!
-//! Opt-in only: plain `do` never reaches this module. When requested, one
-//! dedicated thread owns the whole desktop lifecycle so the MCP server's own
-//! thread desktop is never moved:
-//!
-//!   GetThreadDesktop(original) -> CreateDesktopW -> SetThreadDesktop(hidden)
-//!   -> CreateProcessW(lpDesktop=hidden) -> EnumDesktopWindows (poll for the
-//!   target window) -> [caller drives it through the existing PostMessage
-//!   path] -> capture + readback on the hidden desktop -> WM_CLOSE/terminate
-//!   -> SetThreadDesktop(original) -> CloseDesktop -> OpenDesktopW must
-//!   return NULL (teardown proof).
-//!
-//! Teardown order is load-bearing: the thread is moved off the desktop BEFORE
-//! CloseDesktop, otherwise CloseDesktop fails with ERROR_BUSY (170). The
-//! target window is resolved with EnumDesktopWindows, never the owner's
-//! EnumWindows, so the owner's desktop is never enumerated or touched. The
-//! capture also runs on the hidden-desktop thread so the device context
-//! belongs to that desktop.
-//!
-//! Lifecycle cover: the launch is created INSIDE a fresh job object with
-//! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, atomically, through the
-//! `PROC_THREAD_ATTRIBUTE_JOB_LIST` creation attribute - so the target is
-//! covered before it can execute one instruction and there is no
-//! create/assign gap a hard kill could slip through. The job does not permit
-//! breakaway, so every process the target spawns stays in it.
-//!
-//! The handle is then handed to the caller's [`Hidden`], which owns it for the
-//! rest of the call; the owner thread keeps no copy and never touches the
-//! handle after the transfer. A server death of ANY kind - including a hard
-//! `TerminateProcess` that runs no destructor and no teardown - closes it from
-//! whichever side holds it, and the OS reaps the launched process and its
-//! descendants. A launch that cannot be covered is refused before anything
-//! starts, or (if the failure is detected after creation) terminated before
-//! this call reports: an owned process outside a kill-on-close job is an
-//! orphan nobody can see, so no uncovered launch is left running.
-
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -60,23 +23,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::cap::{encode_png, Img};
 
-/// `DESKTOP_ALL_ACCESS` (winnt.h). windows-sys exposes the individual
-/// DESKTOP_* rights but not the combined mask, so it is spelled here.
 const DESKTOP_ALL_ACCESS: u32 = 0x000F_01FF;
 const SETUP_TIMEOUT_MS: u64 = 8000;
 const TITLE_STEM_TIMEOUT_MS: u64 = 1000;
 const TEARDOWN_TIMEOUT_MS: u32 = 3000;
 
-/// Per-request desktop name with no module-level mutable state.
-///
-/// Previously a process-global `static DESKTOP_SEQ: AtomicU64` counter was
-/// shared across requests to uniquify the hidden-desktop name. The name only
-/// needs to be unique per `spawn()` call, so every component here is derived
-/// from this call's context: process id + wall-clock nanos + calling thread
-/// id + the per-call stack address of a local. Concurrent `spawn()` calls
-/// share no mutable state (audit rule: no request state in globals); a
-/// same-nanosecond collision on one thread only risks a `CreateDesktopW`
-/// name clash, which surfaces as a setup error for that request alone.
 fn unique_desktop_name() -> String {
     let pid = std::process::id();
     let nanos = SystemTime::now()
@@ -97,17 +48,6 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Kernel job-object cover for one hidden launch.
-///
-/// `KILL_ON_JOB_CLOSE` means the OS terminates every process in the job when
-/// its last handle closes. The owner thread creates it, uses it to create the
-/// target inside the job and verify membership, then transfers the only handle
-/// to [`Hidden`] and never touches it again. So it closes on any of: a normal
-/// `teardown()`, the caller dropping `Hidden`, or the server process dying
-/// abruptly - the case no Rust destructor covers.
-///
-/// A job handle is a kernel object, not process state: closing it is the only
-/// thing needed for the reap, which is why this survives `TerminateProcess`.
 mod job {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use windows_sys::Win32::Foundation::{GetLastError, HANDLE};
@@ -125,8 +65,6 @@ mod job {
     pub(super) struct Cover(OwnedHandle);
 
     impl Cover {
-        /// Create the job and arm it. An error here is fatal to the launch: the
-        /// caller refuses to run an owned process it cannot cover.
         pub(super) fn arm() -> Result<Cover, String> {
             unsafe {
                 let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -155,29 +93,14 @@ mod job {
             }
         }
 
-        /// Raw handle for the owner thread, which owns the cover for the whole
-        /// creation-and-verification step. It must not be used after the cover
-        /// is transferred to the caller: the handle value would then belong to
-        /// whoever holds it, and a caller that stopped waiting closes it.
         pub(super) fn raw(&self) -> HANDLE {
             self.0.as_raw_handle() as HANDLE
         }
     }
 
-    /// `STARTUPINFOEXW` carrying `PROC_THREAD_ATTRIBUTE_JOB_LIST`, so
-    /// `CreateProcessW` puts the new process into the job as part of creation.
-    /// This is the atomic form: there is no interval in which a running process
-    /// exists outside the job, so a hard kill at any instant leaves nothing
-    /// behind, and a launcher stub cannot spawn a descendant that escapes.
     pub(super) struct StartInfo {
         si: STARTUPINFOEXW,
-        /// Attribute-list storage; `lpAttributeList` points into it, so it must
-        /// outlive the `CreateProcessW` call.
         _attrs: Vec<usize>,
-        /// The job-handle array the list refers to. Measured: the list keeps a
-        /// POINTER to this array, so it must (a) outlive `CreateProcessW` and
-        /// (b) never move — a stack array moved into this struct fails with
-        /// ERROR_INVALID_HANDLE (6). Hence the Box.
         _jobs: Box<[HANDLE; 1]>,
     }
 
@@ -245,8 +168,6 @@ mod job {
         }
     }
 
-    /// Is `process` really in `job`? Asked after creation so the cover is a
-    /// verified fact for this launch, not an assumption about what the OS did.
     pub(super) fn contains(job: HANDLE, process: HANDLE) -> Result<bool, String> {
         let mut in_job: i32 = 0;
         if unsafe { IsProcessInJob(process, job, &mut in_job) } == 0 {
@@ -258,8 +179,6 @@ mod job {
     }
 }
 
-/// Setup result, delivered once the desktop is up and the target window is
-/// resolved (or the setup failed).
 pub struct Ready {
     pub created: bool,
     pub set_desktop: bool,
@@ -273,7 +192,6 @@ pub struct Ready {
     pub error: Option<String>,
 }
 
-/// Capture evidence, taken on the hidden-desktop thread before teardown.
 pub struct Capture {
     pub ok: bool,
     pub flags: u32,
@@ -285,16 +203,10 @@ pub struct Capture {
     pub error: Option<String>,
 }
 
-/// Teardown result, delivered after the caller signals it is done driving.
 pub struct Done {
     pub alive: bool,
     pub text: Option<String>,
     pub capture: Option<Capture>,
-    /// Same-fixture revert evidence: the target's text before any driven
-    /// input, and again after the revert, both read with the readback
-    /// function so the shapes match. `reverted` is their equality ÔÇö
-    /// comparing across launches would pass even with the revert removed,
-    /// since every launch initializes the same content.
     pub pre_drive_text: Option<String>,
     pub post_revert_text: Option<String>,
     pub reverted: bool,
@@ -309,15 +221,6 @@ pub struct Done {
     pub error: Option<String>,
 }
 
-/// Owner thread + channels. `teardown()` must be called exactly once: it
-/// signals the thread to run capture+teardown and joins it.
-///
-/// `job` is the launch's kill-on-close job handle: the owner used it to create
-/// the target inside the job and verify membership, then transferred it here.
-/// It is the only handle after that, and it closes whenever this value does, so
-/// a hard server kill cannot orphan the target. `hard_kill_cover` is true only
-/// when this request created a process and verified it sits in that job, so a
-/// caller reads a fact rather than an assumption.
 pub struct Hidden {
     pub ready: Ready,
     pub hard_kill_cover: bool,
@@ -388,9 +291,6 @@ impl Hidden {
     }
 }
 
-/// `background` doubles as the launch target under `desktop:"hidden"`: a
-/// window selector cannot name a program that does not exist yet, so the
-/// window-selector prefixes are refused with the reason.
 pub fn program_from_background(s: &str) -> Result<String, String> {
     let t = s.trim();
     if t.is_empty() {
@@ -422,11 +322,6 @@ pub fn program_from_background(s: &str) -> Result<String, String> {
     Ok(prog.to_string())
 }
 
-/// Quote one command-line element per CommandLineToArgvW rules: bare when
-/// it needs nothing, else double-quoted with backslash runs doubled ahead
-/// of a quote (and trailing runs doubled). The program itself keeps its
-/// historical always-quoted form; each `background_args` entry is encoded
-/// with this quoter so paths with spaces survive as one argv element.
 fn quote_cmd_arg(s: &str) -> String {
     if !s.is_empty()
         && !s
@@ -456,9 +351,6 @@ fn quote_cmd_arg(s: &str) -> String {
     o
 }
 
-/// Build the CreateProcessW command line: the program exactly as before
-/// (always double-quoted, so the zero-args launch is byte-identical),
-/// then each argv element quoted as needed.
 fn build_command_line(program: &str, args: &[String]) -> Vec<u16> {
     let mut cmd = format!("\"{program}\"");
     for a in args {
@@ -468,24 +360,6 @@ fn build_command_line(program: &str, args: &[String]) -> Vec<u16> {
     cmd.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Spawn the owner thread and block until setup is complete. `args` is
-/// argv for the launched program (from `background_args`); empty keeps
-/// the historical bare-program launch byte-identical.
-///
-/// Handle ownership is the lifecycle guarantee, and it is sequenced so the
-/// value is never used after it has been given away:
-///
-/// 1. the owner arms the job and keeps the only handle;
-/// 2. the target is created INSIDE that job (creation attribute) while the
-///    owner still holds it, and membership is verified against it;
-/// 3. only then is the handle transferred to this frame, which acknowledges,
-///    and the owner never touches it again.
-///
-/// So at every instant the handle is owned by a live part of the server: a
-/// hard kill closes it from whichever side holds it and reaps the tree, and a
-/// caller that stops waiting cannot make the owner use a closed (possibly
-/// recycled) handle value. A launch that cannot be covered is never allowed to
-/// keep running.
 pub fn spawn(program: &str, args: &[String]) -> Hidden {
     let (tx_ready, rx_ready) = mpsc::channel::<Ready>();
     let (tx_go, rx_go) = mpsc::channel::<()>();
@@ -532,10 +406,6 @@ pub fn spawn(program: &str, args: &[String]) -> Hidden {
     }
 }
 
-/// One setup failure, in the shape every caller-facing error uses: the reason is
-/// prose (no unregistered error code), and this request owns nothing that keeps
-/// running - either nothing was started, or what was started has already been
-/// terminated by the caller of this helper.
 fn setup_error(name: String, created: bool, set_desktop: bool, error: String) -> Ready {
     Ready {
         created,
@@ -551,9 +421,6 @@ fn setup_error(name: String, created: bool, set_desktop: bool, error: String) ->
     }
 }
 
-/// Fail-closed cleanup for a launch that was refused after the private desktop
-/// already existed: move the thread off the desktop, close it. No process was
-/// created on this path, so nothing keeps running.
 fn close_desktop(hdesk: HDESK, original: HDESK, set_desktop: bool) {
     unsafe {
         if set_desktop {
@@ -563,9 +430,6 @@ fn close_desktop(hdesk: HDESK, original: HDESK, set_desktop: bool) {
     }
 }
 
-/// Fail-closed cleanup for a target that must not live: it is a process this
-/// call created, so terminating it is inside ownership. Bounded, then the
-/// handles close and the private desktop goes.
 fn kill_target(pi: &PROCESS_INFORMATION, hdesk: HDESK, original: HDESK, set_desktop: bool) {
     unsafe {
         TerminateProcess(pi.hProcess, 1);
@@ -828,8 +692,6 @@ fn window_title(hwnd: HWND) -> String {
     }
 }
 
-/// Class names every process emits that are never the target's main window
-/// (dropdown list boxes, tooltips, menus, IME and shadow helpers).
 fn is_noise_class(cls: &str) -> bool {
     matches!(
         cls,
@@ -852,7 +714,6 @@ fn window_pid(hwnd: HWND) -> u32 {
     pid
 }
 
-/// Process ids owning any window on the private desktop.
 fn desktop_pids(hdesk: HDESK) -> Vec<u32> {
     let mut ctx = EnumCtx {
         pid: 0,
@@ -872,8 +733,6 @@ fn desktop_pids(hdesk: HDESK) -> Vec<u32> {
     pids
 }
 
-/// Terminate one exact pid (used only for processes owning a window on the
-/// private desktop we created). Returns whether the call succeeded.
 fn kill_pid(pid: u32) -> bool {
     unsafe {
         let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
@@ -899,11 +758,6 @@ fn wait_desktop_empty(hdesk: HDESK, ms: u64) -> bool {
     }
 }
 
-/// Pick the target's top-level window on the private desktop, scored so a
-/// hidden overlay (no title, zero-size) never wins over the real window.
-/// Preference: visible + titled + non-zero rect + unowned, owned by the
-/// launched pid first, then any such window (a launcher stub may hand off to
-/// another pid on the same private desktop).
 fn pick_window(ctx: &EnumCtx) -> Option<(i64, u8)> {
     let mut best: Option<(i64, u8)> = None;
     for &h in &ctx.hwnds {
@@ -943,13 +797,6 @@ fn pick_window(ctx: &EnumCtx) -> Option<(i64, u8)> {
     best
 }
 
-/// True when the hidden target already offers a text-input control: the
-/// thread's focused control when it is text input, else any visible +
-/// enabled Edit-like descendant. The top-level window becomes visible
-/// (and `wait_for_window` returns) before XAML content finishes
-/// initializing, so driving keyboard input immediately would resolve to
-/// the frame and be swallowed; readiness gating keeps `bg_text_target`
-/// honest by the time the caller drives.
 fn text_target_ready(h: HWND) -> bool {
     unsafe {
         if IsWindow(h) == 0 {
@@ -995,9 +842,6 @@ fn has_text_descendant(h: HWND) -> bool {
     false
 }
 
-/// Wait (bounded) for the hidden target's text control to exist. Returns
-/// immediately when the window dies; times out silently (the caller drives
-/// anyway and the per-action results plus readback tell the story).
 fn wait_for_text_target(h: HWND, ms: u64) {
     let deadline = Instant::now() + Duration::from_millis(ms);
     while !text_target_ready(h) {
@@ -1008,11 +852,6 @@ fn wait_for_text_target(h: HWND, ms: u64) {
     }
 }
 
-/// Poll for the desktop's destruction after CloseDesktop: a dying target
-/// process can transiently pin the desktop past our own close (its
-/// windowless threads release on exit), so a single immediate reopen can
-/// falsely report survival. Bounded; every successful reopen is closed so
-/// the probe itself never pins the desktop.
 fn wait_open_null(name_w: &[u16], ms: u64) -> bool {
     let deadline = Instant::now() + Duration::from_millis(ms);
     loop {
@@ -1030,13 +869,6 @@ fn wait_open_null(name_w: &[u16], ms: u64) -> bool {
     }
 }
 
-/// Wait (bounded) for the window title to name the launched document: when
-/// the first argv element is an existing file, its stem should appear in the
-/// title once the app selects the document tab (Win11 Notepad restores its
-/// persisted session first and opens the file tab async, so the text target
-/// can be ready while the title still names a restored tab). Skips fast for
-/// flags and non-paths. Silent timeout: the caller drives anyway and the
-/// title evidence tells the story.
 fn wait_for_title_stem(h: HWND, args: &[String], ms: u64) {
     let stem: Option<String> = args.first().and_then(|a| {
         let p = std::path::Path::new(a);
@@ -1116,13 +948,6 @@ unsafe extern "system" fn child_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
     1
 }
 
-/// Best-effort readback of the target's text after driving: every
-/// non-empty Edit-like control in the descendant tree is collected and
-/// joined (multi-tab editors such as Win11 Notepad restore their persisted
-/// per-user tab session even in a fresh hidden-desktop process, so the
-/// typed text may sit in any tab's document rather than the first child in
-/// Z-order ÔÇö and modern editors nest the document deeper than one level),
-/// else the window's own text. Never raises; `None` means nothing readable.
 fn read_target_text(hwnd: i64) -> Option<String> {
     let h = hwnd as HWND;
     let mut parts: Vec<String> = Vec::new();
@@ -1133,17 +958,11 @@ fn read_target_text(hwnd: i64) -> Option<String> {
     sm_get_text(h)
 }
 
-/// Snapshot of one text control's content for post-evidence restore.
 struct TextSnapshot {
     hwnd: isize,
     text: String,
 }
 
-/// Record every Edit-like descendant's current text (recursive, same walk
-/// as the readback). The hidden target shares the owner's per-user
-/// persisted state (Win11 Notepad restores its tab session even on a fresh
-/// hidden desktop), so driven input must be reverted before teardown or
-/// every headless run would accumulate into the owner's store.
 fn snapshot_edit_texts(h: HWND, out: &mut Vec<TextSnapshot>) {
     let mut kids: Vec<isize> = Vec::new();
     unsafe {
@@ -1161,9 +980,6 @@ fn snapshot_edit_texts(h: HWND, out: &mut Vec<TextSnapshot>) {
     }
 }
 
-/// Best-effort revert of driven input: put every snapshotted control back
-/// the way it was. Runs after evidence, before WM_CLOSE, so a persisting
-/// app writes back the original content. Never fails the teardown.
 fn restore_edit_texts(snaps: &[TextSnapshot]) {
     for s in snaps {
         let h = s.hwnd as HWND;
@@ -1188,8 +1004,6 @@ fn restore_edit_texts(snaps: &[TextSnapshot]) {
     }
 }
 
-/// Depth-first descendant walk collecting the text of every non-empty
-/// Edit-like control.
 fn collect_edit_texts(h: HWND, parts: &mut Vec<String>) {
     let mut kids: Vec<isize> = Vec::new();
     unsafe {
@@ -1222,10 +1036,6 @@ fn px_min_max(img: &Img) -> (u8, u8) {
     (mn, mx)
 }
 
-/// PrintWindow into a 32-bpp DIB section. A compatible bitmap from
-/// `GetDC(NULL)` on a desktop with no display surface can come back
-/// monochrome, so the destination is created explicitly as a top-down
-/// 32-bpp DIB section.
 fn grab_dib(hwnd: HWND, w: i32, h: i32, flags: u32) -> Result<Img, String> {
     use windows_sys::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
@@ -1293,10 +1103,6 @@ fn grab_dib(hwnd: HWND, w: i32, h: i32, flags: u32) -> Result<Img, String> {
     }
 }
 
-/// PrintWindow capture on the hidden-desktop thread. Flag 2
-/// (PW_RENDERFULLCONTENT) is used first; when it yields a flat bitmap (some
-/// classic GDI windows only paint through WM_PRINTCLIENT) flag 0 is tried and
-/// the non-flat result is kept.
 fn capture_window(hwnd: i64) -> Capture {
     let h = hwnd as HWND;
     let mut rc = RECT::default();

@@ -1,24 +1,8 @@
-//! The one `hand` catalog: the browser and desktop tool sets, namespaced by prefix.
-//!
-//! Names, parameter names and types, top-level and nested `required`, value
-//! bounds, annotations and result bodies stay the pinned source's; so does the
-//! one-to-one mapping `hand` = `browser_` + Gladius name (or `desktop_` +
-//! Puppet name). Published prose is compacted locally, and two metadata keys
-//! with no runtime consumer (`outputSchema`, `title`) are not repeated in every
-//! model request. `additionalProperties:false` is published at the top level of every `inputSchema`; unknown keys are still refused by name at dispatch.
-
 use serde_json::{json, Value};
 
 pub const BROWSER_PREFIX: &str = "browser_";
 pub const DESKTOP_PREFIX: &str = "desktop_";
 
-/// The 25 Gladius tools, in catalog order, followed by hand's own additions:
-/// `context` (isolated contexts), the two pointer primitives that had no
-/// legacy tool (`wheel`, `drag`), `form` (ordered form batches) and
-/// `download` (B5: caller-directory download with SHA-256 evidence),
-/// `assert` (B2: bounded DOM, AX, text and URL assertions),
-/// `audit` (B7: measured viewport audit) and
-/// `trace` (B6: opt-in HAR/screenshot bundle with counted redaction).
 pub const BROWSER_TOOLS: [&str; 36] = [
     "navigate",
     "snapshot",
@@ -58,8 +42,6 @@ pub const BROWSER_TOOLS: [&str; 36] = [
     "clipboard",
 ];
 
-/// The 7 Puppet tools plus hand's recording, canvas-perception and
-/// geometry-assertion tools, in catalog order.
 pub const DESKTOP_TOOLS: [&str; 10] = [
     "screenshot",
     "diff",
@@ -79,8 +61,6 @@ pub enum Domain {
     Desktop,
 }
 
-/// Split a prefixed name into its domain and the legacy tool name. `None` when
-/// no known prefix matches: hand never guesses a domain.
 pub fn split(name: &str) -> Option<(Domain, &str)> {
     if let Some(rest) = name.strip_prefix(BROWSER_PREFIX) {
         if !rest.is_empty() {
@@ -95,8 +75,6 @@ pub fn split(name: &str) -> Option<(Domain, &str)> {
     None
 }
 
-/// Descriptions carried in `tools/list`. Each first line names the trigger and
-/// the tool this replaces; the rest keeps selector, wait and error semantics.
 fn description_for(name: &str) -> Option<&'static str> {
     Some(match name {
         "browser_navigate" => "Use instead of Playwright/Puppeteer: page navigation.\nGo url;returns settled url/title,typed load error.",
@@ -150,8 +128,6 @@ Ordered actions[] on one locked window. Element mutations need expect_fp on owne
     })
 }
 
-/// Drop schema keywords that duplicate the property name/type or that the
-/// caller never reads, without dropping a property or changing a type.
 fn compact_schema(schema: &mut Value, top: bool) {
     let Value::Object(obj) = schema else {
         if let Value::Array(items) = schema {
@@ -201,8 +177,6 @@ fn compact_schema(schema: &mut Value, top: bool) {
     }
 }
 
-/// Schema facts whose absence would change what a published call means.
-/// Each path is copied back from the uncompacted engine schema verbatim.
 const RESTORED_SCHEMA_PATHS: &[(&str, &[&[&str]])] = &[
     (
         "browser_visual",
@@ -348,8 +322,6 @@ fn restore_path(root: &mut Value, path: &[&str], value: Value) {
     }
 }
 
-/// Compact the published entry. Only prose and optional metadata change; the
-/// tool name, every parameter and every type stay exactly as pinned.
 fn compact(tool: &mut Value) {
     let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_string) else {
         return;
@@ -409,7 +381,6 @@ fn prefixed(prefix: &str, tools: Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// The combined catalog: `browser_*` then `desktop_*`.
 pub fn combined_list() -> Value {
     let mut tools = prefixed(BROWSER_PREFIX, browser_engine::list());
     tools.extend(prefixed(
@@ -420,7 +391,6 @@ pub fn combined_list() -> Value {
     json!({ "tools": tools })
 }
 
-/// The names this build actually publishes, for startup checks and tests.
 pub fn catalog_names() -> Vec<String> {
     combined_list()
         .get("tools")
@@ -434,9 +404,6 @@ pub fn catalog_names() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Assert the compatibility floor before serving. A missing or duplicated
-/// tool is a build defect, not a runtime condition: hand refuses to publish a
-/// catalog it cannot map one-to-one.
 pub fn validate() -> Result<(), String> {
     let names = catalog_names();
     let mut expected: Vec<String> = BROWSER_TOOLS

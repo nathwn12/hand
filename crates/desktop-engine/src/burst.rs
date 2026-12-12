@@ -1,14 +1,3 @@
-//! `do` burst tool: queued input actions in one round-trip.
-//!
-//! Wire- and behavior-parity with `puppet.py:do` (2614-3418). Real-input
-//! The default path is posted/UIA to a locked target only. Two top-level
-//! flags buy real input, never implicitly: `allow_cursor:true` unlocks the
-//! guarded pointer path (SetCursorPos/SendInput, point_not_target when the
-//! point is not on the locked window or its descendants, cursor restore
-//! after the burst) and `allow_foreground:true` unlocks a single explicit
-//! `focus_window` SetForegroundWindow. The live tests need an interactive
-//! desktop and are `#[ignore]`gated; the headless harness proves the policy.
-
 use crate::cap::{bitblt_grab, resolve_selector};
 use crate::pointer_io::{self, PointerMoveKind};
 use crate::shot::element_model;
@@ -31,7 +20,6 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-// Process-wide and never reset; callers read deltas around one tool call.
 pub static EXPECT_FP_REFUSAL_COUNT: AtomicU64 = AtomicU64::new(0);
 pub static AMBIGUOUS_REFUSAL_COUNT: AtomicU64 = AtomicU64::new(0);
 
@@ -39,26 +27,14 @@ const M_WHEEL: u32 = 0x0800;
 const M_HWHEEL: u32 = 0x1000;
 
 const BG_NOTE: &str = "background PostMessage delivery is best-effort: it is NOT honoured by every app and is never equivalent to foreground input.";
-const BG_SUFFIX: &str = ""; // Retained for message shape; there is no foreground delivery to omit to.
+const BG_SUFFIX: &str = "";
 const MAX_CLICK_COUNT: i64 = 100;
 const MAX_STABLE_EDGE: i64 = 4096;
-/// Hard ceiling on one burst. Every action runs under the global input lock,
-/// so a huge batch can hold the desktop for hours; 256 is far past any real
-/// UI flow and small enough that a stuck burst is a bounded stall.
 pub const BURST_MAX_ACTIONS: usize = 256;
-/// Total wall-clock budget for one burst call. Checked before every action,
-/// inside every pacing loop (chunked `type` pacing, `key` hold/gap repeats)
-/// and against the trailing settle, so no sleep chain can hold the lock past
-/// it.
 pub const BURST_BUDGET: std::time::Duration = std::time::Duration::from_secs(300);
-/// Test-only budget override, same idiom as `PUPPET_TEST_STALL_*_MS`: the
-/// suite proves the pacing loops are bounded without a five-minute run. It
-/// can only shorten the budget (clamped up to 500 ms, never past
-/// `BURST_BUDGET`), so a test can never make a real burst run longer.
 const BUDGET_TEST_VAR: &str = "PUPPET_TEST_BURST_BUDGET_MS";
 const BUDGET_TEST_MIN: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// The burst budget in force for this call.
 fn burst_budget() -> std::time::Duration {
     match std::env::var(BUDGET_TEST_VAR)
         .ok()
@@ -69,16 +45,10 @@ fn burst_budget() -> std::time::Duration {
     }
 }
 
-/// What is left of the burst budget `t_all` elapsed ago (never negative).
 fn budget_left_ms(t_all: &Instant, budget: std::time::Duration) -> i64 {
     budget.saturating_sub(t_all.elapsed()).as_millis() as i64
 }
 
-/// One pacing pause (`chunk_ms`, `hold_ms`, `gap_ms`, `settle_ms`) clamped to
-/// what is left of the burst budget. `None` means the budget is spent: the
-/// caller must stop with a typed `burst_budget_exceeded` result instead of
-/// sleeping, so a 1 MiB text at `chunk_chars:1, chunk_ms:60000` cannot hold
-/// the global input lock for a million minutes.
 fn bounded_pause(t_all: &Instant, budget: std::time::Duration, want_ms: u64) -> Option<u64> {
     if want_ms == 0 {
         return Some(0);
@@ -90,8 +60,6 @@ fn bounded_pause(t_all: &Instant, budget: std::time::Duration, want_ms: u64) -> 
     Some(want_ms.min(left as u64))
 }
 
-/// The typed per-action failure a pacing loop returns when the budget stops
-/// it: same `burst_budget_exceeded` code every other budget refusal uses.
 fn budget_stop(
     i: usize,
     typ_v: &Value,
@@ -111,15 +79,6 @@ fn budget_stop(
     d
 }
 
-/// Whole-call typed refusal for a target that could not be locked (nothing
-/// ran): rendered as an MCP tool error carrying `{ok:false, code, error,
-/// candidates?}` so the caller can act on the code, not parse prose.
-/// Private-desktop permission is EARNED, never requested: it holds only when
-/// THIS call created the desktop (so the server owns it) AND the action target
-/// actually lives on that desktop. An explicit `target` wins over hidden
-/// desktop creation, so a caller could otherwise pass
-/// `target:{hwnd:<ordinary window>}, desktop:"hidden"` and inherit
-/// private-desktop rights (posted keyboard) over the owner's session.
 fn private_desktop_earned(
     desktop_created: bool,
     created_name: &str,
@@ -133,10 +92,6 @@ fn target_refusal_blocks(e: &crate::target::TargetError) -> String {
     crate::tool_err_blocks(&[crate::text_block(&text)])
 }
 
-/// Default stable-watch region: the foreground window's monitor, not the
-/// whole virtual desktop ÔÇö a full-span grab every poll is the memory win
-/// this avoids. Falls back to the virtual desktop with no foreground
-/// window. The 4096 cap still applies downstream.
 fn default_stable_region() -> Vec<i64> {
     let mons = crate::display_monitors();
     let fg = fg_now();
@@ -182,7 +137,6 @@ fn py_type_name(v: &Value) -> &'static str {
     }
 }
 
-/// Python str(x): None->None, True/False, numbers, strings raw, containers repr.
 fn py_str(v: &Value) -> String {
     match v {
         Value::Null => "None".to_string(),
@@ -221,9 +175,6 @@ fn py_truthy(v: &Value) -> bool {
     }
 }
 
-/// CPython int(x) with CPython-shaped error texts (puppet.py int(...) sites).
-/// Overflow policy (F4): REJECT via the shared `crate::is_int_overflow`
-/// gate with the shared `crate::int_overflow_err` message ÔÇö never clamp.
 fn py_int(v: &Value) -> Result<i64, String> {
     if crate::is_int_overflow(v) {
         return Err(crate::int_overflow_err(v));
@@ -300,9 +251,6 @@ fn elapsed_ms(t: &Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
 }
 
-/// Cancellable sleep in <=50ms slices. Returns true when the current
-/// `tools/call` was cancelled mid-sleep so the caller can return promptly
-/// (the worker drops the response; no late reply is sent).
 fn sleep_cancellable(ms: u64) -> bool {
     let mut left = ms;
     while left > 0 {
@@ -334,9 +282,6 @@ fn utf16_units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-/// Resolved key: a virtual-key code (plus whether Shift must be held for the
-/// layout's high byte) or a Unicode fallback when VkKeyScanW has no
-/// translation (`sc == -1`) or the char needs Ctrl/Alt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyCode {
     Vk(u16, bool),
@@ -408,8 +353,6 @@ const BAD_KEY_NAME: &str = "bad_key_name";
 const TARGET_NOT_FOREGROUND: &str = "target_not_foreground";
 const KEY_NAMES: &str = "enter, return, tab, esc, escape, space, backspace, back, delete, del, insert, ins, home, end, pageup, pgup, pagedown, pgdn, up, down, left, right, printscreen, prtsc, pause, break, capslock, caps, numlock, scrolllock, shift, ctrl, control, alt, menu, lwin, rwin, win, apps, f1..f24, or one character";
 
-/// One key-name error for both key verbs. Names the accepted argument and
-/// the valid set so a caller never has to probe the grammar by trial.
 fn key_name_error(verb: &str, arg: &str, got: &str) -> String {
     format!(
         "{BAD_KEY_NAME}: {verb} needs a non-empty string \"{arg}\" (valid: {KEY_NAMES}; aliases: enter=return, esc=escape, back=backspace, del=delete, ins=insert, pgup=pageup, pgdn=pagedown, ctrl=control, alt=menu, win=lwin); got \"{got}\""
@@ -434,8 +377,6 @@ fn key_name_refusal(
     m
 }
 
-/// Verify is opt-in for type/scroll/drag and defaults on for key/hotkey,
-/// which already published that default. A non-boolean is a typed refusal.
 fn verify_arg(a: &Map<String, Value>, default: bool) -> Result<bool, String> {
     match a.get("verify") {
         None | Some(Value::Null) => Ok(default),
@@ -447,7 +388,6 @@ fn verify_arg(a: &Map<String, Value>, default: bool) -> Result<bool, String> {
     }
 }
 
-/// Echo the exact resolved point and the frame it was resolved in.
 fn echo_point(m: &mut Map<String, Value>, point: (i64, i64)) {
     m.insert(
         "point".to_string(),
@@ -456,9 +396,6 @@ fn echo_point(m: &mut Map<String, Value>, point: (i64, i64)) {
     m.insert("coordSpace".to_string(), Value::from("client"));
 }
 
-/// Shared pixel-diff readback. A delivered action is never promoted to a
-/// verified effect: the before/after capture decides changed vs unchanged,
-/// and a failed capture reports unverified instead of guessing.
 fn apply_pixel_verify(m: &mut Map<String, Value>, target: i64, before: &crate::cap::Img) {
     match verify_capture(target) {
         Ok(after) => match crate::cap::pixel_diff(before, &after, 0, None) {
@@ -536,9 +473,6 @@ fn keyboard_input(vk: u16, scan: u16, flags: u32) -> INPUT {
     input
 }
 
-/// Real input goes only to the locked target. Without the explicit
-/// foreground opt-in this is a typed refusal; with it, focus is re-acquired
-/// at most once and only the same locked hwnd may receive the events.
 fn ensure_keyboard_foreground(target: i64, allow_foreground: bool) -> Result<bool, String> {
     if fg_now() == target {
         return Ok(false);
@@ -558,10 +492,6 @@ fn ensure_keyboard_foreground(target: i64, allow_foreground: bool) -> Result<boo
     Ok(true)
 }
 
-/// Pure, hardware-free decision for the instant of injection. The foreground
-/// opt-in is checked earlier too, but a window can take the foreground between
-/// that check and SendInput; this second check makes the injection itself
-/// refuse instead of spraying into whichever window is foreground now.
 fn sendinput_target_ok(locked: i64, foreground: i64) -> Result<(), String> {
     if locked != 0 && foreground == locked {
         Ok(())
@@ -572,9 +502,6 @@ fn sendinput_target_ok(locked: i64, foreground: i64) -> Result<(), String> {
     }
 }
 
-/// Once-only re-lock accounting. A vanished target earns exactly one
-/// re-lock attempt for the whole burst, even when several later actions
-/// also observe the loss.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct RelockState {
     attempts: u8,
@@ -613,24 +540,16 @@ where
     }
 }
 
-/// Monitor containing a virtual-desktop point, for defaulting a watch
-/// region to the foreground window's monitor instead of the whole
-/// virtual desktop. Pure and unit-tested; `None` when no monitor
-/// contains the point (caller falls back to the virtual desktop).
 fn monitor_for_point(mons: &[[i32; 4]], x: i64, y: i64) -> Option<[i32; 4]> {
     mons.iter()
         .find(|m| x >= m[0] as i64 && x < m[2] as i64 && y >= m[1] as i64 && y < m[3] as i64)
         .copied()
 }
 
-/// Clipboard text budget: 1 MiB of characters. Reads truncate, writes
-/// fail typed ÔÇö never silently, never unbounded.
 pub(crate) const MAX_CLIP_CHARS: usize = 1_048_576;
 pub(crate) const MAX_CLIP_IMAGE_BYTES: usize = 33_554_432;
 pub(crate) const MAX_CLIP_IMAGE_PIXELS: i64 = 8_388_608;
 
-/// Typed bound check shared by clipboard_set (before OpenClipboard, so a
-/// rejection never touches the clipboard).
 fn check_clip_len(n_chars: usize) -> Result<(), String> {
     if n_chars > MAX_CLIP_CHARS {
         return Err(format!(
@@ -663,9 +582,6 @@ fn check_clip_image_dims(width: i64, height: i64) -> Result<(), String> {
     }
 }
 
-/// A typed clipboard failure: stage, Win32 last-error code and the number of
-/// `OpenClipboard` attempts made. Callers emit one `clipboard_unavailable`
-/// wire error from this, never a bare string and never a panic.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ClipboardError {
     stage: &'static str,
@@ -682,7 +598,6 @@ impl ClipboardError {
         }
     }
 
-    /// Canonical wire text: the Win32 code and attempt count are always named.
     fn text(&self) -> String {
         format!(
             "clipboard_unavailable: stage={} win32_error={} attempts={}",
@@ -697,12 +612,6 @@ impl std::fmt::Display for ClipboardError {
     }
 }
 
-/// A clipboard_get failure has two kinds. NoTextFormat is a normal
-/// clipboard state (empty, or holding a non-text format), not a failed
-/// read: it never reports an attempt count because no OpenClipboard was
-/// needed. Unavailable is a failed OpenClipboard/GlobalLock/SetClipboardData
-/// after the bounded retry and is the only kind emitted as
-/// clipboard_unavailable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ClipboardGetError {
     NoTextFormat,
@@ -716,7 +625,6 @@ impl From<ClipboardError> for ClipboardGetError {
 }
 
 impl ClipboardGetError {
-    /// (wire code, wire error prose) for the action result.
     fn wire(&self) -> (&'static str, String) {
         match self {
             ClipboardGetError::NoTextFormat => (
@@ -728,20 +636,14 @@ impl ClipboardGetError {
     }
 }
 
-/// Read GetLastError immediately after the Win32 call that failed, before
-/// any other Win32 call (including CloseClipboard) can overwrite it.
 unsafe fn clip_last_error(stage: &'static str, attempts: u32) -> ClipboardError {
     ClipboardError::new(stage, GetLastError(), attempts)
 }
 
-/// `OpenClipboard` takes an exclusive global lock. A few milliseconds of
-/// contention are normal, so retry with a 2 ms backoff; 30 attempts and a
-/// 60 ms total cap keep the worst case far below the 300 ms burst budget.
 const CLIP_OPEN_MAX_ATTEMPTS: u32 = 30;
 const CLIP_OPEN_BACKOFF: Duration = Duration::from_millis(2);
 const CLIP_OPEN_WAIT_CAP: Duration = Duration::from_millis(60);
 
-/// Open the clipboard, returning the number of attempts used on success.
 fn clipboard_open() -> Result<u32, ClipboardError> {
     let start = Instant::now();
     let mut attempts = 0u32;
@@ -759,9 +661,6 @@ fn clipboard_open() -> Result<u32, ClipboardError> {
     }
 }
 
-/// Bounded NUL-terminated UTF-16 read: scans at most `max_units` for the
-/// terminator (the GlobalSize bound), then decodes lossily. A missing NUL
-/// is an error, never an over-read.
 unsafe fn clip_read_u16(
     ptr: *const u16,
     max_units: usize,
@@ -781,23 +680,13 @@ unsafe fn clip_read_u16(
     Ok(String::from_utf16_lossy(slice))
 }
 
-/// Read at most MAX_CLIP_CHARS, and report the ORIGINAL length plus whether
-/// truncation happened. The 1 MiB cap stays; the claim in claims.rs is now
-/// observable on the action result instead of being a promise without a field.
 fn clipboard_get() -> Result<(String, usize, bool, u32), ClipboardGetError> {
-    // IsClipboardFormatAvailable needs no open handle. An empty clipboard,
-    // or one holding only non-text formats, is a normal state: return the
-    // distinct no_text_format BEFORE any OpenClipboard attempt, so the wire
-    // result never reports attempts as if a retry happened.
     if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } == 0 {
         return Err(ClipboardGetError::NoTextFormat);
     }
     unsafe {
         let attempts = clipboard_open()?;
         let r = (|| -> Result<(String, usize, bool), ClipboardGetError> {
-            // Recheck under the handle: the format can change between the
-            // pre-check above and OpenClipboard. Still no_text_format: the
-            // clipboard is readable, it simply holds no text right now.
             if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
                 return Err(ClipboardGetError::NoTextFormat);
             }
@@ -833,7 +722,6 @@ fn clipboard_get() -> Result<(String, usize, bool, u32), ClipboardGetError> {
     }
 }
 
-/// CF_UNICODETEXT, the one text format the reader and writer use.
 const CF_UNICODETEXT: u32 = 13;
 const CF_DIB: u32 = 8;
 const CF_TEXT: u32 = 1;
@@ -841,9 +729,6 @@ const CF_BITMAP: u32 = 2;
 const CF_OEMTEXT: u32 = 7;
 const CF_LOCALE: u32 = 16;
 
-/// The owner's clipboard before the first write of a burst. `non_text`
-/// means another format was present: those bytes cannot be copied back, so
-/// a restore clears the clipboard instead of inventing content.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ClipboardPrevious {
     Empty,
@@ -867,8 +752,6 @@ impl ClipboardPrevious {
     }
 }
 
-/// Read the current clipboard state while the handle is already open.
-/// Shared by the snapshot and the reader; every failure is typed.
 unsafe fn clipboard_snapshot_open(attempts: u32) -> Result<ClipboardPrevious, ClipboardError> {
     let mut formats: Vec<u32> = Vec::new();
     let mut fmt = EnumClipboardFormats(0);
@@ -953,8 +836,6 @@ unsafe fn clipboard_snapshot_open(attempts: u32) -> Result<ClipboardPrevious, Cl
     }
 }
 
-/// Snapshot the clipboard before the first write. A failed snapshot refuses
-/// the write: never destroy contents that could not be read first.
 fn clipboard_snapshot() -> Result<ClipboardPrevious, ClipboardError> {
     unsafe {
         let attempts = clipboard_open()?;
@@ -969,15 +850,7 @@ fn clipboard_snapshot() -> Result<ClipboardPrevious, ClipboardError> {
     }
 }
 
-/// Write UTF-16 text as CF_UNICODETEXT through the Win32 clipboard chain:
-/// GlobalAlloc(GMEM_MOVEABLE) -> GlobalLock -> copy -> GlobalUnlock ->
-/// OpenClipboard -> EmptyClipboard -> SetClipboardData -> CloseClipboard.
-/// The 1 MiB cap is checked before the clipboard is opened, so a rejected
-/// write touches nothing. Every failure is a typed error, never a panic;
-/// the allocation is freed unless SetClipboardData took ownership of it.
 fn clipboard_set_text(text: &str) -> Result<(usize, u32), ClipboardError> {
-    // Cap stays before any Win32 interaction; the action layer already
-    // returns the distinct too_large code before reaching this defence.
     check_clip_len(text.chars().count()).map_err(|_| ClipboardError::new("clip_len", 0, 0))?;
     let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = units.len() * std::mem::size_of::<u16>();
@@ -1009,7 +882,7 @@ fn clipboard_set_text(text: &str) -> Result<(usize, u32), ClipboardError> {
             if SetClipboardData(CF_UNICODETEXT, h).is_null() {
                 return Err(clip_last_error("SetClipboardData", attempts));
             }
-            handed_off = true; // the system owns h from here on
+            handed_off = true;
             Ok(())
         })();
         let close_ok = CloseClipboard() != 0;
@@ -1026,7 +899,6 @@ fn clipboard_set_text(text: &str) -> Result<(usize, u32), ClipboardError> {
     }
 }
 
-/// Clear the clipboard when the previous state was `empty` or `non_text`.
 fn clipboard_clear() -> Result<u32, ClipboardError> {
     unsafe {
         let attempts = clipboard_open()?;
@@ -1529,10 +1401,6 @@ impl ClipboardWriteError {
     }
 }
 
-/// Per-burst clipboard ledger: one snapshot before the first write, one
-/// restore after the last action, with typed failures reported and never
-/// panicking. No clipboard handle is held between actions, so the owner is
-/// never blocked from using their own clipboard for the length of a burst.
 struct ClipboardLedger {
     restore: bool,
     previous: Option<ClipboardPrevious>,
@@ -1572,8 +1440,6 @@ impl ClipboardLedger {
         self.bytes += bytes as i64;
     }
 
-    /// Run after the last action, including a partial or failed burst. The
-    /// snapshot stays in place so the report keeps saying what was found.
     fn finish(&mut self) {
         if !self.restore || self.writes == 0 {
             return;
@@ -1604,7 +1470,6 @@ impl ClipboardLedger {
     }
 }
 
-/// Signed 16-bit range a window message can carry in one lParam half.
 const MSG_COORD_MIN: i64 = -32768;
 const MSG_COORD_MAX: i64 = 32767;
 
@@ -1612,9 +1477,6 @@ fn bg_lparam(x: i64, y: i64) -> LPARAM {
     (((y as u32 & 0xFFFF) << 16) | (x as u32 & 0xFFFF)) as i32 as isize
 }
 
-/// Refuse coordinates a message lParam cannot carry. `bg_lparam` packs each
-/// axis into 16 bits, so 40000 would silently become -25536 and the posting
-/// would report success at the wrong point. Typed, before any message.
 fn msg_coords(x: i64, y: i64) -> Result<(i64, i64), String> {
     if !(MSG_COORD_MIN..=MSG_COORD_MAX).contains(&x)
         || !(MSG_COORD_MIN..=MSG_COORD_MAX).contains(&y)
@@ -1669,9 +1531,6 @@ fn bg_post(hwnd: i64, msg: u32, w: u64, l: LPARAM) -> bool {
     unsafe { PostMessageW(hwnd as HWND, msg, w as usize, l) != 0 }
 }
 
-/// Virtual keys whose key messages carry the extended bit (bit 24) in
-/// lParam: navigation/edit block, Win keys, Apps, Divide, NumLock and the
-/// right-hand Ctrl/Menu.
 fn is_extended_vk(vk: u16) -> bool {
     matches!(
         vk,
@@ -1679,11 +1538,6 @@ fn is_extended_vk(vk: u16) -> bool {
     )
 }
 
-/// lParam for one posted key message: repeat 1, scan code from
-/// `MapVirtualKeyW`, extended bit for the extended set, context code when
-/// Alt is held, previous-state + transition bits on key-up. Proven against
-/// a live PotPlayer: Space down is `1 | (0x39 << 16)` = `0x00390001`,
-/// Space up ORs bits 30/31 = `0xC0390001`.
 fn posted_key_lparam(vk: u16, keyup: bool, alt: bool) -> LPARAM {
     let sc = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } & 0xFF;
     let mut lp: u32 = 1 | (sc << 16);
@@ -1699,8 +1553,6 @@ fn posted_key_lparam(vk: u16, keyup: bool, alt: bool) -> LPARAM {
     lp as i32 as isize
 }
 
-/// Key-down half of one posted key: (msg, wparam, lparam) triples. Alt
-/// travels as WM_SYSKEYDOWN/UP; a layout Shift wraps the key.
 fn posted_key_downs(code: &KeyCode) -> Vec<(u32, u64, LPARAM)> {
     match code {
         KeyCode::Vk(vk, shift) => {
@@ -1720,7 +1572,6 @@ fn posted_key_downs(code: &KeyCode) -> Vec<(u32, u64, LPARAM)> {
     }
 }
 
-/// Key-up half of one posted key, in release order.
 fn posted_key_ups(code: &KeyCode) -> Vec<(u32, u64, LPARAM)> {
     match code {
         KeyCode::Vk(vk, shift) => {
@@ -1740,11 +1591,6 @@ fn posted_key_ups(code: &KeyCode) -> Vec<(u32, u64, LPARAM)> {
     }
 }
 
-/// Capture the locked target at native pixels for posted-key verify:
-/// the same window lock, lossless PNG, no grid, no elements. A capture
-/// failure is an error, never a guessed effect. One bounded retry rides
-/// out a transient render race (a window that has not finished painting
-/// reads back blank once); a persistent failure stays an error.
 fn verify_capture(hwnd: i64) -> Result<crate::cap::Img, String> {
     match verify_capture_once(hwnd) {
         Ok(im) => Ok(im),
@@ -1755,7 +1601,6 @@ fn verify_capture(hwnd: i64) -> Result<crate::cap::Img, String> {
     }
 }
 
-/// One verify capture attempt.
 fn verify_capture_once(hwnd: i64) -> Result<crate::cap::Img, String> {
     let args = crate::screen::ShotArgs {
         element: None,
@@ -1804,8 +1649,6 @@ fn verify_capture_once(hwnd: i64) -> Result<crate::cap::Img, String> {
     crate::cap::decode_png(&bytes).map_err(|e| format!("verify capture: {e}"))
 }
 
-/// Class probe for text-input controls (classic EDIT plus RichEdit
-/// flavors such as RichEditD2DPT backing the Win11 Notepad document).
 fn bg_is_text_control(h: HWND) -> bool {
     unsafe {
         let mut buf = vec![0u16; 256];
@@ -1818,9 +1661,6 @@ fn bg_is_text_control(h: HWND) -> bool {
     }
 }
 
-/// Writable-text probe: a text-input control that is not read-only.
-/// Typing into a read-only control is a silent no-op, so the descendant
-/// walk prefers a control that can actually receive the text.
 fn bg_is_writable_text_control(h: HWND) -> bool {
     if !bg_is_text_control(h) {
         return false;
@@ -1843,20 +1683,6 @@ fn bg_descend(h: HWND, out: &mut Vec<HWND>) {
     }
 }
 
-/// Text-input target under background delivery (plain `background` and
-/// `desktop:"hidden"` share `bg_execute`): keyboard messages posted to a
-/// top-level frame are dispatched to the frame's own window proc, which for
-/// editors (Notepad) never reaches the child EDIT control ÔÇö so the hidden
-/// readback comes back empty. Resolve the control that would actually
-/// receive typed text: the thread's focused control when it is itself
-/// writable text input (GetGUIThreadInfo, the caret owner), else the first
-/// visible + enabled + writable text control in the descendant tree (the
-/// document), else the window itself. A bare focus window (tab strip,
-/// toolbar) would swallow WM_CHAR, so focus only counts when it is text
-/// input; a read-only control would swallow it silently, so writable wins.
-/// The descendant walk is recursive because modern editors nest the document
-/// deeper than one level. Never activates or focuses; PostMessage-only, so
-/// the owner's desktop is untouched.
 fn bg_text_target(hwnd: i64) -> i64 {
     unsafe {
         let target = hwnd as HWND;
@@ -1892,16 +1718,10 @@ fn bg_text_target(hwnd: i64) -> i64 {
     }
 }
 
-/// Posted input the target refuses: a typed `background_unavailable`, never
-/// an escalation to foreground input.
 const BG_POST_FAILED: &str = "background_unavailable: PostMessage failed (the target may have \
                               closed, or its message queue refuses messages); nothing escalated \
                               to foreground input";
 
-/// Client point for a posted message. `client_coords` is the target-lock
-/// convention (x/y are client-area physical pixels, used as given); false is
-/// the legacy `background` convention (x/y are virtual-desktop screen pixels,
-/// converted with ScreenToClient). Both end in the same exact integer pair.
 fn bg_point(hwnd: i64, a: &Map<String, Value>, client_coords: bool) -> Result<(i64, i64), String> {
     let xv = a.get("x").ok_or_else(|| "needs x and y".to_string())?;
     let yv = a.get("y").ok_or_else(|| "needs x and y".to_string())?;
@@ -1954,7 +1774,6 @@ fn bg_btn_raw(a: &Map<String, Value>) -> String {
     }
 }
 
-/// Returns (ok, error, posted_count). Never activates/focuses/raises.
 fn bg_execute(
     hwnd: i64,
     a: &Map<String, Value>,
@@ -2290,9 +2109,6 @@ fn bg_execute(
     )
 }
 
-/// Pure element-wait decision: given whether a matching control was found
-/// and (when found) whether it is enabled, decide per `state`. Unit-tested;
-/// the polling loop only feeds it live observations.
 fn element_wait_satisfied(state: &str, found: bool, enabled: Option<bool>) -> bool {
     match state {
         "disappear" => !found,
@@ -2303,10 +2119,6 @@ fn element_wait_satisfied(state: &str, found: bool, enabled: Option<bool>) -> bo
     }
 }
 
-/// Enabled state for a matched entry: UIA CurrentIsEnabled by path on the
-/// uia backend, Win32 IsWindowEnabled on the entry hwnd otherwise. None on
-/// any failure (unreadable, unhosted, stale) ÔÇö the waiter treats that as
-/// unsatisfied and keeps polling rather than failing the burst.
 fn wf_element_enabled(tgt: i64, backend: &str, entry: &Map<String, Value>) -> Option<bool> {
     if backend == "uia" {
         let path = entry_str(entry, "path");
@@ -2320,13 +2132,6 @@ fn wf_element_enabled(tgt: i64, backend: &str, entry: &Map<String, Value>) -> Op
     }
 }
 
-/// W2.3: is the control about to be reported still the one the selector
-/// matches, with the same identity? The enabled read and the reported entry
-/// are two separate UIA reads, so without this a control replaced between them
-/// is reported as the winner while its successor satisfied the condition. One
-/// fresh paged scan makes the report name a control that existed when it was
-/// named; the scan pages exactly like the polling loop, so a control past the
-/// first page is confirmed where it was found.
 fn wf_winner_current(hwnd: HWND, elem: &Value, winner: &Map<String, Value>) -> bool {
     let model = crate::shot::fresh_model(hwnd, 20);
     match match_element(&model.entries, Some(elem), None).0 {
@@ -2432,14 +2237,6 @@ fn wf_done(t0: &Instant, ok: bool, sat: bool, err: Option<String>) -> Map<String
     d
 }
 
-/// `wf_done` for an element wait, which is the only kind that reports which
-/// control satisfied it (W2.3).
-///
-/// `satisfied_by` is the winner ÔÇö `{selector, fp, path}` for a satisfied wait
-/// that found a control, `null` when nothing won (a timeout, or a `disappear`
-/// satisfied by the control being gone). A caller that passed `expect_fp` also
-/// gets `fp_matched`, and a mismatch is a report, never an error: a wait has to
-/// survive a churning UI, so it says what it found instead of refusing.
 fn wf_done_element(
     t0: &Instant,
     ok: bool,
@@ -2455,7 +2252,6 @@ fn wf_done_element(
     d
 }
 
-/// The control that satisfied an element wait, as `satisfied_by` reports it.
 fn wf_satisfied_by(selector: &str, entry: &Map<String, Value>) -> Map<String, Value> {
     let mut by = Map::new();
     by.insert("selector".to_string(), Value::from(selector));
@@ -2971,8 +2767,6 @@ fn fg_now() -> i64 {
     }
 }
 
-/// Element-match outcome: the entry, a typed error, or disambiguation
-/// candidates when the selector matches several controls.
 type MatchOut = (
     Option<Map<String, Value>>,
     Option<String>,
@@ -2981,8 +2775,6 @@ type MatchOut = (
 
 fn resolution_label(mcands: &Option<Vec<Map<String, Value>>>) -> &'static str {
     if mcands.is_some() {
-        // Every ambiguous emit resolves through this function exactly once; the collision
-        // and multi-hit paths only build candidates, so no other site may count them.
         AMBIGUOUS_REFUSAL_COUNT.fetch_add(1, Ordering::Relaxed);
         "ambiguous"
     } else {
@@ -2990,12 +2782,6 @@ fn resolution_label(mcands: &Option<Vec<Map<String, Value>>>) -> &'static str {
     }
 }
 
-/// `focus_window`'s legacy `title`/`hwnd` arguments resolved to the SAME
-/// `TargetLock` every other verb uses. A bare hwnd is a recyclable handle:
-/// `IsWindow` on it can be true for a *different* window than the caller
-/// meant, so focus goes through the lock (pid + process creation time +
-/// image + class) and is revalidated immediately before the focus call ÔÇö
-/// the same seam `screenshot`'s legacy `window:` selector uses.
 fn retarget_spec(
     ad: &Map<String, Value>,
 ) -> Result<crate::target::TargetSpec, crate::target::TargetError> {
@@ -3076,8 +2862,6 @@ fn focus_lock(
     crate::cap::lock_legacy(h, t.as_deref())
 }
 
-/// A `focus_window` refusal in the per-action shape: the target error's own
-/// fields (`code`, `error`, `candidates`) inside the action envelope.
 fn target_failure(
     i: usize,
     typ_v: &Value,
@@ -3118,10 +2902,6 @@ fn element_public(e: &Map<String, Value>) -> Map<String, Value> {
     m
 }
 
-/// Both snapshot-local selectors are positional: key ordinals are per-walk
-/// and ref paths are raw child indices. When the fresh walk holds the same
-/// fingerprint twice, neither names one control and expect_fp accepts either,
-/// so refuse with candidates instead of retargeting silently.
 fn colliding_selector_refusal(
     entries: &[Map<String, Value>],
     selector: &str,
@@ -3138,7 +2918,6 @@ fn colliding_selector_refusal(
     if same.len() < 2 {
         return None;
     }
-    // One walk assigns each control one path/ref, so equal-fp entries are distinct controls.
     let collisions = same.len();
     let candidates: Vec<Map<String, Value>> = same.into_iter().map(element_public).collect();
     EXPECT_FP_REFUSAL_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -3164,11 +2943,6 @@ fn positional_collision_refusal(
         if fp.is_empty() {
             return None;
         }
-        // fp binds rect and geometry generation, so identical controls at
-        // different rects carry different fps. Positional selectors are
-        // snapshot-local: a twin with the same fp identity inputs
-        // (role/name/auto_id/invokable) makes path/auto_id name no single
-        // control, exactly as a repeated fp does for ref:/key:.
         let identity = |e: &Map<String, Value>| {
             (
                 entry_str(e, "role"),
@@ -3375,17 +3149,12 @@ fn element_pub_full(entry: &Map<String, Value>) -> Map<String, Value> {
     m
 }
 
-/// Why an element rect cannot become an injection point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RectRefusal {
-    /// No area: the control is scrolled away, virtualized or collapsed, so
-    /// its "centre" would be the target's client origin.
     Offscreen,
-    /// Real geometry, but `ScreenToClient` failed (window moved or closed).
     Unconvertible,
 }
 
-/// The rect as `(left, top, width, height)`; a missing or short field reads 0.
 fn element_rect(entry: &Map<String, Value>) -> (i64, i64, i64, i64) {
     let rect: Vec<i64> = match entry.get("rect") {
         Some(Value::Array(r)) => r.iter().map(|v| v.as_i64().unwrap_or(0)).collect(),
@@ -3399,13 +3168,6 @@ fn element_rect(entry: &Map<String, Value>) -> (i64, i64, i64, i64) {
     )
 }
 
-/// The ONE gate between an element's rect and a pixel the server may inject
-/// into, in SCREEN pixels. UIA reports `[0,0,0,0]` for a control with no
-/// on-screen rectangle; `left + 0/2, top + 0/2` is then a real screen point ÔÇö
-/// the target's client origin ÔÇö so a click posted at that "centre" lands on
-/// the window frame instead of the control. Every verb that turns an element
-/// rect into an injection point converts through here, so the guard cannot be
-/// forgotten by a verb added later.
 pub(crate) fn element_rect_centre(entry: &Map<String, Value>) -> Result<(i64, i64), RectRefusal> {
     let (rl, rt, rw, rh) = element_rect(entry);
     if rw <= 0 || rh <= 0 {
@@ -3414,8 +3176,6 @@ pub(crate) fn element_rect_centre(entry: &Map<String, Value>) -> Result<(i64, i6
     Ok((rl + rw / 2, rt + rh / 2))
 }
 
-/// `element_rect_centre` plus the documented target convention: the rect is
-/// SCREEN pixels and the click point is CLIENT pixels (physical).
 pub(crate) fn element_centre_client(
     target_hwnd: i64,
     entry: &Map<String, Value>,
@@ -3424,8 +3184,6 @@ pub(crate) fn element_centre_client(
     crate::target::screen_point_to_client(target_hwnd, sx, sy).ok_or(RectRefusal::Unconvertible)
 }
 
-/// The typed refusal text for a rect that cannot be aimed at, flag and
-/// recovery named (never a silent skip, never a guess).
 pub(crate) fn rect_refusal_message(entry: &Map<String, Value>, r: RectRefusal) -> String {
     match r {
         RectRefusal::Offscreen => {
@@ -3443,22 +3201,14 @@ pub(crate) fn rect_refusal_message(entry: &Map<String, Value>, r: RectRefusal) -
     }
 }
 
-/// W2.1: an element mutation with no fingerprint. Typed, and carrying the
-/// fresh value so the retry costs one call.
 const EXPECT_FP_REQUIRED: &str = "expect_fp_required";
 
-/// One typed refusal from the fingerprint gate.
 struct FpRefusal {
     code: &'static str,
     resolution: &'static str,
     text: String,
 }
 
-/// The re-walked entry's fingerprint must equal `expect_fp`. Returns the typed
-/// refusal when it does not, None when the gate passes. `required` refuses an
-/// absent fingerprint too: a mutation without one may act on a different
-/// control than the one the caller saw (W2.1). Applies live and under dry_run
-/// alike: a stale ref never acts.
 fn check_expect_fp(
     a: &Map<String, Value>,
     entry: &Map<String, Value>,
@@ -3498,7 +3248,6 @@ fn check_expect_fp(
     })
 }
 
-/// BM_CLICK a Win32 button child. No mouse, no focus change (puppet.py:1442-1462).
 fn win32_activate(entry: &Map<String, Value>) -> (bool, String, Option<String>) {
     let inv = entry
         .get("invokable")
@@ -3568,18 +3317,12 @@ fn win32_activate(entry: &Map<String, Value>) -> (bool, String, Option<String>) 
     (true, "win32-click".to_string(), None)
 }
 
-/// Pure refusal text (gap 2): the typed, actionable error naming the
-/// elevated target. Separated from the live reader below for testability;
-/// essentials are pinned by `uipi_refusal_text_names_target_and_recovery`.
 fn format_uipi_refusal(exe: &str, pid: u32, hwnd: i64) -> String {
     format!(
         "uipi_blocked: target \"{exe}\" (pid {pid}, hwnd {hwnd}) runs elevated; input from this unelevated process would be silently dropped by UIPI. Relaunch this server elevated and retry; under dry_run this refusal is reported without injecting anything."
     )
 }
 
-/// Typed, actionable UIPI refusal naming the elevated target (gap 2). None
-/// when input may proceed: zero hwnd, non-elevated target, elevated self, or
-/// unreadable elevation (fail-open). Never injects, never switches modes.
 fn uipi_refusal(hwnd: i64) -> Option<String> {
     if hwnd == 0 {
         return None;
@@ -3606,27 +3349,15 @@ fn window_at(x: i64, y: i64) -> Option<i64> {
     }
 }
 
-/// The screen point's real input recipient, with the facts the point guard
-/// needs. Kept as data so the guard decision is unit-testable with a stub
-/// instead of a desktop: nothing here is trusted from the action's own text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PointOwner {
-    /// Window `WindowFromPoint` found at the point.
     hit: i64,
-    /// Its root owner (`GA_ROOTOWNER`), which is where a click lands.
     root: i64,
-    /// Whether the point is inside the locked target's screen rect.
     inside_target_rect: bool,
-    /// Whether `hit` is a descendant of the locked target.
     descendant: bool,
-    /// One-line identity of the window actually under the point.
     actual: String,
 }
 
-/// Pure point guard. Real pointer input is delivered only when the point is
-/// inside the locked target's rect AND the window under it is the target, a
-/// descendant, or has the target as its root owner. Every other point names
-/// the window that WOULD have received the input and delivers nothing.
 fn point_guard(
     target: i64,
     verb: &str,
@@ -3643,7 +3374,6 @@ fn point_guard(
     }
 }
 
-/// Readable identity for a refusal: the window the caller actually aimed at.
 fn describe_window(hwnd: i64) -> String {
     if hwnd == 0 {
         return "hwnd=0 (no window under the point)".to_string();
@@ -3662,8 +3392,6 @@ fn describe_window(hwnd: i64) -> String {
     }
 }
 
-/// Resolve one screen point against the locked target. This is the ONLY
-/// source of the guard's facts: the action cannot name its own recipient.
 fn point_owner_at(target: i64, x: i64, y: i64) -> PointOwner {
     let hit = window_at(x, y).unwrap_or(0);
     let root = if hit == 0 {
@@ -3699,14 +3427,8 @@ fn point_owner_at(target: i64, x: i64, y: i64) -> PointOwner {
     }
 }
 
-/// ABSOLUTE coordinates are relative to the PRIMARY monitor unless
-/// VIRTUALDESK is set; mouse_normalized uses the whole virtual screen, so
-/// every absolute event must carry both flags or a secondary monitor is
-/// driven at the wrong point.
 const ABS_MOVE_FLAGS: u32 = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
 
-/// One real mouse INPUT. Pointer delivery is the sole reason this helper
-/// exists; it is reachable only from the opt-in real-pointer branch.
 fn mouse_ev(dx: i32, dy: i32, data: u32, flags: u32) -> INPUT {
     let mut input: INPUT = unsafe { std::mem::zeroed() };
     input.r#type = INPUT_MOUSE;
@@ -3723,8 +3445,6 @@ fn mouse_ev(dx: i32, dy: i32, data: u32, flags: u32) -> INPUT {
     input
 }
 
-/// `SendInput` absolute mouse coordinates are normalised over the whole
-/// virtual desktop, not just the primary monitor.
 fn mouse_normalized(x: i64, y: i64) -> (i32, i32) {
     unsafe {
         let sx = GetSystemMetrics(SM_XVIRTUALSCREEN) as i64;
@@ -3741,15 +3461,11 @@ fn mouse_normalized(x: i64, y: i64) -> (i32, i32) {
     }
 }
 
-/// One absolute mouse event at a screen point, with the virtual-desktop
-/// flags on EVERY event (move, button and wheel), not just the move.
 fn mouse_at(x: i64, y: i64, data: u32, extra: u32) -> INPUT {
     let (nx, ny) = mouse_normalized(x, y);
     mouse_ev(nx, ny, data, ABS_MOVE_FLAGS | extra)
 }
 
-/// The INPUT sequence for a click/down/up at one screen point. Every event
-/// carries ABSOLUTE|VIRTUALDESK; only the first is a MOVE.
 fn click_inputs(sx: i64, sy: i64, verb: &str, btn: &str, count: i64) -> Result<Vec<INPUT>, String> {
     let (down, up) = mouse_button_flags(btn).ok_or_else(|| format!("unknown button \"{btn}\""))?;
     let mut out = vec![mouse_at(sx, sy, 0, MOUSEEVENTF_MOVE)];
@@ -3779,25 +3495,14 @@ fn mouse_button_flags(btn: &str) -> Option<(u32, u32)> {
     }
 }
 
-/// Real-pointer state for one opt-in burst. Absent when the caller did not
-/// pass `allow_cursor:true`, so a default burst cannot reach SendInput at all.
 struct RealInput {
     dry_run: bool,
-    /// The hwnd locked for the whole burst. Queued pointer events are
-    /// re-checked against it at flush time, never sent on a stale lock.
     target: i64,
-    /// Screen points already guarded at queue time, re-guarded at flush.
     points: Vec<(i64, i64)>,
     queued: Vec<INPUT>,
     moves: i64,
 }
 
-/// Windows that would receive one foreground input action (gap 2): the real
-/// recipient, not the cursor heuristic -- WindowFromPoint for coordinate
-/// actions, the foreground window for keyboard/scroll-without-coords. Empty
-/// when the action injects into no process (move), is unreadable, or is not
-/// foreground input at all. Parse failures yield no targets here; the action
-/// handler below reports its own argument error.
 fn uipi_targets_for_action(typ: &str, a: &Map<String, Value>) -> Vec<i64> {
     let mut out = Vec::new();
     let mut push_opt = |h: Option<i64>| {
@@ -3857,20 +3562,11 @@ struct Burst {
     calls: i64,
     events: i64,
     sendinput_ms: f64,
-    /// Gap 2: set when the last flush short-sent against an elevated
-    /// foreground (UIPI-suspected). Read by fail_since_flush at the call site.
     flush_uipi: bool,
-    /// Present only for an `allow_cursor:true` burst. When absent, no real
-    /// pointer INPUT can be queued or sent on any path.
     real: Option<RealInput>,
 }
 
 impl Burst {
-    /// Flush the queue. Without an opt-in, or under dry_run, this remains a
-    /// no-op: no input is queued and nothing is injected. With the opt-in it
-    /// sends the queued pointer INPUTs in one `SendInput` call, counts the
-    /// call, and reports a short send as a typed failure rather than claiming
-    /// delivery.
     fn flush(&mut self) -> (f64, Option<String>) {
         self.flush_uipi = false;
         self.pending.clear();
@@ -3883,9 +3579,6 @@ impl Burst {
         if inputs.is_empty() || real.dry_run {
             return (0.0, None);
         }
-        // The guard ran when each point was queued. Run it again at the
-        // instant of injection: a window that moved under the point, or a
-        // re-lock that changed the target, must receive nothing at all.
         for &(x, y) in &points {
             let owner = point_owner_at(real.target, x, y);
             if let Err(e) = point_guard(real.target, "pointer", x, y, &owner) {
@@ -3910,11 +3603,6 @@ impl Burst {
         (ms, err)
     }
 
-    /// Send one real keyboard event batch. The caller has already checked
-    /// the foreground opt-in and the locked target; no implicit path exists.
-    /// The target is checked again here, at the instant of injection, so a
-    /// focus change between the two checks cannot spray events into another
-    /// window.
     fn send_keyboard(&mut self, inputs: &[INPUT], target: i64) -> Result<(), String> {
         sendinput_target_ok(target, fg_now())?;
         let t = Instant::now();
@@ -3932,8 +3620,6 @@ impl Burst {
         }
     }
 
-    /// Queue one pointer event for the opt-in path. Never called from the
-    /// default path: real is None there.
     fn queue_pointer(&mut self, input: INPUT, is_move: bool) {
         if let Some(real) = self.real.as_mut() {
             real.queued.push(input);
@@ -3943,17 +3629,11 @@ impl Burst {
         }
     }
 
-    /// Whether a real pointer move was queued on this call.
     fn pointer_moved(&self) -> bool {
         self.real.as_ref().is_some_and(|r| r.moves > 0)
     }
 }
 
-/// Deliver one coordinate pointer verb through the real input queue. Called
-/// ONLY after the gate returned `Delivery::Cursor`, which requires both the
-/// `allow_cursor:true` opt-in and a locked HWND. Every screen point is
-/// guarded against the target BEFORE anything is queued; a refusal names the
-/// window actually found. Never calls `SetForegroundWindow`.
 #[expect(
     clippy::too_many_arguments,
     reason = "burst args are passed as explicit validated fields so the gate's refusal path stays readable"
@@ -4062,8 +3742,6 @@ fn real_pointer_step(
         _ => return Err(format!("unknown real-pointer verb \"{verb}\"")),
     }
 
-    // Guard EVERY point before a single event is queued. A refusal names the
-    // window that would really have received the input.
     let mut guarded: Vec<(i64, i64)> = Vec::new();
     for &(sx, sy) in &points {
         let owner = point_owner_at(target, sx, sy);
@@ -4085,8 +3763,6 @@ fn real_pointer_step(
         }
         guarded.push((sx, sy));
     }
-    // Keep the guarded points on the opt-in state so flush can re-check them
-    // at the instant of injection. The default path carries no real state.
     if let Some(real) = st.real.as_mut() {
         real.points.extend_from_slice(&guarded);
     }
@@ -4150,8 +3826,6 @@ fn real_pointer_step(
             );
             return Ok(d);
         }
-        // Second guard, immediately before the pointer moves: the point must
-        // still belong to the locked target, or no hardware event is sent.
         let owner = point_owner_at(target, sx, sy);
         if let Err(e) = point_guard(target, verb, sx, sy, &owner) {
             d.insert("ok".to_string(), Value::from(false));
@@ -4193,8 +3867,6 @@ fn real_pointer_step(
     Ok(d)
 }
 
-/// Typed code carried by a refusal, so the retro-marked action exposes
-/// the same machine-readable code an in-branch refusal would.
 fn gate_code_of(msg: &str) -> Option<&'static str> {
     [
         crate::gate::NO_FOREGROUND_POLICY,
@@ -4234,10 +3906,6 @@ fn insert_set_value_error(d: &mut Map<String, Value>, e: &str) {
     d.insert("error".to_string(), Value::from(e.to_string()));
 }
 
-/// Readable control state used as posted-click proof: the ExpandCollapse
-/// state, the RangeValue, the TextPattern text and the enabled bit. `None`
-/// when the control exposes none of them ÔÇö in that case a posted click is
-/// delivered but its effect is honestly reported `unverified`.
 fn element_state(hwnd: i64, path: &str) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     if let Ok(s) = crate::uia::uia_expand_state(hwnd, path) {
@@ -4260,8 +3928,6 @@ fn element_state(hwnd: i64, path: &str) -> Option<String> {
     }
 }
 
-/// Bounded poll for a state change after a posted click (controls process
-/// posted messages on their own loop, so the read is not instant).
 fn wait_state_change(hwnd: i64, path: &str, before: &str) -> bool {
     let t0 = Instant::now();
     let timeout = Duration::from_millis(400);
@@ -4274,11 +3940,6 @@ fn wait_state_change(hwnd: i64, path: &str, before: &str) -> bool {
     element_state(hwnd, path).is_some_and(|now| now != before)
 }
 
-/// D3: the readable state a UIA pattern act can actually change. Text and the
-/// enabled bit are deliberately absent: Invoke, Toggle, Select and SetValue do
-/// not move them, so counting them would report a false `unchanged`. `None`
-/// means the control exposes no such state, which is `pattern-returned`, never
-/// a guessed `verified`.
 fn state_hash(s: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in s.bytes() {
@@ -4320,9 +3981,6 @@ fn action_state(hwnd: i64, path: &str) -> Option<String> {
     }
 }
 
-/// Pure D3 classifier, kept separate so the three effects have a unit test.
-/// Readable-and-moved is `verified`; unreadable on either side is
-/// `pattern-returned`; readable-and-still is `unchanged`.
 fn effect_of(before: Option<String>, after: Option<String>) -> &'static str {
     match (before, after) {
         (None, _) | (Some(_), None) => "pattern-returned",
@@ -4331,9 +3989,6 @@ fn effect_of(before: Option<String>, after: Option<String>) -> &'static str {
     }
 }
 
-/// Bounded readback after a UIA pattern act. Providers apply synchronously;
-/// the poll covers the ones that post to their own loop. `before` must come
-/// from `action_state` BEFORE the pattern fired.
 fn effect_after(hwnd: i64, path: &str, before: Option<String>) -> &'static str {
     let Some(b) = before else {
         return "pattern-returned";
@@ -4347,8 +4002,6 @@ fn effect_after(hwnd: i64, path: &str, before: Option<String>) -> &'static str {
     effect_of(Some(b), after)
 }
 
-/// `unchanged` is a result, not an unproven success: ok:false with the typed
-/// policy code and the before-state named in the error.
 fn mark_unchanged(d: &mut Map<String, Value>, before: &str) {
     d.insert("ok".to_string(), Value::from(false));
     d.insert(
@@ -4396,13 +4049,6 @@ fn base_entry(index: usize, typ: &Value, ok: bool, ms: f64) -> Map<String, Value
     m
 }
 
-/// A dry run delivers nothing. Normalize EVERY result at the end of the
-/// burst, so no early-return path can leak a delivery claim into the reply:
-/// some branches used to report delivered:"posted" with posted:0 and an
-/// effect:"unverified" that read as "it may have acted". Only the four
-/// delivery fields are forced; ok, mode, bg_hwnd, codes and errors are left
-/// exactly as the branch produced them (mode/bg_hwnd describe the resolved
-/// target, not what was delivered).
 fn normalize_dry_results(results: &mut [Map<String, Value>]) {
     for r in results.iter_mut() {
         r.insert("delivered".to_string(), Value::from("none"));
@@ -4427,9 +4073,6 @@ fn unpack2(v: &Value) -> Result<(i64, i64), String> {
     }
 }
 
-/// Optional ExpandCollapse directive for `invoke`: `state` "expand" /
-/// "collapse" (or absent for plain activation). Anything else is a typed
-/// argument error. Pure; unit-tested.
 fn expand_arg(v: Option<&Value>) -> Result<Option<bool>, String> {
     match v {
         None | Some(Value::Null) => Ok(None),
@@ -4443,9 +4086,6 @@ fn expand_arg(v: Option<&Value>) -> Result<Option<bool>, String> {
     }
 }
 
-/// `do` call arguments. Explicit struct (not a 10-positional-args function)
-/// so every call site names what it is asking for: a target lock, and the
-/// two no-steal permissions the gate mints permits from.
 pub struct DoArgs<'a> {
     pub actions: &'a [Value],
     pub background: Option<String>,
@@ -4454,30 +4094,17 @@ pub struct DoArgs<'a> {
     pub settle_ms: i64,
     pub dry_run: bool,
     pub desktop: Option<String>,
-    /// Structured target lock: `{hwnd?,pid?,exe?,appId?,titleContains?,
-    /// className?}` or a selector string. Resolved once, revalidated before
-    /// every action.
     pub target: Option<Value>,
-    /// Explicit permission for the SendInput / SetForegroundWindow family.
     pub allow_foreground: bool,
-    /// Explicit permission to move the owner's pointer.
     pub allow_cursor: bool,
-    /// Explicit permission to overwrite the owner's global clipboard (a side
-    /// effect outside the target window).
     pub allow_clipboard: bool,
-    /// Snapshot the prior clipboard text before the first write and put it
-    /// back after the last action, including a partial or failed burst.
     pub restore_clipboard: bool,
-    /// Restore the entry pointer after the last action of an
-    /// `allow_cursor:true` burst, including a partial or failed one. Default
-    /// true; false leaves the pointer wherever the real input put it.
     pub cursor_restore: bool,
     pub auto_postcondition: bool,
     pub max_depth: i64,
 }
 
 impl<'a> DoArgs<'a> {
-    /// Background-safe defaults: no target, no permissions.
     pub fn new(actions: &'a [Value]) -> Self {
         DoArgs {
             actions,
@@ -4498,7 +4125,6 @@ impl<'a> DoArgs<'a> {
         }
     }
 
-    /// Dry-run (assembles events, never injects).
     pub fn dry(actions: &'a [Value]) -> Self {
         DoArgs {
             dry_run: true,
@@ -4506,8 +4132,6 @@ impl<'a> DoArgs<'a> {
         }
     }
 
-    /// Test-only opt-in batch (dry_run). Flags buy real input only with a
-    /// locked target; without one every acting verb still refuses.
     pub fn foreground(actions: &'a [Value]) -> Self {
         DoArgs {
             dry_run: true,
@@ -4531,8 +4155,6 @@ pub fn do_burst(args: &DoArgs) -> String {
     let settle_ms = args.settle_ms;
     let dry_run = args.dry_run;
     let desktop = args.desktop.clone();
-    // Clipboard writes are opt-in and ledgered; the ledger lives for the
-    // whole call so finish() runs even when actions fail or the burst stops.
     let mut clip = ClipboardLedger::new(args.restore_clipboard);
     let t_all = Instant::now();
     let appear_baseline: Vec<i64> = crate::enum_windows().iter().map(|h| *h as i64).collect();
@@ -4836,9 +4458,6 @@ pub fn do_burst(args: &DoArgs) -> String {
             st.results.push(m);
             continue;
         }
-        // Real input is never implicit: the pointer needs allow_cursor and
-        // the keyboard needs allow_foreground, each with a locked target.
-        // Default auto stays posted even when either flag is present.
         let keyboard_sendinput_opted = args.allow_foreground
             && target_lock.is_some()
             && matches!(typ, "type" | "key" | "hotkey")
@@ -5848,8 +5467,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("ok".to_string(), Value::from(false));
                         d.insert("error".to_string(), Value::from(e.clone()));
                         if e.starts_with(TARGET_NOT_FOREGROUND) {
-                            // Nothing was injected: never claim sendinput
-                            // delivery for a refusal.
                             d.insert("delivered".to_string(), Value::from("none"));
                             d.insert("delivery".to_string(), Value::from("none"));
                             d.insert("via".to_string(), Value::from("none"));
@@ -6023,8 +5640,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("ok".to_string(), Value::from(false));
                         d.insert("error".to_string(), Value::from(e.clone()));
                         if e.starts_with(TARGET_NOT_FOREGROUND) {
-                            // Nothing was injected: never claim sendinput
-                            // delivery for a refusal.
                             d.insert("delivered".to_string(), Value::from("none"));
                             d.insert("delivery".to_string(), Value::from("none"));
                             d.insert("via".to_string(), Value::from("none"));
@@ -6073,8 +5688,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                                 }
                             }
                             None => {
-                                // The budget-stop entry does not carry `posted`;
-                                // the release posts still fire.
                                 for (msg, w, l) in &ups {
                                     bg_post(tgt, *msg, *w, *l);
                                 }
@@ -6277,8 +5890,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("ok".to_string(), Value::from(false));
                         d.insert("error".to_string(), Value::from(e.clone()));
                         if e.starts_with(TARGET_NOT_FOREGROUND) {
-                            // Nothing was injected: never claim sendinput
-                            // delivery for a refusal.
                             d.insert("delivered".to_string(), Value::from("none"));
                             d.insert("delivery".to_string(), Value::from("none"));
                             d.insert("via".to_string(), Value::from("none"));
@@ -6325,8 +5936,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                             }
                         }
                         None => {
-                            // The budget-stop entry does not carry `posted`;
-                            // the release posts still fire.
                             for (msg, w, l) in &ups {
                                 bg_post(tgt, *msg, *w, *l);
                             }
@@ -6537,9 +6146,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                 return Ok(Some(d));
             }
             if typ == "clipboard_set" {
-                // The gate refuses unflagged writes before this branch, so
-                // no clipboard API is reached without the opt-in. Keep the
-                // check here as defence in depth.
                 if !args.allow_clipboard {
                     let e = crate::gate::no_clipboard_policy("clipboard_set");
                     let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
@@ -6576,8 +6182,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                     m.insert("text_chars".to_string(), Value::from(n_chars as i64));
                     return Ok(Some(m));
                 }
-                // Snapshot before touching the owner's clipboard; a failed
-                // snapshot refuses the write instead of losing content.
                 if let Err(e) = clip.before_write() {
                     let (code, text) = e.wire();
                     let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
@@ -6611,8 +6215,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                     st.marked.clear();
                 }
                 if dry_run {
-                    // No OpenClipboard/GetClipboardData on a dry run: report
-                    // the resolved action without reading the owner's data.
                     let mut m = base_entry(i, &typ_v, true, elapsed_ms(&t0));
                     m.insert("dry_run".to_string(), Value::from(true));
                     return Ok(Some(m));
@@ -7510,8 +7112,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                 d.insert("delivered".to_string(), Value::from("foreground"));
                 d.insert("via".to_string(), Value::from("setforegroundwindow"));
                 if gate_delivery == crate::gate::Delivery::Foreground && !dry_run {
-                    // Explicit opt-in only. This is the sole call site of
-                    // SetForegroundWindow in a burst; no other verb reaches it.
                     let ok = unsafe { SetForegroundWindow(lock.hwnd as HWND) != 0 };
                     d.insert("ok".to_string(), Value::from(ok));
                     if !ok {
@@ -7661,13 +7261,7 @@ pub fn do_burst(args: &DoArgs) -> String {
             sleep_cancellable(p);
         }
     }
-    // Restore after the last action, including a failed or partial burst.
-    // Nothing holds a clipboard handle between actions, so the owner is
-    // never blocked for the length of the burst.
     clip.finish();
-    // The entry pointer is put back after the LAST action, including a
-    // partial or failed burst. A refused action never queued input, so no
-    // restore is attempted and cursorRestored stays null.
     let cursor_mid = cursor_now();
     let mut cursor_restored: Option<bool> = None;
     let cursor_used = args.allow_cursor && !dry_run && st.pointer_moved();
@@ -7675,8 +7269,6 @@ pub fn do_burst(args: &DoArgs) -> String {
         && (i32::MIN as i64..=i32::MAX as i64).contains(&cursor_before.1)
         && cursor_before.0 >= 0
         && cursor_before.1 >= 0;
-    // Ambiguous policy: another delivery of ours overlapped this window, so
-    // do not restore on a guess. Report the overlap instead.
     if cursor_used && cursor_restore && entry_readable && !delivery_mark.overlapped() {
         let ok = pointer_io::set_cursor_pos(
             cursor_before.0 as i32,
@@ -7885,8 +7477,6 @@ pub fn do_burst(args: &DoArgs) -> String {
     }
     if dry_run {
         normalize_dry_results(&mut st.results);
-        // Defence in depth: the delivery gates already keep these at zero;
-        // make the whole-call contract explicit for a dry burst.
         posted_total = 0;
         st.calls = 0;
         st.events = 0;
@@ -7947,8 +7537,6 @@ pub fn do_burst(args: &DoArgs) -> String {
         "cursorRestored".to_string(),
         cursor_restored.map(Value::from).unwrap_or(Value::Null),
     );
-    // One assembler, one meaning: cursorUnchanged is "this call did not move
-    // the pointer", not raw position equality. Raw positions stay above.
     let pointer_facts =
         crate::no_steal::assemble_pointer_facts(crate::no_steal::PointerEvidence::from_payload(
             &payload,
@@ -8030,7 +7618,6 @@ mod tests {
         PointerAttribution, PointerEvidence, PointerFacts, PointerTestDecision,
     };
 
-    /// The one production assembler, called with the payload the tool published.
     fn pointer_facts(
         payload: &Value,
         cursor_before: (i64, i64),
@@ -8047,8 +7634,6 @@ mod tests {
         ))
     }
 
-    /// Assert the observed attribution BEFORE a skip can be returned. An
-    /// unasserted skip is a hole, so the allowed set comes from the caller.
     fn decide_or_skip(
         scope: &str,
         facts: PointerFacts,
@@ -8349,8 +7934,6 @@ mod tests {
         println!("RELOCK_ONCE_OK attempts=1 relocked=false");
     }
 
-    /// The injection-time guard is pure: only the locked hwnd may receive
-    /// real keyboard input, and a zero lock never matches any foreground.
     #[test]
     fn sendinput_target_guard_refuses_every_foreground_but_the_lock() {
         assert!(sendinput_target_ok(42, 42).is_ok());
@@ -8360,9 +7943,6 @@ mod tests {
         }
     }
 
-    /// A queued pointer event is dropped, never sent, when the guard no
-    /// longer resolves to the locked target at flush time. No window is
-    /// created and no hardware input is injected.
     #[test]
     fn flush_drops_queued_pointer_input_when_the_lock_is_stale() {
         let mut st = Burst {
@@ -8391,8 +7971,6 @@ mod tests {
         assert_eq!(st.events, 0, "no event injected");
     }
 
-    /// Stub resolver for the pure point guard: no window is created and no
-    /// API is called, so the decision is tested without a desktop.
     fn owner(hit: i64, root: i64, inside: bool, descendant: bool) -> PointOwner {
         PointOwner {
             hit,
@@ -8406,7 +7984,6 @@ mod tests {
     #[test]
     fn point_guard_accepts_only_the_locked_window_or_its_descendants() {
         let target = 4242;
-        // The target itself, and a child inside it, are both deliverable.
         assert!(
             point_guard(target, "click", 10, 20, &owner(target, target, true, false)).is_ok(),
             "a point on the locked window must be deliverable"
@@ -8415,7 +7992,6 @@ mod tests {
             point_guard(target, "click", 10, 20, &owner(9001, target, true, true)).is_ok(),
             "a descendant inside the target must be deliverable"
         );
-        // Outside the target's rect: same typed refusal, even at the same hit.
         let e = point_guard(
             target,
             "click",
@@ -8427,7 +8003,6 @@ mod tests {
         assert_eq!(e.code, crate::gate::POINT_NOT_TARGET);
         assert!(e.text().contains("(10,20)"), "{}", e.text());
         assert!(e.text().contains("hwnd=4242"), "{}", e.text());
-        // Someone else's top-level window wins the point: refuse, name it.
         let e = point_guard(target, "click", 30, 40, &owner(7777, 7777, true, false))
             .expect_err("another window under the point must be refused");
         assert_eq!(e.code, crate::gate::POINT_NOT_TARGET);
@@ -8442,8 +8017,6 @@ mod tests {
     fn abs_pointer_events_carry_virtualdesk_on_every_click_event() {
         assert_ne!(ABS_MOVE_FLAGS & MOUSEEVENTF_ABSOLUTE, 0);
         assert_ne!(ABS_MOVE_FLAGS & MOUSEEVENTF_VIRTUALDESK, 0);
-        // A click's move, button-down and button-up all carry the absolute
-        // virtual-desktop flags, so a secondary monitor lands correctly.
         let seq = click_inputs(100, 200, "click", "left", 2).expect("click INPUTs");
         assert_eq!(seq.len(), 5, "move + two down/up pairs");
         for (k, input) in seq.iter().enumerate() {
@@ -8476,9 +8049,6 @@ mod tests {
         );
     }
 
-    /// Raw Win32 writer for the over-cap case: the production writer
-    /// correctly refuses >1 MiB, so the test seeds the clipboard itself to
-    /// prove the READER reports truncation honestly.
     fn clip_write_raw_over_cap(text: &str) {
         unsafe {
             let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
@@ -8502,8 +8072,6 @@ mod tests {
         }
     }
 
-    /// The 1 MiB read cap is honest: the action result now reports the
-    /// original character count and whether the returned text was cut.
     #[test]
     fn clipboard_get_over_cap_reports_truncated_and_original_chars() {
         let _lock = clip_test_lock();
@@ -8533,7 +8101,6 @@ mod tests {
             ..DoArgs::new(&[])
         };
         assert!(!opted_out.cursor_restore);
-        // A dry-run burst never injects, so there is nothing to restore.
         let out = do_burst(&DoArgs {
             dry_run: true,
             allow_cursor: true,
@@ -8549,9 +8116,6 @@ mod tests {
     fn a_point_outside_the_target_names_the_actual_window_and_injects_nothing() {
         let _g = crate::fixture::desktop();
         let fx = crate::fixture::Fixture::private();
-        // The fixture is created offscreen, so a screen point derived from a
-        // client coordinate cannot land on it. dry_run proves the refusal
-        // happens before any injection would.
         let out = do_burst(&DoArgs {
             dry_run: true,
             allow_cursor: true,
@@ -8573,10 +8137,6 @@ mod tests {
         assert_eq!(payload["events"], Value::from(0));
     }
 
-    /// LIVE (ignored): create a visible test window, move the real pointer
-    /// inside it with the flag, then assert the move happened and the entry
-    /// pointer was restored. Run only on an interactive Windows desktop with
-    /// `cargo test -p desktop-engine live_allow_cursor_moves_and_restores_pointer -- --ignored`.
     #[test]
     #[ignore = "needs an interactive Windows desktop and moves the real pointer"]
     fn live_allow_cursor_moves_and_restores_pointer() {
@@ -8616,9 +8176,6 @@ mod tests {
         );
     }
 
-    /// The one geometry gate (pure): a rect with no area is refused, never
-    /// turned into a "centre". On the pre-fix tree `[0,0,0,0]` fed straight
-    /// into `screen_point_to_client` and produced a real client point.
     #[test]
     fn element_geometry_gate_refuses_empty_rects() {
         let mut e = Map::new();
@@ -8660,10 +8217,6 @@ mod tests {
         assert_eq!(element_rect_centre(&e), Ok((120, 210)));
     }
 
-    /// The same gate through a real burst: an element whose rect has no area
-    /// is refused with `offscreen_element` and nothing is delivered. On the
-    /// pre-fix tree this call posted a button at the target's client origin
-    /// (`msg_counts().0 == 1`), which is the wrong click the guard closes.
     #[test]
     fn click_on_an_element_without_a_rect_is_refused_and_never_posts() {
         let _g = crate::fixture::desktop();
@@ -8710,10 +8263,6 @@ mod tests {
         println!("OFFSCREEN_CLICK_REFUSED_OK code=offscreen_element posts=0 rect={rect}");
     }
 
-    /// Dry-run honesty: a dry run must report the refusal the live path
-    /// gives. It used to return `ok:true` for an element the live click
-    /// refuses with `offscreen_element`, so a caller who dry-ran a burst got a
-    /// green light for a click that could never land.
     #[test]
     fn dry_run_click_on_an_element_without_a_rect_is_refused_like_the_live_path() {
         let _g = crate::fixture::desktop();
@@ -8757,10 +8306,6 @@ mod tests {
         println!("OFFSCREEN_CLICK_DRY_RUN_REFUSED_OK code=offscreen_element");
     }
 
-    /// Focus_window lock: a `hwnd` that names a window is refused with
-    /// the POLICY code (`no_foreground_policy`) ÔÇö focusing IS taking the
-    /// foreground, and the gate fires before anything else. No window is
-    /// touched, recycled handle or not.
     #[test]
     fn focus_window_refuses_with_the_policy_code() {
         let _g = crate::fixture::desktop();
@@ -8864,10 +8409,6 @@ mod tests {
         assert!(vk_of("not_a_key_xyz").is_err());
     }
 
-    /// Posted-key lParam assembly: Space is the proven pair
-    /// (down `0x00390001`, up `0xC0390001`); F5 carries scan `0x3F` with no
-    /// extended bit; Right-arrow sets the extended bit; Alt selects the
-    /// SYSKEY variants.
     #[test]
     fn posted_key_lparam_assembly() {
         assert_eq!(posted_key_lparam(0x20, false, false) as u32, 0x00390001);
@@ -9104,8 +8645,6 @@ mod tests {
         assert_eq!(payload["results"][0].get("ok"), Some(&Value::from(false)));
     }
 
-    /// Without the opt-in the pointer is never moved: every move refuses
-    /// with the policy code, whatever the coordinates, and sends nothing.
     #[test]
     fn move_without_opt_in_always_refuses_with_no_cursor_policy() {
         for action in [
@@ -9472,8 +9011,6 @@ mod tests {
         );
     }
 
-    /// A burst over the 256-action cap is refused whole with a typed
-    /// per-result failure naming the limit; nothing runs (no wait sleeps).
     #[test]
     fn burst_over_the_action_cap_is_a_typed_refusal() {
         let actions: Vec<Value> = (0..=BURST_MAX_ACTIONS)
@@ -9503,7 +9040,6 @@ mod tests {
         );
     }
 
-    /// Exactly the cap still runs: the refusal is off-by-one-free.
     #[test]
     fn burst_at_the_action_cap_still_runs() {
         let actions: Vec<Value> = (0..BURST_MAX_ACTIONS)
@@ -9525,8 +9061,6 @@ mod tests {
 
     #[test]
     fn clipboard_set_without_flag_is_a_typed_refusal_and_burst_continues() {
-        // The follow-up read needs CF_UNICODETEXT present; seed it and
-        // serialise instead of depending on another test's clipboard state.
         let _lock = clip_test_lock();
         let _owner = ClipboardOwnerGuard(clip_snapshot_retry());
         clip_write_retry("A");
@@ -9576,8 +9110,6 @@ mod tests {
         );
     }
 
-    /// Clipboard is a single global resource. Serialise the tests that
-    /// touch it so one test's write cannot move another's sequence number.
     static CLIPBOARD_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn clip_test_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -9586,8 +9118,6 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Retry the clipboard briefly: another application can hold the handle
-    /// for a moment. Tests must not fail on that transient contention.
     fn clip_snapshot_retry() -> Option<ClipboardPrevious> {
         for _ in 0..10 {
             if let Ok(p) = clipboard_snapshot() {
@@ -9618,8 +9148,6 @@ mod tests {
         panic!("clipboard stayed unreadable for the test");
     }
 
-    /// A transient OpenClipboard failure is a typed result, not a test
-    /// failure: retry the same burst until the OS lets us through.
     fn do_burst_clip_retry(args: &DoArgs) -> Value {
         for _ in 0..10 {
             let payload = sc(&do_burst(args));
@@ -9644,8 +9172,6 @@ mod tests {
         }
     }
 
-    /// Saves whatever the owner had before the test touches the clipboard
-    /// and puts it back in Drop, so even a panic leaves no residue.
     struct ClipboardOwnerGuard(Option<ClipboardPrevious>);
 
     impl Drop for ClipboardOwnerGuard {
@@ -9664,8 +9190,6 @@ mod tests {
         assert!(text.contains("attempts=3"), "{text}");
     }
 
-    /// An empty clipboard is a normal state: the read must say that no
-    /// text format is present, not that the clipboard could not be opened.
     #[test]
     fn clipboard_get_with_no_text_format_is_typed_and_not_unavailable() {
         let _lock = clip_test_lock();
@@ -9701,9 +9225,6 @@ mod tests {
         assert!(!err.contains("clipboard_unavailable"), "{err}");
     }
 
-    /// Hold the clipboard open from another thread past the bounded retry
-    /// cap. Drop releases and joins before the owner guard restores, so a
-    /// panic cannot strand the owner's clipboard behind our handle.
     struct ClipboardContentionHold {
         release: Option<std::sync::mpsc::Sender<()>>,
         holder: Option<std::thread::JoinHandle<()>>,
@@ -9713,24 +9234,21 @@ mod tests {
         fn new() -> Self {
             let (opened_tx, opened_rx) = std::sync::mpsc::channel();
             let (release_tx, release_rx) = std::sync::mpsc::channel();
-            let holder = std::thread::spawn(move || {
-                unsafe {
-                    let mut opened = false;
-                    for _ in 0..CLIP_OPEN_MAX_ATTEMPTS {
-                        if OpenClipboard(GetDesktopWindow()) != 0 {
-                            opened = true;
-                            break;
-                        }
-                        std::thread::sleep(CLIP_OPEN_BACKOFF);
+            let holder = std::thread::spawn(move || unsafe {
+                let mut opened = false;
+                for _ in 0..CLIP_OPEN_MAX_ATTEMPTS {
+                    if OpenClipboard(GetDesktopWindow()) != 0 {
+                        opened = true;
+                        break;
                     }
-                    if !opened {
-                        return; // opened_tx drops: the receiver sees failure
-                    }
-                    let _ = opened_tx.send(());
-                    // Bounded even if the release signal is lost.
-                    let _ = release_rx.recv_timeout(Duration::from_secs(2));
-                    CloseClipboard();
+                    std::thread::sleep(CLIP_OPEN_BACKOFF);
                 }
+                if !opened {
+                    return;
+                }
+                let _ = opened_tx.send(());
+                let _ = release_rx.recv_timeout(Duration::from_secs(2));
+                CloseClipboard();
             });
             opened_rx
                 .recv_timeout(Duration::from_secs(2))
@@ -9753,8 +9271,6 @@ mod tests {
         }
     }
 
-    /// A truly locked clipboard still fails after the bounded retry and
-    /// keeps the clipboard_unavailable code, stage and attempt count.
     #[test]
     fn clipboard_get_under_open_contention_stays_clipboard_unavailable() {
         let _lock = clip_test_lock();
@@ -9784,35 +9300,27 @@ mod tests {
         drop(hold);
     }
 
-    /// A second thread holds the global clipboard open for ~10 ms while a
-    /// read runs. The bounded retry must ride out that transient contention
-    /// and report more than one attempt.
     #[test]
     fn clipboard_get_retries_transient_open_contention() {
         let _lock = clip_test_lock();
         let _owner = ClipboardOwnerGuard(clip_snapshot_retry());
         clip_write_retry("R");
         let (opened_tx, opened_rx) = std::sync::mpsc::channel();
-        let holder = std::thread::spawn(move || {
-            unsafe {
-                // A window-owned open really excludes this process: two
-                // OpenClipboard(NULL) calls in one task share ownership.
-                // Retry here too: another process can win the lock first.
-                let mut opened = false;
-                for _ in 0..CLIP_OPEN_MAX_ATTEMPTS {
-                    if OpenClipboard(GetDesktopWindow()) != 0 {
-                        opened = true;
-                        break;
-                    }
-                    std::thread::sleep(CLIP_OPEN_BACKOFF);
+        let holder = std::thread::spawn(move || unsafe {
+            let mut opened = false;
+            for _ in 0..CLIP_OPEN_MAX_ATTEMPTS {
+                if OpenClipboard(GetDesktopWindow()) != 0 {
+                    opened = true;
+                    break;
                 }
-                if !opened {
-                    return; // opened_tx drops: the receiver sees a failed holder
-                }
-                let _ = opened_tx.send(());
-                std::thread::sleep(Duration::from_millis(12));
-                CloseClipboard();
+                std::thread::sleep(CLIP_OPEN_BACKOFF);
             }
+            if !opened {
+                return;
+            }
+            let _ = opened_tx.send(());
+            std::thread::sleep(Duration::from_millis(12));
+            CloseClipboard();
         });
         opened_rx
             .recv_timeout(Duration::from_secs(2))
@@ -9824,8 +9332,6 @@ mod tests {
         assert!(attempts > 1, "the read must retry; attempts={attempts}");
     }
 
-    /// LIVE stress: 200 real set/get cycles must all succeed against the
-    /// global clipboard. Ignored by default so normal runs stay quick.
     #[test]
     #[ignore = "live clipboard stress: 200 set/get cycles on the global clipboard"]
     fn clipboard_set_get_200_cycles_without_failures() {
@@ -9845,9 +9351,6 @@ mod tests {
         }
     }
 
-    /// LIVE clipboard round trip: A is on the clipboard before the burst, B
-    /// is written by it, and A is back afterwards. The burst itself sees B
-    /// on its own clipboard_get; only the post-burst read sees A again.
     #[test]
     fn restore_clipboard_brings_back_previous_text() {
         let _lock = clip_test_lock();
@@ -9880,8 +9383,6 @@ mod tests {
         );
     }
 
-    /// A partial burst still restores: a refused action after the write
-    /// must not strand the owner's clipboard with our text.
     #[test]
     fn restore_runs_after_a_partial_failed_burst() {
         let _lock = clip_test_lock();
@@ -9911,8 +9412,6 @@ mod tests {
         assert_eq!(clip_get_retry(), "A", "partial burst must still restore");
     }
 
-    /// The flag alone writes text and reports the ledger; no restore is
-    /// attempted, so the burst's write stays on the clipboard.
     #[test]
     fn allowed_clipboard_set_writes_and_reports_ledger() {
         let _lock = clip_test_lock();
@@ -9943,8 +9442,6 @@ mod tests {
         assert_eq!(clip_get_retry(), "B");
     }
 
-    /// Unflagged writes are refused before OpenClipboard: the clipboard
-    /// sequence number does not move and the no-steal verdicts stay true.
     #[test]
     fn unflagged_clipboard_set_never_touches_the_clipboard() {
         let _lock = clip_test_lock();
@@ -10083,7 +9580,7 @@ mod tests {
 
     #[test]
     fn overflow_string_rejected_with_shared_error() {
-        let v = serde_json::json!("9223372036854775808"); // i64::MAX + 1
+        let v = serde_json::json!("9223372036854775808");
         assert!(crate::is_int_overflow(&v));
         let err = py_int(&v).expect_err("MAX+1 must be rejected, never clamped");
         assert_eq!(err, crate::int_overflow_err(&v));
@@ -10208,8 +9705,6 @@ mod tests {
             e.insert("fp".to_string(), Value::from(fp));
         }
         let old_key = crate::shot::element_keys(&before)[1].clone();
-        // Insert an identical control earlier: the target shifts to a new
-        // path and its old ordinal now names the inserted control.
         let mut after = vec![
             ref_entry(199210, "0", "OK"),
             ref_entry(199210, "0.1", "OK"),
@@ -10235,9 +9730,6 @@ mod tests {
         let fp = "deadbeefdeadbeef";
         let snapshot_ref = ref_entry(199210, "0.3.1", "OK");
         let old_ref = entry_str(&snapshot_ref, "ref").to_string();
-        // One identical control is inserted ahead of the one the snapshot
-        // named: the ref path now names the inserted control while expect_fp
-        // would accept either. The fresh walk must refuse, not retarget.
         let mut after = vec![
             ref_entry(199210, "0", "OK"),
             ref_entry(199210, "0.1", "OK"),
@@ -10268,8 +9760,6 @@ mod tests {
         );
     }
 
-    // Production emits one resolution label per MatchOut; mirror that call
-    // so the delta measures the counter change caused by that one emission.
     fn emit_label_delta(out: &MatchOut) -> u64 {
         let before = AMBIGUOUS_REFUSAL_COUNT.load(Ordering::Relaxed);
         let label = resolution_label(&out.2);
@@ -10293,8 +9783,6 @@ mod tests {
         for e in &mut colliding {
             e.insert("fp".to_string(), Value::from(fp));
         }
-        // ref:/key: collisions return early from colliding_selector_refusal;
-        // their label is still emitted once by resolution_label.
         let key_selector = format!("key:{fp}#0");
         for selector in ["ref:199210.0.1", key_selector.as_str()] {
             let out = match_element(&colliding, Some(&Value::from(selector)), None);
@@ -10311,7 +9799,6 @@ mod tests {
             assert!(out.2.is_some(), "{selector} must carry candidates");
         }
 
-        // name:/auto_id:/path: multi-hit refusals never enter the collision path.
         let mut by_name = vec![ref_entry(199210, "0", "OK"), ref_entry(199210, "1", "OK")];
         by_name[1].insert("auto_id".to_string(), Value::from("100"));
         let mut by_id = vec![
@@ -10346,7 +9833,6 @@ mod tests {
             assert!(out.2.is_some(), "{selector} must carry candidates");
         }
 
-        // Not-found and unique hits emit no ambiguous label, so they do not count.
         for selector in ["name:Nope", "name:Cancel"] {
             let out = match_element(&by_id, Some(&Value::from(selector)), None);
             assert_eq!(
@@ -10561,8 +10047,6 @@ mod tests {
         (f, bg)
     }
 
-    /// Pattern-state refusals are typed background_unavailable and name the
-    /// pattern state; the EDIT must stay untouched.
     fn assert_pattern_refused(first: &Map<String, Value>, needle: &str) {
         assert_eq!(first.get("ok"), Some(&Value::from(false)), "{first:?}");
         assert_eq!(
@@ -10658,9 +10142,6 @@ mod tests {
         );
     }
 
-    /// The live fingerprint of one control from a fresh walk. W2.1 makes it
-    /// mandatory for every element mutation, so a test that means to prove
-    /// something else passes the current value.
     fn live_fp(hwnd: HWND, key: &str, want: &str) -> String {
         let m = element_model(hwnd, crate::UIA_DEPTH_LIMIT, 0);
         m.entries
@@ -11138,16 +10619,6 @@ mod tests {
         assert_ne!(state_hash("a"), state_hash("b"));
     }
 
-    /// ROOT-CAUSE REGRESSION: the fixture EDIT refuses real typing.
-    ///
-    /// `ValuePattern.SetValue` is performed by the UIA provider, which focuses
-    /// the control first; the off-screen fixture EDIT then holds keyboard
-    /// focus and the owner's keystrokes land in the document at the caret
-    /// (observed: "www" prepended to the written value, which made
-    /// `set_value_success_writes_and_never_echoes` fail on a real machine).
-    /// The fixture guard must make that impossible: inject the same messages
-    /// real typing sends and assert the document is untouched, while the
-    /// provider write still lands its exact value.
     #[test]
     fn fixture_edit_refuses_external_typing() {
         let _g = crate::fixture::desktop();
@@ -11159,7 +10630,7 @@ mod tests {
             for ch in ['w' as u16, 'w' as u16, 'w' as u16] {
                 PostMessageW(f.edit(), 0x0102, ch as usize, 1);
             }
-            PostMessageW(f.edit(), 0x0302, 0, 0); // WM_PASTE
+            PostMessageW(f.edit(), 0x0302, 0, 0);
             std::thread::sleep(std::time::Duration::from_millis(80));
         }
         assert_eq!(
@@ -11179,8 +10650,6 @@ mod tests {
         );
     }
 
-    /// `ValuePattern.SetValue` REPLACES and uses no keystroke messages, so
-    /// the fixture's typing guard cannot change what the product does.
     #[test]
     fn value_pattern_set_value_replaces_without_keystrokes() {
         let _g = crate::fixture::desktop();
@@ -11229,8 +10698,6 @@ mod tests {
         println!("SETVALUE_SEMANTICS_OK replace=xyz keystrokes=0");
     }
 
-    /// Gap-1 proof: a writable EDIT is written through the pattern on the
-    /// owner's desktop, read back equal, and the value is never echoed.
     #[test]
     fn set_value_success_writes_and_never_echoes() {
         let _g = crate::fixture::desktop();
@@ -11268,8 +10735,6 @@ mod tests {
         );
     }
 
-    /// Dry-run on a writable EDIT validates the pattern path and writes
-    /// nothing; the foreground contract is stable.
     #[test]
     fn set_value_dry_run_leaves_foreground_clean() {
         let _g = crate::fixture::desktop();
@@ -11287,11 +10752,6 @@ mod tests {
         crate::fixture::check_foreground_left_clean(fx.hwnd_i64(), fg_before, "set_value:dry_run");
     }
 
-    /// Gap-1 proof (fails before the fix, passes after): a fingerprint from
-    /// an older snapshot must not silently address a different control.
-    /// Resolve the live OK button, then invoke it with a WRONG expect_fp:
-    /// the burst must refuse with a typed stale_ref (plus fresh-snapshot
-    /// recovery advice), never act.
     #[test]
     fn invoke_stale_fp_refused_with_typed_error() {
         let _g = crate::fixture::desktop();
@@ -11318,8 +10778,6 @@ mod tests {
         assert_eq!(first.get("resolution"), Some(&Value::from("stale")));
     }
 
-    /// A stale fingerprint on the owner desktop refuses with typed
-    /// stale_ref before any pattern call, exactly like invoke.
     #[test]
     fn set_value_stale_fp_refused_with_typed_error() {
         let _g = crate::fixture::desktop();
@@ -11478,9 +10936,6 @@ mod tests {
         );
     }
 
-    /// Gap-2 proof: the detection logic under test. Blocked exactly when the
-    /// target is determinably elevated and this process is not -- elevated
-    /// self may inject, unknown targets fail open.
     #[test]
     fn uipi_predicate_matrix() {
         assert!(crate::uipi_blocked(Some(true), false));
@@ -11492,12 +10947,6 @@ mod tests {
         println!("UIPI_PREDICATE_MATRIX_OK=blockediff-target-elevated-and-self-not");
     }
 
-    /// Gap-2 proof: the refusal text names the elevated target and the
-    /// recovery, pinned by essentials (never byte-exact). The live
-    /// end-to-end (medium server vs elevated target) is unproducible on a
-    /// box with EnableLUA=0, where every process token reads elevated;
-    /// reproduce it on a UAC-on box by running the server unelevated and
-    /// aiming a dry_run background action at an elevated window.
     #[test]
     fn uipi_refusal_text_names_target_and_recovery() {
         let e = format_uipi_refusal("Taskmgr.exe", 1234, 5678);
@@ -11591,24 +11040,10 @@ mod tests {
             .expect("structuredContent payload")
     }
 
-    /// The foreground handle is the property the tool CAN violate, so a
-    /// harness-owned foreground fails strictly ÔÇö with no exemption, and with
-    /// both HWNDs plus the new owner's module in the message. A foreground
-    /// change onto a window this process does NOT own is a third party taking
-    /// focus (owner activity, shell churn, a parallel test binary): the gate
-    /// re-baselines and samples again rather than blaming the tool, because
-    /// attributing another process's activation to the harness is a false
-    /// alarm, not evidence. See `fixture::assert_foreground_held_owned` for
-    /// the decision rule, the sample bound and the log lines.
     fn assert_foreground_held(before: i64, owned: &crate::fixture::OwnedWindows, what: &str) {
         crate::fixture::assert_foreground_held_owned(before, owned, what);
     }
 
-    /// Pointer movement is TELEMETRY, never a failure. The tool cannot move
-    /// the pointer on these paths (no `SetCursorPos`/`SendInput` outside
-    /// `src/gate.rs`, and no cursor permit is passed), while the owner using
-    /// the machine moves it constantly ÔÇö a positional assertion here would be
-    /// a flaky gate, not evidence. Report the delta and continue.
     fn report_pointer(before: (i64, i64), what: &str) {
         let after = cursor_now();
         if after == before {
@@ -11632,10 +11067,6 @@ mod tests {
         f()
     }
 
-    /// LIVE no-steal proof (stronger claim): set_value and type-on-element
-    /// write through the pattern on the owner's desktop, read back equal,
-    /// and the foreground window does not move. No flags, no pointer, no
-    /// SendInput.
     #[test]
     fn uia_text_entry_succeeds_on_owner_desktop_without_steal() {
         let _g = crate::fixture::desktop();
@@ -11689,10 +11120,6 @@ mod tests {
         println!("UIA_TEXT_SCOPE_OK owner writes=2 hidden-with-target writes=2");
     }
 
-    /// SAFETY: `desktop:"hidden"` plus an explicit ordinary target is just
-    /// an ordinary target: posted keyboard goes to the locked window (never
-    /// SendInput, never the foreground), like any target-locked burst. The
-    /// private-desktop permission is still EARNED, never granted by the flag.
     #[test]
     fn hidden_flag_with_an_ordinary_target_earns_nothing() {
         let _g = crate::fixture::desktop();
@@ -11731,8 +11158,6 @@ mod tests {
         println!("HIDDEN_BYPASS_CLOSED_OK posted=3 sendinput=0");
     }
 
-    /// The desktop-name read is real: an ordinary fixture lives on the
-    /// owner's desktop, never on a made-up private one.
     #[test]
     fn window_desktop_name_reads_a_real_desktop() {
         let _g = crate::fixture::desktop();
@@ -11748,11 +11173,6 @@ mod tests {
         println!("WINDOW_DESKTOP_NAME_OK name={name:?}");
     }
 
-    /// LIVE: a target-locked burst delivers a posted click and posted text
-    /// to an offscreen fixture window (its own WndProc counts the click, the
-    /// EDIT guard counts the swallowed WM_CHAR) while GetForegroundWindow
-    /// and GetCursorPos stay exactly where they were. No flags, no pointer,
-    /// no focus, no SendInput.
     #[test]
     fn live_target_post_delivers_without_stealing() {
         let _g = crate::fixture::desktop();
@@ -11836,10 +11256,6 @@ mod tests {
         );
     }
 
-    /// LIVE: plain `type` posts WM_CHAR to the locked target's text
-    /// control ÔÇö delivery, not proof of effect. The fixture guard swallows
-    /// the characters (counter proof they arrived) instead of inserting
-    /// them, so the EDIT stays empty while the post count is exact.
     #[test]
     fn live_type_posts_wm_char_to_the_locked_target() {
         let _g = crate::fixture::desktop();
@@ -11880,11 +11296,6 @@ mod tests {
         println!("TYPE_POSTED_OK text=\"\"");
     }
 
-    /// LIVE: a posted element click is delivery, not proof. The fixture EDIT
-    /// has no Invoke pattern, so the click is posted at its centre; its
-    /// readable state (text/enabled) does not change, and the action must
-    /// report `background_unavailable` with `delivered:"posted"` instead of
-    /// claiming success.
     #[test]
     fn live_posted_element_click_with_unchanged_state_is_refused() {
         let _g = crate::fixture::desktop();
@@ -11914,8 +11325,6 @@ mod tests {
         println!("POSTED_CLICK_HONESTY_OK effect=unchanged");
     }
 
-    /// LIVE: hover is opt-in. The same click with `hover:true` posts exactly
-    /// one WM_MOUSEMOVE before the pair; without it, none.
     #[test]
     fn live_hover_is_the_only_mouse_move() {
         let _g = crate::fixture::desktop();
@@ -12076,8 +11485,6 @@ mod tests {
         println!("PASTE_CTRL_V_OK");
     }
 
-    /// LIVE: drag is down/move/up at exact points; scroll is one wheel
-    /// message at the point. Both delivered by message, never by pointer.
     #[test]
     fn live_drag_and_scroll_are_posted_not_pointer() {
         let _g = crate::fixture::desktop();
@@ -12106,8 +11513,6 @@ mod tests {
         report_pointer(cur_before, "posted drag + wheel");
     }
 
-    /// LIVE gate: no target and no flags refuses every injecting verb BEFORE
-    /// acting - typed codes, zero events, desktop untouched.
     #[test]
     fn live_gate_refuses_without_target_or_flags() {
         let _g = crate::fixture::desktop();
@@ -12148,9 +11553,6 @@ mod tests {
         report_pointer(cur_before, "gate refusal");
     }
 
-    /// LIVE-safe (dry_run): flags alone buy nothing. Without a locked target
-    /// the point guard cannot run and no action is injected; with one the
-    /// cursor verb takes the real path (proved by the ignored live test).
     #[test]
     fn live_flags_without_a_target_refuse_dry_run() {
         let actions = vec![
@@ -12179,8 +11581,6 @@ mod tests {
         println!("FLAGS_WITHOUT_TARGET_OK codes=target_required events=0");
     }
 
-    /// LIVE: a target that closed mid-call is `target_gone` on the next
-    /// action (revalidation), never a retarget and never a foreground fall.
     #[test]
     fn live_target_gone_mid_burst_is_typed() {
         let _g = crate::fixture::desktop();
@@ -12206,13 +11606,6 @@ mod tests {
         assert!(outer["content"][0]["text"].as_str().is_some());
     }
 
-    /// LIVE, message-only: the harshest delivery case ÔÇö a `HWND_MESSAGE`
-    /// window that is never visible and never activatable. A target-locked
-    /// posted CLICK arrives in its own WndProc while GetForegroundWindow and
-    /// GetCursorPos stay put; posted KEYS arrive too (the route is
-    /// posted-only now), proven with verify:false; the default verify:true
-    /// honestly reports unverified because a message-only window cannot be
-    /// captured for the before/after diff.
     #[test]
     fn live_message_only_click_and_key_post_without_stealing() {
         let _g = crate::fixture::desktop();
@@ -12272,9 +11665,6 @@ mod tests {
         report_pointer(cur_before, "message-only delivery");
     }
 
-    /// BACKGROUND-ONLY POLICY refusal tests: `delivery:"sendinput"` and
-    /// any unknown delivery never act ÔÇö typed refusal, zero events, zero
-    /// SendInput calls, under dry_run too.
     #[test]
     fn sendinput_delivery_and_unknown_delivery_are_refused() {
         let _g = crate::fixture::desktop();
@@ -12311,8 +11701,6 @@ mod tests {
         println!("SENDINPUT_DELIVERY_REFUSED_OK code=no_foreground_policy events=0");
     }
 
-    /// D3 classifier: the three effects are exclusive and none assumes a
-    /// readback the control never exposed.
     #[test]
     fn uia_effect_classifier_three_states() {
         assert_eq!(
@@ -12343,9 +11731,6 @@ mod tests {
         println!("UIA_EFFECT_CLASSIFIER_OK verified|unchanged|pattern-returned");
     }
 
-    /// LIVE: `verify:true` on a key that changes nothing visible reports
-    /// `effect:"unchanged"` ÔÇö a result, not an error ÔÇö with the exact zero
-    /// count and a null bbox.
     #[test]
     fn verify_true_on_a_no_op_key_reports_unchanged() {
         let _g = crate::fixture::desktop();
@@ -12369,8 +11754,6 @@ mod tests {
         println!("VERIFY_UNCHANGED_OK effect=unchanged changed=0");
     }
 
-    /// LIVE: `click` on an element is UIA-pattern-first on the locked
-    /// target (dry_run resolves and names the path without firing).
     #[test]
     fn live_click_on_element_resolves_to_uia_pattern() {
         let _g = crate::fixture::desktop();
@@ -12392,9 +11775,6 @@ mod tests {
         assert_eq!(payload["events"], Value::from(0), "dry run queues nothing");
     }
 
-    /// LIVE-safe: a cursor-only call with NO target cannot run the point
-    /// guard, so it refuses with target_required BEFORE anything is posted:
-    /// ok:false, typed code, zero events, zero posts, zero injected input.
     #[test]
     fn live_cursor_only_pointer_actions_are_typed_failures() {
         let _g = crate::fixture::desktop();
@@ -12429,8 +11809,6 @@ mod tests {
         );
     }
 
-    /// LIVE-safe: with BOTH flags but no target nothing is injected. The
-    /// other half of "refuses or posts, never silent".
     #[test]
     fn live_both_flags_without_a_target_refuse() {
         let actions = vec![serde_json::json!({"type": "click", "x": 5, "y": 5})];
@@ -12451,9 +11829,6 @@ mod tests {
         assert_eq!(payload["sendinput_calls"], Value::from(0));
     }
 
-    /// Without the opt-in there is no queue, so a flush never sends, never
-    /// fails and never marks anything ÔÇö posted branches sequence through it
-    /// harmlessly. The opt-in queue is proved by the ignored live test.
     #[test]
     fn flush_is_a_noop_and_sends_nothing() {
         let mut st = Burst {
@@ -12474,9 +11849,6 @@ mod tests {
         assert_eq!(st.results[0]["ok"], Value::from(true), "nothing is marked");
     }
 
-    /// LIVE, message-only: coordinates a message lParam cannot carry are a
-    /// typed `bad_coordinates` refusal BEFORE posting; the 16-bit boundaries
-    /// still post.
     #[test]
     fn live_bad_coordinates_refused_before_posting() {
         let _g = crate::fixture::desktop();
@@ -12529,10 +11901,6 @@ mod tests {
         );
     }
 
-    /// LIVE (message-only): a legacy `background` screen point wider than i32
-    /// must be refused BEFORE the `as i32` cast (4294967296 would otherwise
-    /// become 0 and pass the 16-bit check), and an i32-representable point
-    /// that leaves the 16-bit range after ScreenToClient is still refused.
     #[test]
     fn live_bg_screen_coords_validated_before_and_after_the_cast() {
         let _g = crate::fixture::desktop();
@@ -12586,7 +11954,6 @@ mod tests {
         );
     }
 
-    /// LIVE: an ambiguous target is listed, never guessed.
     #[test]
     #[ignore = "target discovery enumerates owner-desktop windows only"]
     fn live_ambiguous_target_reports_candidates() {
@@ -12617,8 +11984,6 @@ mod tests {
         assert_eq!(e.code, "target_gone", "{}", e.text());
     }
 
-    /// A dry burst reports nothing delivered. This is the exact shape that
-    /// used to answer delivered:"posted", effect:"unverified", posted:0.
     #[test]
     fn dry_run_reports_nothing_delivered() {
         let _g = crate::fixture::desktop();
@@ -12647,9 +12012,6 @@ mod tests {
         }
     }
 
-    /// A dry run makes no delivery call: no PostMessage, no SendInput, no
-    /// SetCursorPos, no SetForegroundWindow. The opt-in flags are set here on
-    /// purpose: they must not unlock a delivery under dry_run.
     #[test]
     fn dry_run_posts_no_messages_and_keeps_the_pointer() {
         let _g = crate::fixture::desktop();
@@ -12736,8 +12098,6 @@ mod tests {
         );
     }
 
-    /// The skip branch is reachable and named: the attribution is asserted
-    /// before the decision, so it cannot be swallowed as a pass.
     #[test]
     fn dry_run_skips_with_named_reason_when_a_foreign_move_is_detected() {
         let facts = assemble_pointer_facts(PointerEvidence {
@@ -12774,9 +12134,6 @@ mod tests {
         );
     }
 
-    /// Real payload through the ONE assembler: no synthetic facts here. The
-    /// dry-run call publishes cursorMoved/cursorRestored and the assembler must
-    /// read them with zero counters and return `unchanged`.
     #[test]
     fn dry_run_payload_drives_real_fact_assembler() {
         let _g = crate::fixture::desktop();
@@ -12809,9 +12166,6 @@ mod tests {
         );
         assert_eq!(pointer_test_decision(facts), PointerTestDecision::Proceed);
     }
-    /// The control: the same burst without dry_run still reports real
-    /// delivery and real posted counts, so the dry-run fix is not a blanket
-    /// zeroing of every result.
     #[test]
     fn non_dry_burst_reports_real_delivery() {
         let _g = crate::fixture::desktop();
@@ -12844,8 +12198,6 @@ mod tests {
         );
         assert_eq!(results[1]["posted"], Value::from(2), "{results:?}");
         assert!(results[1].get("dry_run").is_none(), "{results:?}");
-        // The summary counts posted window messages (the click pair); the
-        // posted-key count lives on the type result, not in this counter.
         assert_eq!(payload["posted_messages"], Value::from(2), "{payload}");
         assert!(
             wait_until(|| {
@@ -12857,9 +12209,6 @@ mod tests {
         );
     }
 
-    /// A dry run does not even open the clipboard. The sentinel is seeded
-    /// first: the old clipboard_get branch would have read it, and the old
-    /// clipboard_set branch would have overwritten it.
     #[test]
     fn dry_run_clipboard_actions_never_open_or_write() {
         let _g = crate::fixture::desktop();
@@ -12907,9 +12256,6 @@ mod tests {
         );
     }
 
-    /// A dry run never sends BM_CLICK (SendMessageTimeoutW in win32_activate)
-    /// and never fires a UIA pattern: invoke resolves the control and stops
-    /// at via:"none".
     #[test]
     fn dry_run_invoke_resolves_without_sending_bm_click() {
         let _g = crate::fixture::desktop();
@@ -13288,11 +12634,6 @@ mod tests {
         println!("RETARGET_LIVE_OK h1={h1} h2={h2} snapshot={sid}");
     }
 
-    /// The latch is a burst-level gate: once a retarget fails, later element
-    /// waits and actions must refuse before they resolve a model or touch a
-    /// window. No fixture and no window is needed: a retarget to a
-    /// nonexistent hwnd is the failure, and a plain `wait` plus a second
-    /// `retarget` prove the allowlist still admits the retry path.
     #[test]
     fn failed_retarget_blocks_later_element_wait_and_action_fingerprints() {
         let actions = vec![
@@ -13371,8 +12712,6 @@ mod tests {
             Value::from(0),
             "{results:?}"
         );
-        // A retry is still allowed while latched; its own failure becomes the
-        // new latch index, so the gate never hides the latest failure.
         assert_eq!(results[4]["ok"], Value::from(false), "{results:?}");
         assert_eq!(
             results[4]["code"],
@@ -13391,7 +12730,6 @@ mod tests {
             "{payload}"
         );
         assert!(payload.get("target_locked").is_none(), "{payload}");
-        // Policy control, pure: only the retry-capable verbs survive the latch.
         assert!(retarget_allows("retarget"), "a retry must be admitted");
         assert!(retarget_allows("wait"), "a plain wait must be admitted");
         assert!(

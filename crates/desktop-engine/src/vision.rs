@@ -1,19 +1,9 @@
-//! Local perception for canvas-drawn windows: Windows.Media.Ocr plus a
-//! pixel-evidence layout pass. No network, no second capture path, no focus,
-//! no foreground access. Every number in the reply is measured from the frame
-//! this module was handed; nothing is inferred from an absent confidence score
-//! or from a flat bitmap's unobservable stacking order.
-
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-// Process-wide and never reset; callers read deltas around one tool call.
 pub static OCR_ENGINE_COUNT: AtomicU64 = AtomicU64::new(0);
 
-/// One OCR word in frame pixels. Windows.Media.Ocr reports a word's
-/// BoundingRect in DIPs of the decoded software bitmap; a PNG without DPI
-/// metadata decodes at 96 DPI, so one DIP is one frame pixel here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Word {
     pub text: String,
@@ -23,9 +13,6 @@ pub struct Word {
     pub h: f32,
 }
 
-/// Why no recognition happened. Each variant carries the one cause the caller
-/// must see; next_action is chosen by cause_and_next so no missing language
-/// pack hides behind an empty success.
 #[derive(Debug)]
 pub enum OcrUnavailable {
     NoLanguage,
@@ -33,7 +20,6 @@ pub enum OcrUnavailable {
 }
 
 impl OcrUnavailable {
-    /// (code, one-sentence cause, one next_action).
     pub fn cause_and_next(&self) -> (&'static str, String, &'static str) {
         match self {
             OcrUnavailable::NoLanguage => (
@@ -50,9 +36,6 @@ impl OcrUnavailable {
     }
 }
 
-/// Block on a WinRT async operation through its standard IntoFuture. No
-/// executor dependency and no named async type: a 1 ms poll bounds the wait
-/// without spinning a core.
 fn block_ready<F: std::future::Future>(future: F) -> F::Output {
     use std::task::{Context, Poll, Waker};
     let waker = Waker::noop();
@@ -70,10 +53,6 @@ fn r<T: std::fmt::Debug>(v: windows::core::Result<T>) -> Result<T, OcrUnavailabl
     v.map_err(|e| OcrUnavailable::Failed(format!("{e:?}")))
 }
 
-/// Recognise text in an in-memory PNG through Windows.Media.Ocr. The engine
-/// is created per call on the caller's thread (the production worker already
-/// initialises an MTA for UIA; repeating CoInitializeEx is harmless). Nothing
-/// is written to disk and nothing leaves the machine.
 pub fn ocr_png(png: &[u8]) -> Result<Vec<Word>, OcrUnavailable> {
     use std::future::IntoFuture;
     use windows::Graphics::Imaging::BitmapDecoder;
@@ -136,7 +115,6 @@ fn px(v: f64) -> Value {
     Value::from(rnd(v))
 }
 
-/// Luminance of one RGB pixel from an Img byte buffer.
 fn lum(img: &crate::cap::Img, x: i32, y: i32) -> u8 {
     if x < 0 || y < 0 || x >= img.w || y >= img.h {
         return 255;
@@ -148,9 +126,6 @@ fn lum(img: &crate::cap::Img, x: i32, y: i32) -> u8 {
     ((rv * 299 + g * 587 + b * 114) / 1000) as u8
 }
 
-/// Fraction of pixels darker than 160 inside a word box. This is the only
-/// confidence evidence available: Windows.Media.Ocr exposes no score, so the
-/// number is a named heuristic over captured pixels, never an engine claim.
 fn ink_ratio(img: &crate::cap::Img, w: &Word) -> f64 {
     let (x0, y0) = (w.x.floor() as i32, w.y.floor() as i32);
     let (x1, y1) = ((w.x + w.w).ceil() as i32, (w.y + w.h).ceil() as i32);
@@ -190,8 +165,6 @@ pub struct LineGroup {
     pub h: f64,
 }
 
-/// Group words into visual lines by vertical overlap of their boxes. Pure:
-/// no image or OCR engine needed, so grouping is unit-testable offline.
 pub fn group_lines(words: &[Word]) -> Vec<LineGroup> {
     let mut lines: Vec<LineGroup> = Vec::new();
     let mut sorted: Vec<(usize, &Word)> = words.iter().enumerate().collect();
@@ -236,9 +209,6 @@ fn median(mut v: Vec<f64>) -> f64 {
     v[v.len() / 2]
 }
 
-/// The filled band behind a line of text: the evidence for a button class.
-/// The rect is measured from the pixels that share the band's luminance, so a
-/// caller gets the visible control's box rather than only its text box.
 #[derive(Clone, Debug)]
 pub struct FillEvidence {
     pub luma: u8,
@@ -301,7 +271,6 @@ fn fill_behind(img: &crate::cap::Img, line: &LineGroup) -> Option<FillEvidence> 
     })
 }
 
-/// A hollow bounded box with a caret-like mark: evidence for a field class.
 fn field_box(img: &crate::cap::Img, line: &LineGroup) -> Option<f64> {
     let y = (line.y + line.h / 2.0) as i32;
     let x0 = (line.x - 10.0) as i32;
@@ -341,10 +310,6 @@ fn rect_item(m: &mut Map<String, Value>, r: [f64; 4], source: [i32; 4], scale: f
     }
 }
 
-/// A region of high luma variance with no OCR text over it: the evidence for
-/// an image class. Cells are merged into one bounding region; the evidence
-/// says so, since the flat frame cannot prove there is one image rather than
-/// several adjacent ones.
 fn image_region(img: &crate::cap::Img, lines: &[LineGroup]) -> Option<([f64; 4], f64, usize)> {
     const CELL: i32 = 16;
     let mut rect = [
@@ -422,9 +387,6 @@ pub struct PerceptionInput<'a> {
     pub ocr_ms: u128,
 }
 
-/// Build a perception reply from one captured frame and its OCR words. Every
-/// coordinate is in client pixels; sx/sy/sw/sh is the same rect in screen
-/// pixels. z is null unless a paint-order relationship is visible in pixels.
 pub fn perceive(input: &PerceptionInput<'_>) -> Map<String, Value> {
     let started = Instant::now();
     let mut o = Map::new();
@@ -818,10 +780,6 @@ pub const FIXTURE_WORDS: [&str; 30] = [
     "zorder",
 ];
 
-/// A deterministic offscreen perception fixture: 30 known words, one filled
-/// button and one plain-text line. Rendered into a DIB with GDI, never a
-/// visible window, so the offline gate can measure recall, button geometry,
-/// false positives and drift without interactive hardware.
 pub struct Fixture {
     pub img: crate::cap::Img,
     pub strings: Vec<String>,
@@ -867,8 +825,6 @@ pub fn render_fixture() -> Result<Fixture, String> {
         FillRect(memdc, &full, white);
         let gray = CreateSolidBrush(0x00E8_E8E8);
         RoundRect(memdc, 40, 820, 220, 872, 16, 16);
-        // FillRect over the rounded rect would square the corners; repaint the
-        // interior only so the rounded shape survives.
         let inner = RECT {
             left: 48,
             top: 828,
@@ -1028,11 +984,6 @@ fn paint_canvas(hdc: windows_sys::Win32::Graphics::Gdi::HDC) {
     }
 }
 
-/// A canvas-style window living on its own UI thread with a real message loop.
-/// WS_POPUP avoids a caption bar and its native buttons, so a UIA walk finds
-/// nothing to report. The owning thread pumps messages for the whole life of
-/// the handle, so a tool call on a worker thread never waits on a blocked UI
-/// thread (that would time out and be misread as "no native controls").
 pub struct CanvasWindow {
     pub hwnd: i64,
     thread: Option<std::thread::JoinHandle<()>>,

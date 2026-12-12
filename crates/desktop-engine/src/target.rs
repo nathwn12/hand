@@ -1,30 +1,3 @@
-//! Target lock: resolve ONE window from a structured selector, snapshot its
-//! identity, and revalidate it before every action.
-//!
-//! Owner contract this module exists for: control must be exact and
-//! background-safe. A call names its window once (`target`), the lock keeps
-//! `hwnd` + `pid` + image name + class (+ AppUserModelID when asked for), and
-//! every action revalidates that identity first. There is NO fallback to the
-//! foreground window: an ambiguous or vanished target is a typed error
-//! (`ambiguous_target` / `target_gone`) and the call does nothing.
-//!
-//! Coordinate convention (documented in README + tool descriptions):
-//! 1. a `target` call takes `x`/`y` as CLIENT-AREA PHYSICAL PIXELS of the
-//!    locked window (`GetClientRect` space, origin at the client top-left);
-//! 2. a call without a target takes `x`/`y` as virtual-desktop screen pixels,
-//!    and a pointer act on that path is still refused with `no_cursor_policy`:
-//!    no cursor or foreground writer is linked, so there is no input path to
-//!    gate and `allow_cursor` buys nothing;
-//! 3. window/element rects reported by the tools stay in SCREEN pixels, so an
-//!    element centre is converted here with `screen_point_to_client`.
-//!
-//! DPI awareness is NOT yet in force: `SetProcessDpiAwarenessContext` with
-//! PMv2 is imported at `lib.rs:69-71` but never called, and no application
-//! manifest declares it, so at non-100% scaling Windows may virtualise the
-//! coordinates read here. Enable it before trusting client pixels on a scaled
-//! monitor; `dpi` is reported for callers that want logical units and
-//! `scale_at_dpi` is the one conversion used.
-
 use serde_json::{Map, Value};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
@@ -35,8 +8,6 @@ pub const AMBIGUOUS: &str = "ambiguous_target";
 pub const GONE: &str = "target_gone";
 pub const BAD: &str = "bad_target";
 
-/// Typed target failure. `code` is the machine-readable kind, `message` the
-/// human reason; `text()` is what tool results carry (`"<code>: <message>"`).
 #[derive(Debug, Clone)]
 pub struct TargetError {
     pub code: &'static str,
@@ -57,7 +28,6 @@ impl TargetError {
         format!("{}: {}", self.code, self.message)
     }
 
-    /// JSON shape shared by every refusal (`code`, `error`, `candidates`).
     pub fn to_map(&self) -> Map<String, Value> {
         let mut m = Map::new();
         m.insert("ok".to_string(), Value::from(false));
@@ -73,14 +43,6 @@ impl TargetError {
     }
 }
 
-/// Structured target selector:
-/// `{ hwnd?, pid?, exe?, appId?, titleContains?, className? }`.
-/// Every present field must match (AND); `exe` is case-insensitive with or
-/// without `.exe`, `appId` comes from the window's AppUserModelID property
-/// store, `titleContains` is a case-insensitive substring and `className` a
-/// case-insensitive equality. A plain selector string (`hwnd:1234`,
-/// `exe:notepad.exe`, `title:...`, `class:...`, `pid:...`, bare digits) is
-/// accepted as sugar and parsed with the same grammar the older tools use.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TargetSpec {
     pub hwnd: Option<i64>,
@@ -213,7 +175,6 @@ impl TargetSpec {
             && self.class_name.is_none()
     }
 
-    /// Stable, human-readable description used in results/notes.
     pub fn describe(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if let Some(h) = self.hwnd {
@@ -237,9 +198,6 @@ impl TargetSpec {
         parts.join(" ")
     }
 
-    /// A field may name either half of a hosted pair: a selector that says
-    /// `className: ApplicationFrameWindow` or the frame's hwnd still resolves
-    /// the app window it hosts. Every present field must match some half.
     fn matches_row(&self, r: &Row) -> bool {
         let host = r.host.as_ref();
         if let Some(h) = self.hwnd {
@@ -304,14 +262,10 @@ fn string_of(v: &Value, key: &str) -> Result<String, TargetError> {
     }
 }
 
-/// Window class of an ApplicationFrameHost frame and of the UWP core window
-/// it hosts. A structured selector against the frame must bind the child app.
 pub const HOST_CLASS: &str = "ApplicationFrameWindow";
 pub const HOST_EXE: &str = "ApplicationFrameHost";
 pub const APP_CLASS: &str = "Windows.UI.Core.CoreWindow";
 
-/// The frame half of a hosted pair. Kept on the lock so `revalidate` proves
-/// the pair is still the same pair, not just the child window.
 #[derive(Clone, Debug)]
 pub struct HostIdentity {
     pub hwnd: i64,
@@ -322,18 +276,15 @@ pub struct HostIdentity {
     pub class: String,
 }
 
-/// One enumerable top-level window with the identity fields the lock keeps.
 #[derive(Clone, Debug)]
 pub struct Row {
     pub hwnd: i64,
     pub pid: u32,
-    /// Process creation time; `None` when unreadable.
     pub created: Option<u64>,
     pub exe: String,
     pub title: String,
     pub class: String,
     pub app_id: Option<String>,
-    /// The ApplicationFrameHost frame when this row is its real app window.
     pub host: Option<HostIdentity>,
 }
 
@@ -342,10 +293,6 @@ fn is_hosted_frame(r: &Row) -> bool {
         || crate::exe_stem(&r.exe).eq_ignore_ascii_case(HOST_EXE)
 }
 
-/// From an ApplicationFrameHost frame, find the real app window it hosts.
-/// The child that carries an AppUserModelID wins; otherwise the core-class
-/// child wins; otherwise a child owned by a different process. Nothing is
-/// activated or focused: this is a child enumeration plus identity reads.
 fn hosted_app_row(frame: &Row) -> Option<Row> {
     let host = HostIdentity {
         hwnd: frame.hwnd,
@@ -416,9 +363,6 @@ fn row_of(hwnd: i64) -> Option<Row> {
     }
 }
 
-/// Visible top-level windows, z-order. Hidden/tool windows are excluded so
-/// `exe:`/`pid:` never picks a window the caller cannot see; an explicit
-/// `hwnd` bypasses enumeration (fixtures, message-only windows).
 pub fn rows() -> Vec<Row> {
     let mut out = Vec::new();
     for h in crate::enum_windows() {
@@ -448,28 +392,19 @@ fn candidate_map(r: &Row) -> Map<String, Value> {
     m
 }
 
-/// A resolved, identity-snapshotted window. Holding one is the only way the
-/// acting tools learn an hwnd, so no verb can quietly retarget itself.
 #[derive(Clone, Debug)]
 pub struct TargetLock {
     pub hwnd: i64,
     pub pid: u32,
-    /// Process creation time (FILETIME as u64) read with `GetProcessTimes`
-    /// at lock time; 0 when unreadable. PIDs are recycled, so the pid alone
-    /// cannot prove the process is the same one.
     pub created: u64,
-    /// Image name as read at lock time (`notepad.exe`), compared by stem.
     pub exe: String,
     pub class: String,
     pub app_id: Option<String>,
-    /// The ApplicationFrameHost frame, when the target is its hosted app.
     pub host: Option<HostIdentity>,
     pub spec: TargetSpec,
 }
 
 impl TargetLock {
-    /// Re-check identity before an action. A recycled hwnd (same handle,
-    /// different process/class) is `target_gone`, never silently retargeted.
     pub fn revalidate(&self) -> Result<(), TargetError> {
         let h = self.hwnd as HWND;
         if self.hwnd == 0 || unsafe { IsWindow(h) } == 0 {
@@ -584,9 +519,6 @@ impl TargetLock {
     }
 }
 
-/// Pick exactly one row from a candidate list. Ambiguity is an error with
-/// the candidate list; nothing is guessed. Split from `lock` so the rule is
-/// unit-testable with fabricated rows (no live windows needed).
 pub fn resolve_from(spec: &TargetSpec, rows: Vec<Row>) -> Result<Row, TargetError> {
     let want_app_id = spec.app_id.is_some();
     let hits: Vec<Row> = rows
@@ -625,9 +557,6 @@ pub fn resolve_from(spec: &TargetSpec, rows: Vec<Row>) -> Result<Row, TargetErro
     }
 }
 
-/// Resolve a spec to exactly one window. Ambiguity is an error with the
-/// candidate list; nothing is guessed and the foreground window is never a
-/// fallback.
 pub fn lock(spec: &TargetSpec) -> Result<TargetLock, TargetError> {
     if spec.is_empty() {
         return Err(TargetError::new(
@@ -677,7 +606,6 @@ pub fn lock(spec: &TargetSpec) -> Result<TargetLock, TargetError> {
     })
 }
 
-/// `PKEY_AppUserModel_ID`: fmtid {9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, pid 5.
 fn app_user_model_pkey() -> windows::Win32::Foundation::PROPERTYKEY {
     windows::Win32::Foundation::PROPERTYKEY {
         fmtid: windows::core::GUID::from_u128(0x9f4c_2855_9f79_4b39_a8d0_e1d4_2de1_d5f3),
@@ -685,8 +613,6 @@ fn app_user_model_pkey() -> windows::Win32::Foundation::PROPERTYKEY {
     }
 }
 
-/// The window's AppUserModelID (property store). `None` when the store or
-/// the property is unavailable (unpackaged apps often have none).
 pub fn app_id_of(hwnd: i64) -> Option<String> {
     use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PROPVARIANT};
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -720,8 +646,6 @@ pub fn app_id_of(hwnd: i64) -> Option<String> {
     }
 }
 
-/// Client rect in SCREEN coordinates, physical pixels:
-/// `[left, top, right, bottom]` from `GetClientRect` + `ClientToScreen`.
 pub fn client_rect_screen(hwnd: i64) -> Option<[i64; 4]> {
     if hwnd == 0 {
         return None;
@@ -744,7 +668,6 @@ pub fn client_rect_screen(hwnd: i64) -> Option<[i64; 4]> {
     }
 }
 
-/// Screen point -> client point (physical pixels). Exactly `ScreenToClient`.
 pub fn screen_point_to_client(hwnd: i64, x: i64, y: i64) -> Option<(i64, i64)> {
     if hwnd == 0
         || !(i32::MIN as i64..=i32::MAX as i64).contains(&x)
@@ -765,7 +688,6 @@ pub fn screen_point_to_client(hwnd: i64, x: i64, y: i64) -> Option<(i64, i64)> {
     }
 }
 
-/// Client point -> screen point (physical pixels). Exactly `ClientToScreen`.
 pub fn client_point_to_screen(hwnd: i64, cx: i64, cy: i64) -> Option<(i64, i64)> {
     if hwnd == 0
         || !(i32::MIN as i64..=i32::MAX as i64).contains(&cx)
@@ -793,16 +715,10 @@ pub fn dpi_of(hwnd: i64) -> u32 {
     unsafe { GetDpiForWindow(hwnd as HWND) }
 }
 
-/// Pure conversion used by the tests and the docs: physical pixels per
-/// logical pixel at `dpi` (96 = 1.0). Client coordinates stay physical; this
-/// is only for callers that want logical units.
 pub fn scale_at_dpi(dpi: u32) -> f64 {
     dpi as f64 / 96.0
 }
 
-/// Pure client-origin offset: screen = client origin + client point. The live
-/// path gets the same answer from `ClientToScreen`; the unit test pins that
-/// the arithmetic and the OS agree.
 pub fn offset_point(origin: (i64, i64), p: (i64, i64)) -> (i64, i64) {
     (origin.0 + p.0, origin.1 + p.1)
 }
@@ -918,8 +834,6 @@ mod tests {
         assert_eq!(one.hwnd, 3);
     }
 
-    /// A selector that names the ApplicationFrameHost frame binds its app
-    /// child, and the frame stays in the row as the host identity.
     #[test]
     fn hosted_frame_selector_binds_the_app_child() {
         let host = HostIdentity {
@@ -955,8 +869,6 @@ mod tests {
         assert_eq!(got.host.expect("host kept").hwnd, 10);
     }
 
-    /// Revalidation covers the frame half too: a forged host creation time
-    /// is a target_gone, never a silent continuation against a reused frame.
     #[test]
     fn hosted_pair_revalidation_checks_the_frame_identity() {
         let _g = crate::fixture::desktop();
@@ -998,8 +910,6 @@ mod tests {
         assert_eq!(scale_at_dpi(192), 2.0);
     }
 
-    /// The PID alone is not identity: the same hwnd + pid with a different
-    /// process creation time is a recycled PID and must be refused.
     #[test]
     fn pid_reuse_with_a_different_creation_time_is_rejected() {
         let _g = crate::fixture::desktop();
@@ -1026,8 +936,6 @@ mod tests {
         println!("PID_REUSE_OK created={} refusal={}", l.created, e.text());
     }
 
-    /// LIVE: the lock is identity, not foreground state ÔÇö it stays valid
-    /// while the target is NOT the foreground window (the alt-tab case).
     #[test]
     fn live_lock_survives_the_target_being_backgrounded() {
         let _g = crate::fixture::desktop();
@@ -1048,9 +956,6 @@ mod tests {
         println!("LOCK_BACKGROUND_OK target={top} foreground={fg}");
     }
 
-    /// Live: the AppUserModelID property store is read, and an appId selector
-    /// resolves through it. Tolerant by design ÔÇö a machine with no packaged
-    /// windows reports the skip instead of pretending.
     #[test]
     fn live_app_id_resolves_through_the_property_store() {
         let mut sample: Option<(String, i64)> = None;
@@ -1090,9 +995,6 @@ mod tests {
         }
     }
 
-    /// Live: a real (offscreen, never-activated) fixture window. Proves the
-    /// OS agrees with the documented conversion and that resolution by
-    /// hwnd/pid/class finds the same window without touching the foreground.
     #[test]
     #[ignore = "target discovery enumerates owner-desktop windows only"]
     fn live_lock_resolves_and_revalidates_the_fixture() {
@@ -1142,7 +1044,6 @@ mod tests {
         }
     }
 
-    /// Live: the coordinate conversion is the OS's, not an approximation.
     #[test]
     fn live_client_conversion_matches_client_to_screen() {
         let _g = crate::fixture::desktop();

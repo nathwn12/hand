@@ -1,14 +1,3 @@
-//! A window that is not foreground captures through PrintWindow/memory DC,
-//! byte-identically to an independent memory-DC render, without activation,
-//! focus, z-order or cursor changes.
-//!
-//! The fixture lives on a PRIVATE desktop created by this test process. No
-//! pixel appears on the owner's screen, no activation or focus API is called,
-//! and the pointer is never touched. The owner's foreground window is read
-//! before and after and must be identical. The literal "make the fixture
-//! foreground" half is NOT run: that would take focus. The equality check is
-//! against the same memory-DC PrintWindow render a foreground capture uses.
-
 use desktop_engine::cap::Img;
 use desktop_engine::no_steal::{
     assemble_pointer_facts, classify_pointer, delivery_mark, pointer_test_decision,
@@ -69,9 +58,6 @@ fn input_tick() -> u32 {
     info.dw_time
 }
 
-/// The pointer is never touched by this fixture. A delta with a tick is the
-/// owner's input; a delta without one is an external mover. Both skip with a
-/// named reason. A wrap-ambiguous delta stays a defect and fails.
 fn assert_no_unattributed_pointer_move(
     before: (i64, i64),
     tick_before: u32,
@@ -284,11 +270,6 @@ fn crop(img: &desktop_engine::cap::Img, inset: i32) -> desktop_engine::cap::Img 
     desktop_engine::cap::Img { w, h, px }
 }
 
-/// The published occlusion claim, re-proved without a visible window on the
-/// owner's desktop: a fully covered target and the same target uncovered
-/// produce the same interior pixels. Occlusion is verified from this thread
-/// (on the private desktop); the production capture's helper thread measures
-/// occlusion against the owner desktop, so its verdict is telemetry here.
 #[test]
 fn occluded_target_matches_uncovered_without_touching_the_owner() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -328,7 +309,6 @@ fn occluded_target_matches_uncovered_without_touching_the_owner() {
         desktop_engine::cap::Occlusion::Unoccluded,
         "hiding the cover must uncover the lower window"
     );
-    // Expire the 2 s reuse memo so the uncovered frame is a real render.
     std::thread::sleep(Duration::from_millis(2200));
     let clear_path = out_path();
     let clear = capture_to(lower.hwnd, &clear_path);

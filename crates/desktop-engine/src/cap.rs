@@ -1,5 +1,3 @@
-//! Window-selector resolution + screen capture (desktop + PrintWindow paths).
-
 use crate::target::{TargetError, TargetLock, TargetSpec};
 use crate::{cand_public, candidates, py_repr_str, py_round_half_even, py_round_n, Cand};
 use serde_json::{Map, Value};
@@ -257,11 +255,6 @@ pub fn resolve_selector(sel: &str) -> Resolve {
     }
 }
 
-/// The legacy `hwnd`/`title` arguments are the SAME selector grammar as
-/// `target`: `hwnd` -> `{hwnd}`, `title` -> `{titleContains}`. Routing them
-/// through `TargetSpec` is what gives the old verbs the full target lock
-/// (pid + process creation time + image + class, revalidated before acting)
-/// instead of a bare `IsWindow` check on a recyclable handle.
 pub fn legacy_spec(hwnd: Option<i64>, title: Option<&str>) -> Result<TargetSpec, TargetError> {
     if let Some(h) = hwnd {
         return Ok(TargetSpec {
@@ -284,9 +277,6 @@ pub fn legacy_spec(hwnd: Option<i64>, title: Option<&str>) -> Result<TargetSpec,
     })
 }
 
-/// Resolve a legacy `hwnd`/`title` pair to a full `TargetLock`, so a caller
-/// that used the old arguments still revalidates pid/creation time/image/class
-/// before every action and gets the typed `target_gone` on a recycled handle.
 pub fn lock_legacy(hwnd: Option<i64>, title: Option<&str>) -> Result<TargetLock, TargetError> {
     crate::target::lock(&legacy_spec(hwnd, title)?)
 }
@@ -294,7 +284,7 @@ pub fn lock_legacy(hwnd: Option<i64>, title: Option<&str>) -> Result<TargetLock,
 pub struct Img {
     pub w: i32,
     pub h: i32,
-    pub px: Vec<u8>, // RGB
+    pub px: Vec<u8>,
 }
 
 fn null_hwnd() -> HWND {
@@ -392,19 +382,6 @@ pub unsafe fn printwindow_grab(hwnd: HWND, w: i32, h: i32, flags: u32) -> Result
     })
 }
 
-/// Honest occlusion signal. Sample the window's visible region by asking the
-/// OS which window is at five points inside its rect (`WindowFromPoint` walks
-/// the live z-order), then walk each answer to its root owner. A point that
-/// resolves to the target is uncovered; one that resolves elsewhere is
-/// covered by something on top. All covered means `Full` — the content is
-/// genuinely unreachable through a screen capture.
-///
-/// `DWMWA_CLOAKED` is not used: it reports cloaking (a suspended UWP owner),
-/// not occlusion. `GetDC` + `GetClipBox` was tried first and measured WRONG on
-/// this DWM-composited desktop: it reported `unoccluded` while a verified
-/// topmost opaque window covered the fixture. `WindowFromPoint` reported the
-/// cover correctly, so it is the signal used here. No window is moved,
-/// activated or repainted by the read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Occlusion {
     Unoccluded,
@@ -413,10 +390,6 @@ pub enum Occlusion {
     Unknown,
 }
 
-/// Read the visibility-region occlusion signal for `rect` (screen pixels,
-/// `[l, t, r, b]`) of `hwnd`. `Unknown` when the OS cannot answer any sample,
-/// so a failed read is never reported as a verdict.
-// The handle is a process-local opaque HWND validated non-null before any Win32 call; the crate's public surface takes HWND throughout.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn occlusion_of(hwnd: HWND, rect: [i32; 4]) -> Occlusion {
     if hwnd.is_null() || rect[2] <= rect[0] || rect[3] <= rect[1] {
@@ -481,20 +454,11 @@ pub struct Verdict {
     pub mean: f64,
     pub var: f64,
     pub black_ratio: f64,
-    /// The largest channel value anywhere in the frame: what the blank rule
-    /// measured, reported so a partial-black frame is visibly measured rather
-    /// than silently passed.
     pub max_channel: u8,
 }
 
-/// The full-blank threshold: a frame whose largest channel value is under
-/// this is refused, and every capture reports the value it measured against
-/// it (W3.4).
 pub const BLANK_THRESHOLD: u8 = 8;
 
-/// The largest channel value in an image, in one pass (no thumbnail, no
-/// histogram): the measurement behind `blank_check` on a capture path that
-/// does not otherwise run the detector.
 pub fn max_channel_of(img: &Img) -> u8 {
     let mut hi = 0u8;
     for i in 0..(img.w as usize * img.h as usize) {
@@ -508,8 +472,6 @@ pub fn max_channel_of(img: &Img) -> u8 {
     hi
 }
 
-/// The `blank_check{max_channel,verdict,threshold}` object every successful
-/// capture reports (W3.4).
 pub fn blank_check_json(max_channel: u8) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("max_channel".to_string(), Value::from(max_channel));
@@ -529,7 +491,6 @@ fn gray(r: u8, g: u8, b: u8) -> u8 {
     ((r as u32 * 299 + g as u32 * 587 + b as u32 * 114 + 500) / 1000) as u8
 }
 
-/// The detector grey for external visualizers (same weights).
 pub(crate) fn gray_of(r: u8, g: u8, b: u8) -> u8 {
     gray(r, g, b)
 }
@@ -629,8 +590,6 @@ pub fn detector_tag(v: &Verdict) -> String {
     )
 }
 
-/// One `{k=v,k=v}` tag body, in insertion order, for the refusal text a
-/// caller can assert on.
 fn tag_of(m: &Map<String, Value>) -> String {
     let body: Vec<String> = m
         .iter()
@@ -690,7 +649,6 @@ fn kernel_fn(f: ResF, x: f64) -> f64 {
     }
 }
 
-/// (bounds[(xmin,count)], flat normalized coeffs, ksize)
 fn precompute(in_size: i32, out_size: i32, f: ResF) -> (Vec<(i32, i32)>, Vec<i32>, usize) {
     let scale = in_size as f64 / out_size as f64;
     let filterscale = if scale < 1.0 { 1.0 } else { scale };
@@ -739,11 +697,6 @@ fn clip8(ss: i64) -> u8 {
     (ss >> PREC_BITS).clamp(0, 255) as u8
 }
 
-/// Row-parallel driver for the resample passes below. Rows are independent
-/// (each output byte is a function of its own row's inputs only), so
-/// disjoint row chunks processed on scoped threads yield bit-identical
-/// bytes. Small images run inline to avoid spawn overhead (this keeps the
-/// window-path detector thumbnail and small crops on the old timing).
 fn par_rows(dst: &mut [u8], rows: usize, stride: usize, f: impl Fn(&mut [u8], usize) + Sync) {
     let nt = if rows < 256 { 1 } else { 8.min(rows) };
     if nt == 1 {
@@ -1091,9 +1044,6 @@ pub fn encode_jpeg(img: &Img, q: u8) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-/// Decode PNG bytes to RGB pixels. RGB and RGBA (alpha dropped) plus
-/// 8-bit grayscale decode; anything else is a typed refusal, never a
-/// guess (a palette/misdepth frame must not diff against raw RGB).
 pub fn decode_png(bytes: &[u8]) -> Result<Img, String> {
     use std::io::Cursor;
     let dec = png::Decoder::new(Cursor::new(bytes));
@@ -1175,23 +1125,16 @@ pub fn decode_png(bytes: &[u8]) -> Result<Img, String> {
     Ok(Img { w, h, px })
 }
 
-/// Pixel-diff outcome over two same-dimension images.
 #[derive(Debug)]
 pub struct PixelDiff {
     pub changed: i64,
     pub total: i64,
     pub ratio: f64,
-    /// Union box of changed pixels as [x,y,w,h], None when identical.
     pub bbox: Option<[i64; 4]>,
     pub identical: bool,
-    /// Pixels the mask excluded from every count above.
     pub masked: i64,
 }
 
-/// A native-pixel exclusion mask for a diff: `[left,top,right,bottom]` rects
-/// in the operand's own pixel grid, half-open like `region`. Overlapping
-/// rects union silently; a rect that leaves the frame or has no area is a
-/// typed `bad_region`, never a silent clamp.
 pub struct Mask {
     w: i32,
     bits: Vec<bool>,
@@ -1232,7 +1175,6 @@ impl Mask {
         Ok(Mask { w, bits, count })
     }
 
-    /// Pixels this mask excludes (the union, not the sum).
     pub fn count(&self) -> i64 {
         self.count
     }
@@ -1242,11 +1184,6 @@ impl Mask {
     }
 }
 
-/// Per-pixel compare: a pixel counts when its largest per-channel
-/// absolute delta exceeds `threshold` (0-255, default 0). Dimensions must
-/// already match; a mismatch is a typed refusal that names both sizes ÔÇö
-/// never a silent scale. Masked pixels are excluded from `changed`, `total`,
-/// `ratio` and `bbox`, and reported in `masked`.
 pub fn pixel_diff(
     base: &Img,
     next: &Img,
@@ -1315,11 +1252,6 @@ pub fn pixel_diff(
     })
 }
 
-/// Diff visualization: changed pixels solid red over a dimmed greyscale
-/// copy of `base` (same 299/587/114 weights as `detector_verdict`'s gray,
-/// dimmed 3/5 so red reads against it). Same-dimension input only. A masked
-/// pixel is never painted red: the counts exclude it, so the picture must
-/// too, or the visualization would claim a change the numbers deny.
 pub fn diff_image(
     base: &Img,
     next: &Img,
@@ -1364,7 +1296,6 @@ pub fn diff_image(
     })
 }
 
-/// SHA-256 round constants (same self-contained table as the browser download row).
 const SHA256_K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -1376,7 +1307,6 @@ const SHA256_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-/// SHA-256 over `bytes`, lowercase hex. Self-contained: no new dependency.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
@@ -1441,9 +1371,6 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     h.iter().map(|word| format!("{word:08x}")).collect()
 }
 
-/// Typed refusal when the target exists and overwrite was not requested.
-/// Ok when the path is absent, relative (rechecked at write), or overwrite is true.
-/// Callers check before capture so the refusal costs no frame.
 pub fn check_out_overwrite(path: &str, overwrite: bool) -> Result<(), String> {
     if !overwrite && std::path::Path::new(path).exists() {
         return Err(format!(
@@ -1453,10 +1380,6 @@ pub fn check_out_overwrite(path: &str, overwrite: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Write encoded capture bytes to `path` (parent dirs created) and return
-/// the SHA-256 hex of the written bytes. `path` must be absolute.
-/// When `overwrite` is false an existing target is a typed refusal and the
-/// file is opened create_new, so a race cannot clobber it either.
 pub fn write_bytes_out_overwrite(
     path: &str,
     bytes: &[u8],
@@ -1503,14 +1426,10 @@ pub fn write_bytes_out_overwrite(
     Ok(sha)
 }
 
-/// Legacy write: overwrites an existing target. Kept for the diff tool,
-/// whose out predates this gate; screenshot callers use the checked write
-/// so an existing capture is never clobbered silently.
 pub fn write_bytes_out(path: &str, bytes: &[u8]) -> Result<(), String> {
     write_bytes_out_overwrite(path, bytes, true).map(|_| ())
 }
 
-/// The `out:{path,bytes,fmt}` payload object for a written capture.
 pub fn out_object(path: &str, bytes_len: usize, fmt: &str) -> Map<String, Value> {
     let mut o = Map::new();
     o.insert("path".to_string(), Value::from(path.to_string()));
@@ -1519,7 +1438,6 @@ pub fn out_object(path: &str, bytes_len: usize, fmt: &str) -> Map<String, Value>
     o
 }
 
-/// The out payload with sha256: digest of the exact bytes written, from the checked write.
 pub fn out_object_with_sha(
     path: &str,
     bytes_len: usize,
@@ -1530,11 +1448,8 @@ pub fn out_object_with_sha(
     o.insert("sha256".to_string(), Value::from(sha256.to_string()));
     o
 }
-/// Finalize output: encoded bytes, image w/h, applied scale, resolved
-/// format, clamped quality.
 type Finalized = (Vec<u8>, i64, i64, f64, String, i64);
 
-/// Shared long-edge clamp + grid + encode. Returns (data, iw, ih, scale, f, q).
 pub fn finalize(
     mut img: Img,
     max_px: Option<i64>,
@@ -1594,12 +1509,8 @@ pub fn finalize(
     Ok((data, iw, ih, scale, f, q))
 }
 
-/// The only scale a screenshot applies: a long-edge max_px clamp. A caller
-/// must never read it as a device/DPI ratio, so every reply names the kind.
 pub const SCALE_KIND_CLAMP: &str = "clamp";
 
-/// Self-describing scale object for a capture reply. `factor` is the clamp
-/// factor actually applied (1.0 when none); `max_px` is the requested bound.
 pub fn scale_notice(
     scale: f64,
     max_px: Option<i64>,
@@ -1757,9 +1668,6 @@ mod tests {
         assert_eq!(rgb.px.len(), 16 * 16 * 3);
     }
 
-    /// Two generated PNGs, round-tripped through encode/decode: identical
-    /// bytes diff to identical, and one 3x3 block change reports its exact
-    /// bbox and count.
     #[test]
     fn diff_identical_pngs_are_identical() {
         let a = solid_rgb(10, 10, 60, 120, 200);
@@ -1812,10 +1720,6 @@ mod tests {
         assert!(e2.contains("4x4") && e2.contains("4x6"), "got: {e2}");
     }
 
-    /// The legacy `hwnd`/`title` arguments are the target lock, not a bare
-    /// IsWindow check: the lock carries pid + creation time + image + class,
-    /// and a forged recycled creation time is refused with the same typed
-    /// `target_gone` the `target:` path produces.
     #[test]
     #[ignore = "target discovery enumerates owner-desktop windows only"]
     fn legacy_selectors_share_the_target_lock() {

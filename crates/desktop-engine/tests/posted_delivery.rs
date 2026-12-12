@@ -1,9 +1,3 @@
-//! Posted delivery is the default and touches no hardware input state.
-//!
-//! The target is a message-only window owned by this test process: no visible
-//! window, no activation, no focus change, no cursor movement. The proof is
-//! through the production tool entry point, not a hand-fed state fixture.
-
 use serde_json::{json, Value};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -119,7 +113,6 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// A message-only HWND: never visible, never activatable, never foreground.
 struct MessageWindow {
     hwnd: i64,
     thread: Option<JoinHandle<()>>,
@@ -208,7 +201,6 @@ use desktop_engine::no_steal::{
     PointerAttribution, PointerEvidence, PointerFacts, PointerTestDecision,
 };
 
-/// The one production assembler; no test-local copy of the facts.
 fn pointer_facts(
     out: &Value,
     cursor_before: (i64, i64),
@@ -226,7 +218,6 @@ fn pointer_facts(
     ))
 }
 
-/// Assert the observed attribution before a skip can be returned.
 fn decide_or_skip(
     scope: &str,
     facts: PointerFacts,
@@ -396,8 +387,6 @@ fn sendinput_delivery_is_refused_without_an_opt_in() {
     assert_eq!(foreground(), fg_before);
 }
 
-/// The skip branch is reachable and named: the observed attribution is
-/// asserted before the decision, so it cannot be swallowed as a pass.
 #[test]
 fn own_unrestored_pointer_move_fails_the_decision() {
     let facts = assemble_pointer_facts(PointerEvidence {

@@ -1,5 +1,3 @@
-//! JSON-RPC stdio loop + per-tool validation (pydantic-shaped) + dispatch.
-
 use crate::burst::do_burst;
 use crate::schemas::{
     TOOL_ASSERT_LAYOUT, TOOL_CURSOR, TOOL_DIFF, TOOL_DO, TOOL_ELEMENTS, TOOL_LIST_WINDOWS,
@@ -21,29 +19,13 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-/// Local perception schema, defined here rather than in the pinned
-/// schemas.rs because it is a hand addition, not a Puppet tool body.
 pub const TOOL_TEXT: &str = r#"{"name":"text","title":"Text","annotations":{"title":"Text","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"description":"Local OCR and perception for a canvas-drawn window with no native controls.\nProbes the UIA tree first; a window exposing native controls is refused with one cause and one next_action (use desktop_elements). Refuses a minimized window, a failed capture, or a missing OCR language pack the same way.\nReturns text words with box/centre/confidence, lines and blocks, layout classes each with the evidence rule that earned them, client x/y/w/h plus the same rect in screen px and the window dpi, z (null with a reason when paint order is unobservable), the pixel grid and measured capture/OCR/total ms. Confidence is a named pixel heuristic: Windows.Media.Ocr exposes no per-word score. Read-only: no focus, no input, no network. Optional snapshot_id pins a historical UIA probe (30 s expiry, cap 4); omit it, or pass a cross-window, cross-depth, stale-generation or expired id: those ids miss silently and walk fresh. The caller asserts no change since issue: this process's desktop_do retires ids, window identity is revalidated on hits, and ids are unique per process. No detection of external changes, typing, animation, background updates or a do from another process; a stale id returns stale data. The response names the id used, or 0 when the probe failed.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"title":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},"hwnd":{"anyOf":[{"type":"integer"},{"type":"null"}],"default":null},"max_depth":{"type":"integer","minimum":1,"maximum":32,"default":8},"snapshot_id":{"anyOf":[{"type":"integer"},{"type":"null"}],"default":null},"target":{"anyOf":[{"type":"object","additionalProperties":false,"properties":{"hwnd":{"type":"integer"},"pid":{"type":"integer"},"exe":{"type":"string"},"appId":{"type":"string"},"titleContains":{"type":"string"},"className":{"type":"string"}}},{"type":"string"},{"type":"null"}],"default":null}}}}"#;
 
-/// Worker pool: four workers drain `tools/call` jobs so one long call
-/// (a 60s `wait`, a 300s `wait_for`, a 60s settle) never blocks `ping`,
-/// `initialize`, `tools/list`, or a `notifications/cancelled`.
 const WORKER_COUNT: usize = 4;
-/// Queue cap: more than 8 tool calls in flight gets -32603
-/// ("Server busy") instead of unbounded thread growth.
 const MAX_IN_FLIGHT: usize = 8;
 
-/// Input serialization: only mutating desktop tools (`do`, `window`)
-/// hold this. Read-only `screenshot`, `list_windows`, `cursor`, `elements`
-/// never take it, so a screenshot can run while a `do wait` sleeps. A waiter
-/// polls with `try_lock` + 20ms sleeps so a cancel wakes it instead of
-/// wedging on a hung holder.
 static INPUT_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
-/// Acquire the shared input lock, polling so a cancelled call wakes instead
-/// of blocking forever on a hung holder. `None` = cancelled while waiting.
-/// A poisoned lock is recovered (`into_inner`): a panicked holder must not
-/// read as "held forever" to every future waiter.
 fn lock_input_cancellable() -> Option<std::sync::MutexGuard<'static, ()>> {
     loop {
         match INPUT_LOCK.try_lock() {
@@ -59,17 +41,12 @@ fn lock_input_cancellable() -> Option<std::sync::MutexGuard<'static, ()>> {
     }
 }
 
-/// One `writeln!` + flush under the sink lock: frames never interleave.
-/// Poison is recovered: a panicked writer must not silence the server.
 fn emit_line<W: Write>(sink: &Mutex<W>, line: String) -> std::io::Result<()> {
     let mut g = sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     writeln!(g, "{line}")?;
     g.flush()
 }
 
-/// Frame builders, shared by the inline path and the worker's locked
-/// check+write emission (DEFECT 3: the last cancel check and the write
-/// happen under the same sink lock).
 fn result_line(id: &Value, result: &str) -> String {
     let ids = serde_json::to_string(id).unwrap();
     format!("{{\"jsonrpc\":\"2.0\",\"id\":{ids},\"result\":{result}}}")
@@ -128,10 +105,6 @@ fn tools_list_result() -> String {
     format!("{{\"tools\":[{TOOL_SCREENSHOT},{TOOL_DIFF},{TOOL_LIST_WINDOWS},{TOOL_WINDOW},{TOOL_DO},{TOOL_CURSOR},{TOOL_ELEMENTS},{TOOL_ASSERT_LAYOUT},{TOOL_RECORD},{TOOL_TEXT}]}}")
 }
 
-/// `server/discover` (2026-07-28 discovery path): the full known-version
-/// list, the tools-only capabilities, this crate's version, and the same
-/// usage contract `initialize` carries. Discovery itself is a modern
-/// surface, so its result always carries `resultType: complete`.
 fn discover_result() -> String {
     let supported: Vec<Value> = ALL_VERSIONS.iter().map(|v| Value::from(*v)).collect();
     format!(
@@ -142,11 +115,6 @@ fn discover_result() -> String {
     )
 }
 
-/// Per-request modern version from
-/// `params._meta["io.modelcontextprotocol/protocolVersion"]` (2026-07-28
-/// discovery path). `None` when params is not an object or carries no such
-/// key (legacy peer); otherwise the raw value so unsupported versions can
-/// be echoed back in the -32022 data.
 fn meta_version(v: &Value) -> Option<Value> {
     v.get("params")?
         .as_object()?
@@ -156,8 +124,6 @@ fn meta_version(v: &Value) -> Option<Value> {
         .cloned()
 }
 
-/// Additive modern marker for 2026-07-28 peers: `result` is already a JSON
-/// object string, so splice one more top-level key before the final `}`.
 fn with_result_type(result: &str) -> String {
     let t = result.trim_end();
     match t.strip_suffix('}') {
@@ -236,9 +202,6 @@ fn call_window(args: &Map<String, Value>) -> String {
     })
 }
 
-/// Zero-pixel structured enumeration: resolve the window selector, then reuse
-/// the screenshot element walk (`shot::element_model`, the same object as
-/// `shot::elements_block`) and return it as structured JSON.
 fn call_elements(args: &Map<String, Value>) -> String {
     let mut errs = Vec::new();
     let fg_before =
@@ -387,10 +350,6 @@ fn call_elements(args: &Map<String, Value>) -> String {
         payload.insert("error".to_string(), Value::from(e));
         return wrapped_text(&py_dumps(&Value::Object(payload)));
     }
-    // detail=true reads live text per entry, so it must not reuse a memo
-    // tree: a stale structure with live text can name the wrong control.
-    // `_lease` holds the shared memo read gate until this reply body is
-    // built; a concurrent `do` cannot retire the served generation first.
     let (mut model, snapshot_out, _lease) = crate::shot::read_model(
         hwnd_r.unwrap(),
         md,
@@ -466,8 +425,6 @@ fn call_elements(args: &Map<String, Value>) -> String {
     } else if delta_v {
         o.insert("unchanged".to_string(), Value::from(false));
     }
-    // A canvas-drawn window yields an empty list that reads like "no elements".
-    // Make it typed: the agent must see why, and the depth/count actually tried.
     if o.get("elements")
         .and_then(Value::as_array)
         .is_some_and(|a| a.is_empty())
@@ -547,10 +504,6 @@ fn assert_layout_typed(arg: &str, msg: String) -> String {
     wrapped_text(&py_dumps(&Value::Object(payload)))
 }
 
-/// Geometry assertions over one fresh walk of a locked window: the desktop
-/// mirror of browser assert_layout. Read-only like `elements` (no input
-/// lock, evidence measured); the verdict logic itself is pure in
-/// `uia::evaluate_layout`.
 fn call_assert_layout(args: &Map<String, Value>) -> String {
     let mut errs = Vec::new();
     let fg_before =
@@ -798,7 +751,6 @@ fn text_refusal(code: &str, error: String, next_action: &str) -> String {
     text_refusal_with_snapshot(code, error, next_action, None)
 }
 
-/// Refusal carrying the id of the read snapshot that produced the probe.
 fn text_refusal_with_snapshot(
     code: &str,
     error: String,
@@ -816,10 +768,6 @@ fn text_refusal_with_snapshot(
     wrapped_text(&py_dumps(&Value::Object(p)))
 }
 
-/// Local perception for a canvas-drawn window. Target locked and revalidated
-/// per call, UIA probed first so a window that answered UIA is never OCR'd,
-/// capture through the existing PrintWindow/BitBlt path, OCR in-process.
-/// Read-only: no focus, no pointer, no foreground fallback.
 fn call_text(args: &Map<String, Value>) -> String {
     let mut errs = Vec::new();
     let fg_before =
@@ -910,7 +858,6 @@ fn call_text(args: &Map<String, Value>) -> String {
             "Restore it with desktop_window restore, then retry desktop_text.",
         );
     }
-    // Keep the read gate until every refusal/success body below is built.
     let (model, snapshot_out, _lease) = crate::shot::read_model(hwnd, md, 0, None, None, sid);
     if !model.entries.is_empty() {
         return text_refusal_with_snapshot(
@@ -1235,10 +1182,6 @@ fn call_diff(args: &Map<String, Value>) -> String {
     })
 }
 
-/// A `do` burst with an empty `actions` array violates the published
-/// `minItems:1` contract. Refuse with a typed `invalid_args`/`bad_value`
-/// error BEFORE `do_burst` is entered, so no foreground, cursor or clipboard
-/// read happens and no `results:[]` can read as a successful no-op.
 fn empty_burst_refusal() -> String {
     let mut payload = Map::new();
     payload.insert("ok".to_string(), Value::from(false));
@@ -1252,13 +1195,6 @@ fn empty_burst_refusal() -> String {
     wrapped_text(&py_dumps(&Value::Object(payload)))
 }
 
-/// True only when a finished burst's retarget snapshot is still valid at
-/// burst end: payload `retargets>0`, never for dry_run, the LAST retarget
-/// entry itself succeeded (`ok:true` with `snapshot_id>0`; a failed last
-/// retarget means an earlier snapshot may already be stale), and no
-/// mutating step after it (a later mutation would leave the memo serving
-/// the pre-mutation tree of the new target). Unknown step types count as
-/// mutating, so doubt retires.
 fn burst_retargeted(out: &str, dry_run: bool) -> bool {
     if dry_run {
         return false;
@@ -1417,8 +1353,6 @@ fn call_do(args: &Map<String, Value>) -> String {
     let allow_cursor = do_bool(args, &mut errs, "allow_cursor");
     let allow_clipboard = do_bool(args, &mut errs, "allow_clipboard");
     let restore_clipboard = do_bool(args, &mut errs, "restore_clipboard");
-    // Unlike the other flags this one defaults to TRUE: the entry pointer is
-    // restored after an opt-in burst unless the caller explicitly opts out.
     let cursor_restore = match args.get("cursor_restore") {
         None => Some(true),
         Some(_) => do_bool(args, &mut errs, "cursor_restore"),
@@ -1451,19 +1385,12 @@ fn call_do(args: &Map<String, Value>) -> String {
         auto_postcondition: auto_postcondition.unwrap(),
         max_depth: max_depth.unwrap(),
     });
-    // Any completed burst retires read snapshots, including a dry run or a
-    // partial failure: those calls may still have observed live tree state.
-    // Exempt only a burst whose retarget snapshot is still valid at burst
-    // end (see burst_retargeted); every other burst retires as before.
     if !burst_retargeted(&out, dry_run.unwrap_or(false)) {
         crate::shot::retire_snapshots();
     }
     out
 }
 
-/// `target`: object | selector string | null. The SHAPE is validated here
-/// (non-object/string is a type error); the window is resolved in the
-/// handler, where a vanished or ambiguous target is a typed result.
 fn opt_target(args: &Map<String, Value>, errs: &mut Vec<crate::VErr>) -> Option<Option<Value>> {
     match args.get("target") {
         None | Some(Value::Null) => Some(None),
@@ -1481,10 +1408,6 @@ fn opt_target(args: &Map<String, Value>, errs: &mut Vec<crate::VErr>) -> Option<
     }
 }
 
-/// Pydantic v2 lax bool, probed verbatim against the live python server:
-/// 0/1 and 0.0/1.0 coerce; other ints/whole floats fail bool_parsing;
-/// fractional floats fail bool_type; the true/false word sets coerce;
-/// other strings fail bool_parsing; null fails bool_type.
 fn do_bool(args: &Map<String, Value>, errs: &mut Vec<crate::VErr>, name: &str) -> Option<bool> {
     let parsing = |v: &Value| crate::VErr {
         loc: name.to_string(),
@@ -1631,9 +1554,6 @@ fn tools_call(params: &Value) -> String {
     }
 }
 
-/// A dispatched `tools/call` job. `id_key` is the canonical registry key
-/// (`serde_json::to_string(&id)`); `modern` marks 2026-07-28 peers whose
-/// result carries `resultType: complete`.
 struct ToolJob {
     id: Value,
     id_key: String,
@@ -1641,18 +1561,6 @@ struct ToolJob {
     modern: bool,
 }
 
-/// Admission guard: releases `in_flight` and clears the worker's
-/// thread-local token on drop, including panic unwind. It deliberately does
-/// NOT touch the cancel registry: the token stays registered until the
-/// outer `run_tool_job` removes it AFTER the emit decision, so a cancel
-/// racing a panic is still observed ÔÇö no -32603 after a processed cancel.
-///
-/// Lifetime (DEFECT 1 fix): the guard is created in `run_tool_job` BEFORE
-/// `catch_unwind` and dropped AFTER the emit decision + token removal, so
-/// admission covers the whole job ÔÇö body, unwind, sink-locked emit, and
-/// cleanup. The EOF drain (which waits on `in_flight`) therefore cannot
-/// finish before the final response is written and the token removed. The
-/// inner never owns or drops the guard.
 struct AdmissionGuard {
     in_flight: Arc<AtomicUsize>,
 }
@@ -1672,23 +1580,16 @@ impl Drop for AdmissionGuard {
     }
 }
 
-/// What a job's execution produced. The inner builds it but never writes;
-/// the outer emits (or drops) under the sink lock, then removes the token.
 enum Action {
     Result(String),
     InvalidParams,
 }
 
-/// Outcome of the fallible job body: either a response line is ready or
-/// there is nothing to send.
 enum JobOutcome {
     Emit(String),
     Drop,
 }
 
-/// The production executor: validates arguments and runs the tool.
-/// Passed as a closure so tests can substitute panicking bodies while
-/// exercising the real containment, ordering, and cleanup paths.
 fn production_execute(job: &ToolJob) -> Action {
     match job.params.get("arguments") {
         None | Some(Value::Null) | Some(Value::Object(_)) => {
@@ -1699,17 +1600,6 @@ fn production_execute(job: &ToolJob) -> Action {
     }
 }
 
-/// Worker entry: panic containment boundary. The admission guard is
-/// created BEFORE `catch_unwind` and dropped AFTER the emit decision +
-/// token removal, so `in_flight` covers the whole job and the EOF drain
-/// cannot overtake the final response. The fallible body runs inside
-/// `catch_unwind`; on unwind the guard stays alive while the outer emits
-/// -32603, and this worker stays alive for the next job. A panic never
-/// aborts the process. Token removal happens here, AFTER the emit decision,
-/// never in the guard or the inner: either the cancel is ordered before the
-/// check under the sink lock (token set ÔåÆ silence) or the frame is written
-/// first (valid race). A cancelled call ÔÇö including a panic after a
-/// processed cancel ÔÇö stays silent.
 fn run_tool_job<W, F>(
     job: ToolJob,
     sink: &Mutex<W>,
@@ -1799,8 +1689,6 @@ where
     JobOutcome::Emit(line)
 }
 
-/// Inline fast frame: everything except `tools/call`. Returns true when the
-/// caller should stop the pump with code 1 (dead client).
 fn handle_fast<W: Write>(
     v: &Value,
     sink: &Mutex<W>,
@@ -1888,17 +1776,6 @@ pub fn run() {
     }
 }
 
-/// Stdio pump, split from `run` for testability. The reader loop stays
-/// free: fast frames are answered inline, `tools/call` jobs go to a
-/// 4-worker pool, and responses are written atomically through the shared
-/// sink. A dedicated reader thread owns `reader` so a blocking stdin can
-/// never wedge the dead-client check: frames are forwarded over a channel
-/// (sender drop = EOF) while this thread polls it with a 20ms timeout and
-/// observes `client_dead` between polls. Returns the process exit code: 0
-/// on clean stdin EOF (after waiting up to 2s for in-flight calls) or when
-/// a worker observed a dead client; 1 when a reader-thread (inline)
-/// response could not be written (dead client: stop consuming stdin
-/// instead of spinning forever).
 fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
     reader: R,
     sink: Arc<Mutex<W>>,
@@ -1994,8 +1871,6 @@ pub fn monitor_count() -> i64 {
     display_monitors().len() as i64
 }
 
-/// hand integration: the tool catalog body, unchanged from Puppet's own
-/// `tools/list` result.
 fn patch_tool_schemas(v: &mut Value) {
     let Some(tools) = v.get_mut("tools").and_then(Value::as_array_mut) else {
         return;
@@ -2099,12 +1974,6 @@ pub fn hand_tools_list() -> Value {
     v
 }
 
-/// hand integration: run one `tools/call` through Puppet's production job
-/// wrapper. This is the wrapper path, not a bypass: admission, the mutating
-/// input lock, the cancellation token, and panic containment all apply.
-///
-/// Returns the JSON-RPC frame the wrapper emitted, or `None` when the call was
-/// cancelled (Puppet's contract is silence, never a late response).
 pub fn hand_call(id: Value, id_key: &str, params: Value) -> Option<Value> {
     crate::cancel::ensure(id_key);
     let sink: Mutex<Vec<u8>> = Mutex::new(Vec::new());
@@ -2356,8 +2225,6 @@ mod tests {
         );
     }
 
-    /// Defect 1 proof: an empty actions array is refused before any work
-    /// as typed invalid_args/bad_value, with no results array claiming success.
     #[test]
     fn empty_burst_is_invalid_args_and_runs_nothing() {
         let params = serde_json::json!({"name": "do", "arguments": {"actions": []}});
@@ -2427,9 +2294,6 @@ mod tests {
         assert_eq!(code, 1, "broken stdout must stop the pump with code 1");
     }
 
-    /// Mirrors production dispatch (register + admission increment) so test
-    /// accounting is exact: every dispatched test job starts at the same
-    /// counter state a worker would see.
     fn dispatch_test_job(in_flight: &Arc<AtomicUsize>, id: i64, tool: &str) -> ToolJob {
         in_flight.fetch_add(1, Ordering::SeqCst);
         let idv = Value::from(id);
@@ -2443,10 +2307,6 @@ mod tests {
         }
     }
 
-    /// DEFECT 1 (pivot) proof: the token stays registered across a panic so
-    /// the outer ÔÇö not the guard ÔÇö decides emit vs silence after the unwind.
-    /// Fails if token removal is reverted into the guard/inner (registry
-    /// lookup finds nothing).
     #[test]
     fn panic_keeps_token_releases_admission() {
         let in_flight = Arc::new(AtomicUsize::new(0));
@@ -2466,10 +2326,6 @@ mod tests {
         in_flight.fetch_sub(1, Ordering::SeqCst);
     }
 
-    /// Production containment through the real `run_tool_job` path with a
-    /// panicking executor: -32603 for the id, admission released, token
-    /// removed ÔÇö and the same worker (thread) processes a subsequent normal
-    /// job, proving survival.
     #[test]
     fn panic_emits_internal_error_and_worker_survives() {
         let sink: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2515,9 +2371,6 @@ mod tests {
         );
     }
 
-    /// A cancel processed before the panic emit suppresses the -32603:
-    /// the executor cancels through the registry, then panics; the outer
-    /// observes the set token under the sink lock and stays silent.
     #[test]
     fn panic_after_processed_cancel_sends_no_response() {
         let sink: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2545,11 +2398,6 @@ mod tests {
         );
     }
 
-    /// DEFECT 2 (pivot) proof through production dispatch: the input lock is
-    /// held here, so the `do` job must wait on it; it is cancelled while
-    /// waiting. The observing executor must never run, no frame is emitted,
-    /// and admission + token are cleaned up. This exercises the real
-    /// `run_tool_job` path, not the lock helper in isolation.
     #[test]
     fn cancelled_waiter_never_executes_through_dispatch() {
         let _held = INPUT_LOCK.lock().unwrap_or_else(|p| p.into_inner());
@@ -2590,11 +2438,6 @@ mod tests {
         );
     }
 
-    /// DEFECT 1 proof: admission covers the whole job including the
-    /// sink-locked emit. The sink blocks mid-write; while it is blocked,
-    /// `in_flight` must still be >0 (the EOF-drain condition: EOF must not
-    /// overtake the response), and only after the response lands is it 0.
-    /// Fails if the guard is dropped before the emit decision.
     struct GateWriter {
         entered: Arc<AtomicBool>,
         open: Arc<AtomicBool>,
@@ -2666,8 +2509,6 @@ mod tests {
         );
     }
 
-    /// DEFECT 4 proof: when the worker queue is gone, dispatch unwinds the
-    /// registration (token removed) as well as the admission slot.
     #[test]
     fn dispatch_send_failure_releases_token_and_admission() {
         let (tx, rx) = mpsc::channel::<ToolJob>();
@@ -2694,8 +2535,6 @@ mod tests {
         );
     }
 
-    /// DEFECT 2 proof: a tool-response write failure is surfaced through the
-    /// shared dead-client flag (not discarded), and cleanup still runs.
     #[test]
     fn failing_tool_writer_sets_client_dead_with_cleanup() {
         let in_flight = Arc::new(AtomicUsize::new(0));
@@ -2725,9 +2564,6 @@ mod tests {
         );
     }
 
-    /// DEFECT 2 exit behavior: the reader is still open (blocked, no EOF)
-    /// when the worker observes the dead client, so exit 0 can only come
-    /// from the `client_dead` flag ÔÇö the EOF path is unreachable here.
     struct OneFrameThenBlock {
         sent: bool,
     }
@@ -2761,10 +2597,6 @@ mod tests {
         );
     }
 
-    /// Gap-3 proof (fails before the fix, passes after): the initialize
-    /// result must carry an `instructions` string with the usage contract --
-    /// the six tools, the coordinate rule, batch + dry_run, read-only first.
-    /// Essentials are asserted, never a byte-exact string.
     #[test]
     fn init_result_carries_usage_instructions() {
         let params = serde_json::json!({"protocolVersion": "2025-11-25"});
@@ -2955,8 +2787,6 @@ mod tests {
         );
     }
 
-    /// `elements`' legacy hwnd argument is the target lock, so a dead handle
-    /// is the typed target_gone rather than a bare IsWindow bad_window.
     #[test]
     fn elements_legacy_hwnd_uses_the_target_lock() {
         let _g = crate::fixture::desktop();
@@ -2976,7 +2806,7 @@ mod tests {
 
     #[test]
     fn elements_rejects_overflow_hwnd_with_shared_error() {
-        let v = serde_json::json!("9223372036854775808"); // i64::MAX + 1
+        let v = serde_json::json!("9223372036854775808");
         let s = call_elements(&elements_args(&[("hwnd", v.clone())]));
         assert!(
             s.contains("validation error for call[elements]"),
@@ -2988,9 +2818,6 @@ mod tests {
         );
     }
 
-    /// The `do` schema declares the element fields the `type` action already
-    /// accepts (a UIA ValuePattern.SetValue path exists at runtime), and the
-    /// 256-action cap. Runtime behaviour is unchanged by this declaration.
     #[test]
     fn do_type_action_schema_declares_element_index_and_expect_fp() {
         let t: Value = serde_json::from_str(crate::schemas::TOOL_DO).expect("TOOL_DO JSON");
@@ -3018,8 +2845,6 @@ mod tests {
         }
     }
 
-    /// SPEC W2.3: an element wait may carry the caller's fingerprint, which is
-    /// reported (`fp_matched`) and never enforced, so the schema declares it.
     #[test]
     fn do_wait_for_action_schema_declares_expect_fp() {
         let t: Value = serde_json::from_str(crate::schemas::TOOL_DO).expect("TOOL_DO JSON");
@@ -3041,8 +2866,6 @@ mod tests {
         );
     }
 
-    /// The elements/screenshot descriptions must describe what the runtime
-    /// actually emits: `offscreen`, `moved_during_capture`, `elements_window`.
     #[test]
     fn tool_descriptions_declare_the_new_payload_fields() {
         let el: Value = serde_json::from_str(crate::schemas::TOOL_ELEMENTS).expect("elements");
@@ -3324,9 +3147,6 @@ mod tests {
         assert_eq!(els[0]["name"], Value::from("OK"));
     }
 
-    /// The production `tools/call` frame, not a direct `call_elements` call:
-    /// the new arguments must work through the wrapper the MCP server uses,
-    /// and a filter miss must be a reason callers can branch on.
     #[test]
     fn tools_call_frame_filters_and_reports_filter_miss() {
         let _g = crate::fixture::desktop();
@@ -3362,8 +3182,6 @@ mod tests {
             "empty query/role must mean no filter: {blank:?} vs {plain:?}"
         );
     }
-    /// The compact `key` and `ref` must resolve through the real tools/call
-    /// frame, not only through a direct `match_element` unit call.
     #[test]
     fn tools_call_frame_resolves_ref_and_key_selectors() {
         let _g = crate::fixture::desktop();
@@ -3443,9 +3261,6 @@ mod tests {
         }
     }
 
-    /// A matched control with no on-screen rectangle is reported as
-    /// `offscreen:true` instead of geometry a caller could aim at. On the
-    /// pre-fix tree the entry carried `[0,0,0,0]` and no flag.
     #[test]
     fn elements_marks_a_control_without_a_rect_offscreen() {
         let _g = crate::fixture::desktop();

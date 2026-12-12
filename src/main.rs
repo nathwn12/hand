@@ -1,12 +1,5 @@
-//! hand: one Rust MCP server for headless browser testing and Windows desktop
-//! computer use.
-//!
-//! `hand` with no arguments serves MCP over stdio. Diagnostics go to
-//! stderr; stdout carries protocol frames only.
-
 #![windows_subsystem = "windows"]
 
-/// Informational logs are opt-in: `HAND_DEBUG=1` or `HAND_VERBOSE=1`.
 fn verbose_logs() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
         ["HAND_DEBUG", "HAND_VERBOSE"]
@@ -32,8 +25,6 @@ mod catalog;
 mod server;
 
 fn main() {
-    // Set process DPI awareness before any window or monitor query so Win32
-    // coordinates are physical pixels, never virtualised by Windows scaling.
     desktop_engine::enable_per_monitor_dpi_v2();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
@@ -54,10 +45,6 @@ fn main() {
     std::process::exit(code);
 }
 
-/// The build identity, compiled in by `build.rs`: package version, commit and
-/// cargo profile. Nothing here reads the executable's path or mtime, so a copy
-/// at an arbitrary location (`%TEMP%\hand-copy.exe`) reports the same build the
-/// release directory does.
 fn version_line() -> String {
     let dirty = env!("HAND_GIT_DIRTY") == "1";
     format!(
@@ -69,14 +56,6 @@ fn version_line() -> String {
     )
 }
 
-/// Runtime teardown bound after `serve()` returns. Tokio's `Runtime::drop`
-/// waits forever for a started `spawn_blocking` task (Tokio 1.54:
-/// "blocking functions ... keep running until they return" and "Drop waits
-/// forever"), so a desktop job stuck in a UIA call would hold the process past
-/// every drain bound. `shutdown_timeout` stops waiting at this bound; the
-/// process then exits, which ends the blocked thread. It does NOT cancel the
-/// job: an action it had already delivered keeps its outcome unknown, and the
-/// log says so.
 const RUNTIME_EXIT_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn run_server() -> i32 {
@@ -84,9 +63,6 @@ fn run_server() -> i32 {
         .name("hand".to_string())
         .stack_size(8 * 1024 * 1024)
         .spawn(|| {
-            // Nested tool dispatch (form -> per-step call + evidence capture)
-            // needs more than tokio's 2 MB worker default at opt-level=0; debug
-            // overflows where release fits. Match the main thread's 8 MB bound.
             let rt = match tokio::runtime::Builder::new_multi_thread()
                 .thread_stack_size(8 * 1024 * 1024)
                 .enable_all()
@@ -147,8 +123,6 @@ fn run_server() -> i32 {
     }
 }
 
-/// Build the local diagnostics report. Split from `doctor` so the published
-/// counts can be checked against the catalog the server actually serves.
 fn doctor_report() -> serde_json::Value {
     let chromium = match browser_engine::chromium_path() {
         Ok(path) => serde_json::json!({"path": path.display().to_string(), "provisioned": true}),
@@ -165,7 +139,6 @@ fn doctor_report() -> serde_json::Value {
         .count();
     let mut browser = browser_engine::provenance();
     if let Some(obj) = browser.as_object_mut() {
-        // Doctor reports served tools, including hand's `browser_context`.
         obj.insert("chromium".to_string(), chromium);
         obj.insert("toolCount".to_string(), serde_json::json!(browser_tools));
         obj.insert("backend".to_string(), browser_engine::backend_info());
@@ -194,7 +167,6 @@ fn doctor_report() -> serde_json::Value {
     report
 }
 
-/// Local diagnostics: no MCP connection, no state change, no browser launch.
 fn doctor() -> i32 {
     println!(
         "{}",
@@ -207,7 +179,6 @@ fn doctor() -> i32 {
 mod tests {
     use super::*;
 
-    /// Doctor's pins and versions come from the engine crates.
     #[test]
     fn doctor_engine_pins_match_the_crate_constants() {
         let report = doctor_report();
@@ -229,9 +200,6 @@ mod tests {
         );
     }
 
-    /// The published identity must be the compiled-in build, not a guess from
-    /// where the file happens to live. `unknown` is only acceptable for a
-    /// source tarball with no `.git`, which the tracked build never is here.
     #[test]
     fn version_line_carries_the_embedded_build_identity() {
         let line = version_line();
@@ -254,8 +222,6 @@ mod tests {
         );
     }
 
-    /// Doctor must report what the server publishes, not the engine's raw list:
-    /// `browser_context` is hand's own tool and belongs in the browser count.
     #[test]
     fn doctor_reports_the_served_catalog() {
         let report = doctor_report();

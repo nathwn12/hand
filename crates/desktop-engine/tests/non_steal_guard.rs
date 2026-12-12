@@ -1,11 +1,3 @@
-//! Static guardrail for the desktop engine's non-steal contract.
-//!
-//! The scan walks every .rs file under src/ recursively, scrubs comments and
-//! literals, and classifies each call site by whether it sits inside a
-//! #[cfg(test)] item (including cfg(any(test, ...)) forms). Test-only writers
-//! stay allowed; a writer in production code is a failure wherever it sits.
-//! tests/skills.rs digests this same on-disk seam.
-
 use std::path::{Path, PathBuf};
 
 fn src() -> PathBuf {
@@ -90,9 +82,6 @@ fn char_end(bytes: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-/// Replace comments and literals with spaces, preserving bytes and newlines so
-/// offsets stay indexable against the original. With keep_strings, string
-/// literals survive so GetProcAddress names remain visible.
 fn scrub(input: &str, keep_strings: bool) -> String {
     let bytes = input.as_bytes();
     let mut out = bytes.to_vec();
@@ -239,8 +228,6 @@ fn is_test_attribute(attr: &str) -> bool {
     !token_offsets(&compact, "test").is_empty()
 }
 
-/// Mark every byte that belongs to a test-only item. An attribute governs the
-/// next item; the item ends at its matching brace, or at ; when braceless.
 fn test_mask(code: &str) -> Vec<bool> {
     let spans = line_spans(code);
     let mut mask = vec![false; code.len()];
@@ -415,8 +402,6 @@ fn window_pos_offenders(p: &Prepared, rel: &str) -> Vec<String> {
     out
 }
 
-/// Every pointer writer must be in the single wrapper. A direct call in any
-/// other production module reintroduces the missing attribution stamp.
 #[test]
 fn pointer_writes_go_through_one_wrapper() {
     for (name, text) in files() {
@@ -446,8 +431,6 @@ fn pointer_writes_go_through_one_wrapper() {
     );
 }
 
-/// `PointerFacts` fields are private and built in exactly one production
-/// function. A second assembler in production fails this scan.
 #[test]
 fn pointer_facts_has_one_assembler() {
     let mut constructors = Vec::new();
@@ -482,7 +465,6 @@ fn pointer_facts_has_one_assembler() {
     );
 }
 
-/// Writers with no legitimate path anywhere: one token is a defect.
 const BANNED: &[&str] = &[
     "mouse_event",
     "keybd_event",
@@ -501,8 +483,6 @@ const BANNED: &[&str] = &[
     "ReleaseCapture",
 ];
 
-/// Writers that exist only behind a top-level opt-in, with their named seams.
-/// Everywhere else a token is a defect.
 const OPT_IN: &[(&str, &[&str])] = &[
     ("SendInput", &["pointer_io.rs"]),
     ("SetCursorPos", &["pointer_io.rs"]),

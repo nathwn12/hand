@@ -1,13 +1,7 @@
 use std::time::Duration;
 
-/// Byte budget for the fast path: only the head of the body is stripped to
-/// text. The old code read the whole body (`resp.text()`) and `html_to_text`
-/// then held roughly 2x of it in `out`, so a huge page meant huge RSS while
-/// the 8000-char cap applied only to the final string. 256 KB is plenty for
-/// stripped text.
 const MAX_FETCH_BYTES: usize = 256 * 1024;
 
-/// Plain HTTP GET that uses NO browser (the fast path).
 pub async fn fetch_text(url: &str) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -61,7 +55,7 @@ fn html_to_text(html: &str) -> String {
     }
     let mut comment = Comment::Start;
     let mut in_comment = false;
-    let mut skip: Option<&str> = None; // "script" | "style"
+    let mut skip: Option<&str> = None;
     for (pos, c) in html.char_indices() {
         if let Some(raw_tag) = skip {
             if !in_tag {
@@ -82,21 +76,21 @@ fn html_to_text(html: &str) -> String {
         }
         if in_comment {
             comment = match (comment, c) {
-                (Comment::Start, '>') => Comment::Done, // abrupt close, `<!-->`
+                (Comment::Start, '>') => Comment::Done,
                 (Comment::Start, '-') => Comment::StartDash,
                 (Comment::Start, _) => Comment::Data,
-                (Comment::StartDash, '>') => Comment::Done, // abrupt close, `<!--->`
+                (Comment::StartDash, '>') => Comment::Done,
                 (Comment::StartDash, '-') => Comment::End,
                 (Comment::StartDash, _) => Comment::Data,
                 (Comment::Data, '-') => Comment::EndDash,
                 (Comment::Data, _) => Comment::Data,
                 (Comment::EndDash, '-') => Comment::End,
                 (Comment::EndDash, _) => Comment::Data,
-                (Comment::End, '>') => Comment::Done, // `-->`
+                (Comment::End, '>') => Comment::Done,
                 (Comment::End, '!') => Comment::EndBang,
                 (Comment::End, '-') => Comment::End,
                 (Comment::End, _) => Comment::Data,
-                (Comment::EndBang, '>') => Comment::Done, // `--!>`
+                (Comment::EndBang, '>') => Comment::Done,
                 (Comment::EndBang, '-') => Comment::EndDash,
                 (Comment::EndBang, _) => Comment::Data,
                 (Comment::Done, _) => Comment::Done,
@@ -169,9 +163,6 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// F3 proof: each entity decodes exactly once. `&amp;lt;` renders as the
-    /// literal text `&lt;`, so it must come back as `&lt;` - not `<`.
-    /// Pre-fix (`&amp;` replaced first) the first assert yields `<tag>`.
     #[test]
     fn entities_decode_exactly_once() {
         assert_eq!(html_to_text("<p>&amp;lt;tag&amp;gt;</p>"), "&lt;tag&gt;");
@@ -208,10 +199,6 @@ mod tests {
         );
     }
 
-    /// A comment is one lexical unit: nothing inside it is a tag, and the
-    /// `-->` that ends it is not text. The bare `>` rule must never fire
-    /// inside one. Pre-fix the scanner re-entered data mode at the first
-    /// `>` of the body and emitted the rest of the comment.
     #[test]
     fn html_comments_are_dropped_whole() {
         assert_eq!(html_to_text("<!-- secret --><p>visible</p>"), "visible");
@@ -226,17 +213,12 @@ mod tests {
         assert_eq!(html_to_text("<div>a<!-- <p>b</p> -->c</div>"), "ac");
     }
 
-    /// An unterminated comment swallows the rest of the input: there is no
-    /// text after an open comment, so there is nothing to emit.
     #[test]
     fn unclosed_html_comment_runs_to_end_of_input() {
         assert_eq!(html_to_text("<!-- secret > still hidden"), "");
         assert_eq!(html_to_text("<p>visible</p><!-- secret > still"), "visible");
     }
 
-    /// `-->` and `--!>` both end a comment (HTML comment-end and
-    /// comment-end-bang states), and `<!-->` and `<!--->` are empty comments
-    /// that the `>` closes at once - neither may swallow the document.
     #[test]
     fn comment_terminators_match_the_html_tokenizer() {
         assert_eq!(html_to_text("<!-- secret > --!><p>visible</p>"), "visible");
@@ -246,18 +228,12 @@ mod tests {
         assert_eq!(html_to_text("<!-- a -- b --><p>visible</p>"), "visible");
     }
 
-    /// Only an *empty* comment closes abruptly: `<!-- x ->` is comment data
-    /// (comment end dash state re-enters the comment state), so what looks
-    /// like a terminator must not end the comment early.
     #[test]
     fn a_single_dash_is_not_a_comment_terminator() {
         assert_eq!(html_to_text("<!-- x -><p>visible</p> --> tail"), "tail");
         assert_eq!(html_to_text("<!-- x - --><p>visible</p>"), "visible");
     }
 
-    /// The bang is part of the terminator, and only one is: `--!>` closes,
-    /// `--!!>` puts the second `!` back into comment data and runs on to the
-    /// real `-->`, so the body may not leak.
     #[test]
     fn comment_end_bang_takes_exactly_one_bang() {
         assert_eq!(
@@ -270,9 +246,6 @@ mod tests {
         );
     }
 
-    /// Raw text wins over comment syntax: `<!--` inside script or style is
-    /// script data, not the start of a comment, and the raw text still ends
-    /// only at its matching end tag.
     #[test]
     fn comment_markers_in_raw_text_are_not_comments() {
         assert_eq!(
@@ -289,26 +262,17 @@ mod tests {
         );
     }
 
-    /// The converse: a script or style tag inside a comment is comment text,
-    /// so it may not put the scanner into raw-text mode and eat what follows
-    /// the comment.
     #[test]
     fn tags_inside_comments_are_comment_text() {
         assert_eq!(html_to_text("<!-- <script> --><p>visible</p>"), "visible");
         assert_eq!(html_to_text("<!-- <style> --><p>visible</p>"), "visible");
     }
 
-    /// Regression pair: `>` as ordinary data text is not a tag end, and a
-    /// comment with no `>` in it was already dropped.
     #[test]
     fn comment_fix_leaves_data_text_alone() {
         assert_eq!(html_to_text("<p>a > b</p>"), "a > b");
     }
 
-    /// F2 proof: an 8 MB loopback body must NOT be pulled in full. The server
-    /// counts body bytes actually written; the client stops at its byte
-    /// budget and drops the connection, so `sent < len`. Pre-fix
-    /// (`resp.text()`) the server sends everything and this fails.
     #[tokio::test]
     async fn fetch_streams_within_byte_budget() {
         let prefix = "<html><body><p>FETCH_HEAD_MARKER_8m</p>";
@@ -343,13 +307,13 @@ mod tests {
                 if s.write_all(head.as_bytes()).await.is_err() {
                     return 0usize;
                 }
-                let mut sent = prefix.len(); // body bytes on the wire so far
+                let mut sent = prefix.len();
                 let chunk = vec![b'x'; 65536];
                 while sent < body_len {
                     let want = (body_len - sent).min(chunk.len());
                     match s.write_all(&chunk[..want]).await {
                         Ok(()) => sent += want,
-                        Err(_) => break, // client went away: budget proved
+                        Err(_) => break,
                     }
                 }
                 let _ = s.shutdown().await;

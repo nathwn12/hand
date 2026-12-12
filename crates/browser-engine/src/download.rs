@@ -1,13 +1,3 @@
-//! Download contract for row B5.
-//!
-//! Private home for the `browser_download` tool: caller directory, accept
-//! list, timeout, size cap and filename, returning path, bytes, SHA-256, MIME,
-//! headers and duration, with partial-file cleanup on cancel. The engine
-//! arms `Browser.setDownloadBehavior` on the browser-level CDP connection,
-//! clicks the page's download link, and waits on the
-//! `Browser.downloadWillBegin` / `Browser.downloadProgress` events captured
-//! by the reader.
-
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -18,7 +8,6 @@ use serde_json::{json, Value};
 use crate::browser::Browser;
 use crate::tools::{check_unknown, ok_text, ToolCode, ToolErr, ToolReason};
 
-/// Frozen input/output contract for row B5 (`browser_download`).
 pub fn schema() -> Value {
     json!({
         "name": "download",
@@ -45,7 +34,6 @@ pub fn schema() -> Value {
     })
 }
 
-/// SHA-256 round constants.
 const SHA_K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -57,8 +45,6 @@ const SHA_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-/// SHA-256 over the delivered bytes, lowercase hex. Self-contained so this
-/// row adds no dependency and no install step.
 fn sha256(data: &[u8]) -> String {
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
@@ -123,8 +109,6 @@ fn sha256(data: &[u8]) -> String {
     h.iter().map(|word| format!("{word:08x}")).collect()
 }
 
-/// MIME from the response when the CDP event carries one, else the file
-/// extension. Parameters such as `charset=utf-8` are stripped.
 fn bare_mime(mime: &str) -> &str {
     mime.split(';').next().unwrap_or("").trim()
 }
@@ -164,10 +148,6 @@ fn accepted(mime: &str, accept: &[String]) -> bool {
     })
 }
 
-/// Fail-closed confinement shared by delivery, fallback and cleanup.
-/// Canonicalizes both sides so Windows verbatim prefixes agree; sibling-prefix
-/// paths fail `Path::starts_with`. A final-component symlink is refused so
-/// unlink/rename never follows a link outside the directory.
 fn confined_regular_file(root: &Path, path: &Path) -> Option<PathBuf> {
     let root = root.canonicalize().ok()?;
     let md = std::fs::symlink_metadata(path).ok()?;
@@ -178,8 +158,6 @@ fn confined_regular_file(root: &Path, path: &Path) -> Option<PathBuf> {
     (real != root && real.starts_with(&root) && real.is_file()).then(|| path.to_path_buf())
 }
 
-/// True only for a single plain file name: no separators, no NUL, no drive,
-/// UNC or root prefix, no `.`/`..` and no other multi-component path.
 fn plain_file_name(name: &str) -> bool {
     if name.is_empty() || name.contains(['/', '\\', '\0']) {
         return false;
@@ -192,9 +170,6 @@ fn plain_file_name(name: &str) -> bool {
     matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()
 }
 
-/// Open once and re-verify confinement immediately after the open so the
-/// handle used for reading is the one that was checked. Windows std exposes
-/// no O_NOFOLLOW/openat, so a residual swap window remains before the open.
 fn open_confined_file(dir: &Path, path: &Path) -> std::io::Result<std::fs::File> {
     let file = std::fs::File::open(path)?;
     confined_regular_file(dir, path).ok_or_else(|| {
@@ -214,10 +189,6 @@ fn crdownload_key(name: &str) -> String {
     }
 }
 
-/// Per-call `.crdownload` ownership (P2-11): names present at entry are
-/// snapshotted before any download starts; only names this call derives
-/// (suggested/filePath basename/caller filename/guid, with or without the
-/// `.crdownload` suffix) that were absent from the snapshot may be swept.
 #[derive(Debug, Default)]
 struct CleanupOwnership {
     preexisting_crdownloads: HashSet<String>,
@@ -267,9 +238,6 @@ fn snapshot_crdownload_names(dir: &Path) -> HashSet<String> {
     names
 }
 
-/// Remove only this call's new owned `.crdownload` partials in the caller
-/// directory. Pre-existing and other calls' partials survive; symlinks are
-/// skipped, never followed or unlinked.
 fn cleanup_crdownloads(dir: &Path, ownership: &CleanupOwnership) {
     let Ok(root) = dir.canonicalize() else {
         return;
@@ -289,10 +257,6 @@ fn cleanup_crdownloads(dir: &Path, ownership: &CleanupOwnership) {
     }
 }
 
-/// Cancel/timeout/cap cleanup: remove only plain-named regular files whose
-/// canonical path is strictly inside the dir, plus this call's new owned
-/// in-dir `.crdownload` regular files. A `.crdownload` name in `names`
-/// must also be owned-and-new. Unrelated files and symlinks are never touched.
 fn cleanup_partials(dir: &Path, names: &[String], ownership: &CleanupOwnership) {
     let Ok(root) = dir.canonicalize() else {
         return;
@@ -308,14 +272,10 @@ fn cleanup_partials(dir: &Path, names: &[String], ownership: &CleanupOwnership) 
     cleanup_crdownloads(&root, ownership);
 }
 
-// Fail-closed: canonicalize both sides so Windows verbatim prefixes agree; sibling-prefix paths fail Path::starts_with.
 fn confined_delivered_path(dir: &Path, file_path: &Path) -> Option<PathBuf> {
     confined_regular_file(dir, file_path)
 }
 
-/// Fallback delivery candidate: a plain name joined to dir and confined by
-/// the same rule as the CDP filePath branch. Absolute, traversal, sibling and
-/// symlink-to-outside names are all refused before any read or rename.
 fn fallback_candidate(dir: &Path, name: &str) -> Option<PathBuf> {
     if !plain_file_name(name) {
         return None;
@@ -342,7 +302,6 @@ fn cancelled(prose: String, code: ToolCode, reason: ToolReason, record: &Value) 
     )
 }
 
-/// Dispatcher entry point for the B5 fill lane.
 pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     let started = Instant::now();
     check_unknown(
@@ -426,9 +385,6 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     };
 
     browser.download_reset().await;
-    // Windows paths from callers often mix separators (`C:\temp/download`).
-    // CDP hands downloadPath to Chrome's native path layer, which rejects a
-    // mixed path as a cancelled download, so normalise before sending it.
     let cdp_download_path = if cfg!(windows) {
         dir_str.replace('/', "\\")
     } else {
@@ -444,8 +400,6 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         .await
         .map_err(ToolErr::fallback)?;
 
-    // The page owns the URL: click its download link. The optional filename
-    // selects among several links; otherwise the first one is used.
     let needle = filename.clone().unwrap_or_default();
     let expr = format!(
         "(() => {{ var links = Array.prototype.slice.call(document.querySelectorAll('a[download]')); \
@@ -467,7 +421,6 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         .download_wait(Duration::from_millis(timeout_ms), max_bytes)
         .await
         .map_err(ToolErr::fallback)?;
-    // Restore the engine default; the delivered file stays where it landed.
     let _ = browser
         .cdp_raw(
             "Browser.setDownloadBehavior",
@@ -476,9 +429,6 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         )
         .await;
 
-    // One shared validator governs CDP's suggested name, the filePath
-    // basename and the caller's filename. Unsafe CDP names are never joined
-    // to dir, used as a rename target, or handed to cleanup.
     let suggested_raw = record
         .get("filename")
         .and_then(|v| v.as_str())
@@ -562,8 +512,6 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         )
             })?;
 
-    // One handle for the read; confinement is re-verified inside the helper
-    // immediately after the open (see open_confined_file).
     let mut handle = open_confined_file(&dir, &delivered).map_err(|e| ToolErr::typed(
         format!("browser_download: cannot read delivered file: {e}"),
         json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::Unreadable.as_str(),
@@ -625,12 +573,9 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         ));
     }
 
-    // Honour the caller's filename when it differs from the suggested name.
     let final_path = if delivered.file_name().and_then(|n| n.to_str()) == Some(out_name.as_str()) {
         delivered.clone()
     } else {
-        // Re-confine the source immediately before the move. Windows std has
-        // no atomic renameat, so this narrows the window but cannot close it.
         if confined_delivered_path(&dir, &delivered).is_none() {
             cleanup_partials(&dir, &names, &cleanup);
             return Err(invalid(

@@ -1,14 +1,3 @@
-//! Trace contract for row B6.
-//!
-//! Private home for `browser_trace`: an opt-in artifact bundle in a caller's
-//! absolute directory. The HAR wraps the CDP `Network` observations already
-//! captured by `Browser::network_get` (cap 500) - there is no second capture
-//! path here. Screenshots ride the same deterministic capture the `screenshot`
-//! tool uses, one per recorded step (a start records one step: the page as it
-//! stands when the call lands). Redaction is literal substring replacement in
-//! the HAR text only, counted per literal: no regex, no guessing, no claim of
-//! universal secret detection. Cancel removes only the files this tool wrote.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -21,7 +10,6 @@ use serde_json::{json, Value};
 use crate::browser::{Browser, NET_CAP};
 use crate::tools::{check_unknown, ok_text, ToolCode, ToolErr, ToolReason};
 
-/// Row id this module owns. The stub test reads it; lib code does not.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const ROW: &str = "B6";
 
@@ -40,14 +28,11 @@ const ALLOWED: &[&str] = &[
     "redact",
     "action",
 ];
-/// Bounds the redaction loop; a caller asking for more is refused by name.
 const MAX_REDACTIONS: usize = 64;
-/// Bounded screencast window: default 3 s, clamped to 250..15000 ms.
 const DEFAULT_VIDEO_MS: u64 = 3000;
 const MIN_VIDEO_MS: u64 = 250;
 const MAX_VIDEO_MS: u64 = 15_000;
 
-/// Frozen input/output contract for row B6 (`browser_trace`).
 pub fn schema() -> Value {
     json!({
         "name": "trace",
@@ -86,9 +71,6 @@ fn ok(v: Value) -> Result<Value, ToolErr> {
     Ok(ok_text(v.to_string()))
 }
 
-/// One active bundle per engine, keyed by stable `Browser::id()` (never a
-/// pointer). Only file names this tool wrote are stored, so cancel can never
-/// delete a caller's unrelated artifact.
 struct TraceState {
     dir: PathBuf,
     files: Vec<String>,
@@ -100,10 +82,6 @@ fn traces() -> &'static Mutex<HashMap<u64, TraceState>> {
     TRACES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Remove only the files this tool wrote. Every deletion that fails is
-/// returned as `(name, reason)` so a caller can name what survived and what
-/// to do about it; a swallowed error would let cancel claim a clean removal
-/// while a caller-owned path still holds the artifact.
 fn cleanup(dir: &Path, files: &[String]) -> Vec<(String, String)> {
     let mut failed = Vec::new();
     for name in files {
@@ -133,8 +111,6 @@ fn cleanup_text(failed: &[(String, String)]) -> String {
         .join(", ")
 }
 
-/// Wrap a failed start whose rollback also failed: the primary failure keeps
-/// its code/reason, and the undeleted names and OS reasons reach both halves.
 fn rollback_error(e: ToolErr, dir: &Path, created: &[String]) -> ToolErr {
     let failed = cleanup(dir, created);
     match cleanup_failed(&failed) {
@@ -155,8 +131,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Epoch milliseconds to UTC ISO 8601. Days-from-civil arithmetic, no date
-/// dependency: the HAR date field must be a real date, not a placeholder.
 fn iso_utc(ms: u64) -> String {
     let days = (ms / 86_400_000) as i64;
     let rem = ms % 86_400_000;
@@ -179,9 +153,6 @@ fn iso_utc(ms: u64) -> String {
     )
 }
 
-/// Build HAR 1.2 from the existing network ring. Fields the ring does not
-/// carry are kept as HAR's "unknown" (-1) or zero and named in `_capture`;
-/// nothing is invented from the URL or the MIME type.
 async fn har_text(browser: &Browser) -> String {
     let observed = browser.network_get(None, NET_CAP).await;
     let entries: Vec<Value> = observed["entries"]
@@ -246,8 +217,6 @@ async fn har_text(browser: &Browser) -> String {
     .to_string()
 }
 
-/// Literal-only, counted redaction. Occurrences are counted BEFORE the
-/// replacement, each literal is unique, and the marker is fixed.
 fn apply_redactions(text: &mut String, literals: &[String]) -> Vec<Value> {
     literals
         .iter()
@@ -273,8 +242,6 @@ fn bool_arg(args: &Value, key: &str) -> Result<bool, ToolErr> {
     }
 }
 
-/// Optional screencast window. Returns the requested value and the
-/// effective (clamped) one, so a clamp is reported instead of silent.
 fn video_duration_arg(args: &Value) -> Result<(u64, u64), ToolErr> {
     let requested = match args.get("videoDurationMs") {
         None | Some(Value::Null) => DEFAULT_VIDEO_MS,
@@ -296,9 +263,6 @@ fn video_duration_arg(args: &Value) -> Result<(u64, u64), ToolErr> {
     Ok((requested, requested.clamp(MIN_VIDEO_MS, MAX_VIDEO_MS)))
 }
 
-/// Name the bound that was actually hit. The old wording said "clamped to
-/// 15000 ms cap" for every clamp, including a 10 ms request clamped UP to
-/// the 250 ms floor - a report that named the wrong bound.
 fn clamp_note(requested_ms: u64, effective_ms: u64) -> String {
     if effective_ms < requested_ms {
         format!(", clamped down to {effective_ms} ms cap")
@@ -309,10 +273,6 @@ fn clamp_note(requested_ms: u64, effective_ms: u64) -> String {
     }
 }
 
-/// One `1/fps` tick of the AVI's constant-rate timeline. Late captures leave
-/// empty slots; fill each with the previous frame, tail included, so
-/// `frames.len()/fps` covers the whole recording window. Slots before the
-/// first captured frame are dropped: there is no honest byte to repeat.
 fn pad_slots(slots: &[Option<Vec<u8>>]) -> (Vec<Vec<u8>>, u64) {
     let Some(first) = slots.iter().position(Option::is_some) else {
         return (Vec::new(), 0);
@@ -330,11 +290,6 @@ fn pad_slots(slots: &[Option<Vec<u8>>]) -> (Vec<Vec<u8>>, u64) {
     (out, padded)
 }
 
-/// Place each captured frame on that timeline. CDP timestamps are absolute
-/// seconds: use their difference from the first frame so a clock offset
-/// cannot shift the slots. A collision moves a frame to the next free slot
-/// instead of overwriting a fresh capture; a frame arriving past the window
-/// is appended rather than dropped.
 fn video_slots(
     frames: &[Vec<u8>],
     timestamps: Option<&[f64]>,
@@ -362,9 +317,6 @@ fn video_slots(
     slots
 }
 
-/// Record one bounded screencast and encode it as an MJPEG AVI. The CDP
-/// reader ACKs each frame (`Page.screencastFrameAck`) as it arrives, and
-/// `screencast_stop` is attempted before any frame/encode work.
 async fn record_video(
     browser: &Browser,
     dir: &Path,
@@ -380,8 +332,6 @@ async fn record_video(
     let raw = browser.screencast_drain().await;
     stopped.map_err(|e| ToolErr::fallback(format!("{TOOL}: cannot stop Page.screencast: {e}")))?;
 
-    // Keep each frame's metadata paired with its decoded bytes so timing
-    // can never shift onto a different frame when one frame is dropped.
     let decoded: Vec<(Vec<u8>, Option<f64>)> = raw
         .iter()
         .filter_map(|f| {
@@ -428,9 +378,6 @@ async fn record_video(
         .zip(raw.last())
         .map(|(first, last)| last.received_ms.saturating_sub(first.received_ms))
         .unwrap_or(0);
-    // The AVI is constant-rate: give it one slot per 1/fps tick across the
-    // whole screencast window, then fill missing slots with the previous
-    // frame. A short frame list would play faster than the wall-clock window.
     let target_slots = ((duration_ms as f64 * f64::from(fps)) / 1000.0)
         .round()
         .max(frames.len() as f64) as usize;
@@ -529,9 +476,6 @@ fn absolute_dir(args: &Value) -> Result<PathBuf, ToolErr> {
     Ok(path)
 }
 
-/// Refuse to start when any fixed target name already exists in `dir`.
-/// Without this gate, `cancel` would delete a pre-existing file of the same
-/// name that this tool never created. The typed error names the exact path.
 fn refuse_existing_targets(
     dir: &Path,
     har: bool,
@@ -565,15 +509,9 @@ fn refuse_existing_targets(
     Ok(())
 }
 
-/// One deterministic capture per recorded step. The screenshot tool's own
-/// gate (dom-only refusal, capture lock, restore, absolute path write) is
-/// reused whole; no second pixel path lives in this module.
 async fn capture_step(browser: &Browser, dir: &Path) -> Result<(String, usize), ToolErr> {
     let path = dir.join(STEP_NAME);
     let path_str = path.to_string_lossy().to_string();
-    // Call the screenshot implementation directly, not the dispatcher: the
-    // dispatcher arms this tool, and that cycle would be an infinite future.
-    // All of screenshot's gates and its deterministic freeze stay in force.
     crate::tools::tool_screenshot(
         browser,
         false,
@@ -604,8 +542,6 @@ fn file_record(dir: &Path, name: &str, bytes: usize, kind: &str) -> Value {
            "bytes": bytes, "kind": kind})
 }
 
-/// Write every requested artifact, tracking each owned name so a mid-way
-/// failure can remove exactly what this call created.
 async fn produce(
     browser: &Browser,
     dir: &Path,
@@ -629,23 +565,16 @@ async fn produce(
         bytes += n;
     }
     if screenshots {
-        // One recorded step per start: the page as it stands when the call
-        // lands. The step is captured once, under the deterministic freeze.
         let (name, n) = capture_step(browser, dir).await?;
         created.push(name.clone());
         files.push(file_record(dir, &name, n, "screenshot"));
         bytes += n;
     }
-    // The AVI was written by record_video before produce ran. Register it in
-    // the SAME file list and byte total as the other artifacts, so both the
-    // reply and manifest.json account for every file this call created.
     if !video.is_null() {
         let n = video["bytes"].as_u64().unwrap_or(0) as usize;
         files.push(file_record(dir, VIDEO_NAME, n, "video"));
         bytes += n;
     }
-    // The manifest is written LAST so its file list describes every artifact
-    // that actually landed, including the AVI when video was requested.
     let manifest = json!({
         "tool": TOOL,
         "dir": dir.to_string_lossy(),
@@ -661,8 +590,6 @@ async fn produce(
     Ok((files, bytes, redactions))
 }
 
-/// Dispatch from `tools::call`. Cancel is idempotent and never fails for an
-/// absent bundle; start is opt-in and validates everything before writing.
 pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown(TOOL, args, ALLOWED)?;
     let action = args
@@ -670,8 +597,6 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         .and_then(|v| v.as_str())
         .unwrap_or("start");
     if action == "cancel" {
-        // Read without removing: a failed deletion must leave the trace
-        // registered so the advertised retry can actually delete it.
         let (dir, files) = {
             let all = traces().lock().unwrap_or_else(|e| e.into_inner());
             match all.get(&browser.id()) {
@@ -805,9 +730,6 @@ mod tests {
         assert_eq!(ROW, "B6");
     }
 
-    /// A failed deletion is an error, names the OS reason, keeps the trace
-    /// registered so the advertised retry can actually delete, and the retry
-    /// succeeds once the obstacle is gone.
     #[tokio::test]
     async fn cancel_failed_deletion_is_honest_and_retryable() {
         let dir = tempfile::tempdir().expect("trace dir");
@@ -849,8 +771,6 @@ mod tests {
         );
     }
 
-    /// A failed start whose rollback also fails must say so in the text as
-    /// well as in structuredContent; no test covered this path before.
     #[test]
     fn failed_start_rollback_is_named_in_text_and_structured_content() {
         let dir = tempfile::tempdir().expect("trace dir");
@@ -916,8 +836,6 @@ mod tests {
     #[test]
     fn padding_repeats_previous_frame_across_gaps_and_tail() {
         let f = |n: u8| vec![0xFF, 0xD8, n];
-        // Three captures at slots 0, 3 and 7 of an 8-slot window: five
-        // missing slots, each of which must hold the previous JPEG.
         let slots = vec![
             Some(f(1)),
             None,
@@ -968,7 +886,7 @@ mod tests {
     #[test]
     fn video_slots_maps_cdp_timestamps_and_pads_to_the_window() {
         let frames = vec![vec![1], vec![2]];
-        let ts = [0.0, 0.5]; // the second frame arrived half a second late
+        let ts = [0.0, 0.5];
         let slots = video_slots(&frames, Some(&ts), 10, 30);
         assert_eq!(slots.len(), 30, "3 s at 10 fps");
         assert_eq!(slots[0], Some(vec![1]));
@@ -996,16 +914,12 @@ mod tests {
 
     #[test]
     fn avi_writer_emits_riff_movi_chunks_and_index() {
-        // Two odd-length frames and one even: every odd chunk must carry a
-        // zero pad byte that is NOT counted in its chunk length.
         let frames = vec![
             vec![0xFF, 0xD8, 0x01],
             vec![0xFF, 0xD8, 0x02, 0x03],
             vec![0xFF, 0xD8, 0x04, 0x05, 0xFF],
         ];
         let avi = avi_mjpeg(&frames, 10);
-        // Independent spec checks: nothing below reuses the writer's
-        // running offset arithmetic.
         assert_eq!(&avi[0..4], b"RIFF", "RIFF magic");
         assert_eq!(&avi[8..12], b"AVI ", "AVI form type");
         assert_eq!(
@@ -1024,7 +938,7 @@ mod tests {
         }
         let avih = find(&avi, b"avih").expect("avih chunk");
         assert_eq!(le32_at(&avi, avih + 4), 56, "AVIMAINHEADER is 56 bytes");
-        let strl = avih + 8 + 56; // hard spec constant, not writer arithmetic
+        let strl = avih + 8 + 56;
         assert_eq!(&avi[strl..strl + 4], b"LIST", "strl LIST follows avih");
         assert_eq!(&avi[strl + 8..strl + 12], b"strl", "strl list type");
 
@@ -1032,8 +946,6 @@ mod tests {
         let idx = find(&avi, b"idx1").expect("idx1 index");
         assert!(movi < idx, "movi precedes idx1");
 
-        // Every '00dc' FOURCC before idx1 is a movi chunk. idx1 repeats
-        // those FOURCCs after itself, so it is excluded from this count.
         let chunks: Vec<usize> = avi[..idx]
             .windows(4)
             .enumerate()

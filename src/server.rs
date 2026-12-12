@@ -1,33 +1,3 @@
-//! The single MCP endpoint. Newline-delimited JSON-RPC 2.0 over stdio.
-//!
-//! One connection owns:
-//! - a lazy browser engine (Gladius's `Browser`: it launches the owned
-//!   Chrome for Testing chrome-headless-shell 158.0.8127.36 (`chrome-headless-shell-win64/chrome-headless-shell.exe`) on first
-//!   command, or attaches to the explicit `GLADIUS_CDP_URL` engine);
-//! - the Windows desktop engine (Puppet's UIA/background path), which reads
-//!   or acts only on an explicitly selected window and never touches the
-//!   foreground window, the physical pointer or the clipboard.
-//!
-//! Both domains keep their own scheduling: 4 concurrent browser calls and 8
-//! desktop jobs (Puppet's own cap). A domain failure never retargets the other
-//! domain: routing is decided by the tool prefix alone.
-//!
-//! Cancellation and a budget expiry settle the client's ANSWER, never the
-//! engine's work. The typed `cancelled`/`timeout` result is an acknowledgement:
-//! an action the call had already sent may still be delivered, its late result
-//! is discarded, and any cleanup it runs (a deterministic capture restoring
-//! its viewport/freeze/media emulation) may still run. The outcome is therefore
-//! reported as UNKNOWN and a retry as UNSAFE - a retry can duplicate an action
-//! that is still in flight. The engine call keeps its concurrency slot until it
-//! actually ends, and the answer never claims the work stopped when it did not.
-//! Dropping the engine future (which `tokio::time::timeout` would do) is worse:
-//! it cuts a deterministic capture off before its restore, leaving the page
-//! frozen and its viewport/media emulation pinned.
-//!
-//! Desktop cancellation keeps Puppet's contract: the token is flipped, the
-//! result is dropped, and nothing is written for that id, whatever the job's
-//! outcome (including a panic).
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -42,57 +12,32 @@ use crate::catalog::{self, Domain};
 
 include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 
-/// G1 version matrix, identical to both pinned engines.
 const LEGACY_1: &str = "2025-06-18";
 const LEGACY_2: &str = "2025-11-25";
 const LATEST_LEGACY: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
 const SUPPORTED: [&str; 3] = [LEGACY_1, LEGACY_2, MODERN];
 
-/// Per-domain concurrency caps. Browser matches Gladius (4); desktop matches
-/// Puppet's `MAX_IN_FLIGHT` (8).
 const MAX_BROWSER_CALLS: usize = 4;
 const MAX_DESKTOP_CALLS: usize = 8;
 
-/// Browser per-call budget (Gladius's S2.3): default 90 s, overridable per call
-/// with `_budgetMs`, and bounded.
 const DEFAULT_TOOL_BUDGET_MS: u64 = 90_000;
 const MIN_TOOL_BUDGET_MS: u64 = 2_000;
 const MAX_TOOL_BUDGET_MS: u64 = 600_000;
 
-/// Writer flush budget after EOF.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
-/// How long a detached browser call may keep its slot after the client was
-/// already answered, so the engine can finish a cleanup it had started. This
-/// is an ATTEMPT, not a guarantee: the engine's own commands are individually
-/// bounded, and a call that outlives this is aborted and reported as unverified.
 const ENGINE_CLEANUP_GRACE: Duration = Duration::from_secs(30);
 
-/// EOF drain. An owned engine is killed in the next step, so waiting is only
-/// about an orderly exit; an attached engine is NOT ours and keeps running, so
-/// its in-flight calls get a longer window. Neither value is a promise that a
-/// restore completes: reaching the bound aborts the work and says so.
 const EOF_DRAIN_OWNED: Duration = Duration::from_secs(5);
 const EOF_DRAIN_ATTACHED: Duration = Duration::from_secs(30);
 
-/// One shared window to let aborted workers drop their locals after the drain
-/// deadline. It is a single bound for the whole shutdown, never per worker, so
-/// the drain costs at most `grace + ABORT_SETTLE` however many calls were in
-/// flight.
 const ABORT_SETTLE: Duration = Duration::from_secs(1);
 
-/// Browser close budget. `Browser::close` is internally bounded at 2 s (child
-/// exit) + 5 s (tree-kill fallback) + 10 s (profile sweep); 5 s truncated the
-/// sweep and the process exited over an incomplete cleanup.
 const BROWSER_CLOSE_GRACE: Duration = Duration::from_secs(30);
 
-/// Context disposal budget. `ContextRegistry::shutdown` disposes hand's own
-/// contexts over CDP before the browser closes; it must not hold shutdown open.
 const CONTEXT_CLOSE_GRACE: Duration = Duration::from_secs(10);
 
-/// Canonical request-id key, identical to both engines: the JSON serialization
-/// of the raw id, so `1` and `"1"` never collide.
 fn id_key(id: &Value) -> String {
     serde_json::to_string(id).unwrap_or_default()
 }
@@ -120,9 +65,6 @@ fn server_info() -> Value {
     })
 }
 
-/// One compact parameter line per published tool, built from the same prefixed
-/// catalog `tools/list` serves. A new tool or a changed key appears here without
-/// a second hand-maintained list going stale.
 fn instructions() -> String {
     let mut text = String::from(
         "hand is a standalone MCP server. Browser: start with browser_snapshot for @eN refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Unknown tools return tool-level isError results by design. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: range 2000..600000, default 90000 unless HAND_TOOL_BUDGET_MS (or GLADIUS_TOOL_BUDGET_MS) override set; desktop n/a.\nParameters (required | [optional]):\n",
@@ -150,9 +92,6 @@ fn instructions() -> String {
                     .collect()
             })
             .unwrap_or_default();
-        // `selector` is an alias for `element` on six tools. Printing both as
-        // separate keys hides the one-of relationship, so collapse them into
-        // one token wherever they occur (comma replaced by pipe: no growth).
         let aliased = schema["properties"]["selector"].is_object()
             && schema["properties"]["element"].is_object();
         let render = |keys: &[&str]| -> Vec<String> {
@@ -185,7 +124,6 @@ fn instructions() -> String {
     text
 }
 
-/// One `initialize`/`server/discover` result.
 fn handshake_result(params: &Value) -> Value {
     let requested = params.get("protocolVersion").and_then(|v| v.as_str());
     let echo = requested
@@ -199,11 +137,6 @@ fn handshake_result(params: &Value) -> Value {
     })
 }
 
-/// The 2026-07-28 cache hint. OpenCode 2.4.1 validates modern `tools/list` and
-/// `server/discover` results with `ttlMs` (a non-negative integer) and
-/// `cacheScope` (`public` or `private`). Zero TTL and private scope are the
-/// conservative values: the body is never served from cache (it is still
-/// stored for the tool index) and is never shared across authorization contexts.
 fn add_cache_hints(result: &mut Value, ttl_ms: u64) {
     if let Some(obj) = result.as_object_mut() {
         obj.insert("ttlMs".to_string(), json!(ttl_ms));
@@ -238,8 +171,6 @@ fn error_frame_data(id: &Value, code: i64, message: &str, data: Value) -> Value 
         "error": {"code": code, "message": message, "data": data}})
 }
 
-/// A successful `tools/call` result, with the incidental modern marker added
-/// for a 2026-07-28 peer. The domain body is never rewritten.
 fn tool_result_frame(id: &Value, mut body: Value, modern: bool) -> Value {
     if modern {
         if let Some(obj) = body.as_object_mut() {
@@ -287,10 +218,6 @@ fn cancelled_envelope(tool: &str) -> Value {
     )
 }
 
-/// A capacity refusal is a tool failure, never a protocol error: it is a
-/// valid call the server could not admit, and the client needs to know it may
-/// retry. `limit` is hand's own per-domain cap; `available` is the observed
-/// free-slot count at the refusal, so the reply never invents "0 in flight".
 fn busy_envelope(domain: &str, limit: usize, available: usize) -> Value {
     let in_flight = limit.saturating_sub(available);
     browser_engine::typed_error(
@@ -306,10 +233,6 @@ fn busy_envelope(domain: &str, limit: usize, available: usize) -> Value {
     )
 }
 
-/// The engine's task ended without a value: it panicked (a bug) or was
-/// aborted. The client is answered (silence would leave its id pending for
-/// ever), and the outcome is stated as unknown rather than guessed. The panic
-/// payload is deliberately not logged or echoed: it can contain user content.
 fn engine_failure_envelope(tool: &str, panicked: bool) -> Value {
     let what = if panicked { "panicked" } else { "was aborted" };
     browser_engine::typed_error(
@@ -325,9 +248,6 @@ fn engine_failure_envelope(tool: &str, panicked: bool) -> Value {
     )
 }
 
-/// A desktop worker's task ended without a value: it panicked or was aborted.
-/// This is a valid call that failed at runtime, so the client gets the typed
-/// tool-result verdict, never a protocol error that looks like a bad request.
 fn desktop_worker_failure_envelope(tool: &str, panicked: bool) -> Value {
     let what = if panicked { "panicked" } else { "was aborted" };
     browser_engine::typed_error(
@@ -343,9 +263,6 @@ fn desktop_worker_failure_envelope(tool: &str, panicked: bool) -> Value {
     )
 }
 
-/// A desktop job that emitted nothing although hand never cancelled its id.
-/// Puppet's silence contract covers cancellation, not an unexplained drop, so
-/// the id is answered instead of left pending.
 fn desktop_no_response_envelope(tool: &str) -> Value {
     browser_engine::typed_error(
         &format!(
@@ -369,10 +286,6 @@ fn unknown_tool_envelope(name: &str) -> Value {
     )
 }
 
-/// Read and strip the per-call browser budget. `_budgetMs` is removed before
-/// any tool sees it; a value that cannot be honoured is refused as a tool
-/// result, never silently replaced. Environment precedence:
-/// `HAND_TOOL_BUDGET_MS`, then `GLADIUS_TOOL_BUDGET_MS` (compatibility).
 fn take_budget(args: &mut Value) -> Result<Duration, Value> {
     if let Some(v) = args.as_object_mut().and_then(|o| o.remove("_budgetMs")) {
         return match v
@@ -398,7 +311,6 @@ fn take_budget(args: &mut Value) -> Result<Duration, Value> {
     Ok(Duration::from_millis(env))
 }
 
-/// Per-request modern detection, exactly as both engines read it.
 fn meta_version(v: &Value) -> Option<Value> {
     v.get("params")?
         .as_object()?
@@ -408,9 +320,6 @@ fn meta_version(v: &Value) -> Option<Value> {
         .cloned()
 }
 
-/// Add the mandatory 2026-07-28 completion marker to a successful result.
-/// Earlier revisions keep their original body: the absent-means-complete
-/// bridge belongs to the client, not to us, and must not be preempted.
 fn add_result_type(mut result: Value, modern: bool) -> Value {
     if modern {
         if let Some(obj) = result.as_object_mut() {
@@ -420,10 +329,6 @@ fn add_result_type(mut result: Value, modern: bool) -> Value {
     result
 }
 
-/// Skills and resources are embedded by `build.rs`: build-time content cannot
-/// change within a build. Zero TTL and private scope are the conservative hints;
-/// `resultType` is required by the skills extension on these results whatever
-/// revision the peer negotiated.
 fn static_content_meta(result: &mut Value, ttl_ms: u64) {
     if let Some(obj) = result.as_object_mut() {
         obj.insert("resultType".to_string(), json!("complete"));
@@ -432,8 +337,6 @@ fn static_content_meta(result: &mut Value, ttl_ms: u64) {
     }
 }
 
-/// A request is modern when its `_meta` says so OR when `initialize` on this
-/// connection negotiated 2026-07-28. The second case is the one OpenCode uses.
 async fn modern_peer(state: &Arc<State>, requested: &Option<Value>) -> bool {
     requested.as_ref().and_then(|v| v.as_str()) == Some(MODERN)
         || state.negotiated_version.lock().await.as_deref() == Some(MODERN)
@@ -441,8 +344,6 @@ async fn modern_peer(state: &Arc<State>, requested: &Option<Value>) -> bool {
 
 struct BrowserCall {
     tool: String,
-    /// The request's protocol version, so a cancellation answered later still
-    /// carries `resultType` for a 2026-07-28 peer.
     modern: bool,
     state: Mutex<CallState>,
 }
@@ -453,17 +354,10 @@ struct CallState {
     emitted: bool,
 }
 
-/// One in-flight desktop job. The entry stays in the map until the worker
-/// ends, so an id reused while its cancelled worker is still running is
-/// refused instead of silently sharing that worker's (already flipped) token.
 struct DesktopCall {
     cancelled: AtomicBool,
 }
 
-/// A spawned engine call whose lifetime is tied to the worker that owns it.
-/// Aborting the outer worker must abort this task too: dropping a
-/// `JoinHandle` leaves its task running, which would let an untracked engine
-/// call touch the browser while shutdown closes it.
 struct EngineTask(JoinHandle<Value>);
 
 impl EngineTask {
@@ -485,11 +379,6 @@ impl Drop for EngineTask {
     }
 }
 
-/// Which domain a tracked worker belongs to. The two have different shutdown
-/// realities: a browser call's engine task is async and can be aborted (at the
-/// cost of an unverified restore), while a desktop job runs in a Tokio blocking
-/// thread that cannot be aborted once started (Tokio 1.54: "this will not have
-/// any effect").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkerKind {
     Browser,
@@ -501,8 +390,6 @@ struct WorkerTask {
     handle: JoinHandle<()>,
 }
 
-/// Who owns the browser behind this connection, so shutdown logs never blur
-/// them: an owned browser dies with us, an attached one does not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EngineKind {
     Owned,
@@ -525,10 +412,6 @@ impl EngineKind {
         }
     }
 
-    /// What abandoning in-flight work at the EOF deadline means, by ownership
-    /// and by worker kind. Never promises a restore or a bounded cleanup: the
-    /// deadline was reached. Desktop is explicit that aborting its wrapper does
-    /// not stop the blocking job.
     fn abandonment(self, grace: Duration, browser: usize, desktop: usize) -> String {
         let mut who: Vec<String> = Vec::new();
         if browser > 0 {
@@ -571,13 +454,9 @@ impl EngineKind {
     }
 }
 
-/// Started blocking desktop jobs, for main's runtime-bound log. A started
-/// `spawn_blocking` task cannot be aborted; this counter lets the exit line say
-/// only what it knows instead of inferring "desktop" from elapsed time.
 pub(crate) static ACTIVE_DESKTOP_JOBS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// Counts one blocking desktop job for its whole (possibly unstoppable) life.
 struct ActiveDesktopJob;
 
 impl ActiveDesktopJob {
@@ -593,11 +472,6 @@ impl Drop for ActiveDesktopJob {
     }
 }
 
-/// Test-only hook (`HAND_TEST_HOOKS=1` AND `HAND_TEST_STUCK_DESKTOP_MS` in a
-/// debug build): run a controlled blocking job instead of a desktop tool. It
-/// returns before the engine call, so it touches no window. The double key and
-/// the debug gate exist so a stray environment variable cannot silently divert
-/// every desktop tool in a real binary; the clamp bounds a stray duration.
 #[cfg(debug_assertions)]
 fn test_stuck_desktop_ms() -> Option<u64> {
     if std::env::var("HAND_TEST_HOOKS").ok().as_deref() != Some("1") {
@@ -616,9 +490,6 @@ fn test_stuck_desktop_ms() -> Option<u64> {
     None
 }
 
-/// Test-only hook (`HAND_TEST_HOOKS=1` AND `HAND_TEST_PANIC_DESKTOP=1` in a
-/// debug build): panic the desktop worker before it touches a window, so the
-/// framework-level failure path is exercised against a real engine call.
 #[cfg(debug_assertions)]
 fn test_panic_desktop() -> bool {
     std::env::var("HAND_TEST_HOOKS").ok().as_deref() == Some("1")
@@ -632,17 +503,12 @@ fn test_panic_desktop() -> bool {
 
 struct State {
     browser: Arc<browser_engine::Browser>,
-    /// hand's isolated browser contexts, which own no engine of their own: they
-    /// act through `browser` and must be shut down before it closes.
     contexts: Arc<browser_engine::contexts::ContextRegistry>,
     browser_sem: Arc<Semaphore>,
     desktop_sem: Arc<Semaphore>,
     browser_calls: Arc<Mutex<HashMap<String, Arc<BrowserCall>>>>,
     desktop_calls: Arc<Mutex<HashMap<String, Arc<DesktopCall>>>>,
     tasks: Mutex<Vec<WorkerTask>>,
-    /// Version `initialize` actually echoed on this connection. A modern peer
-    /// does not repeat its version in `_meta` on every later request, so the
-    /// negotiated value must decide which results carry modern fields.
     negotiated_version: Arc<Mutex<Option<String>>>,
 }
 
@@ -664,22 +530,12 @@ impl State {
         }
     }
 
-    /// Record a worker so shutdown can wait for it. Finished handles are
-    /// dropped here: without pruning, one `JoinHandle` per call accumulated
-    /// for the life of the process.
     async fn track(&self, kind: WorkerKind, task: JoinHandle<()>) {
         let mut tasks = self.tasks.lock().await;
         tasks.retain(|t| !t.handle.is_finished());
         tasks.push(WorkerTask { kind, handle: task });
     }
 
-    /// Wait for the tracked workers, globally bounded by `grace` however many
-    /// are in flight. Anything still running at the deadline is abandoned; the
-    /// wrapper tasks are aborted and the abort settle is ONE shared
-    /// `ABORT_SETTLE` window, not one per worker, so the drain costs at most
-    /// `grace + ABORT_SETTLE`. That bound covers the async side only: a started
-    /// `spawn_blocking` desktop job keeps running regardless (Tokio's abort has
-    /// no effect on it), which is reported as unknown, not as cleanup.
     async fn drain_tasks(&self, grace: Duration, kind: EngineKind) {
         let workers: Vec<WorkerTask> = {
             let mut tasks = self.tasks.lock().await;
@@ -747,9 +603,6 @@ enum FrameRead {
     Eof,
 }
 
-/// One frame: bytes up to and including the next `\n`, terminator stripped the
-/// way `BufRead::lines` strips it (one `\n`, then at most one `\r`). Invalid
-/// UTF-8 is a frame-level error, not an I/O stop.
 async fn read_frame<R>(reader: &mut R) -> std::io::Result<FrameRead>
 where
     R: tokio::io::AsyncBufRead + Unpin,
@@ -790,9 +643,6 @@ async fn writer_loop(mut rx: mpsc::UnboundedReceiver<Value>) {
     }
 }
 
-/// Panic payloads can echo user content (a tool argument, page text quoted by
-/// an `unwrap`). The default hook prints the payload verbatim, so serving
-/// installs a fixed line instead: the location survives, the payload does not.
 fn install_payload_free_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let at = info
@@ -1317,7 +1167,6 @@ async fn dispatch_call(
     }
 }
 
-/// Add the modern marker to a desktop result without touching its body.
 fn adapt_desktop_frame(mut frame: Value, modern: bool) -> Value {
     if modern {
         if let Some(result) = frame.get_mut("result").and_then(|r| r.as_object_mut()) {
@@ -1364,8 +1213,6 @@ fn skills_get_result(uri: &str) -> Result<Value, ()> {
     Ok(result)
 }
 
-/// Standard MCP prompts mirror the embedded SKILL.md files. The skills
-/// extension stays available alongside them; both are build-time immutable.
 fn prompts_list_result() -> Value {
     let mut result = json!({ "prompts": Vec::<Value>::new() });
     static_content_meta(&mut result, 3600000);
@@ -1646,9 +1493,6 @@ mod tests {
             text.starts_with("hand is a standalone MCP server"),
             "instructions must open with hand's identity: {text}"
         );
-        // The index is now generated: one line per published tool with its
-        // required and optional keys. 2772 bytes at 41 tools; 4096 leaves room
-        // for the next tools without letting the index become an essay.
         assert!(
             text.contains("browser_click:[element|selector,"),
             "the aliased target must render as one token: {text}"
@@ -1682,7 +1526,6 @@ mod tests {
         }
     }
 
-    /// The handshake publishes the crates' provenance.
     #[test]
     fn server_info_engines_match_crate_provenance() {
         let info = server_info();
@@ -1701,9 +1544,6 @@ mod tests {
         assert_eq!(info["engines"]["desktop"], desktop);
     }
 
-    /// One finished `JoinHandle` per call accumulates
-    /// be kept for the life of the process. Tracking must drop finished
-    /// handles and keep running ones.
     #[tokio::test]
     async fn finished_workers_are_pruned_from_the_task_list() {
         let state = std::sync::Arc::new(State::new());
@@ -1730,8 +1570,6 @@ mod tests {
         }
     }
 
-    /// A panicking engine task is observed and mapped to a typed tool
-    /// error, so the request id is answered instead of left pending.
     #[tokio::test]
     async fn a_panicking_engine_task_maps_to_a_typed_answer() {
         let mut worker = tokio::spawn(async {
@@ -1759,9 +1597,6 @@ mod tests {
         );
     }
 
-    /// The shutdown log must never blur an engine we kill with one we leave
-    /// running, and must never attribute a desktop job's fate to browser
-    /// cleanup. It must also never promise a restore at a bound it reached.
     #[test]
     fn shutdown_abandonment_log_distinguishes_owned_attached_and_worker_kind() {
         assert_eq!(
@@ -1823,9 +1658,6 @@ mod tests {
         assert!(mixed.contains("closed next"), "{mixed}");
     }
 
-    /// The entry of a cancelled desktop call stays published until its
-    /// worker ends, so a reused id is refused instead of silently riding the
-    /// already-flipped token (which would be answered with nothing).
     #[tokio::test]
     async fn a_cancelled_desktop_entry_is_kept_and_refuses_id_reuse() {
         let state = std::sync::Arc::new(State::new());

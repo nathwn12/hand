@@ -1,66 +1,12 @@
-//! Deterministic pixel capture.
-//!
-//! One screenshot taken under conditions that are fully pinned by the engine
-//! instead of by whatever the page happened to be doing:
-//!
-//! - `Emulation.setDeviceMetricsOverride` fixes the viewport and forces
-//!   `deviceScaleFactor: 1` / `mobile: false` (restored afterwards: the prior
-//!   override is replayed, or cleared when there was none);
-//! - `Emulation.setEmulatedMedia` reports `prefers-reduced-motion: reduce`
-//!   while the capture runs and is cleared afterwards. The clear returns the
-//!   page to the ENGINE/HOST default, not to `false`: a host that asks for
-//!   reduced motion (CI runners disable animations) reports `reduce` again
-//!   after the clear. The invariant is therefore "unchanged from the
-//!   pre-capture value", the reply reports whether the emulation was applied
-//!   at all (`reducedMotionEmulated`), and the freeze stylesheet below is what
-//!   stops CSS animation on every engine;
-//! - a temporary style element freezes `animation`, `transition`,
-//!   `caret-color`, smooth scrolling and scrollbar gutter/width;
-//! - the page is settled before the shot: `document.fonts.ready`, every `img`
-//!   `complete` (or errored), then two `requestAnimationFrame` ticks, each
-//!   wait raced against a timer so a background tab that starves rAF still
-//!   settles instead of hanging;
-//! - `Page.captureScreenshot` with `format: "png"`, `fromSurface: true` and
-//!   `captureBeyondViewport` for full-page shots.
-//!
-//! Restoration is CONFIRMED, not assumed. The overrides are reverted with
-//! awaited CDP commands, but a reply only says the agent accepted them: the
-//! page's media-query and viewport state are refreshed on the renderer's own
-//! schedule, and a clear can be lost outright. The capture therefore polls the
-//! page (bounded, 2 s cap) until it reports the pre-capture viewport/dsf, no
-//! freeze stylesheet and no emulated reduced-motion, and re-applies the
-//! restore once if it does not - so a caller that reads the page immediately
-//! after this call can never observe the emulated state. That gap is what the
-//! release gate hit with `matchMedia('(prefers-reduced-motion: reduce)')`.
-//!
-//! Everything rides CDP: no OS input, no window, no foreground tab.
-//! The checksum is FNV-1a 64 over the decoded PNG bytes - cheap, dependency
-//! free, and enough to prove two captures are byte-identical.
-
 use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::browser::Browser;
 
-/// Backstop budget for the settle evaluate. The page races its own waits
-/// against timers, so this only fires for a genuinely stuck renderer.
 const SETTLE_CAP: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Temporary freeze style. Injected with a stable id so removal is exact.
 const STYLE_ID: &str = "__gladius_deterministic";
 
-/// The freeze walk (S1.5): the stylesheet alone only reaches the main
-/// document, so a WAAPI animation, an SVG SMIL timeline, a playing video, an
-/// open shadow root or a same-process iframe kept moving. This pass visits
-/// every realm it can reach, injects the stylesheet there, pauses WAAPI
-/// animations, SMIL timelines and media playback, and records one restore
-/// closure per mutation so the undo is exact.
-///
-/// What it cannot reach is recorded, never silent: a cross-origin frame throws
-/// on `contentDocument` and lands in `skipped`. A CLOSED shadow root is not
-/// reachable from the page realm at all (`el.shadowRoot` is null for it), so
-/// it cannot be enumerated here; naming it is S2.5's job, where the CDP DOM
-/// tree is the ground truth.
 fn freeze_js() -> String {
     format!(
         r#"(() => {{
@@ -164,9 +110,6 @@ fn freeze_js() -> String {
     )
 }
 
-/// Undo the freeze walk in reverse order, from the state the apply pass left on
-/// the window. Every closure is guarded: a frame that navigated away must not
-/// abort the rest of the restore.
 fn freeze_restore_js() -> String {
     r#"(() => {
   const st = window.__gladiusFreeze;
@@ -189,9 +132,6 @@ fn style_restore_js() -> String {
     )
 }
 
-/// The motion inventory for a plain capture. It names the running animations
-/// (CSS by animation name, WAAPI by id or constructor), playing videos and
-/// fonts still loading. It is a read: nothing here mutates the page.
 const MOTION_JS: &str = r#"(() => {
   const out = [];
   try {
@@ -215,9 +155,6 @@ const MOTION_JS: &str = r#"(() => {
   return out;
 })()"#;
 
-/// Pause the live motion sources and inject a style that holds animations and
-/// transitions still. Every mutation records its own restore closure; the
-/// restore runs in reverse so the page is left as it was found.
 const SHOT_FREEZE_JS: &str = r#"(() => {
   const paused = [];
   const restore = [];
@@ -281,7 +218,6 @@ const SHOT_FREEZE_RESTORE_JS: &str = r#"(() => {
   return restored;
 })()"#;
 
-/// Names of the motion sources still running on the page.
 pub(crate) async fn shot_motion(browser: &Browser) -> Vec<String> {
     match browser.eval(MOTION_JS).await {
         Ok(Value::Array(items)) => items
@@ -292,7 +228,6 @@ pub(crate) async fn shot_motion(browser: &Browser) -> Vec<String> {
     }
 }
 
-/// Pause the page's motion sources; returns the names acted on.
 pub(crate) async fn apply_shot_freeze(browser: &Browser) -> Vec<String> {
     match browser.eval(SHOT_FREEZE_JS).await {
         Ok(Value::Array(items)) => items
@@ -311,19 +246,8 @@ pub(crate) async fn restore_shot_freeze(browser: &Browser) {
     }
 }
 
-/// The freeze rules: animation/transition stopped (delay and duration
-/// pinned to 0 so a running one cannot resume), caret hidden, smooth
-/// scrolling and overflow anchoring off, scrollbar gutter forced to auto and
-/// the scrollbar itself collapsed to zero so its presence cannot change the
-/// content box between runs.
 const CSS: &str = "*,*::before,*::after{animation:none!important;animation-delay:0s!important;animation-duration:0s!important;animation-iteration-count:1!important;transition:none!important;transition-delay:0s!important;transition-duration:0s!important;caret-color:transparent!important;scroll-behavior:auto!important;overflow-anchor:none!important;}html,body{scrollbar-gutter:auto!important;}::-webkit-scrollbar{width:0!important;height:0!important;display:none!important;}";
 
-/// Fonts + images + two animation frames, every wait bounded.
-///
-/// Each race that loses records its own name, so "the capture settled" is a
-/// fact the reply can carry instead of a stderr line the caller never sees.
-/// The closed set is `fonts`, `images`, `raf` (the outer `SETTLE_CAP` adds
-/// `settleCap` from the Rust side).
 const SETTLE_JS: &str = r#"(() => {
   const timeouts = [];
   const race = (name, ms, wait) => new Promise((resolve) => {
@@ -372,9 +296,6 @@ const SETTLE_JS: &str = r#"(() => {
   })();
 })()"#;
 
-/// Apply the freeze walk to the page and return the counts it reached.
-/// `pub(crate)` because `assert_layout {deterministic:true}` must measure the
-/// same state the camera sees - one freeze implementation, not two (S1.6).
 pub(crate) async fn apply_freeze(browser: &Browser) -> Value {
     match browser.eval(&freeze_js()).await {
         Ok(v) => {
@@ -390,7 +311,6 @@ pub(crate) async fn apply_freeze(browser: &Browser) -> Value {
     }
 }
 
-/// Undo the freeze walk (reverse order, every closure guarded).
 pub(crate) async fn restore_freeze(browser: &Browser) {
     if let Err(e) = browser.eval(&freeze_restore_js()).await {
         warn(&format!(
@@ -399,8 +319,6 @@ pub(crate) async fn restore_freeze(browser: &Browser) {
     }
 }
 
-/// Live `(innerWidth, innerHeight, devicePixelRatio, href)` for the capture
-/// metadata. Every value is read back from the page, never assumed.
 async fn live_metrics(browser: &Browser) -> Value {
     browser
         .eval("[window.innerWidth, window.innerHeight, window.devicePixelRatio, location.href]")
@@ -408,8 +326,6 @@ async fn live_metrics(browser: &Browser) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// The image encoding a capture asks for. `Png` is the historic default and
-/// stays byte-identical: no `quality` is ever sent with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Format {
     #[default]
@@ -419,7 +335,6 @@ pub enum Format {
 }
 
 impl Format {
-    /// The `Page.captureScreenshot` `format` value.
     pub fn name(self) -> &'static str {
         match self {
             Format::Png => "png",
@@ -428,7 +343,6 @@ impl Format {
         }
     }
 
-    /// The MIME type the reply advertises for exactly these bytes.
     pub fn mime(self) -> &'static str {
         match self {
             Format::Png => "image/png",
@@ -437,18 +351,11 @@ impl Format {
         }
     }
 
-    /// Does this encoding take a `quality` (0-100)? PNG is lossless and its
-    /// `quality` parameter is meaningless, so a caller that sends one is
-    /// refused by name instead of having it silently dropped.
     pub fn takes_quality(self) -> bool {
         matches!(self, Format::Jpeg | Format::WebP)
     }
 }
 
-/// A capture region in PAGE coordinates (CSS px from the document origin) -
-/// the same space `DOM.getBoxModel` reports and `browser_layout` returns, so a
-/// box measured there can be captured here without a conversion. `scale: 1`
-/// is always sent, so the pixels are CSS px at the page's device scale factor.
 #[derive(Clone, Copy, Debug)]
 pub struct Clip {
     pub x: f64,
@@ -457,19 +364,14 @@ pub struct Clip {
     pub height: f64,
 }
 
-/// One capture, either plain (the historic behaviour) or deterministic.
 pub struct Options {
     pub full_page: bool,
     pub deterministic: bool,
     pub width: Option<i64>,
     pub height: Option<i64>,
-    /// Capture only this page-space region. Mutually exclusive with
-    /// `full_page`; the tool refuses both together rather than picking one.
     pub clip: Option<Clip>,
     pub format: Format,
-    /// 0-100, only for the encodings that take one (`Format::takes_quality`).
     pub quality: Option<u8>,
-    /// CDP clip scale, 0.1..=1. 1 keeps the historic pixel dimensions.
     pub scale: f64,
 }
 
@@ -488,44 +390,26 @@ impl Default for Options {
     }
 }
 
-/// A decoded capture plus the metadata that makes it auditable.
 pub struct Capture {
     pub base64: String,
     pub bytes: Vec<u8>,
     pub checksum: String,
     pub width: i64,
     pub height: i64,
-    /// Real PNG pixel dimensions from the IHDR chunk (device pixels); these
-    /// differ from `width`/`height` on a full-page capture by construction.
     pub png_width: i64,
     pub png_height: i64,
     pub dsf: f64,
     pub url: String,
     pub deterministic: bool,
-    /// The encoding of `bytes` - the reply's `mimeType` and `format` are this,
-    /// never assumed PNG.
     pub format: Format,
-    /// True when this engine actually emulated `prefers-reduced-motion`
-    /// (`Emulation.setEmulatedMedia` implemented). False on the pinned
-    /// `chrome-headless-shell`, where the preference stays the host's and only
-    /// the freeze stylesheet stops motion.
     pub reduced_motion_emulated: bool,
-    /// Did every settle wait finish inside its budget? `settled ==
-    /// settle_timeouts.is_empty()` by construction: a lost race still returns
-    /// the pixels, only the claim changes.
     pub settled: bool,
-    /// The closed set of waits that lost: `fonts`, `images`, `raf`, `settleCap`
-    /// (and, after S1.5, `waapi`, `smil`, `media`).
     pub settle_timeouts: Vec<String>,
-    /// What the freeze walk actually reached: `{waapiPaused, smilPaused,
-    /// mediaPaused, shadowRoots, frames, skipped[]}`. Deterministic only.
     pub freeze: Value,
-    /// `FontFace`s still `loading` when the capture was taken (0 = none).
     pub fonts_pending: i64,
 }
 
 impl Capture {
-    /// Deterministic metadata block (view n/a when `deterministic` is false).
     pub fn meta(&self) -> Value {
         let mut m = serde_json::Map::new();
         m.insert("mimeType".to_string(), json!(self.format.mime()));
@@ -560,18 +444,10 @@ impl Capture {
     }
 }
 
-/// One stderr line for a non-fatal capture problem. Restoration problems are
-/// never swallowed: the capture still succeeds (the pixels are real), but the
-/// operator can see that a page may be left with a stale override.
 pub(crate) fn warn(msg: &str) {
     err_eprintln!("EWARN", "[gladius] warn: {msg}");
 }
 
-/// Test-only hook: hold the critical section open for this many milliseconds
-/// after the overrides are applied (and, in `visual::compare`, after the
-/// scratch target exists). It exists so the cancellation tests can cancel
-/// deterministically in the middle of the mutation window instead of racing a
-/// fast capture. Never set in production; an unparseable value is ignored.
 pub(crate) fn test_delay_ms() -> Option<u64> {
     std::env::var("GLADIUS_TEST_CRITICAL_DELAY_MS")
         .ok()
@@ -579,19 +455,12 @@ pub(crate) fn test_delay_ms() -> Option<u64> {
         .filter(|ms| *ms > 0)
 }
 
-/// Apply the test-only critical-section delay when the hook is set.
 pub(crate) async fn maybe_test_delay() {
     if let Some(ms) = test_delay_ms() {
         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
     }
 }
 
-/// Does this engine implement `Emulation.setEmulatedMedia`? The pinned
-/// `chrome-headless-shell` 155 DOES, on a PAGE session (on the browser-level
-/// connection the same method answers `-32601`, which is why a capability
-/// probe must go through a session - measured on the pin). This cache only
-/// guards an engine that genuinely lacks it: the first definitive answer is
-/// cached (0 = unknown, 1 = supported, 2 = unsupported).
 static MEDIA_EMU: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 fn media_emu_known() -> Option<bool> {
@@ -608,33 +477,18 @@ fn media_emu_remember(supported: bool) {
     MEDIA_EMU.store(if supported { 1 } else { 2 }, Ordering::SeqCst);
 }
 
-/// "This engine has no such command" - the CDP error for a method that is not
-/// part of the build's protocol surface.
 fn method_missing(err: &str) -> bool {
     err.contains("-32601") || err.contains("wasn't found") || err.contains("was not found")
 }
 
-/// The explicit reset: empty media type plus an empty feature list. On an
-/// engine that implements the command this removes the emulation entirely
-/// (back to the engine/host default); it is never a "set no-preference"
-/// override, which would *change* a host that prefers reduced motion.
 fn clear_media_params() -> Value {
     json!({"media": "", "features": []})
 }
 
-/// How long the restore may take to become visible to the PAGE. Bounded: a
-/// wedged renderer must not hang a capture (the pixels are already valid, so
-/// the confirmation is warned about, never fatal).
 const RESTORE_CONFIRM_CAP: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Cadence of the confirmation probe. Small: normally the very first probe
-/// already agrees (the clear is applied by the time the reply lands), so the
-/// steady-state cost is one `Runtime.evaluate`.
 const RESTORE_CONFIRM_STEP: std::time::Duration = std::time::Duration::from_millis(10);
 
-/// Test-only hook (never set in production): drop the first N media clears,
-/// simulating a lost clear (the symptom the release gate hit). The restore
-/// confirmation is what repairs it, and the counter lets the retry succeed.
 fn test_drop_media_clears() -> u32 {
     std::env::var("GLADIUS_TEST_DROP_MEDIA_CLEAR")
         .ok()
@@ -642,10 +496,6 @@ fn test_drop_media_clears() -> u32 {
         .unwrap_or(0)
 }
 
-/// Consume one "drop the clear" credit, if any are left. Re-armed from the
-/// environment whenever it runs dry, so a harness may set the hook at any
-/// point in the process (the selftest does) and each capture gets its own
-/// drop.
 fn take_dropped_clear() -> bool {
     use std::sync::atomic::{AtomicU32, Ordering};
     static REMAINING: AtomicU32 = AtomicU32::new(0);
@@ -661,16 +511,6 @@ fn take_dropped_clear() -> bool {
         .is_ok()
 }
 
-/// Page-level view of the restored state: metrics, freeze stylesheet gone and
-/// the motion preference back to what the page reported BEFORE the capture.
-/// That last value is deliberately the baseline, not `false`: the clear
-/// returns the page to the engine/host default, and a host that asks for
-/// reduced motion (a CI runner with animations disabled reports `reduce`)
-/// reports it again afterwards - so `false` would assert something the capture
-/// neither set nor owns.
-///
-/// This is the ONLY proof that restoration is complete - a CDP reply says the
-/// agent accepted the command, not that the page has applied it.
 fn restore_probe_js() -> String {
     format!(
         "[window.innerWidth, window.innerHeight, window.devicePixelRatio, \
@@ -679,9 +519,6 @@ fn restore_probe_js() -> String {
     )
 }
 
-/// Poll the page (bounded) until it reports the pre-capture state: the
-/// viewport/dsf we read before overriding, no freeze stylesheet, and no
-/// emulated reduced-motion. Returns true when the page agrees.
 async fn confirm_restored(browser: &Browser, expect: (i64, i64, f64, bool)) -> bool {
     let (ew, eh, edpr, e_reduce) = expect;
     let expr = restore_probe_js();
@@ -705,9 +542,6 @@ async fn confirm_restored(browser: &Browser, expect: (i64, i64, f64, bool)) -> b
     }
 }
 
-/// FNV-1a 64 over `bytes`, 16 hex digits. Cheap content fingerprint: two
-/// captures of the same pixels produce the same PNG bytes and the same
-/// checksum, and any pixel change breaks it.
 pub fn checksum(bytes: &[u8]) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in bytes {
@@ -717,9 +551,6 @@ pub fn checksum(bytes: &[u8]) -> String {
     format!("{h:016x}")
 }
 
-/// The `Page.captureScreenshot` params for this capture. PNG without a clip
-/// keeps the historic key order and set exactly (`format`, then
-/// `captureBeyondViewport` for a full page, then `fromSurface`).
 fn shot_params(opts: &Options) -> Value {
     let mut p = serde_json::Map::new();
     p.insert("format".to_string(), json!(opts.format.name()));
@@ -750,8 +581,6 @@ fn decode(r: &Value, deterministic: bool, format: Format) -> Result<Capture, Str
         .decode(data.as_bytes())
         .map_err(|e| format!("screenshot: capture payload is not valid base64: {e}"))?;
     let sum = checksum(&bytes);
-    // Real decoded pixel dimensions for every encoding, read from the bytes
-    // themselves (a scale override changes these without changing the box).
     let (png_width, png_height) = image_size(&bytes, format).unwrap_or((0, 0));
     Ok(Capture {
         base64: data.to_string(),
@@ -773,8 +602,6 @@ fn decode(r: &Value, deterministic: bool, format: Format) -> Result<Capture, Str
     })
 }
 
-/// Real PNG pixel size from the IHDR chunk: signature (8) + length (4) +
-/// type (4) puts width/height at bytes 16..24, big-endian. No dependency.
 fn png_size(bytes: &[u8]) -> Option<(i64, i64)> {
     const SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     if bytes.len() < 24 || bytes[..8] != SIG || &bytes[12..16] != b"IHDR" {
@@ -785,7 +612,6 @@ fn png_size(bytes: &[u8]) -> Option<(i64, i64)> {
     Some((w, h))
 }
 
-/// JPEG dimensions from the first SOF marker (C0..CF except C4/C8/CC).
 fn jpeg_size(bytes: &[u8]) -> Option<(i64, i64)> {
     if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
         return None;
@@ -821,7 +647,6 @@ fn jpeg_size(bytes: &[u8]) -> Option<(i64, i64)> {
     None
 }
 
-/// WebP dimensions from the RIFF header's VP8X/VP8 /VP8L chunk.
 fn webp_size(bytes: &[u8]) -> Option<(i64, i64)> {
     if bytes.len() < 16 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
         return None;
@@ -856,8 +681,6 @@ fn image_size(bytes: &[u8], format: Format) -> Option<(i64, i64)> {
     }
 }
 
-/// Replay the prior device-metrics override (or clear it when there was
-/// none). Used by the restore and by its retry, so both paths are identical.
 async fn restore_metrics(browser: &Browser, prior: Option<&Value>) {
     match prior {
         Some(p) => {
@@ -883,16 +706,6 @@ async fn restore_metrics(browser: &Browser, prior: Option<&Value>) {
     }
 }
 
-/// Capture the active page. `deterministic: true` pins the conditions above
-/// and restores every override before returning (best effort: a restore
-/// failure is never reported as a capture failure - it is LOGGED, because a
-/// silent swallow would hide a page left with a stale override, and the next
-/// read-back shows the real state rather than a claim).
-///
-/// The whole capture runs under the connection's capture lock: the
-/// deterministic path mutates page-visible state (metrics override, emulated
-/// media, an injected stylesheet) and restoration must not interleave with
-/// another capture's mutations.
 pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, String> {
     let _serial = browser
         .capture_lock()
@@ -1057,14 +870,10 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
 mod tests {
     use super::png_size;
 
-    /// IHDR width/height are big-endian at bytes 16..24; the viewport fields
-    /// alone cannot tell a full-page capture's real pixel size.
     #[test]
     fn png_size_reads_ihdr_big_endian() {
         let mut png = vec![
-            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, // signature
-            0, 0, 0, 13, // IHDR length
-            b'I', b'H', b'D', b'R', // chunk type
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
         ];
         png.extend_from_slice(&640u32.to_be_bytes());
         png.extend_from_slice(&480u32.to_be_bytes());

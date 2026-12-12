@@ -1,10 +1,3 @@
-//! Audit contract for row B7.
-//!
-//! Private home for the `browser_audit` tool: a viewport matrix that measures
-//! overflow, contrast, focus-ring visibility and target size on the LIVE page.
-//! Every check carries its measurement, threshold and pass flag; there is no
-//! bare boolean and no verdict invented away from the page.
-
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -12,26 +5,16 @@ use serde_json::{json, Value};
 use crate::browser::Browser;
 use crate::tools::{check_unknown, ok_text, ToolCode, ToolErr, ToolReason};
 
-/// Row id this module owns. The stub test reads it; lib code does not.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const ROW: &str = "B7";
 
-/// The checks this row knows how to measure. An unknown name is rejected at
-/// the boundary instead of silently producing a record with no evidence.
 const CHECKS: [&str; 4] = ["overflow", "contrast", "focus", "targetSize"];
 
-/// The formula is returned with every contrast measurement so a reader can
-/// check the number without reading this source. WCAG 2.x relative luminance,
-/// sRGB channels linearised, then the lighter-over-darker ratio.
 const CONTRAST_FORMULA: &str = "WCAG 2.x: c = c8/255 per sRGB channel; \
     c_lin = c <= 0.03928 ? c/12.92 : ((c+0.055)/1.055)^2.4; \
     L = 0.2126*R_lin + 0.7152*G_lin + 0.0722*B_lin; \
     ratio = (max(L1,L2)+0.05)/(min(L1,L2)+0.05); normal text passes at >= 4.5:1";
 
-/// One read of the page returns every measurement. The page's own computed
-/// styles and boxes are the source; the engine never supplies a substitute
-/// colour or a guessed box. Text-only children are used for contrast so an
-/// ancestor's innerText does not attribute a child's colour to the parent.
 const MEASURE_JS: &str = r#"(() => {
   const d = document, de = d.documentElement, body = d.body;
   const clientWidth = de ? de.clientWidth : (body ? body.clientWidth : 0);
@@ -144,7 +127,6 @@ const MEASURE_JS: &str = r#"(() => {
     activeElementAfter: activeElementAfter});
 })()"#;
 
-/// Frozen input/output contract for row B7 (`browser_audit`).
 pub fn schema() -> Value {
     json!({
         "name": "audit",
@@ -178,9 +160,6 @@ fn invalid(prose: String, reason: ToolReason, arg: &str) -> ToolErr {
     )
 }
 
-/// Validate at the boundary: a viewport is a positive, bounded CSS width and
-/// a check is one this row can actually measure. The ceiling bounds the loop;
-/// it is recorded here where the code can show it.
 fn validate_viewports(args: &Value) -> Result<Vec<i64>, ToolErr> {
     let arr = args
         .get("viewports")
@@ -248,8 +227,6 @@ fn validate_checks(args: &Value) -> Result<Vec<String>, ToolErr> {
     }).collect()
 }
 
-/// One check record. `requested:false` still carries the measurement: every
-/// frozen key is present, and only requested checks decide the verdict.
 fn check_record(name: &str, requested: bool, observed: Value, pass: bool, note: &str) -> Value {
     json!({
         "name": name,
@@ -266,9 +243,6 @@ fn check_record(name: &str, requested: bool, observed: Value, pass: bool, note: 
     })
 }
 
-/// A requested check counts as measured only when its observation carries a
-/// real value. A null observation (no text to measure, no focus data) is not
-/// a pass: it is reported by name and fails both verdicts.
 fn observation_measured(name: &str, observed: &Value) -> bool {
     match name {
         "overflow" => {
@@ -284,8 +258,6 @@ fn observation_measured(name: &str, observed: &Value) -> bool {
     }
 }
 
-/// One viewport's two signals, kept separate: verdict is "measured and
-/// passed", measured is coverage alone.
 struct ViewportOutcome {
     verdict: &'static str,
     measured: bool,
@@ -293,8 +265,6 @@ struct ViewportOutcome {
     failed: Vec<String>,
 }
 
-/// Fold one viewport record against the requested checks. Only requested
-/// checks decide; an unmeasurable request is both unmeasured and failed.
 fn fold_viewport(record: &Value, checks: &[String]) -> ViewportOutcome {
     let mut outcome = ViewportOutcome {
         verdict: "pass",
@@ -325,8 +295,6 @@ fn fold_viewport(record: &Value, checks: &[String]) -> ViewportOutcome {
     outcome
 }
 
-/// Fold the whole matrix. A missing viewport is missing coverage too, so an
-/// incomplete matrix can never report pass at the top level.
 fn aggregate(
     viewports: &[Value],
     checks: &[String],
@@ -354,7 +322,6 @@ fn aggregate(
     )
 }
 
-/// Apply the device-metrics override, measure the page, and build one record.
 async fn measure_viewport(
     browser: &Browser,
     width: i64,
@@ -418,8 +385,6 @@ async fn measure_viewport(
     contrast["formula"] = json!(CONTRAST_FORMULA);
 
     let mut focus_obs = m.get("focus").cloned().unwrap_or(Value::Null);
-    // The restore result is part of the measurement, not a claim: every
-    // viewport names the before/after focus beside the ring it read.
     if let Some(obj) = focus_obs.as_object_mut() {
         for key in ["focusRestored", "activeElementBefore", "activeElementAfter"] {
             if let Some(v) = m.get(key) {
@@ -483,9 +448,6 @@ async fn measure_viewport(
     Ok(record)
 }
 
-/// Fold each viewport record into its typed verdict, then fold the matrix
-/// into the top-level verdict and its separate coverage signal. Pure: the
-/// tests inject records here without a browser.
 fn reply_body(mut viewports: Vec<Value>, checks: &[String], expected: usize) -> Value {
     for record in &mut viewports {
         let outcome = fold_viewport(record, checks);
@@ -497,8 +459,6 @@ fn reply_body(mut viewports: Vec<Value>, checks: &[String], expected: usize) -> 
     } else {
         format!("unmeasurable requested check(s): {}", unmeasured.join(", "))
     };
-    // Focus is restored only when every viewport restored it: one failure
-    // means the page was left focused somewhere the caller did not choose.
     let focus_restored = !viewports.is_empty()
         && viewports
             .iter()
@@ -533,16 +493,11 @@ fn reply_body(mut viewports: Vec<Value>, checks: &[String], expected: usize) -> 
     })
 }
 
-/// Dispatcher entry point for the B7 fill lane.
 pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown("browser_audit", args, &["viewports", "checks"])?;
     let viewports = validate_viewports(args)?;
     let checks = validate_checks(args)?;
 
-    // The override is connection-wide: leave the engine exactly as we found
-    // it, including when a measurement in the middle of the matrix fails.
-    // Remember the LIVE metrics too: viewport_reset only waits for a change,
-    // so a read at an intermediate width can be mistaken for a restore.
     let original = browser.viewport_readback().await.ok();
     let before = browser.viewport_override().await;
     let mut records = Vec::with_capacity(viewports.len());
@@ -622,8 +577,6 @@ mod tests {
         assert!(CONTRAST_FORMULA.contains("0.2126") && CONTRAST_FORMULA.contains("4.5"));
     }
 
-    /// Inject one viewport record in the shape the live measurement builds,
-    /// so the verdict fold can be tested without a browser.
     fn injected_viewport(observed: &[(&str, Value, bool)]) -> Value {
         let mut record = json!({"width": 800, "scrollWidth": 800});
         for (name, observation, pass) in observed {
@@ -754,13 +707,6 @@ mod tests {
         );
     }
 
-    /// Supply the fixture HTML straight to Chrome as a `data:` URL instead
-    /// of standing up a loopback HTTP server. `data:` is an allowed navigation
-    /// target and these checks read computed styles, boxes and focus from the
-    /// live document, so the same bytes are semantically equivalent without a
-    /// network round trip. Real localhost navigation stays covered by metrics,
-    /// the `tests/` integration suite and the packaged-launcher check in the
-    /// release gate; none of those are skipped.
     fn page_url(html: &str) -> String {
         const HEX: &[u8; 16] = b"0123456789ABCDEF";
         let mut url = String::from("data:text/html;charset=utf-8,");
@@ -776,8 +722,6 @@ mod tests {
         url
     }
 
-    /// Run the real tool rather than injecting a record: the restore happens
-    /// inside MEASURE_JS and has to be read back from the live page.
     async fn run_audit(browser: &crate::Browser) -> Value {
         let env = crate::tools::call(
             "audit",
@@ -874,9 +818,6 @@ mod tests {
     #[tokio::test]
     async fn audit_names_a_failed_restore() {
         let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
-        // The second control's focus handler removes the previously focused
-        // input, so the saved element is detached when the audit tries to
-        // restore it. That failure must be named, never reported as success.
         const PAGE: &str = r#"<!doctype html><html><head><title>Failed restore fixture</title><style>input:focus,button:focus{outline:2px solid #333}</style></head><body><input id="victim" type="text"><button id="remover" type="button" onfocus="var v=document.getElementById('victim'); if(v){v.remove();}">Remove</button></body></html>"#;
         let url = page_url(PAGE);
         let browser = crate::metrics::launch_and_navigate(&url).await;

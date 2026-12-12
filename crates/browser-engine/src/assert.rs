@@ -1,14 +1,3 @@
-//! Assertion contract for row B2.
-//!
-//! Private home for the `browser_assert` tool: DOM, AX, text, URL and network
-//! assertions with bounded polling, returning expected, observed, verdict,
-//! evidence and elapsed time. The AX kind reads the same
-//! `Accessibility.getFullAXTree` tree `browser_snapshot` renders; the network
-//! kind attaches to the live CDP ring the `network` tool drains, enabling that
-//! capture lazily if it is not already on (observability only, no page
-//! mutation). An empty ring is an honest false verdict with a note, never a
-//! minted true.
-
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -18,11 +7,9 @@ use crate::tools::{
     check_unknown, ok_text, optional_string_arg, typed_marker, ToolCode, ToolErr, ToolReason,
 };
 
-/// Row id this module owns. The stub test reads it; lib code does not.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const ROW: &str = "B2";
 
-/// Frozen input/output contract for row B2 (`browser_assert`).
 pub fn schema() -> Value {
     json!({
         "name": "assert",
@@ -57,9 +44,6 @@ fn invalid(prose: String, reason: ToolReason, arg: &str) -> ToolErr {
     )
 }
 
-/// Validate `network` expectation fields at the call site: a bad or missing
-/// field is a typed `invalid_args` that NAMES the field, before any browser
-/// read happens.
 fn validate_network_expected(expected: &Value) -> Result<(), ToolErr> {
     let obj = expected.as_object().ok_or_else(|| {
         invalid(
@@ -175,10 +159,6 @@ fn validate_network_expected(expected: &Value) -> Result<(), ToolErr> {
     Ok(())
 }
 
-/// Validate `expected` for every non-network kind before any browser read.
-/// An unknown key is refused rather than silently ignored: a typo such as
-/// `{"text": "zzz"}` must never degrade into an empty needle that matches
-/// everything. Network keeps its own validator at the call site.
 fn validate_expected(kind: &str, expected: &Value) -> Result<(), ToolErr> {
     match kind {
         "text" => match expected {
@@ -393,7 +373,6 @@ fn validate_expected(kind: &str, expected: &Value) -> Result<(), ToolErr> {
                 "expected",
             )),
         },
-        // `network` has its own validator at the call site; do not duplicate it.
         _ => Ok(()),
     }
 }
@@ -402,9 +381,6 @@ fn js_literal(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
 }
 
-/// A deliberately small pattern matcher: `^`/`$` anchors and `.*` wildcards,
-/// everything else literal. Bounded input and linear scanning; no regex
-/// engine, no backtracking, no unbounded compile.
 fn wildcard_match(pattern: &str, text: &str) -> bool {
     if pattern.len() > 256 || text.len() > 4096 {
         return false;
@@ -412,8 +388,6 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
     let anchored_start = pattern.starts_with('^');
     let anchored_end = pattern.ends_with('$');
     let core = pattern.trim_start_matches('^').trim_end_matches('$');
-    // Anchor-only patterns (`^`, `$`, `^$`) reduce to an empty core. An empty
-    // core matches the empty string ONLY, never every URL in the ring.
     if core.is_empty() {
         return text.is_empty();
     }
@@ -540,9 +514,6 @@ fn compare_url(expected: &Value, observed: &Value) -> Vec<Value> {
     vec![check(name, json!(want), json!(got), pass)]
 }
 
-/// The network kind reuses the url kind's matcher: a plain string is exact,
-/// caret/dollar/dot-star inside a string is a bounded wildcard, and an object
-/// picks equals / contains / matches explicitly.
 fn network_url_match(expect: &Value, actual: &str) -> bool {
     match expect {
         Value::String(s) => {
@@ -567,8 +538,6 @@ fn network_url_match(expect: &Value, actual: &str) -> bool {
     }
 }
 
-/// One captured entry against each stated field. Every check carries the real
-/// observed value; a missing status is null, never an invented 0.
 fn network_entry_matches(expected: &Value, entry: &Value) -> Vec<Value> {
     let mut checks = Vec::new();
     if let Some(u) = expected.get("url") {
@@ -598,9 +567,6 @@ fn network_entry_matches(expected: &Value, entry: &Value) -> Vec<Value> {
     checks
 }
 
-/// Attach to the live ring the network tool drains. network_get enables that
-/// capture lazily on first use if it is not already on (observability only,
-/// no page mutation); an empty ring stays empty and is reported honestly.
 async fn observe_network(browser: &Browser, expected: &Value) -> Result<Value, String> {
     let ring = browser.network_get(None, NET_CAP).await;
     let total = ring.get("total").and_then(Value::as_u64).unwrap_or(0);
@@ -645,10 +611,6 @@ async fn observe_network(browser: &Browser, expected: &Value) -> Result<Value, S
     Ok(observed)
 }
 
-/// The verdict is an aggregate: the ring must have observed at least one
-/// entry AND at least minCount entries must satisfy every stated field. The
-/// total>0 guard is what keeps an empty ring from ever passing. One check
-/// keeps the shared all(checks.pass) loop correct.
 fn compare_network(expected: &Value, observed: &Value) -> Vec<Value> {
     let min = expected
         .get("minCount")
@@ -667,8 +629,6 @@ fn compare_network(expected: &Value, observed: &Value) -> Vec<Value> {
     )]
 }
 
-/// Evaluate in the assertion's realm: a named context page session when one
-/// was resolved, the legacy active page otherwise.
 async fn eval_in(
     browser: &Browser,
     session: Option<&str>,
@@ -687,8 +647,6 @@ async fn observe_dom(
 ) -> Result<Value, String> {
     let node_fn = "function(el){var a={};var isEl=!!(el&&el.nodeType===1);if(isEl){for(var i=0;i<el.attributes.length;i++)a[el.attributes[i].name]=el.attributes[i].value;}var t=(el&&(el.innerText||el.textContent))||'';return JSON.stringify({exists:true,tag:isEl?el.tagName:(el?el.nodeName:''),text:String(t).trim(),attributes:a,count:1});}";
     if let Some(raw) = target {
-        // Snapshot nodes carry `ref: "eN"` while the prose form is `@eN`.
-        // Accept both so a ref copied from either source resolves.
         let as_ref = raw.strip_prefix('@').or_else(|| {
             let digits = raw.strip_prefix('e')?;
             (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())).then_some(raw)
@@ -770,14 +728,10 @@ async fn observe_url(browser: &Browser, session: Option<&str>) -> Result<Value, 
     Ok(json!({"url": value.as_str().unwrap_or("")}))
 }
 
-/// Collapse whitespace the way `browser_snapshot` collapses an AX name, so a
-/// name copied from a snapshot is the name an assertion compares against.
 fn ax_norm(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A double-quoted selector value with `\"` and `\\` escapes. The same rule
-/// the action tools use; an unquoted value is rejected rather than guessed.
 fn ax_unquote(s: &str) -> Option<String> {
     let inner = s.strip_prefix('"')?.strip_suffix('"')?;
     let mut out = String::with_capacity(inner.len());
@@ -799,10 +753,6 @@ fn ax_unquote(s: &str) -> Option<String> {
     Some(out)
 }
 
-/// Only the two AX selector forms an assertion needs: `role=<role>` and
-/// `role=<role>[name="<name>"]`, plus bare `name="<name>"`. Expected fields
-/// widen the filter but never replace it, so the target the caller wrote and
-/// the expectation it states must both hold.
 fn ax_target(target: Option<&str>, expected: &Value) -> (Option<String>, Option<String>) {
     let mut role = expected
         .get("role")
@@ -833,11 +783,6 @@ fn ax_target(target: Option<&str>, expected: &Value) -> (Option<String>, Option<
     (role, name)
 }
 
-/// Read the same Accessibility tree `browser_snapshot` renders, and apply the
-/// same flattening: ignored nodes and text-only roles are excluded, roles are
-/// lowercased, and names are whitespace-collapsed and capped at 80 characters.
-/// No DOM write, no synthetic AX node, no verdict minted from a tree this read
-/// did not return.
 async fn observe_ax(
     browser: &Browser,
     target: Option<&str>,
@@ -871,8 +816,6 @@ async fn observe_ax(
         if role == "statictext" || role == "inlinetextbox" {
             continue;
         }
-        // A backend DOM id is what the snapshot needs to mint a ref. An
-        // assertion mints none, so a node without one is still real evidence.
         let backend = n.get("backendDOMNodeId").and_then(|v| v.as_i64());
         let raw_name = n
             .get("name")
@@ -902,8 +845,6 @@ async fn observe_ax(
     }))
 }
 
-/// One check per stated expectation, each carrying the observed value. A
-/// target that matched nothing is an honest `exists:false`, never an error.
 fn compare_ax(expected: &Value, observed: &Value) -> Vec<Value> {
     let empty = Vec::new();
     let candidates = observed
@@ -941,7 +882,6 @@ fn compare_ax(expected: &Value, observed: &Value) -> Vec<Value> {
     checks
 }
 
-/// Dispatcher entry point for the B2 fill lane.
 pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     let started = Instant::now();
     check_unknown(
@@ -983,9 +923,6 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     }
     validate_expected(kind, &expected)?;
     let target = args.get("target").and_then(|v| v.as_str());
-    // Present-but-wrong-typed targets are refused before any browser read
-    // (`and_then(as_str)` would turn them into "absent" and assert another
-    // page, minting a verdict from the wrong document).
     let want_context = optional_string_arg("browser_assert", args, "context")?;
     let want_page = optional_string_arg("browser_assert", args, "page")?;
     let want_context = want_context.as_deref();
@@ -1012,8 +949,6 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             "target",
         ));
     }
-    // Resolved ONCE: every poll observes the same page, and a page that
-    // disappears mid-assert surfaces the failed read instead of a retarget.
     let page_ctx = match want_context {
         Some(name) => Some(
             browser
@@ -1087,9 +1022,6 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         tokio::time::sleep(remain.min(poll)).await;
     }
 
-    // The ax kind answers with the verdict string its frozen fixture expects;
-    // dom/text/url/network keep the boolean verdict their schemas expect.
-    // Either way the per-check booleans in evidence carry the same decision.
     let verdict_value = if kind == "ax" {
         json!(if verdict { "pass" } else { "fail" })
     } else {
@@ -1283,8 +1215,6 @@ mod tests {
         assert!(!note.contains("never enabled"), "stale wording: {note}");
     }
 
-    /// The crate's local-server pattern: a loopback listener plus a spawned
-    /// task that answers each request with a real 200 HTML response.
     async fn serve_200_fixture() -> (String, tokio::task::JoinHandle<()>) {
         let ln = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -1514,8 +1444,6 @@ mod tests {
 
     #[test]
     fn empty_needle_matches_everything_but_the_validator_refuses_it() {
-        // compare_text still matches mechanically: an empty needle is contained
-        // by every string. The validator, not the comparator, is what refuses it.
         let checks = compare_text(&json!({"contains": ""}), &json!({"text": "anything"}));
         assert_eq!(checks[0]["pass"], true, "an empty needle matches any text");
         assert!(validate_expected("text", &json!({"contains": ""})).is_err());

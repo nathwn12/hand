@@ -1,74 +1,22 @@
-//! The input gate: background-only by default, explicit opt-in for real input.
-//!
-//! Default contract: the server never moves the owner's pointer, injects keys
-//! into their session, steals focus or overwrites their clipboard. The owner
-//! may be playing a fullscreen game; puppet works purely in the background or
-//! says it cannot. That path is the old one: posted messages or UIA on a
-//! locked target, typed refusals otherwise.
-//!
-//! Three top-level flags buy real effects, and only on a LOCKED target:
-//!
-//! | flag | what it buys | what it cannot do |
-//! |------|--------------|-------------------|
-//! | `allow_cursor:true` | real pointer move (`SetCursorPos`/`SendInput`) for `move` and coordinate pointer verbs | never calls `SetForegroundWindow`; a point not on the target or its descendants is refused `point_not_target`; without a locked target it refuses `target_required` |
-//! | `allow_foreground:true` | `focus_window` calls `SetForegroundWindow` on the locked target | no other verb takes focus; `focus_guard:true` restores the entry foreground when it can |
-//! | `allow_clipboard:true` | one real clipboard write (`clipboard_set` CF_UNICODETEXT, `clipboard_set_image` CF_DIB) | never changes focus or pointer; `restore_clipboard:true` restores the prior text and/or image |
-//!
-//! `cursor_restore:true` (the default) restores the entry pointer after the
-//! last action of an `allow_cursor` burst, including a partial or failed one.
-//! `delivery:"sendinput"` stays refused: opt in at the top level, never
-//! per action. Every refusal is typed and happens BEFORE any input is sent.
-
 use serde_json::{Map, Value};
 
-/// `delivery:"sendinput"` or `allow_foreground:true` was asked for: the
-/// background-only policy forbids every foreground act (SendInput,
-/// SetForegroundWindow, focus, maximize) ÔÇö the owner may be playing a
-/// fullscreen game, so puppet works purely in the background or says it
-/// cannot. Nothing was sent.
 pub const NO_FOREGROUND_POLICY: &str = "no_foreground_policy";
-/// A pointer act was asked for (`move`, or a click that needs a real
-/// cursor): the background-only policy never moves the owner's pointer.
-/// Posted mouse messages to a locked target stay available. Nothing was sent.
 pub const NO_CURSOR_POLICY: &str = "no_cursor_policy";
-/// `clipboard_set` was asked for without `allow_clipboard:true`: writing
-/// would overwrite the owner's shared global clipboard (a side effect
-/// outside the target window), so the background-only policy refuses it
-/// until the caller opts in. Reads (`clipboard_get`) never need the flag.
-/// Nothing was written.
 pub const NO_CLIPBOARD_POLICY: &str = "no_clipboard_policy";
-/// A real pointer action was aimed at a screen point whose root owner is not
-/// the locked target (or one of its descendants). Names the window actually
-/// found; nothing was sent.
 pub const POINT_NOT_TARGET: &str = "point_not_target";
 pub const BACKGROUND_UNAVAILABLE: &str = "background_unavailable";
-/// An element matched, but it has no on-screen rectangle, so there is no
-/// pixel to aim at. Typed so a caller can tell it apart from "no such
-/// control" and fix it by scrolling the control into view or using invoke.
 pub const OFFSCREEN_ELEMENT: &str = "offscreen_element";
 pub const TARGET_REQUIRED: &str = "target_required";
 
-/// Which delivery path a verb takes. There is no foreground/input
-/// variant: every acting verb is background-only or refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
-    /// UIA pattern on a locked target (Invoke/Toggle/Expand/SelectionItem/
-    /// Scroll) ÔÇö no pointer, no foreground, no messages.
     Uia,
-    /// `PostMessage` to the locked hwnd (exact client coords for pointer
-    /// verbs, key messages for posted keyboard).
     Posted,
-    /// Real pointer delivery at a guarded screen point (SetCursorPos /
-    /// SendInput). Requires explicit `allow_cursor:true` AND a locked target.
     Cursor,
-    /// Explicit focus delivery (SetForegroundWindow on the locked target).
-    /// Requires `allow_foreground:true` AND a locked target.
     Foreground,
-    /// Nothing to deliver (wait, clipboard_get, wait_for).
     None,
 }
 
-/// Typed gate refusal, rendered as `"<code>: <message>"`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GateError {
     pub code: &'static str,
@@ -89,10 +37,6 @@ impl GateError {
     }
 }
 
-/// Foreground escalation was asked for (`delivery:"sendinput"` or
-/// `allow_foreground:true`): refused under the background-only policy ÔÇö
-/// the owner may be playing a fullscreen game, so puppet works purely in
-/// the background or says it cannot.
 pub(crate) fn no_foreground_policy(verb: &str) -> GateError {
     GateError {
         code: NO_FOREGROUND_POLICY,
@@ -117,14 +61,6 @@ pub(crate) fn no_cursor_policy(verb: &str) -> GateError {
     }
 }
 
-/// Overwriting the owner's global clipboard is a side effect OUTSIDE the
-/// target window (every application shares that clipboard): an unflagged
-/// write is refused under the background-only policy. The top-level
-/// `allow_clipboard:true` flag opts in to a real CF_UNICODETEXT write;
-/// reads stay free either way.
-/// The point guard's typed refusal: real pointer input would land on a
-/// different window than the one the caller locked. The actual window is
-/// named so the caller can aim again instead of guessing why nothing happened.
 pub(crate) fn point_not_target(verb: &str, x: i64, y: i64, actual: &str) -> GateError {
     GateError {
         code: POINT_NOT_TARGET,
@@ -236,28 +172,13 @@ fn background_refusal(verb: &str, why: &str) -> GateError {
     }
 }
 
-/// The flags a call carries, and whether it named a target. The flags
-/// survive in the schema so old callers get a typed refusal instead of an
-/// "unexpected keyword" error. Each flag buys exactly one real effect, and
-/// only with a locked window: `allow_cursor` unlocks pointer delivery,
-/// `allow_foreground` unlocks focus, `allow_clipboard` unlocks a write.
-/// No flag changes any other verb.
 #[derive(Clone, Copy, Debug)]
 pub struct Gate {
     pub has_target: bool,
     pub allow_foreground: bool,
     pub allow_cursor: bool,
-    /// True only when the call holds a concrete window handle. Real pointer
-    /// and focus delivery need one for the point/root-owner guard; a bare
-    /// background/hidden mode without an hwnd is not enough.
     pub has_locked_hwnd: bool,
-    /// Top-level opt-in for a real clipboard write: `clipboard_set` is
-    /// refused unless this is true. Never set by default.
     pub allow_clipboard: bool,
-    /// True only for `desktop:"hidden"`: a private desktop the server created
-    /// for one launched program. Posted keyboard to the hidden desktop stays
-    /// available (no owner session to desync there); the owner's desktop is
-    /// posted-to only with a locked target.
     pub private_desktop: bool,
 }
 
@@ -273,35 +194,21 @@ impl Gate {
         }
     }
 
-    /// Narrow the target test for real input to a concrete locked HWND.
-    /// Defaults to `has_target` so ordinary posted/UIA calls are unchanged.
     pub fn locked_hwnd(mut self, has: bool) -> Self {
         self.has_locked_hwnd = has;
         self
     }
 
-    /// Opt in to a real clipboard write for this call. No other verb reads
-    /// this flag.
     pub fn allow_clipboard(mut self, allow: bool) -> Self {
         self.allow_clipboard = allow;
         self
     }
 
-    /// Mark this call as driving a PRIVATE desktop (the server's own hidden
-    /// desktop), where posted keyboard to the launched program stays
-    /// available.
     pub fn private_desktop(mut self, private: bool) -> Self {
         self.private_desktop = private;
         self
     }
 
-    /// Decide the delivery path for one action, or refuse before acting.
-    /// Default: posted/UIA to a locked target, or a typed refusal. Real
-    /// pointer/focus delivery is a separate path, unlocked only by the
-    /// matching flag together with a concrete locked HWND.
-    ///
-    /// `has_coords`: x/y supplied. `has_element`: an element selector
-    /// supplied.
     pub fn decide(
         &self,
         verb: &str,
@@ -604,8 +511,6 @@ mod tests {
             "refusal must be typed and state nothing changed: {}",
             e.text()
         );
-        // Foreground and cursor flags never buy a write; only the clipboard
-        // flag does, and it changes no other verb.
         for gate in [g(false, true, true), g(true, true, true)] {
             assert_eq!(
                 code(gate.decide("clipboard_set", false, false)),
@@ -671,8 +576,6 @@ mod tests {
 
     #[test]
     fn flags_buy_real_input_only_with_a_locked_target() {
-        // A flag without a locked window buys nothing: the point guard needs
-        // a concrete window to aim at, and there is no foreground fallback.
         for gate in [
             g(false, false, true),
             g(false, true, false),
@@ -724,7 +627,6 @@ mod tests {
             gate.decide("focus_window", false, false),
             Ok(Delivery::Foreground)
         );
-        // Everything else is exactly the old default path.
         assert_eq!(gate.decide("type", false, false), Ok(Delivery::Posted));
         assert_eq!(gate.decide("key", false, false), Ok(Delivery::Posted));
         assert_eq!(gate.decide("hotkey", false, false), Ok(Delivery::Posted));
@@ -734,8 +636,6 @@ mod tests {
             code(gate.decide("clipboard_set", false, false)),
             Some(NO_CLIPBOARD_POLICY)
         );
-        // A lock that is only a hidden/background mode, not an HWND, cannot
-        // take real input: the guard has no window to resolve a point against.
         let no_hwnd = g(true, true, true).locked_hwnd(false);
         assert_eq!(
             code(no_hwnd.decide("move", true, false)),
@@ -750,7 +650,6 @@ mod tests {
 
     #[test]
     fn pointer_verbs_need_allow_cursor_and_a_locked_target() {
-        // Without the flag every pointer verb keeps the old refusal/post path.
         let plain = g(true, false, false);
         assert_eq!(
             code(plain.decide("move", true, false)),
@@ -762,7 +661,6 @@ mod tests {
         assert_eq!(plain.decide("drag", false, false), Ok(Delivery::Posted));
         assert_eq!(plain.decide("scroll", true, false), Ok(Delivery::Posted));
 
-        // With the flag and a lock, every coordinate pointer verb is real.
         let opted = g(true, false, true);
         for (verb, coords) in [
             ("move", true),
@@ -778,7 +676,6 @@ mod tests {
                 "{verb} with allow_cursor must be real pointer input"
             );
         }
-        // With the flag but no lock, the guard cannot run: typed refusal.
         let no_target = g(false, false, true);
         for (verb, coords) in [
             ("move", true),

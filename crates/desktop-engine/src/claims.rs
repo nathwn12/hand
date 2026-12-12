@@ -1,15 +1,3 @@
-//! The claims source.
-//!
-//! Every load-bearing claim an agent can act on is written here exactly once:
-//! the tool lines, the coordinate rule, the refusal table, the authoritative
-//! code list, the invariants and the named limits. `instructions()` is
-//! assembled from these consts, and `tests/contract_truth.rs` pins them to
-//! `tools/list` and to the source that emits them.
-//!
-//! Nothing in this module talks to Windows. A claim is a string; the code
-//! that honours it lives in `gate`, `burst`, `uia`, `shot`, `cap`, `winop`.
-
-/// The ten tools, one line each, in `tools_list_result` order.
 pub const TOOL_LINES: [(&str, &str); 10] = [
     (
         "screenshot",
@@ -50,12 +38,8 @@ pub const TOOL_LINES: [(&str, &str); 10] = [
     ),
 ];
 
-/// Which space a coordinate is in. The single rule every tool obeys.
 pub const COORD_RULE: &str = "`do` x/y under a `target` are CLIENT-area physical pixels of that window, used as given; without a target they are virtual-desktop SCREEN pixels, converted with ScreenToClient; rects from `elements` and `list_windows` are always SCREEN pixels; a screenshot image pixel maps to screen with screen_x = source.x + round((img_x + 0.5) * source.w / image.w) and the same for y";
 
-/// Every code the server can emit, one entry each. The authoritative list:
-/// a code that is not here does not exist, and a code that is here is
-/// emitted somewhere outside this file.
 pub const ERROR_CODES: &[&str] = &[
     "ambiguous_target",
     "ambiguous_window",
@@ -108,18 +92,6 @@ pub const ERROR_CODES: &[&str] = &[
     "window_minimized",
 ];
 
-/// The verb matrix, derived from `Gate::decide` (`src/gate.rs`): what each
-/// action type can be delivered as, and the code that refuses it when its
-/// precondition is missing.
-///
-/// `class` is one of `posted` (a window message to the locked target),
-/// `pattern` (a UIA pattern on the locked target), `read` (nothing is
-/// delivered), `gated` (a clipboard write with `allow_clipboard:true`),
-/// `cursor` (real pointer input with `allow_cursor:true` and a locked
-/// target, after the point guard), `foreground` (SetForegroundWindow on the
-/// locked target with `allow_foreground:true`) or `refused` (no flag
-/// unlocks it). A verb with two rows takes both paths; the `refused` row of
-/// such a verb is its element form.
 pub const REFUSALS: &[(&str, &str, &str)] = &[
     ("move", "refused", "no_cursor_policy"),
     ("move", "cursor", "target_required"),
@@ -150,7 +122,6 @@ pub const REFUSALS: &[(&str, &str, &str)] = &[
     ("retarget", "read", ""),
 ];
 
-/// The invariants (I1ÔÇôI6), as an agent reads them.
 pub const INVARIANTS: &[(&str, &str)] = &[
     (
         "I1",
@@ -178,8 +149,6 @@ pub const INVARIANTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The named limits: what this server cannot do, and the readings an agent
-/// gets wrong. A limit an agent cannot read is not a limit.
 pub const LIMITS: &[(&str, &str)] = &[
     (
         "bursts",
@@ -243,8 +212,6 @@ pub const LIMITS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The usage contract a client that has never seen this server reads first.
-/// Assembled from the consts above; no claim is typed twice.
 pub fn instructions() -> String {
     let mut s = String::new();
     s.push_str(
@@ -337,8 +304,6 @@ pub fn instructions() -> String {
 mod tests {
     use super::*;
 
-    /// The six codes from the D10 row must be registered, published in the
-    /// instructions, and unique. Without them this test is red.
     #[test]
     fn d10_codes_are_registered_and_published() {
         let required = [
@@ -366,14 +331,8 @@ mod tests {
         }
     }
 
-    /// Every error-code literal emitted by either engine must be registered.
-    /// The scan is deliberately narrow: it reads only code-bearing slots (a
-    /// `code` field, a `gate.rs` code constant, the `win_code_of` mapping or
-    /// the clipboard `wire()` tuple), so ordinary snake_case words are not
-    /// swept in. The known-set assertion at the end stops a vacuous pass.
     #[test]
     fn emitted_code_literals_are_registered() {
-        // Scanned as `code:` values, but neither is an error code.
         let not_codes: &[(&str, &str)] = &[
             ("frozen", "browser visual stable-poll verdict, not an error"),
             (
@@ -394,11 +353,10 @@ mod tests {
         let mut found = std::collections::BTreeSet::new();
         for path in &files {
             if path.ends_with("claims.rs") {
-                continue; // the registry itself, not an emitter
+                continue;
             }
             let raw = std::fs::read_to_string(path)
                 .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-            // Comments emit nothing; blank comment-only lines before scanning.
             let text = raw
                 .lines()
                 .map(|line| {
