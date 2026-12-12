@@ -1,83 +1,346 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const exe = join(here, '..', 'hand.exe');
 const manifestPath = join(here, '..', 'chromium-manifest.json');
-
-if (!existsSync(exe)) {
-  console.error(`hand-mcp: bundled binary missing at ${exe} — reinstall the package`);
-  process.exit(1);
-}
+const defaultLog = (message) => console.error(`hand-mcp: ${message}`);
 
 function fail(message) {
   console.error(`hand-mcp: ${message}`);
   process.exit(1);
 }
 
-function cacheRoot() {
-  const override = process.env.GLADIUS_CHROMIUM_CACHE;
-  if (override && override.trim()) return override.trim();
+export function cacheRoot(override) {
+  const value = override || process.env.GLADIUS_CHROMIUM_CACHE;
+  if (value && value.trim()) return value.trim();
   const local = process.env.LOCALAPPDATA;
   if (local && local.trim()) return join(local.trim(), 'gladius', 'chromium');
   return join(homedir(), 'AppData', 'Local', 'gladius', 'chromium');
 }
 
-// The zip holds chrome-headless-shell-win64/ at its root, so it must be extracted INTO the
-// versioned directory: that is the path find_chromium() checks. All output
-// below is stderr — stdout belongs to the MCP protocol.
-async function provision() {
-  let manifest;
-  try {
-    manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-  } catch (error) {
-    fail(`chromium manifest missing or unreadable at ${manifestPath}: ${error.message}`);
-  }
-  const browser = manifest && manifest.browser;
-  const asset = browser && browser.asset;
-  if (!browser || !browser.version || !asset || !asset.url || !asset.sha256 || !Number.isFinite(Number(asset.size))) {
-    fail(`chromium manifest at ${manifestPath} lacks browser.version or asset.url/sha256/size`);
-  }
-  const expectedSize = Number(asset.size);
-  const expectedHash = String(asset.sha256).toLowerCase();
-  const sha8 = expectedHash.slice(0, 8);
-  const root = cacheRoot();
-  const versioned = join(root, `${browser.version}-${sha8}`);
-  const innerRoot = browser.root || 'chrome-headless-shell-win64';
-  const exeName = innerRoot.includes('headless-shell') ? 'chrome-headless-shell.exe' : 'chrome.exe';
-  const target = join(versioned, innerRoot, exeName);
-  if (existsSync(target)) {
-    console.error(`hand-mcp: chromium already provisioned at ${target}`);
-    return;
-  }
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-  const zip = join(root, `.tmp-${sha8}.zip`);
-  const staging = join(root, `.stage-${sha8}`);
-  mkdirSync(root, { recursive: true });
-  rmSync(zip, { force: true });
-  rmSync(staging, { recursive: true, force: true });
+export async function hashFile(filePath) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
+  return hash.digest('hex');
+}
 
-  try {
-    console.error(`hand-mcp: downloading Chrome for Testing ${browser.version} from ${asset.url} (${expectedSize} bytes)`);
-    const response = await fetch(asset.url);
-    if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
-    if (!response.body) throw new Error('response has no body');
-    const declared = Number(response.headers.get('content-length'));
-    if (declared && declared !== expectedSize) {
-      throw new Error(`size mismatch: server declared ${declared} bytes, manifest expects ${expectedSize} bytes`);
+function walkFiles(rootDir) {
+  const files = new Map();
+  const dirs = [];
+  const unsafe = [];
+  const stack = [rootDir];
+  while (stack.length) {
+    const dir = stack.pop();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      const rel = full.slice(rootDir.length + 1).replaceAll('\\', '/');
+      if (entry.isSymbolicLink()) {
+        unsafe.push(rel);
+      } else if (entry.isDirectory()) {
+        dirs.push(rel);
+        stack.push(full);
+      } else if (entry.isFile()) {
+        files.set(rel, full);
+      } else {
+        unsafe.push(rel);
+      }
     }
+  }
+  return { files, dirs, unsafe };
+}
 
-    const hash = createHash('sha256');
-    const writer = createWriteStream(zip);
-    let writeError = null;
-    writer.on('error', (error) => { writeError = error; });
+export async function verifyCache(versionedDir, browser) {
+  const files = browser && browser.files;
+  if (!Array.isArray(files) || !files.length) {
+    return { ok: false, errors: [`manifest has no browser.files list; refusing to trust cached tree at ${versionedDir}`] };
+  }
+  let rootStat;
+  try {
+    rootStat = lstatSync(versionedDir);
+  } catch {
+    return { ok: false, errors: [`cache directory missing: ${versionedDir}`] };
+  }
+  if (rootStat.isSymbolicLink()) {
+    return { ok: false, errors: [`cache path is a symbolic link: ${versionedDir}; refusing to follow it`] };
+  }
+  if (!rootStat.isDirectory()) {
+    return { ok: false, errors: [`cache path is not a directory: ${versionedDir}`] };
+  }
+  const errors = [];
+  const expected = new Map();
+  for (const entry of files) {
+    if (!entry || typeof entry.name !== 'string' || !entry.name || typeof entry.sha256 !== 'string' || !Number.isFinite(Number(entry.size))) {
+      errors.push(`manifest has an invalid browser.files entry: ${JSON.stringify(entry)}`);
+      continue;
+    }
+    expected.set(entry.name.replaceAll('\\', '/'), { sha256: entry.sha256.toLowerCase(), size: Number(entry.size) });
+  }
+  const expectedDirs = new Set();
+  for (const name of expected.keys()) {
+    let parent = name.includes('/') ? name.slice(0, name.lastIndexOf('/')) : '';
+    while (parent) {
+      expectedDirs.add(parent);
+      const slash = parent.lastIndexOf('/');
+      parent = slash === -1 ? '' : parent.slice(0, slash);
+    }
+  }
+  const actual = walkFiles(versionedDir);
+  for (const rel of actual.unsafe) errors.push(`unsafe extra ${rel} in ${versionedDir} is not a regular file or directory; refusing to follow it`);
+  for (const rel of actual.dirs) {
+    if (!expectedDirs.has(rel)) errors.push(`extra directory ${rel} in ${versionedDir} is not an ancestor of any pinned manifest file`);
+  }
+  for (const rel of actual.files.keys()) {
+    if (!expected.has(rel)) errors.push(`extra file ${rel} in ${versionedDir} is not in the pinned manifest`);
+  }
+  for (const name of [...expected.keys()].sort()) {
+    const want = expected.get(name);
+    const full = actual.files.get(name);
+    if (!full) {
+      errors.push(`${name}: missing file, expected sha256 ${want.sha256} size ${want.size} bytes, actual missing`);
+      continue;
+    }
+    const actualSize = statSync(full).size;
+    if (actualSize !== want.size) {
+      errors.push(`${name}: size mismatch expected ${want.size} bytes, actual ${actualSize} bytes (expected sha256 ${want.sha256})`);
+      continue;
+    }
+    const actualHash = await hashFile(full);
+    if (actualHash !== want.sha256) {
+      errors.push(`${name}: sha256 mismatch expected ${want.sha256}, actual ${actualHash} (size ${actualSize} bytes)`);
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+function formatErrors(errors) {
+  const shown = errors.slice(0, 3).join('; ');
+  return errors.length > 3 ? `${shown}; and ${errors.length - 3} more` : shown;
+}
+
+export function provisionLockPath(root, versionedDir) {
+  return join(root, `.${basename(versionedDir)}.lock`);
+}
+
+export function tryAcquireLock(lockPath, token) {
+  mkdirSync(dirname(lockPath), { recursive: true });
+  try {
+    writeFileSync(lockPath, `${token}\n${process.pid}\n`, { flag: 'wx' });
+    return true;
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
+  }
+}
+
+function readLockState(lockPath) {
+  let raw;
+  try {
+    raw = readFileSync(lockPath);
+  } catch {
+    return null;
+  }
+  const lines = raw.toString('utf8').split(/\r?\n/);
+  if (lines.length < 2 || lines.length > 3) return null;
+  if (lines.length === 3 && lines[2] !== '') return null;
+  if (!lines[0] || !/^[1-9][0-9]*$/.test(lines[1])) return null;
+  const pid = Number(lines[1]);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  return { raw, token: lines[0], pid };
+}
+
+function isPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === 'ESRCH' || error.code === 'ERR_OUT_OF_RANGE' || error.code === 'EINVAL') return false;
+    if (error.code === 'EPERM') return true;
+    return true;
+  }
+}
+
+function restoreClaimedLock(claimPath, lockPath, options = {}) {
+  try {
+    if (existsSync(lockPath)) {
+      try { unlinkSync(claimPath); } catch {}
+      return false;
+    }
+    if (options.beforeRestore) options.beforeRestore(lockPath, claimPath);
+    if (existsSync(lockPath)) {
+      try { unlinkSync(claimPath); } catch {}
+      return false;
+    }
+    try {
+      renameSync(claimPath, lockPath);
+      return true;
+    } catch {
+      if (existsSync(lockPath)) {
+        try { unlinkSync(claimPath); } catch {}
+      }
+      return false;
+    }
+  } catch {
+    return false;
+  }
+}
+
+function ensureClaimCleaned(claimPath, lockPath) {
+  try {
+    if (!existsSync(claimPath)) return;
+    if (!existsSync(lockPath)) {
+      try {
+        renameSync(claimPath, lockPath);
+        return;
+      } catch {
+        try { unlinkSync(claimPath); } catch {}
+        return;
+      }
+    }
+    try { unlinkSync(claimPath); } catch {}
+  } catch {}
+}
+
+export function recoverStaleLock(lockPath, options = {}) {
+  const isAlive = options.isAlive || isPidAlive;
+  let snapshot;
+  try {
+    snapshot = readFileSync(lockPath);
+  } catch {
+    return false;
+  }
+  const state = readLockState(lockPath);
+  if (state) {
+    let alive;
+    try {
+      alive = isAlive(state.pid);
+    } catch {
+      return false;
+    }
+    if (alive) return false;
+  }
+  const claimPath = `${lockPath}.stale-${randomUUID()}`;
+  try {
+    renameSync(lockPath, claimPath);
+  } catch {
+    return false;
+  }
+  if (options.afterRename) {
+    try {
+      options.afterRename(lockPath, claimPath);
+    } catch {
+      restoreClaimedLock(claimPath, lockPath, options);
+      ensureClaimCleaned(claimPath, lockPath);
+      return false;
+    }
+  }
+  try {
+    let claimed;
+    try {
+      claimed = readFileSync(claimPath);
+    } catch {
+      restoreClaimedLock(claimPath, lockPath, options);
+      return false;
+    }
+    if (Buffer.compare(claimed, snapshot) !== 0) {
+      restoreClaimedLock(claimPath, lockPath, options);
+      return false;
+    }
+    unlinkSync(claimPath);
+    return true;
+  } catch {
+    restoreClaimedLock(claimPath, lockPath, options);
+    return false;
+  } finally {
+    ensureClaimCleaned(claimPath, lockPath);
+  }
+}
+
+export function releaseLock(lockPath, token, options = {}) {
+  let state;
+  try {
+    state = readLockState(lockPath);
+  } catch {
+    return false;
+  }
+  if (!state || state.token !== token || state.pid !== process.pid) return false;
+  if (options.afterRead) {
+    try {
+      options.afterRead(lockPath);
+    } catch {
+      return false;
+    }
+  }
+  const claimPath = `${lockPath}.release-${randomUUID()}`;
+  try {
+    renameSync(lockPath, claimPath);
+  } catch {
+    return false;
+  }
+  try {
+    const claimed = readLockState(claimPath);
+    if (!claimed || claimed.token !== token || claimed.pid !== process.pid) {
+      restoreClaimedLock(claimPath, lockPath, options);
+      return false;
+    }
+    unlinkSync(claimPath);
+    return true;
+  } catch {
+    restoreClaimedLock(claimPath, lockPath, options);
+    return false;
+  } finally {
+    ensureClaimCleaned(claimPath, lockPath);
+  }
+}
+
+export async function acquireLock(lockPath, options = {}) {
+  const token = options.token || randomUUID();
+  const pollMs = options.pollMs ?? 250;
+  const timeoutMs = options.timeoutMs ?? 1800000;
+  const deadline = Date.now() + timeoutMs;
+  const isAlive = options.isAlive || isPidAlive;
+  for (;;) {
+    if (tryAcquireLock(lockPath, token)) return { acquired: true, token, lockPath };
+    if (recoverStaleLock(lockPath, { isAlive }) && tryAcquireLock(lockPath, token)) {
+      return { acquired: true, token, lockPath };
+    }
+    if (options.onPoll) {
+      const result = await options.onPoll();
+      if (result !== undefined) return { acquired: false, token, lockPath, result };
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new Error(`timed out after ${timeoutMs}ms waiting for provisioning lock ${lockPath} held by another process; refusing to touch its staging, zip, lock, or cache`);
+    }
+    await sleep(Math.min(pollMs, remaining));
+  }
+}
+
+export async function downloadVerifiedZip(url, zipPath, expectedSize, expectedHash, options = {}) {
+  const fetchImpl = options.fetchImpl || fetch;
+  const log = options.log || defaultLog;
+  const response = await fetchImpl(url);
+  if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
+  if (!response.body) throw new Error('response has no body');
+  const declared = Number(response.headers.get('content-length'));
+  if (declared && declared !== expectedSize) {
+    throw new Error(`size mismatch: server declared ${declared} bytes, manifest expects ${expectedSize} bytes`);
+  }
+  const hash = createHash('sha256');
+  const writer = createWriteStream(zipPath);
+  let writeError = null;
+  writer.on('error', (error) => { writeError = error; });
+  try {
     let received = 0;
     let nextPercent = 10;
     for await (const chunk of response.body) {
@@ -90,7 +353,7 @@ async function provision() {
       if (!writer.write(chunk)) await once(writer, 'drain');
       const percent = Math.floor((received * 100) / expectedSize);
       if (percent >= nextPercent) {
-        console.error(`hand-mcp: download ${percent}% (${received}/${expectedSize} bytes)`);
+        log(`download ${percent}% (${received}/${expectedSize} bytes)`);
         nextPercent = Math.floor(percent / 10) * 10 + 10;
       }
     }
@@ -101,12 +364,149 @@ async function provision() {
     }
     const actual = hash.digest('hex');
     if (actual !== expectedHash) {
-      throw new Error(`sha256 mismatch: expected ${asset.sha256}, got ${actual}`);
+      throw new Error(`sha256 mismatch: expected ${expectedHash}, got ${actual}`);
     }
-    console.error(`hand-mcp: sha256 verified ${actual} (${received} bytes)`);
+    log(`sha256 verified ${actual} (${received} bytes)`);
+  } catch (error) {
+    writer.destroy();
+    if (!writer.closed) await once(writer, 'close').catch(() => {});
+    throw error;
+  }
+}
 
-    const tar = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
-    mkdirSync(staging, { recursive: true });
+export function cleanupProvision(state, log = defaultLog) {
+  const errors = [];
+  const steps = [
+    ['staging', () => { if (state.staging) rmSync(state.staging, { recursive: true, force: true }); }],
+    ['zip', () => { if (state.zip) rmSync(state.zip, { force: true }); }],
+    ['lock', () => {
+      if (!state.lock) return;
+      if (!releaseLock(state.lock.lockPath, state.lock.token)) throw new Error('lock was not owned by this provisioner or is already gone');
+    }],
+  ];
+  for (const [name, run] of steps) {
+    try {
+      run();
+    } catch (error) {
+      errors.push({ step: name, error });
+    }
+  }
+  if (errors.length) {
+    try {
+      for (const { step, error } of errors) log(`cleanup warning: failed to clean ${step}: ${error.message}`);
+    } catch {}
+  }
+  return errors;
+}
+
+function isValidPathSegment(segment) {
+  return typeof segment === 'string' && segment.length > 0 && segment !== '.' && segment !== '..' &&
+    !segment.includes('/') && !segment.includes('\\') && !segment.includes('\0') && !segment.startsWith('.');
+}
+
+function isValidBrowserRoot(root) {
+  if (typeof root !== 'string' || !root || root.includes('\0')) return false;
+  if (/^[\\/]/.test(root) || /^[A-Za-z]:/.test(root)) return false;
+  return root.split(/[\\/]+/).every(isValidPathSegment);
+}
+
+// The zip holds chrome-headless-shell-win64/ at its root, so it must be extracted INTO the
+// versioned directory: that is the path find_chromium() checks. All output
+// below is stderr — stdout belongs to the MCP protocol.
+export async function provision(options = {}) {
+  const log = options.log || defaultLog;
+  let manifest = options.manifest;
+  if (!manifest) {
+    const sourcePath = options.manifestPath || manifestPath;
+    try {
+      manifest = JSON.parse(await readFile(sourcePath, 'utf8'));
+    } catch (error) {
+      throw new Error(`chromium manifest missing or unreadable at ${sourcePath}: ${error.message}`);
+    }
+  }
+  const browser = manifest && manifest.browser;
+  const asset = browser && browser.asset;
+  if (!browser || !browser.version || !asset || !asset.url || !asset.sha256 || !Number.isFinite(Number(asset.size))) {
+    throw new Error(`chromium manifest lacks browser.version or asset.url/sha256/size`);
+  }
+  if (!isValidPathSegment(browser.version)) {
+    throw new Error(`invalid browser.version in manifest: ${JSON.stringify(browser.version)}; refusing filesystem and network effects`);
+  }
+  const innerRoot = browser.root || 'chrome-headless-shell-win64';
+  if (!isValidBrowserRoot(innerRoot)) {
+    throw new Error(`invalid browser.root in manifest: ${JSON.stringify(browser.root)}; refusing filesystem and network effects`);
+  }
+  if (typeof asset.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(asset.sha256)) {
+    throw new Error(`invalid asset.sha256 in manifest: ${JSON.stringify(asset.sha256)}; refusing filesystem and network effects`);
+  }
+  const expectedSize = Number(asset.size);
+  const expectedHash = String(asset.sha256).toLowerCase();
+  const sha8 = expectedHash.slice(0, 8);
+  const root = options.cacheRoot || options.root || cacheRoot();
+  const versioned = join(root, `${browser.version}-${sha8}`);
+  const exeName = innerRoot.includes('headless-shell') ? 'chrome-headless-shell.exe' : 'chrome.exe';
+  const target = join(versioned, innerRoot, exeName);
+
+  if (existsSync(versioned)) {
+    const check = await verifyCache(versioned, browser);
+    if (check.ok) {
+      log(`chromium already provisioned at ${target}`);
+      return { target, versioned, reused: true };
+    }
+    throw new Error(`cached chromium at ${versioned} failed verification; refusing to reuse or delete it: ${formatErrors(check.errors)}`);
+  }
+
+  mkdirSync(root, { recursive: true });
+  const lockPath = provisionLockPath(root, versioned);
+  let lock = null;
+  let zip = null;
+  let staging = null;
+  let seenVersionedSig = null;
+  let primaryError = null;
+  try {
+    const obtained = await acquireLock(lockPath, {
+      token: options.lockToken,
+      pollMs: options.lockPollMs,
+      timeoutMs: options.lockTimeoutMs,
+      isAlive: options.lockIsAlive,
+      onPoll: async () => {
+        if (!existsSync(versioned)) return undefined;
+        const sig = String(statSync(versioned).mtimeMs);
+        if (sig === seenVersionedSig) return undefined;
+        seenVersionedSig = sig;
+        const check = await verifyCache(versioned, browser);
+        if (check.ok) return { target, versioned, reused: true };
+        if (!existsSync(lockPath)) {
+          throw new Error(`cached chromium at ${versioned} failed verification; refusing to reuse or delete it: ${formatErrors(check.errors)}`);
+        }
+        return undefined;
+      },
+    });
+    if (!obtained.acquired) {
+      log(`chromium already provisioned at ${target}`);
+      return obtained.result;
+    }
+    lock = obtained;
+
+    if (existsSync(versioned)) {
+      const check = await verifyCache(versioned, browser);
+      if (check.ok) {
+        log(`chromium already provisioned at ${target}`);
+        return { target, versioned, reused: true };
+      }
+      throw new Error(`cached chromium at ${versioned} failed verification; refusing to reuse or delete it: ${formatErrors(check.errors)}`);
+    }
+
+    zip = join(root, `.tmp-${sha8}-${process.pid}-${randomUUID().slice(0, 8)}.zip`);
+    staging = mkdtempSync(join(root, `.stage-${sha8}-`));
+    log(`downloading Chrome for Testing ${browser.version} from ${asset.url} (${expectedSize} bytes)`);
+    try {
+      await downloadVerifiedZip(asset.url, zip, expectedSize, expectedHash, { fetchImpl: options.fetchImpl, log });
+    } catch (error) {
+      throw new Error(`chromium provisioning failed from ${asset.url}: ${error.message}. The engine can also use an existing binary via GLADIUS_CHROMIUM.`);
+    }
+
+    const tar = options.tarPath || join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
     const extraction = spawnSync(tar, ['-xf', zip, '-C', staging], { stdio: ['ignore', 'inherit', 'inherit'] });
     if (extraction.error || extraction.status !== 0) {
       throw new Error(`tar extraction failed: ${extraction.error ? extraction.error.message : 'exit ' + extraction.status}`);
@@ -114,46 +514,88 @@ async function provision() {
     if (!existsSync(join(staging, innerRoot, exeName))) {
       throw new Error(`extraction did not produce ${innerRoot}/${exeName} under ${staging}`);
     }
-    if (existsSync(versioned)) {
-      rmSync(staging, { recursive: true, force: true });
-      if (!existsSync(target)) throw new Error(`cache directory ${versioned} exists but has no ${innerRoot}/${exeName}`);
-    } else {
-      renameSync(staging, versioned);
+    const stagedCheck = await verifyCache(staging, browser);
+    if (!stagedCheck.ok) {
+      throw new Error(`extracted chromium failed verification; refusing to provision it: ${formatErrors(stagedCheck.errors)}`);
     }
-    rmSync(zip, { force: true });
-    console.error(`hand-mcp: extracted Chrome for Testing ${browser.version} into ${versioned}`);
+    if (existsSync(versioned)) {
+      const existing = await verifyCache(versioned, browser);
+      if (!existing.ok) {
+        throw new Error(`cache directory ${versioned} exists but failed verification; refusing to overwrite or delete it: ${formatErrors(existing.errors)}`);
+      }
+      log(`chromium already provisioned at ${target}`);
+      return { target, versioned, reused: true };
+    }
+    renameSync(staging, versioned);
+    staging = null;
+    log(`extracted Chrome for Testing ${browser.version} into ${versioned}`);
+    return { target, versioned, reused: false };
   } catch (error) {
-    rmSync(zip, { force: true });
-    rmSync(staging, { recursive: true, force: true });
-    fail(`chromium provisioning failed from ${asset.url}: ${error.message}. The engine can also use an existing binary via GLADIUS_CHROMIUM.`);
+    primaryError = error;
+    throw error;
+  } finally {
+    const cleanupErrors = cleanupProvision({ staging, zip, lock }, log);
+    if (cleanupErrors.length && !primaryError) {
+      const lockError = cleanupErrors.find(({ step }) => step === 'lock');
+      if (lockError) {
+        throw new Error(`lock cleanup failed for ${lockPath}: ${lockError.error.message}; a leftover provisioning lock may block future provisioning: ${lockPath}`);
+      }
+      const firstCleanupError = cleanupErrors[0];
+      throw new Error(`provision cleanup failed: ${firstCleanupError.step} cleanup failed: ${firstCleanupError.error.message}`);
+    }
   }
 }
 
-const args = process.argv.slice(2);
-if (args[0] === 'provision') {
-  await provision();
-  process.exit(0);
-}
-
-const mcpMode = !args.length || args[0] === 'mcp';
-if (mcpMode && !(process.env.GLADIUS_CHROMIUM || '').trim() && process.env.HAND_SKIP_PROVISION !== '1') {
-  await provision();
-}
-
-const child = spawn(exe, args.length ? args : ['mcp'], { stdio: 'inherit' });
-
-child.on('error', (error) => {
-  console.error(`hand-mcp: could not start the bundled binary: ${error.message}`);
-  process.exit(1);
-});
-child.on('exit', (code, signal) => {
-  if (signal) {
-    console.error(`hand-mcp: terminated by ${signal}`);
+async function main() {
+  if (!existsSync(exe)) {
+    console.error(`hand-mcp: bundled binary missing at ${exe} — reinstall the package`);
     process.exit(1);
   }
-  process.exit(code ?? 1);
-});
+  const args = process.argv.slice(2);
+  if (args[0] === 'provision') {
+    try {
+      await provision();
+    } catch (error) {
+      fail(error.message);
+    }
+    process.exit(0);
+  }
 
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => child.kill(signal));
+  const mcpMode = !args.length || args[0] === 'mcp';
+  if (mcpMode && !(process.env.GLADIUS_CHROMIUM || '').trim() && process.env.HAND_SKIP_PROVISION !== '1') {
+    try {
+      await provision();
+    } catch (error) {
+      fail(error.message);
+    }
+  }
+
+  const child = spawn(exe, args.length ? args : ['mcp'], { stdio: 'inherit' });
+
+  child.on('error', (error) => {
+    console.error(`hand-mcp: could not start the bundled binary: ${error.message}`);
+    process.exit(1);
+  });
+  child.on('exit', (code, signal) => {
+    if (signal) {
+      console.error(`hand-mcp: terminated by ${signal}`);
+      process.exit(1);
+    }
+    process.exit(code ?? 1);
+  });
+
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => child.kill(signal));
+  }
 }
+
+function isDirectCli() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(resolve(process.argv[1])).toLowerCase() === realpathSync(fileURLToPath(import.meta.url)).toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectCli()) await main();

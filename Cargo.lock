@@ -67,6 +67,7 @@ dependencies = [
  "mjpeg-avi",
  "reqwest",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tokio-tungstenite",

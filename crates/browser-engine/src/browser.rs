@@ -4,7 +4,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     Arc, Mutex,
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -211,8 +211,8 @@ struct Shared {
     /// the same time so nothing reuses them. `Browser::shared` reads it to
     /// relaunch an owned engine once (S2.1).
     dead: AtomicBool,
-    /// Does this connection own its engine? True only for the owned
-    /// Chromium launch; an engine attached with `GLADIUS_CDP_URL` is never
+    /// Does this connection own its engine? True only for an owned launch
+    /// (Chromium or Obscura); an engine attached with `GLADIUS_CDP_URL` is never
     /// gladius's to restart, so a transport death there says so instead of
     /// relaunching (S2.1).
     owned: AtomicBool,
@@ -370,6 +370,13 @@ enum Engine {
         /// would make the sweep fail.
         _profile: ProfileDir,
     },
+    /// Owned Obscura: hand reaps only this child; no profile exists to sweep.
+    OwnedObscura {
+        child: Box<tokio::process::Child>,
+        pid: u32,
+        #[cfg(windows)]
+        _job: Option<std::os::windows::io::OwnedHandle>,
+    },
     Attached {
         cdp_url: String,
     },
@@ -422,12 +429,13 @@ pub fn cdp_url_override() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Engine name for the initialize response: `external-cdp` when an explicit
-/// `GLADIUS_CDP_URL` attaches to an external engine, otherwise the owned
-/// `chromium` launch (the default and the only launchable engine).
+/// Engine name for the initialize response: attach beats the owned Obscura
+/// opt-in, which beats the owned `chromium` default.
 pub fn backend_name() -> String {
     if cdp_url_override().is_some() {
         "external-cdp".to_string()
+    } else if obscura_selected() {
+        "obscura".to_string()
     } else {
         "chromium".to_string()
     }
@@ -1238,9 +1246,12 @@ impl Browser {
         }
         let corpse_owned = {
             let guard = self.state.lock().await;
-            guard
-                .as_ref()
-                .map(|inner| matches!(&inner.engine, Engine::Owned { .. }))
+            guard.as_ref().map(|inner| {
+                matches!(
+                    &inner.engine,
+                    Engine::Owned { .. } | Engine::OwnedObscura { .. }
+                )
+            })
         };
         match corpse_owned {
             Some(false) => {
@@ -1312,7 +1323,7 @@ impl Browser {
         self.generation.fetch_add(1, Ordering::SeqCst);
         let shared = inner.shared.clone();
         let owned_pid: Option<u32> = match &inner.engine {
-            Engine::Owned { pid, .. } => Some(*pid),
+            Engine::Owned { pid, .. } | Engine::OwnedObscura { pid, .. } => Some(*pid),
             Engine::Attached { .. } => None,
         };
         *self.pid.lock().unwrap() = owned_pid;
@@ -2352,6 +2363,35 @@ impl Browser {
                         err_eprintln!("ESWEEP", "[gladius] close: profile sweep failed: {e}");
                         return Err(e);
                     }
+                }
+                Engine::OwnedObscura {
+                    #[cfg(windows)]
+                        _job: job,
+                    mut child,
+                    pid,
+                } => {
+                    reader.abort();
+                    let _ = child.start_kill();
+                    let exited = tokio::time::timeout(Duration::from_secs(2), child.wait())
+                        .await
+                        .map(|r| r.is_ok())
+                        .unwrap_or(false);
+                    #[cfg(windows)]
+                    let job_cover = job.is_some();
+                    #[cfg(not(windows))]
+                    let job_cover = true;
+                    if !exited || !job_cover {
+                        #[cfg(windows)]
+                        if !job_cover {
+                            debug_eprintln!(
+                                "[gladius] close: no job cover (assignment failed at launch); forcing kill_tree fallback for pid {pid}"
+                            );
+                        }
+                        kill_tree_bounded(pid).await;
+                        let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+                    }
+                    #[cfg(windows)]
+                    drop(job);
                 }
                 Engine::Attached { cdp_url } => {
                     if let Some(sid) = shared.session.lock().await.clone() {
@@ -4772,8 +4812,8 @@ fn headed_unsupported_error() -> String {
 
 /// Launch dispatcher: a headed request fails closed (no headed path exists);
 /// `GLADIUS_CDP_URL` set means attach to the external engine instead of
-/// launching; anything else launches the owned Chromium
-/// (`launch_owned_chromium`, the default and only launch path).
+/// launching; an explicit Obscura opt-in launches owned Obscura; anything
+/// else launches the owned Chromium (`launch_owned_chromium`, the default).
 async fn launch(excluded_contexts: Arc<Mutex<HashMap<String, String>>>) -> Result<Inner, String> {
     if headed_requested() {
         return Err(headed_unsupported_error());
@@ -4781,6 +4821,9 @@ async fn launch(excluded_contexts: Arc<Mutex<HashMap<String, String>>>) -> Resul
     backend_caps()?;
     if let Some(raw) = cdp_url_override() {
         return attach(&raw, excluded_contexts).await;
+    }
+    if obscura_selected() {
+        return launch_owned_obscura(excluded_contexts).await;
     }
     launch_owned_chromium(excluded_contexts).await
 }
@@ -4796,6 +4839,368 @@ const CHROMIUM_ENV: &str = "GLADIUS_CHROMIUM";
 const CHROMIUM_CACHE_ENV: &str = "GLADIUS_CHROMIUM_CACHE";
 /// Zip-relative path of the chrome-headless-shell binary inside the versioned cache dir.
 const CHROMIUM_EXE_REL: &str = "chrome-headless-shell-win64/chrome-headless-shell.exe";
+/// Pinned Obscura version (keep in lockstep with `scripts/obscura-manifest.json`).
+const PINNED_OBSCURA_VERSION: &str = "0.2.7";
+/// First 8 hex chars of the pinned Obscura zip sha256 (same lockstep as above).
+const PINNED_OBSCURA_ZIP_SHORT8: &str = "be983b66";
+/// Env override for the explicit Obscura binary path (also the Obscura opt-in).
+const OBSCURA_ENV: &str = "GLADIUS_OBSCURA_EXE";
+/// Env override for the Obscura cache root (also an Obscura opt-in).
+const OBSCURA_CACHE_ENV: &str = "GLADIUS_OBSCURA_CACHE";
+const OBSCURA_EXE_NAME: &str = "obscura.exe";
+const OBSCURA_MANIFEST: &str = "crates/browser-engine/scripts/obscura-manifest.json";
+/// Pinned Obscura file entries (name, sha256, size); keep in lockstep with
+/// the files array in scripts/obscura-manifest.json (drift-tested).
+const OBSCURA_PINNED_FILES: &[(&str, &str, u64)] = &[
+    (
+        "obscura-worker.exe",
+        "c00afa8372820e114c0736e8e8d949e0884da28ec8718e9d422057951f2bc110",
+        73161728,
+    ),
+    (
+        "obscura.exe",
+        "34555bac6fd0e0bbeccea052bf94894896a11cc81d4bf45eee7e4deb56238dea",
+        79393280,
+    ),
+    (
+        "vcruntime140.dll",
+        "d1f4225df2cd877dbf130d5668a021dce3f94118455ff5ec952061c30afc9ce7",
+        178616,
+    ),
+    (
+        "vcruntime140_1.dll",
+        "a7146c08f89fe5b04541ab507cdb59ff7b44534d4ba3c668a426c6450a03434e",
+        50112,
+    ),
+];
+
+fn obscura_pin_for(name: &str) -> Option<(&'static str, u64)> {
+    OBSCURA_PINNED_FILES
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, sha, size)| (*sha, *size))
+}
+
+/// Verify one file against a pinned (sha256, size) pair: size first, then
+/// a streamed SHA-256. Any unreadable file or mismatch is a typed refusal
+/// naming the pin and the manifest; there is no partial pass.
+fn verify_obscura_pin(
+    path: &std::path::Path,
+    expected_sha256: &str,
+    expected_size: u64,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let refuse_read = |e: std::io::Error| {
+        format!(
+            "obscura integrity refused: cannot read {} for pinned verification \
+             (sha256={expected_sha256} size={expected_size} pinned in {OBSCURA_MANIFEST}): {e}",
+            path.display()
+        )
+    };
+    let mut f = std::fs::File::open(path).map_err(&refuse_read)?;
+    let len = f.metadata().map_err(&refuse_read)?.len();
+    if len != expected_size {
+        return Err(format!(
+            "obscura integrity refused: {} size {len} != pinned size {expected_size} \
+             (sha256={expected_sha256} pinned in {OBSCURA_MANIFEST})",
+            path.display()
+        ));
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = f.read(&mut buf).map_err(&refuse_read)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let mut got = String::with_capacity(64);
+    for b in hasher.finalize() {
+        got.push_str(&format!("{b:02x}"));
+    }
+    if got != expected_sha256.to_ascii_lowercase() {
+        return Err(format!(
+            "obscura integrity refused: {} sha256 {got} != pinned sha256 {expected_sha256} \
+             (size {expected_size} pinned in {OBSCURA_MANIFEST})",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Verify every pinned sibling (worker and DLLs) beside a cache candidate.
+/// A missing or tampered sibling refuses the whole cache entry.
+fn verify_obscura_siblings(dir: &std::path::Path) -> Result<(), String> {
+    for (name, sha, size) in OBSCURA_PINNED_FILES {
+        verify_obscura_pin(&dir.join(name), sha, *size)?;
+    }
+    Ok(())
+}
+
+/// File identity captured through a held handle at verification time:
+/// size, SHA-256, modification time, and the platform file identifier
+/// where std exposes one (Unix dev+ino; Windows creation time).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ObscuraFileIdentity {
+    size: u64,
+    sha256: String,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(windows)]
+    creation_time: u64,
+}
+
+fn obscura_identity_from(
+    file: &mut std::fs::File,
+    path: &std::path::Path,
+) -> Result<ObscuraFileIdentity, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+    let refuse = |e: std::io::Error| {
+        format!(
+            "obscura integrity refused: cannot read {} for pinned verification \
+             (pinned in {OBSCURA_MANIFEST}): {e}",
+            path.display()
+        )
+    };
+    file.seek(SeekFrom::Start(0)).map_err(&refuse)?;
+    let md = file.metadata().map_err(&refuse)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf).map_err(&refuse)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let mut sha256 = String::with_capacity(64);
+    for b in hasher.finalize() {
+        sha256.push_str(&format!("{b:02x}"));
+    }
+    let mut identity = ObscuraFileIdentity {
+        size: md.len(),
+        sha256,
+        modified: md.modified().ok(),
+        ..Default::default()
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        identity.dev = md.dev();
+        identity.ino = md.ino();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        identity.creation_time = md.creation_time();
+    }
+    Ok(identity)
+}
+
+fn capture_obscura_identity(
+    file: &mut std::fs::File,
+    path: &std::path::Path,
+) -> Result<ObscuraFileIdentity, String> {
+    obscura_identity_from(file, path)
+}
+
+/// Re-verify both the held handle and the path still name the captured
+/// file: the handle must hash identically, and a fresh open at the path
+/// must match size, hash, and file identity. Any change refuses.
+fn recheck_obscura_identity(
+    file: &mut std::fs::File,
+    path: &std::path::Path,
+    expected: &ObscuraFileIdentity,
+) -> Result<(), String> {
+    let changed = |got: &ObscuraFileIdentity| {
+        format!(
+            "obscura integrity refused: {} changed after verification \
+             (size {} sha256={} != verified size {} sha256={}; pinned in {OBSCURA_MANIFEST})",
+            path.display(),
+            got.size,
+            got.sha256,
+            expected.size,
+            expected.sha256
+        )
+    };
+    let held = obscura_identity_from(file, path)?;
+    if &held != expected {
+        return Err(changed(&held));
+    }
+    let mut at_path_file = std::fs::File::open(path).map_err(|e| {
+        format!(
+            "obscura integrity refused: cannot read {} for pinned verification \
+             (sha256={} size={} pinned in {OBSCURA_MANIFEST}): {e}",
+            path.display(),
+            expected.sha256,
+            expected.size
+        )
+    })?;
+    let at_path = obscura_identity_from(&mut at_path_file, path)?;
+    if &at_path != expected {
+        return Err(changed(&at_path));
+    }
+    Ok(())
+}
+
+/// A verified obscura.exe with its file held open from verification until
+/// spawn, so the handle hashed is the handle kept alive across spawn.
+struct VerifiedObscuraExe {
+    path: std::path::PathBuf,
+    file: std::fs::File,
+    identity: ObscuraFileIdentity,
+}
+
+impl VerifiedObscuraExe {
+    fn reverify_before_spawn(&mut self) -> Result<(), String> {
+        recheck_obscura_identity(&mut self.file, &self.path, &self.identity)?;
+        let (pin_sha, pin_size) =
+            obscura_pin_for(OBSCURA_EXE_NAME).expect("pinned obscura.exe entry");
+        if self.identity.sha256 != pin_sha.to_ascii_lowercase() || self.identity.size != pin_size {
+            return Err(format!(
+                "obscura integrity refused: {} changed after verification \
+                 (size {} sha256={} != pinned size {pin_size} sha256={pin_sha}; \
+                 pinned in {OBSCURA_MANIFEST})",
+                self.path.display(),
+                self.identity.size,
+                self.identity.sha256
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Open and verify the pinned obscura.exe, hashing through the handle
+/// that is then held in the returned value. The file name must be the
+/// pinned exe name; any other pinned name is refused as the main exe.
+fn open_verified_obscura(path: &std::path::Path) -> Result<VerifiedObscuraExe, String> {
+    let (exe_sha, exe_size) = obscura_pin_for(OBSCURA_EXE_NAME).expect("pinned obscura.exe entry");
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if name != OBSCURA_EXE_NAME {
+        return Err(format!(
+            "obscura integrity refused: {} is not the pinned {OBSCURA_EXE_NAME} \
+             (sha256={exe_sha} size={exe_size} pinned in {OBSCURA_MANIFEST})",
+            path.display()
+        ));
+    }
+    let mut file = std::fs::File::open(path).map_err(|e| {
+        format!(
+            "obscura integrity refused: cannot read {} for pinned verification \
+             (sha256={exe_sha} size={exe_size} pinned in {OBSCURA_MANIFEST}): {e}",
+            path.display()
+        )
+    })?;
+    let identity = obscura_identity_from(&mut file, path)?;
+    if identity.size != exe_size {
+        return Err(format!(
+            "obscura integrity refused: {} size {} != pinned size {exe_size} \
+             (sha256={exe_sha} pinned in {OBSCURA_MANIFEST})",
+            path.display(),
+            identity.size
+        ));
+    }
+    if identity.sha256 != exe_sha.to_ascii_lowercase() {
+        return Err(format!(
+            "obscura integrity refused: {} sha256 {} != pinned sha256 {exe_sha} \
+             (size {exe_size} pinned in {OBSCURA_MANIFEST})",
+            path.display(),
+            identity.sha256
+        ));
+    }
+    Ok(VerifiedObscuraExe {
+        path: path.to_path_buf(),
+        file,
+        identity,
+    })
+}
+
+/// Pinned loopback-bind proof for the pinned Obscura build, reproduced
+/// from the pin-matching obscura.exe itself: `serve --help` shows
+/// `--host <HOST>` defaulting to 127.0.0.1, and a live run with
+/// `serve --host 127.0.0.1 --port <PORT>` listened only on
+/// 127.0.0.1:<PORT> with no main window. The fixture captures live in
+/// tests/fixtures/obscura/ and the binding test there ties these
+/// constants to that recorded evidence; the exe SHA must stay equal to
+/// the obscura.exe pin in the table above.
+const OBSCURA_VERIFIED_HOST_FLAG: &str = "--host";
+const OBSCURA_VERIFIED_HOST_VALUE: &str = "127.0.0.1";
+const OBSCURA_VERIFIED_SERVE_HELP_FRAGMENT: &str = "--host <HOST>\n          [default: 127.0.0.1]";
+const OBSCURA_VERIFIED_EXE_SHA256: &str =
+    "34555bac6fd0e0bbeccea052bf94894896a11cc81d4bf45eee7e4deb56238dea";
+/// Bind flags proven to mean loopback-only: the single pinned host flag,
+/// recognised only in its pinned space form with the pinned value.
+const OBSCURA_VERIFIED_BIND_FLAGS: &[&str] = &[OBSCURA_VERIFIED_HOST_FLAG];
+/// Flags that widen the listen or file surface and must never be passed.
+const OBSCURA_FORBIDDEN_FLAGS: &[&str] = &["--allow-private-network", "--allow-file-access"];
+
+fn obscura_bind_evidence_pinned() -> bool {
+    let pin_matches = obscura_pin_for(OBSCURA_EXE_NAME)
+        .map(|(sha, _)| sha == OBSCURA_VERIFIED_EXE_SHA256)
+        .unwrap_or(false);
+    pin_matches
+        && OBSCURA_VERIFIED_HOST_VALUE == "127.0.0.1"
+        && OBSCURA_VERIFIED_SERVE_HELP_FRAGMENT.contains(OBSCURA_VERIFIED_HOST_FLAG)
+        && OBSCURA_VERIFIED_SERVE_HELP_FRAGMENT.contains(OBSCURA_VERIFIED_HOST_VALUE)
+}
+
+/// Proven only by the exact pinned shape: precisely one `--host` token
+/// whose next token is the pinned loopback value, no `--host=` token of
+/// any value, and no forbidden flag in any token.
+fn obscura_loopback_bind_proven(argv: &[String]) -> bool {
+    if argv.iter().any(|a| {
+        OBSCURA_FORBIDDEN_FLAGS
+            .iter()
+            .any(|f| a == f || a.strip_prefix(f).is_some_and(|rest| rest.starts_with('=')))
+    }) {
+        return false;
+    }
+    if argv.iter().any(|a| a.starts_with("--host=")) {
+        return false;
+    }
+    let host_positions: Vec<usize> = argv
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| OBSCURA_VERIFIED_BIND_FLAGS.contains(&a.as_str()))
+        .map(|(i, _)| i)
+        .collect();
+    host_positions.len() == 1
+        && argv
+            .get(host_positions[0] + 1)
+            .map(|v| v == OBSCURA_VERIFIED_HOST_VALUE)
+            .unwrap_or(false)
+}
+
+/// Pre-spawn gate: launch is refused unless the pinned bind evidence is
+/// intact and argv carries exactly the pinned space-form loopback host.
+/// Any other host value, form, duplication, or forbidden flag refuses.
+fn obscura_launch_preflight(argv: &[String]) -> Result<(), String> {
+    if !obscura_bind_evidence_pinned() {
+        return Err(format!(
+            "obscura bind refused: pinned loopback bind evidence drifted for \
+             pinned Obscura {PINNED_OBSCURA_VERSION} (pinned obscura.exe \
+             sha256={OBSCURA_VERIFIED_EXE_SHA256} in {OBSCURA_MANIFEST}); \
+             refusing to spawn an engine whose listen interface cannot be \
+             proven loopback-only"
+        ));
+    }
+    if obscura_loopback_bind_proven(argv) {
+        return Ok(());
+    }
+    Err(format!(
+        "obscura bind refused: argv does not carry the pinned verified \
+         loopback bind `{OBSCURA_VERIFIED_HOST_FLAG} {OBSCURA_VERIFIED_HOST_VALUE}` \
+         (exactly once, space form; pinned obscura.exe \
+         sha256={OBSCURA_VERIFIED_EXE_SHA256} in {OBSCURA_MANIFEST}; never \
+         --allow-private-network or --allow-file-access); refusing to spawn \
+         an engine whose listen interface cannot be proven loopback-only"
+    ))
+}
 
 /// Owned Chromium resolution: an explicit `GLADIUS_CHROMIUM` path wins when
 /// set and non-blank (must be a file), else the pinned build under the owned
@@ -4843,6 +5248,90 @@ pub(crate) fn find_chromium() -> Result<std::path::PathBuf, String> {
          the pinned browser",
         cand.display()
     ))
+}
+
+/// Obscura is opt-in only: either Obscura env var set (non-blank) selects it.
+fn obscura_selected() -> bool {
+    [OBSCURA_ENV, OBSCURA_CACHE_ENV].iter().any(|k| {
+        std::env::var(k)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+    })
+}
+
+/// Owned Obscura resolution: an explicit `GLADIUS_OBSCURA_EXE` path wins when
+/// set and non-blank (must be a file), else the pinned build under the owned
+/// cache root (`GLADIUS_OBSCURA_CACHE` when set, otherwise
+/// `%LOCALAPPDATA%\gladius\obscura\<version>-<zip-sha8>\obscura.exe`). A missing
+/// browser is a typed refusal naming `GLADIUS_OBSCURA_EXE` and the pinned
+/// manifest: never a silent fallback to any ambient Obscura path.
+fn find_verified_obscura() -> Result<VerifiedObscuraExe, String> {
+    if let Ok(p) = std::env::var(OBSCURA_ENV) {
+        if !p.trim().is_empty() {
+            let cand = std::path::PathBuf::from(p.trim());
+            if cand.is_file() {
+                let verified = open_verified_obscura(&cand)?;
+                if let Some(dir) = cand.parent() {
+                    verify_obscura_siblings(dir)?;
+                }
+                return Ok(verified);
+            }
+            return Err(format!(
+                "obscura browser not found: GLADIUS_OBSCURA_EXE='{}' is not a file; \
+                 expected the pinned obscura.exe (see {OBSCURA_MANIFEST})",
+                cand.display()
+            ));
+        }
+    }
+    let root = match std::env::var(OBSCURA_CACHE_ENV) {
+        Ok(v) if !v.trim().is_empty() => std::path::PathBuf::from(v.trim()),
+        _ => match std::env::var("LOCALAPPDATA") {
+            Ok(local) if !local.trim().is_empty() => {
+                std::path::PathBuf::from(local.trim()).join("gladius/obscura")
+            }
+            _ => {
+                return Err(format!(
+                    "obscura browser not found: LOCALAPPDATA is unset and \
+                     GLADIUS_OBSCURA_CACHE is unset; set GLADIUS_OBSCURA_EXE or \
+                     GLADIUS_OBSCURA_CACHE, or see {OBSCURA_MANIFEST}"
+                ));
+            }
+        },
+    };
+    let cand = root
+        .join(format!(
+            "{PINNED_OBSCURA_VERSION}-{PINNED_OBSCURA_ZIP_SHORT8}"
+        ))
+        .join(OBSCURA_EXE_NAME);
+    if cand.is_file() {
+        let verified = open_verified_obscura(&cand)?;
+        if let Some(dir) = cand.parent() {
+            verify_obscura_siblings(dir)?;
+        }
+        return Ok(verified);
+    }
+    Err(format!(
+        "obscura browser not found: expected {} (pinned {PINNED_OBSCURA_VERSION}); \
+         set GLADIUS_OBSCURA_EXE to the pinned obscura.exe, or provision it per {OBSCURA_MANIFEST}",
+        cand.display()
+    ))
+}
+
+/// Resolution-only wrapper: verifies exactly like
+/// `find_verified_obscura` and returns just the path.
+pub(crate) fn find_obscura() -> Result<std::path::PathBuf, String> {
+    Ok(find_verified_obscura()?.path)
+}
+
+/// Serve mode with the pinned verified loopback host and the owned port.
+fn obscura_argv(port: u16) -> Vec<String> {
+    vec![
+        "serve".to_string(),
+        OBSCURA_VERIFIED_HOST_FLAG.to_string(),
+        OBSCURA_VERIFIED_HOST_VALUE.to_string(),
+        "--port".to_string(),
+        port.to_string(),
+    ]
 }
 
 /// Owned Chromium argv for `port` with private `profile_dir`. Each flag
@@ -5214,6 +5703,148 @@ async fn launch_owned_chromium_once(
         engine: Engine::Owned {
             _profile: profile,
             _record: Some(record),
+            #[cfg(windows)]
+            _job: job,
+            child: Box::new(child),
+            pid,
+        },
+        shared,
+        reader,
+    })
+}
+
+/// Fail-closed child poll for the owned Obscura startup loop (see the Chromium twin).
+fn check_obscura_child(guard: &mut ChildGuard) -> Result<(), String> {
+    match guard.child.as_mut().expect("guard holds child").try_wait() {
+        Ok(Some(status)) => Err(format!("obscura child exited during startup: {status}")),
+        Ok(None) => Ok(()),
+        Err(e) => Err(format!("obscura child wait failed during startup: {e}")),
+    }
+}
+
+/// port, readiness via the loopback `/json/version` resolve plus the owned
+/// port, readiness via the loopback `/json/version` resolve plus the owned
+/// ws confinement, exactly like the Chromium owned path. No profile is
+/// created (serve mode has no cited profile flag) and nothing is swept; a
+/// failed startup drops `ChildGuard`, which kills only our own child.
+async fn launch_owned_obscura(
+    excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
+) -> Result<Inner, String> {
+    let deadline = startup_timeout();
+    let mut verified_obscura = find_verified_obscura()?;
+    let obscura = verified_obscura.path.clone();
+    let port = {
+        let ln = std::net::TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("obscura loopback port probe: {e}"))?;
+        ln.local_addr()
+            .map(|a| a.port())
+            .map_err(|e| format!("obscura loopback port probe: {e}"))?
+    };
+    let argv = obscura_argv(port);
+    obscura_launch_preflight(&argv)?;
+    verified_obscura.reverify_before_spawn()?;
+    let mut std_cmd = std::process::Command::new(&verified_obscura.path);
+    std_cmd.args(&argv);
+    std_cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std_cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let spawned = Command::from(std_cmd)
+        .spawn()
+        .map_err(|e| format!("spawn obscura: {e}"))?;
+    let mut guard = ChildGuard {
+        pid: spawned.id().unwrap_or(u32::MAX),
+        child: Some(spawned),
+    };
+    if guard.pid == u32::MAX {
+        return Err("obscura child has no pid".to_string());
+    }
+    #[cfg(windows)]
+    let job = if test_no_job() {
+        debug_eprintln!("[gladius] job: assignment skipped by GLADIUS_TEST_NO_JOB (test-only)");
+        None
+    } else {
+        job::arm(guard.child.as_ref().expect("guard holds child"))
+    };
+    let pid = guard.pid;
+    let start = Instant::now();
+    debug_eprintln!(
+        "[gladius] backend: obscura {} (port {port})",
+        obscura.display()
+    );
+    let base = format!("http://127.0.0.1:{port}");
+    let ws_request = loop {
+        check_obscura_child(&mut guard)?;
+        let remaining = startup_remaining(start, deadline).ok_or_else(|| {
+            format!(
+                "timeout waiting for obscura /json/version on {base}: \
+                 deadline passed with no ready endpoint"
+            )
+        })?;
+        match tokio::time::timeout(remaining, resolve_ws_url(&base)).await {
+            Err(_) => {
+                return Err(format!(
+                    "timeout waiting for obscura /json/version on {base}: \
+                     deadline passed while awaiting resolve"
+                ));
+            }
+            Ok(Ok(u)) => {
+                if start.elapsed() >= deadline {
+                    return Err(format!(
+                        "timeout waiting for obscura /json/version on {base}: \
+                         deadline passed before accepting a ready endpoint"
+                    ));
+                }
+                check_obscura_child(&mut guard)?;
+                break owned_ws_request(port, &u)?;
+            }
+            Ok(Err(e)) => {
+                if start.elapsed() >= deadline {
+                    return Err(format!(
+                        "timeout waiting for obscura /json/version on {base}: last error: {e}"
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    };
+    let ws_url = ws_request.uri().to_string();
+    let remaining = startup_remaining(start, deadline).ok_or_else(|| {
+        format!("timeout waiting for obscura ws connect on {ws_url}: startup budget exhausted")
+    })?;
+    let (ws, _) = tokio::time::timeout(
+        remaining,
+        connect_async_with_config(ws_request, Some(cdp_ws_config()), false),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "ws connect {ws_url} timed out after {}ms of remaining startup budget",
+            remaining.as_millis()
+        )
+    })?
+    .map_err(|e| format!("ws connect {ws_url}: {e}"))?;
+    check_obscura_child(&mut guard)?;
+    if start.elapsed() >= deadline {
+        return Err(format!(
+            "timeout waiting for obscura ws connect on {ws_url}: \
+             handshake completed after the startup budget expired"
+        ));
+    }
+    let (sink, stream) = ws.split();
+    let shared = new_shared(sink, excluded_contexts);
+    shared.owned.store(true, Ordering::SeqCst);
+    let reader = tokio::spawn(reader_loop(stream, shared.clone()));
+    debug_eprintln!("[gladius] browser ready pid={pid} (obscura)");
+    let child = guard.child.take().expect("guard holds child");
+    drop(guard); // disarmed: child moved out, Drop is a no-op
+    Ok(Inner {
+        engine: Engine::OwnedObscura {
             #[cfg(windows)]
             _job: job,
             child: Box::new(child),
@@ -7287,7 +7918,9 @@ mod tests {
                 cdp_url, &fake.ws_url,
                 "http attach must resolve to the version endpoint url"
             ),
-            Engine::Owned { .. } => panic!("http attach built the owned engine"),
+            Engine::Owned { .. } | Engine::OwnedObscura { .. } => {
+                panic!("http attach built the owned engine")
+            }
         }
         let b = wrap_attached(inner);
         let v = b.eval("1+1").await.expect("eval over http attach");
@@ -7373,6 +8006,8 @@ mod tests {
             "GLADIUS_CHROMIUM",
             "GLADIUS_CHROMIUM_CACHE",
             "GLADIUS_HEADED",
+            "GLADIUS_OBSCURA_EXE",
+            "GLADIUS_OBSCURA_CACHE",
         ]);
         assert_eq!(cdp_url_override(), None);
         assert_eq!(backend_caps().unwrap(), BackendCaps::Render);
@@ -7388,13 +8023,515 @@ mod tests {
     /// engine); `GLADIUS_CDP_URL` set -> attach. There is no other knob.
     #[test]
     fn backend_selection_prefers_attach_then_chromium() {
-        let (_lock, _env) = EnvGuard::hold(&["GLADIUS_CDP_URL", "GLADIUS_HEADED"]);
+        let (_lock, _env) = EnvGuard::hold(&[
+            "GLADIUS_CDP_URL",
+            "GLADIUS_HEADED",
+            "GLADIUS_OBSCURA_EXE",
+            "GLADIUS_OBSCURA_CACHE",
+        ]);
         assert_eq!(backend_name(), "chromium");
         std::env::set_var("GLADIUS_CDP_URL", "ws://127.0.0.1:9/");
         assert_eq!(backend_name(), "external-cdp");
         let info = backend_info();
         assert_eq!(info.get("backend"), Some(&json!("external-cdp")));
         assert_eq!(info.get("cdpUrl"), Some(&json!("ws://127.0.0.1:9/")));
+    }
+
+    /// Obscura argv: serve mode pins the verified loopback host exactly once.
+    #[test]
+    fn obscura_argv_is_serve_port_only() {
+        let argv = obscura_argv(19432);
+        assert_eq!(
+            argv,
+            vec![
+                "serve".to_string(),
+                "--host".to_string(),
+                "127.0.0.1".to_string(),
+                "--port".to_string(),
+                "19432".to_string()
+            ]
+        );
+        assert_eq!(
+            argv.iter().filter(|a| a.as_str() == "--host").count(),
+            1,
+            "--host exactly once: {argv:?}"
+        );
+        for forbidden in ["--allow-private-network", "--allow-file-access"] {
+            assert!(
+                !argv.iter().any(|a| a == forbidden),
+                "must never pass {forbidden}: {argv:?}"
+            );
+        }
+        obscura_launch_preflight(&argv).expect("pinned loopback argv must pass preflight");
+        assert!(obscura_loopback_bind_proven(&argv));
+    }
+
+    /// Backend precedence: attach beats Obscura opt-in beats Chromium default.
+    #[test]
+    fn obscura_backend_precedence_attach_over_obscura_over_chromium() {
+        let (_lock, _env) = EnvGuard::hold(&[
+            "GLADIUS_CDP_URL",
+            "GLADIUS_OBSCURA_EXE",
+            "GLADIUS_OBSCURA_CACHE",
+        ]);
+        assert!(!obscura_selected());
+        assert_eq!(backend_name(), "chromium");
+        std::env::set_var(
+            "GLADIUS_OBSCURA_EXE",
+            r"C:\no-such-gladius-dir-xyz\obscura.exe",
+        );
+        assert!(obscura_selected());
+        assert_eq!(backend_name(), "obscura");
+        let info = backend_info();
+        assert_eq!(info.get("backend"), Some(&json!("obscura")));
+        assert!(
+            info.get("cdpUrl").is_none(),
+            "owned obscura must not claim a cdpUrl: {info}"
+        );
+        std::env::remove_var("GLADIUS_OBSCURA_EXE");
+        std::env::set_var("GLADIUS_OBSCURA_CACHE", r"C:\no-such-gladius-dir-xyz\cache");
+        assert_eq!(
+            backend_name(),
+            "obscura",
+            "cache-only opt-in must select obscura"
+        );
+        std::env::set_var("GLADIUS_CDP_URL", "ws://127.0.0.1:9/");
+        assert_eq!(
+            backend_name(),
+            "external-cdp",
+            "attach must beat obscura opt-in"
+        );
+        let info = backend_info();
+        assert_eq!(info.get("backend"), Some(&json!("external-cdp")));
+        assert_eq!(info.get("cdpUrl"), Some(&json!("ws://127.0.0.1:9/")));
+    }
+
+    /// Obscura resolution: explicit exe must be a file; cache miss refuses
+    /// naming the pin and manifest; planted/tampered bytes refuse by
+    /// integrity verification. No fallback.
+    #[test]
+    fn obscura_resolution_missing_exe_refuses_naming_manifest() {
+        let (_lock, _env) = EnvGuard::hold(&[
+            "GLADIUS_OBSCURA_EXE",
+            "GLADIUS_OBSCURA_CACHE",
+            "LOCALAPPDATA",
+        ]);
+        std::env::set_var(
+            "GLADIUS_OBSCURA_EXE",
+            r"C:\no-such-gladius-dir-xyz\obscura.exe",
+        );
+        let e = find_obscura().expect_err("missing explicit exe must fail");
+        assert!(
+            e.contains(r"C:\no-such-gladius-dir-xyz\obscura.exe"),
+            "names the path, got: {e}"
+        );
+        assert!(
+            e.contains("GLADIUS_OBSCURA_EXE"),
+            "names the override, got: {e}"
+        );
+        assert!(
+            e.contains("scripts/obscura-manifest.json"),
+            "names the manifest, got: {e}"
+        );
+        let dir =
+            std::env::temp_dir().join(format!("gladius-obscura-dir-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("plant dir");
+        std::env::set_var("GLADIUS_OBSCURA_EXE", &dir);
+        let e_dir = find_obscura().expect_err("directory exe must fail");
+        assert!(
+            e_dir.contains("GLADIUS_OBSCURA_EXE"),
+            "names the override, got: {e_dir}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+        std::env::set_var("GLADIUS_OBSCURA_EXE", "   ");
+        let empty_root = std::env::temp_dir().join("gladius-no-such-obscura-cache-xyz");
+        std::env::set_var("GLADIUS_OBSCURA_CACHE", &empty_root);
+        let e2 = find_obscura().expect_err("missing cache entry must fail");
+        assert!(
+            e2.contains("scripts/obscura-manifest.json"),
+            "names the manifest, got: {e2}"
+        );
+        assert!(
+            e2.contains(PINNED_OBSCURA_VERSION),
+            "names the pin, got: {e2}"
+        );
+        assert!(
+            e2.contains(PINNED_OBSCURA_ZIP_SHORT8),
+            "names the zip tag, got: {e2}"
+        );
+        let scratch = std::env::temp_dir().join(format!(
+            "gladius-obscura-cache-probe-{}",
+            std::process::id()
+        ));
+        let exe = scratch
+            .join(format!(
+                "{PINNED_OBSCURA_VERSION}-{PINNED_OBSCURA_ZIP_SHORT8}"
+            ))
+            .join(OBSCURA_EXE_NAME);
+        std::fs::create_dir_all(exe.parent().expect("exe parent")).expect("plant cache");
+        std::fs::write(&exe, b"probe").expect("plant exe");
+        std::env::set_var("GLADIUS_OBSCURA_CACHE", &scratch);
+        let e_tampered =
+            find_obscura().expect_err("tampered planted cache exe must refuse by integrity");
+        assert!(
+            e_tampered.contains("obscura-manifest.json")
+                && (e_tampered.contains("sha256")
+                    || e_tampered.contains("pinned")
+                    || e_tampered.contains("size")),
+            "integrity refusal names the pin: {e_tampered}"
+        );
+        let here = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        std::env::set_var("GLADIUS_OBSCURA_EXE", &here);
+        let e_unpinned =
+            find_obscura().expect_err("Cargo.toml as explicit exe must refuse by integrity");
+        assert!(
+            e_unpinned.contains("obscura-manifest.json")
+                && (e_unpinned.contains("sha256")
+                    || e_unpinned.contains("pinned")
+                    || e_unpinned.contains("size")),
+            "integrity refusal names the pin: {e_unpinned}"
+        );
+        std::fs::remove_dir_all(&scratch).ok();
+    }
+
+    /// Pin drift: runtime Obscura constants must equal the pinned manifest.
+    #[test]
+    fn obscura_pinned_runtime_matches_manifest() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let man_text = std::fs::read_to_string(root.join("scripts/obscura-manifest.json"))
+            .expect("read obscura-manifest.json");
+        let man: Value = serde_json::from_str(&man_text).expect("manifest parses");
+        let ver = man
+            .get("browser")
+            .and_then(|b| b.get("version"))
+            .and_then(|v| v.as_str())
+            .expect("manifest browser.version");
+        let sha = man
+            .get("asset")
+            .and_then(|a| a.get("sha256"))
+            .and_then(|s| s.as_str())
+            .expect("manifest asset.sha256");
+        assert_eq!(PINNED_OBSCURA_VERSION, ver, "runtime pin drift: version");
+        assert_eq!(
+            PINNED_OBSCURA_ZIP_SHORT8,
+            &sha[..8],
+            "runtime pin drift: zip sha8"
+        );
+    }
+
+    #[test]
+    fn obscura_pure_verifier_rejects_size_hash_and_missing_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "gladius-obscura-verify-probe-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("probe dir");
+        let f = dir.join("probe.bin");
+        std::fs::write(&f, b"probe").expect("plant probe");
+        verify_obscura_pin(
+            &f,
+            "ba9c736f19e7f60b7f6764adb0b7908c0a2b394e09b6c09863528c7f2bc86095",
+            5,
+        )
+        .expect("matching pin must pass");
+        let e_size = verify_obscura_pin(
+            &f,
+            "ba9c736f19e7f60b7f6764adb0b7908c0a2b394e09b6c09863528c7f2bc86095",
+            4,
+        )
+        .expect_err("size mismatch must refuse");
+        assert!(
+            e_size.contains("size") && e_size.contains("obscura-manifest.json"),
+            "{e_size}"
+        );
+        let e_hash = verify_obscura_pin(
+            &f,
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            5,
+        )
+        .expect_err("hash mismatch must refuse");
+        assert!(
+            e_hash.contains("sha256") && e_hash.contains("obscura-manifest.json"),
+            "{e_hash}"
+        );
+        let missing = dir.join("no-such-probe.bin");
+        let e_missing = verify_obscura_pin(
+            &missing,
+            "ba9c736f19e7f60b7f6764adb0b7908c0a2b394e09b6c09863528c7f2bc86095",
+            5,
+        )
+        .expect_err("unreadable file must refuse");
+        assert!(e_missing.contains("obscura-manifest.json"), "{e_missing}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn obscura_preflight_refuses_unproven_and_fabricated_bind_flags() {
+        let good = obscura_argv(19432);
+        obscura_launch_preflight(&good).expect("pinned space-form --host 127.0.0.1 must pass");
+        assert!(obscura_loopback_bind_proven(&good));
+        let v = |parts: &[&str]| parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let bad: Vec<(&str, Vec<String>)> = vec![
+            ("missing --host", v(&["serve", "--port", "19432"])),
+            (
+                "wildcard host",
+                v(&["serve", "--host", "0.0.0.0", "--port", "19432"]),
+            ),
+            (
+                "ipv6 any host",
+                v(&["serve", "--host", "::", "--port", "19432"]),
+            ),
+            (
+                "equals form",
+                v(&["serve", "--host=127.0.0.1", "--port", "19432"]),
+            ),
+            (
+                "equals wildcard",
+                v(&["serve", "--host=0.0.0.0", "--port", "19432"]),
+            ),
+            (
+                "duplicate host",
+                v(&[
+                    "serve",
+                    "--host",
+                    "127.0.0.1",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    "19432",
+                ]),
+            ),
+            (
+                "host then flag as value",
+                v(&["serve", "--host", "--port", "19432"]),
+            ),
+            (
+                "host with no value",
+                v(&["serve", "--port", "19432", "--host"]),
+            ),
+            (
+                "private network flag",
+                v(&[
+                    "serve",
+                    "--host",
+                    "127.0.0.1",
+                    "--allow-private-network",
+                    "--port",
+                    "19432",
+                ]),
+            ),
+            (
+                "file access flag",
+                v(&[
+                    "serve",
+                    "--host",
+                    "127.0.0.1",
+                    "--allow-file-access",
+                    "--port",
+                    "19432",
+                ]),
+            ),
+            (
+                "space plus equals host",
+                v(&[
+                    "serve",
+                    "--host",
+                    "127.0.0.1",
+                    "--host=127.0.0.1",
+                    "--port",
+                    "19432",
+                ]),
+            ),
+            (
+                "fabricated bind flag",
+                v(&[
+                    "serve",
+                    "--host=127.0.0.1",
+                    "--bind=127.0.0.1",
+                    "--port",
+                    "19432",
+                ]),
+            ),
+        ];
+        for (label, argv) in &bad {
+            assert!(
+                !obscura_loopback_bind_proven(argv),
+                "{label} must not be proven loopback: {argv:?}"
+            );
+            let e = obscura_launch_preflight(argv)
+                .expect_err(&format!("{label} must refuse before spawn"));
+            assert!(
+                e.contains("loopback"),
+                "{label} refusal names loopback: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn obscura_fixtures_pin_bind_evidence() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let fix = root.join("tests/fixtures/obscura");
+        let help =
+            std::fs::read_to_string(fix.join("serve-help.txt")).expect("read serve-help fixture");
+        let help_norm = help.replace("\r\n", "\n");
+        assert!(
+            help_norm.contains(OBSCURA_VERIFIED_SERVE_HELP_FRAGMENT),
+            "help fixture must carry the exact host fragment"
+        );
+        let receipt = std::fs::read_to_string(fix.join("listen-receipt.txt"))
+            .expect("read listen-receipt fixture");
+        assert!(
+            receipt.contains(&format!("exe_sha256={OBSCURA_VERIFIED_EXE_SHA256}")),
+            "receipt exe sha must equal the pinned obscura.exe sha: {receipt}"
+        );
+        assert_eq!(
+            OBSCURA_VERIFIED_EXE_SHA256,
+            obscura_pin_for(OBSCURA_EXE_NAME)
+                .expect("pinned obscura.exe")
+                .0,
+            "verified exe sha must equal the manifest pin"
+        );
+        assert!(
+            receipt.contains("argv=serve --host 127.0.0.1 --port <PORT>"),
+            "receipt argv must be the pinned space form: {receipt}"
+        );
+        let mut listeners = 0usize;
+        for line in receipt.lines() {
+            if let Some(addr) = line.strip_prefix("listener=") {
+                listeners += 1;
+                assert!(
+                    addr.starts_with("127.0.0.1:<PORT>"),
+                    "listener must be loopback only: {line}"
+                );
+                assert!(
+                    !addr.contains("0.0.0.0") && !addr.contains("::"),
+                    "listener must not be wildcard: {line}"
+                );
+            }
+        }
+        assert_eq!(listeners, 1, "receipt must carry exactly one listener");
+        assert!(
+            receipt.contains("main_window_handle=0"),
+            "receipt must record no main window: {receipt}"
+        );
+    }
+
+    #[test]
+    fn obscura_siblings_missing_or_mismatched_refused() {
+        let dir = std::env::temp_dir().join(format!(
+            "gladius-obscura-siblings-probe-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("probe dir");
+        let e = verify_obscura_siblings(&dir).expect_err("missing siblings must refuse");
+        assert!(
+            e.contains("obscura-manifest.json"),
+            "sibling refusal names the manifest: {e}"
+        );
+        std::fs::write(dir.join("obscura-worker.exe"), b"probe").expect("plant worker");
+        let e2 = verify_obscura_siblings(&dir).expect_err("mismatched sibling must refuse");
+        assert!(
+            e2.contains("obscura-manifest.json"),
+            "sibling refusal names the manifest: {e2}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn obscura_verified_identity_accepts_unchanged_and_rejects_changed() {
+        let dir = std::env::temp_dir().join(format!(
+            "gladius-obscura-identity-probe-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("probe dir");
+        let fpath = dir.join("probe.bin");
+        std::fs::write(&fpath, b"probe").expect("plant probe");
+        let mut held = std::fs::File::open(&fpath).expect("open probe");
+        let identity = capture_obscura_identity(&mut held, &fpath).expect("capture identity");
+        assert_eq!(identity.size, 5);
+        assert_eq!(
+            identity.sha256,
+            "ba9c736f19e7f60b7f6764adb0b7908c0a2b394e09b6c09863528c7f2bc86095"
+        );
+        recheck_obscura_identity(&mut held, &fpath, &identity)
+            .expect("unchanged file must pass recheck");
+        std::fs::write(&fpath, b"PROBE").expect("mutate same-size content");
+        let e_hash = recheck_obscura_identity(&mut held, &fpath, &identity)
+            .expect_err("same-size content change must refuse");
+        assert!(e_hash.contains("changed"), "{e_hash}");
+        std::fs::write(&fpath, b"probe-longer").expect("mutate size");
+        let e_size = recheck_obscura_identity(&mut held, &fpath, &identity)
+            .expect_err("size change must refuse");
+        assert!(e_size.contains("changed"), "{e_size}");
+        // Path replacement with identical bytes: held handle is unchanged,
+        // but the file now at the path is a different file and must refuse.
+        let other = dir.join("other.bin");
+        std::fs::write(&other, b"probe").expect("plant other");
+        let mut held2 = std::fs::File::open(&other).expect("open other");
+        let identity2 = capture_obscura_identity(&mut held2, &other).expect("capture other");
+        recheck_obscura_identity(&mut held2, &other, &identity2)
+            .expect("unchanged other file must pass recheck");
+        let replacement = dir.join("replacement.bin");
+        std::fs::write(&replacement, b"probe").expect("plant replacement");
+        std::fs::rename(&replacement, &other).expect("replace path file");
+        let e_replaced = recheck_obscura_identity(&mut held2, &other, &identity2)
+            .expect_err("replaced path file must refuse despite identical bytes");
+        assert!(e_replaced.contains("changed"), "{e_replaced}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn obscura_explicit_exe_without_siblings_refused() {
+        let (_lock, _env) = EnvGuard::hold(&["GLADIUS_OBSCURA_EXE", "GLADIUS_OBSCURA_CACHE"]);
+        let dir = std::env::temp_dir().join(format!(
+            "gladius-obscura-explicit-sib-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("probe dir");
+        let exe = dir.join(OBSCURA_EXE_NAME);
+        std::fs::write(&exe, b"probe").expect("plant tampered explicit exe");
+        std::env::set_var("GLADIUS_OBSCURA_EXE", &exe);
+        let e = find_obscura().expect_err("explicit exe without siblings must refuse");
+        assert!(
+            e.contains("obscura-manifest.json"),
+            "explicit refusal names the manifest: {e}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn obscura_pin_table_matches_manifest_files() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let man_text = std::fs::read_to_string(root.join("scripts/obscura-manifest.json"))
+            .expect("read obscura-manifest.json");
+        let man: Value = serde_json::from_str(&man_text).expect("manifest parses");
+        let files = man
+            .get("files")
+            .and_then(|v| v.as_array())
+            .expect("manifest files array");
+        assert_eq!(
+            OBSCURA_PINNED_FILES.len(),
+            files.len(),
+            "pin table must cover every manifest file"
+        );
+        for entry in files {
+            let name = entry
+                .get("name")
+                .and_then(|v| v.as_str())
+                .expect("manifest file name");
+            let sha = entry
+                .get("sha256")
+                .and_then(|v| v.as_str())
+                .expect("manifest file sha256");
+            let size = entry
+                .get("size")
+                .and_then(|v| v.as_u64())
+                .expect("manifest file size");
+            assert!(
+                OBSCURA_PINNED_FILES.contains(&(name, sha, size)),
+                "pin table missing or drifted for {name}"
+            );
+        }
     }
 
     /// Headed requests fail closed: `GLADIUS_HEADED` truthy means the launch

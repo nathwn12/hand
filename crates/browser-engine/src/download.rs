@@ -8,6 +8,8 @@
 //! `Browser.downloadWillBegin` / `Browser.downloadProgress` events captured
 //! by the reader.
 
+use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -162,26 +164,163 @@ fn accepted(mime: &str, accept: &[String]) -> bool {
     })
 }
 
-/// Remove Chrome's `.crdownload` partials in the caller directory. This is
-/// the only cleanup allowed on a SUCCESSFUL download: the delivered file is
-/// kept, and unrelated files in the directory are never touched.
-fn cleanup_crdownloads(dir: &Path) {
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for entry in rd.flatten() {
-            if entry.file_name().to_string_lossy().ends_with(".crdownload") {
-                let _ = std::fs::remove_file(entry.path());
-            }
+/// Fail-closed confinement shared by delivery, fallback and cleanup.
+/// Canonicalizes both sides so Windows verbatim prefixes agree; sibling-prefix
+/// paths fail `Path::starts_with`. A final-component symlink is refused so
+/// unlink/rename never follows a link outside the directory.
+fn confined_regular_file(root: &Path, path: &Path) -> Option<PathBuf> {
+    let root = root.canonicalize().ok()?;
+    let md = std::fs::symlink_metadata(path).ok()?;
+    if md.file_type().is_symlink() || !md.is_file() {
+        return None;
+    }
+    let real = path.canonicalize().ok()?;
+    (real != root && real.starts_with(&root) && real.is_file()).then(|| path.to_path_buf())
+}
+
+/// True only for a single plain file name: no separators, no NUL, no drive,
+/// UNC or root prefix, no `.`/`..` and no other multi-component path.
+fn plain_file_name(name: &str) -> bool {
+    if name.is_empty() || name.contains(['/', '\\', '\0']) {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let mut parts = Path::new(name).components();
+    matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()
+}
+
+/// Open once and re-verify confinement immediately after the open so the
+/// handle used for reading is the one that was checked. Windows std exposes
+/// no O_NOFOLLOW/openat, so a residual swap window remains before the open.
+fn open_confined_file(dir: &Path, path: &Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::File::open(path)?;
+    confined_regular_file(dir, path).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "delivered file left download dir",
+        )
+    })?;
+    Ok(file)
+}
+
+fn crdownload_key(name: &str) -> String {
+    if cfg!(windows) {
+        name.to_ascii_lowercase()
+    } else {
+        name.to_string()
+    }
+}
+
+/// Per-call `.crdownload` ownership (P2-11): names present at entry are
+/// snapshotted before any download starts; only names this call derives
+/// (suggested/filePath basename/caller filename/guid, with or without the
+/// `.crdownload` suffix) that were absent from the snapshot may be swept.
+#[derive(Debug, Default)]
+struct CleanupOwnership {
+    preexisting_crdownloads: HashSet<String>,
+    owned_crdownloads: HashSet<String>,
+}
+
+impl CleanupOwnership {
+    fn begin(dir: &Path) -> Self {
+        Self {
+            preexisting_crdownloads: snapshot_crdownload_names(dir),
+            owned_crdownloads: HashSet::new(),
+        }
+    }
+
+    fn observe(&mut self, name: &str) {
+        if !plain_file_name(name) {
+            return;
+        }
+        self.owned_crdownloads.insert(crdownload_key(name));
+        self.owned_crdownloads
+            .insert(crdownload_key(&format!("{name}.crdownload")));
+    }
+
+    fn is_new_owned(&self, name: &str) -> bool {
+        let key = crdownload_key(name);
+        self.owned_crdownloads.contains(&key) && !self.preexisting_crdownloads.contains(&key)
+    }
+}
+
+fn snapshot_crdownload_names(dir: &Path) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let Ok(root) = dir.canonicalize() else {
+        return names;
+    };
+    let Ok(rd) = std::fs::read_dir(&root) else {
+        return names;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".crdownload") {
+            continue;
+        }
+        if confined_regular_file(&root, &entry.path()).is_some() {
+            names.insert(crdownload_key(&name));
+        }
+    }
+    names
+}
+
+/// Remove only this call's new owned `.crdownload` partials in the caller
+/// directory. Pre-existing and other calls' partials survive; symlinks are
+/// skipped, never followed or unlinked.
+fn cleanup_crdownloads(dir: &Path, ownership: &CleanupOwnership) {
+    let Ok(root) = dir.canonicalize() else {
+        return;
+    };
+    let Ok(rd) = std::fs::read_dir(&root) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        if !name.ends_with(".crdownload") || !ownership.is_new_owned(&name) {
+            continue;
+        }
+        if confined_regular_file(&root, &entry.path()).is_some() {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
 }
 
-/// Cancel/timeout/cap cleanup: remove the target names this call may have
-/// created plus any `.crdownload` partials. Unrelated files are never touched.
-fn cleanup_partials(dir: &Path, names: &[String]) {
-    for name in names.iter().filter(|n| !n.is_empty()) {
-        let _ = std::fs::remove_file(dir.join(name));
+/// Cancel/timeout/cap cleanup: remove only plain-named regular files whose
+/// canonical path is strictly inside the dir, plus this call's new owned
+/// in-dir `.crdownload` regular files. A `.crdownload` name in `names`
+/// must also be owned-and-new. Unrelated files and symlinks are never touched.
+fn cleanup_partials(dir: &Path, names: &[String], ownership: &CleanupOwnership) {
+    let Ok(root) = dir.canonicalize() else {
+        return;
+    };
+    for name in names.iter().filter(|n| plain_file_name(n)) {
+        if name.ends_with(".crdownload") && !ownership.is_new_owned(name) {
+            continue;
+        }
+        if let Some(path) = confined_regular_file(&root, &root.join(name)) {
+            let _ = std::fs::remove_file(path);
+        }
     }
-    cleanup_crdownloads(dir);
+    cleanup_crdownloads(&root, ownership);
+}
+
+// Fail-closed: canonicalize both sides so Windows verbatim prefixes agree; sibling-prefix paths fail Path::starts_with.
+fn confined_delivered_path(dir: &Path, file_path: &Path) -> Option<PathBuf> {
+    confined_regular_file(dir, file_path)
+}
+
+/// Fallback delivery candidate: a plain name joined to dir and confined by
+/// the same rule as the CDP filePath branch. Absolute, traversal, sibling and
+/// symlink-to-outside names are all refused before any read or rename.
+fn fallback_candidate(dir: &Path, name: &str) -> Option<PathBuf> {
+    if !plain_file_name(name) {
+        return None;
+    }
+    confined_regular_file(dir, &dir.join(name))
 }
 
 fn invalid(prose: String, reason: ToolReason, arg: &str) -> ToolErr {
@@ -234,6 +373,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
                    "tool": "browser_download", "arg": "dir"}),
         ));
     }
+    let mut cleanup = CleanupOwnership::begin(&dir);
 
     let accept: Vec<String> = args
         .get("accept")
@@ -274,7 +414,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
                     "filename",
                 )
             })?;
-            if name.is_empty() || name.contains(['/', '\\', '\0']) || name == "." || name == ".." {
+            if !plain_file_name(name) {
                 return Err(invalid(
                     format!("browser_download: 'filename' must be a plain file name, got '{name}'"),
                     ToolReason::BadValue,
@@ -336,30 +476,44 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         )
         .await;
 
-    let suggested = record
+    // One shared validator governs CDP's suggested name, the filePath
+    // basename and the caller's filename. Unsafe CDP names are never joined
+    // to dir, used as a rename target, or handed to cleanup.
+    let suggested_raw = record
         .get("filename")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+        .unwrap_or("");
+    let suggested = if plain_file_name(suggested_raw) {
+        suggested_raw.to_string()
+    } else {
+        String::new()
+    };
     let file_path = record
         .get("filePath")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let mut names = vec![
-        suggested.clone(),
-        file_path
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or("")
-            .to_string(),
-    ];
+    let file_basename = file_path.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut names = Vec::new();
+    if !suggested.is_empty() {
+        names.push(suggested.clone());
+    }
+    if plain_file_name(file_basename) {
+        names.push(file_basename.to_string());
+    }
     if let Some(name) = &filename {
         names.push(name.clone());
     }
+    for name in &names {
+        cleanup.observe(name);
+    }
+    cleanup.observe(file_basename);
+    if let Some(guid) = record.get("guid").and_then(|v| v.as_str()) {
+        cleanup.observe(guid);
+    }
     let state = record.get("state").and_then(|v| v.as_str()).unwrap_or("");
     if state != "completed" {
-        cleanup_partials(&dir, &names);
+        cleanup_partials(&dir, &names, &cleanup);
         let prose = match state {
             "aborted" => {
                 "browser_download: download exceeded maxBytes and was cancelled".to_string()
@@ -377,48 +531,53 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         return Err(cancelled(prose, code, reason, &record));
     }
 
-    let delivered = if !file_path.is_empty() {
+    let mut delivered = None;
+    if !file_path.is_empty() {
         let p = PathBuf::from(&file_path);
         if p.is_file() {
-            Some(p)
-        } else {
-            None
+            match confined_delivered_path(&dir, &p) {
+                Some(confined) => delivered = Some(confined),
+                None => {
+                    cleanup_partials(&dir, &names, &cleanup);
+                    return Err(invalid(
+                        format!(
+                            "browser_download: CDP reported filePath '{file_path}' outside download dir '{dir_str}'; refusing to read or deliver it"
+                        ),
+                        ToolReason::Rejected,
+                        "dir",
+                    ));
+                }
+            }
         }
-    } else {
-        None
     }
-    .or_else(|| {
-        let candidate = dir.join(filename.as_deref().unwrap_or(&suggested));
-        if candidate.is_file() {
-            Some(candidate)
-        } else {
-            None
-        }
-    })
-    .or_else(|| {
-        let candidate = dir.join(&suggested);
-        if candidate.is_file() {
-            Some(candidate)
-        } else {
-            None
-        }
-    })
-    .ok_or_else(|| {
-        ToolErr::typed(
+    let delivered =
+        delivered
+            .or_else(|| fallback_candidate(&dir, filename.as_deref().unwrap_or(&suggested)))
+            .or_else(|| fallback_candidate(&dir, &suggested))
+            .ok_or_else(|| {
+                ToolErr::typed(
             format!("browser_download: CDP reported completion but no file landed in '{dir_str}'"),
             json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::Missing.as_str(),
                "tool": "browser_download"}),
         )
-    })?;
+            })?;
 
-    let bytes = std::fs::read(&delivered).map_err(|e| ToolErr::typed(
+    // One handle for the read; confinement is re-verified inside the helper
+    // immediately after the open (see open_confined_file).
+    let mut handle = open_confined_file(&dir, &delivered).map_err(|e| ToolErr::typed(
+        format!("browser_download: cannot read delivered file: {e}"),
+        json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::Unreadable.as_str(),
+               "tool": "browser_download"}),
+    ))?;
+    let mut bytes = Vec::new();
+    handle.read_to_end(&mut bytes).map_err(|e| ToolErr::typed(
         format!("browser_download: cannot read delivered file: {e}"),
         json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::Unreadable.as_str(),
                "tool": "browser_download"}),
     ))?;
     if let Some(max) = max_bytes {
         if bytes.len() as u64 > max {
-            cleanup_partials(&dir, &names);
+            cleanup_partials(&dir, &names, &cleanup);
             return Err(cancelled(
                 format!(
                     "browser_download: delivered file is {} bytes, over maxBytes {max}",
@@ -439,16 +598,26 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         delivered
             .file_name()
             .and_then(|n| n.to_str())
+            .filter(|n| plain_file_name(n))
             .unwrap_or(&suggested)
             .to_string()
     });
+    if !plain_file_name(&out_name) {
+        cleanup_partials(&dir, &names, &cleanup);
+        return Err(invalid(
+            "browser_download: CDP reported an unsafe file name; refusing to name or deliver it"
+                .to_string(),
+            ToolReason::Rejected,
+            "dir",
+        ));
+    }
     let mime = if bare_mime(response_mime).is_empty() {
         mime_for_name(&out_name).to_string()
     } else {
         bare_mime(response_mime).to_string()
     };
     if !accepted(&mime, &accept) {
-        cleanup_partials(&dir, &names);
+        cleanup_partials(&dir, &names, &cleanup);
         return Err(invalid(
             format!("browser_download: response MIME '{mime}' is not in accept {accept:?}"),
             ToolReason::Rejected,
@@ -460,9 +629,36 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     let final_path = if delivered.file_name().and_then(|n| n.to_str()) == Some(out_name.as_str()) {
         delivered.clone()
     } else {
+        // Re-confine the source immediately before the move. Windows std has
+        // no atomic renameat, so this narrows the window but cannot close it.
+        if confined_delivered_path(&dir, &delivered).is_none() {
+            cleanup_partials(&dir, &names, &cleanup);
+            return Err(invalid(
+                format!("browser_download: delivered file '{out_name}' left the download dir; refusing to rename it"),
+                ToolReason::Rejected,
+                "dir",
+            ));
+        }
         let target = dir.join(&out_name);
+        let parent_ok = target
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
+            .zip(dir.canonicalize().ok())
+            .map(|(a, b)| a == b)
+            .unwrap_or(false);
+        let target_is_symlink = std::fs::symlink_metadata(&target)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        if !parent_ok || target_is_symlink {
+            cleanup_partials(&dir, &names, &cleanup);
+            return Err(invalid(
+                format!("browser_download: refusing to rename into unsafe target '{out_name}'"),
+                ToolReason::Rejected,
+                "dir",
+            ));
+        }
         if let Err(e) = std::fs::rename(&delivered, &target) {
-            cleanup_partials(&dir, &names);
+            cleanup_partials(&dir, &names, &cleanup);
             return Err(ToolErr::typed(
                 format!("browser_download: cannot name delivered file '{out_name}': {e}"),
                 json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::SetFailed.as_str(),
@@ -471,7 +667,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         }
         target
     };
-    cleanup_crdownloads(&dir);
+    cleanup_crdownloads(&dir, &cleanup);
 
     let mut headers = json!({
         "content-type": mime.clone(),
@@ -496,7 +692,11 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
 
 #[cfg(test)]
 mod tests {
-    use super::sha256;
+    use super::{
+        cleanup_crdownloads, cleanup_partials, confined_delivered_path, fallback_candidate,
+        open_confined_file, plain_file_name, sha256, CleanupOwnership,
+    };
+    use std::io::Read;
 
     #[test]
     fn sha256_matches_known_vectors() {
@@ -508,5 +708,268 @@ mod tests {
             sha256(b"hand row B5 download payload\n"),
             "20e1664389c59576710eca014871d3f63479d4afe7087fdd182a736e5515800d"
         );
+    }
+
+    #[test]
+    fn confined_delivered_path_accepts_only_files_strictly_inside_dir() {
+        let root = tempfile::tempdir().expect("temp root");
+        let dir = root.path().join("dl");
+        let evil = root.path().join("dl-evil");
+        std::fs::create_dir_all(&dir).expect("dl");
+        std::fs::create_dir_all(&evil).expect("dl-evil");
+        let inside = dir.join("file.txt");
+        let outside = root.path().join("outside.txt");
+        let sibling = evil.join("file.txt");
+        for p in [&inside, &outside, &sibling] {
+            std::fs::write(p, b"x").expect("seed file");
+        }
+        assert_eq!(
+            confined_delivered_path(&dir, &inside),
+            Some(inside.clone()),
+            "inside-dir file accepted"
+        );
+        assert_eq!(
+            confined_delivered_path(&dir, &outside),
+            None,
+            "outside-dir file refused"
+        );
+        assert_eq!(
+            confined_delivered_path(&dir, &dir.join("..").join("outside.txt")),
+            None,
+            "traversal refused"
+        );
+        assert_eq!(
+            confined_delivered_path(&dir, &sibling),
+            None,
+            "sibling-prefix (dl-evil) refused"
+        );
+    }
+
+    #[test]
+    fn cleanup_partials_never_deletes_outside_the_dir() {
+        let root = tempfile::tempdir().expect("temp root");
+        let dir = root.path().join("dl");
+        std::fs::create_dir_all(&dir).expect("dl");
+        let abs_victim = root.path().join("absolute-victim.txt");
+        let traversal_victim = root.path().join("traversal-victim.txt");
+        for p in [&abs_victim, &traversal_victim] {
+            std::fs::write(p, b"keep").expect("seed victim");
+        }
+        let abs_name = abs_victim.to_string_lossy().into_owned();
+        let traversal_name = format!(
+            "../{}",
+            traversal_victim.file_name().unwrap().to_string_lossy()
+        );
+
+        let ownership = CleanupOwnership::begin(&dir);
+        cleanup_partials(&dir, &[abs_name, traversal_name], &ownership);
+
+        assert!(abs_victim.is_file(), "absolute victim must survive cleanup");
+        assert!(
+            traversal_victim.is_file(),
+            "../ victim must survive cleanup"
+        );
+    }
+
+    #[test]
+    fn cleanup_removes_only_this_call_owned_new_partial_inside_dir() {
+        let root = tempfile::tempdir().expect("temp root");
+        let dir = root.path().join("dl");
+        std::fs::create_dir_all(&dir).expect("dl");
+        let mut ownership = CleanupOwnership::begin(&dir);
+        ownership.observe("report");
+        ownership.observe("report.txt");
+        let partial = dir.join("report.crdownload");
+        let plain_partial = dir.join("report.txt");
+        let unrelated = dir.join("keep.txt");
+        std::fs::write(&partial, b"x").expect("seed partial");
+        std::fs::write(&plain_partial, b"x").expect("seed plain partial");
+        std::fs::write(&unrelated, b"x").expect("seed unrelated");
+
+        cleanup_partials(
+            &dir,
+            &["report.crdownload".to_string(), "report.txt".to_string()],
+            &ownership,
+        );
+
+        assert!(!partial.exists(), "this-call owned new partial removed");
+        assert!(!plain_partial.exists(), "named plain partial removed");
+        assert!(unrelated.is_file(), "unrelated in-dir file untouched");
+    }
+
+    #[test]
+    fn cleanup_preserves_preexisting_same_name_crdownload() {
+        let root = tempfile::tempdir().expect("temp root");
+        let dir = root.path().join("dl");
+        std::fs::create_dir_all(&dir).expect("dl");
+        let preexisting = dir.join("report.txt.crdownload");
+        std::fs::write(&preexisting, b"x").expect("seed preexisting");
+        let mut ownership = CleanupOwnership::begin(&dir);
+        ownership.observe("report.txt");
+
+        cleanup_partials(&dir, &["report.txt".to_string()], &ownership);
+        cleanup_crdownloads(&dir, &ownership);
+
+        assert!(
+            preexisting.is_file(),
+            "pre-existing same-name partial must survive"
+        );
+    }
+
+    #[test]
+    fn cleanup_preserves_concurrent_other_name_crdownload() {
+        let root = tempfile::tempdir().expect("temp root");
+        let dir = root.path().join("dl");
+        std::fs::create_dir_all(&dir).expect("dl");
+        let mut ownership = CleanupOwnership::begin(&dir);
+        ownership.observe("report.txt");
+        let own = dir.join("report.txt.crdownload");
+        let other = dir.join("other.txt.crdownload");
+        std::fs::write(&own, b"x").expect("seed own");
+        std::fs::write(&other, b"x").expect("seed other");
+
+        cleanup_partials(&dir, &["report.txt".to_string()], &ownership);
+
+        assert!(!own.exists(), "this-call owned new partial removed");
+        assert!(
+            other.is_file(),
+            "concurrent other-name partial must survive"
+        );
+    }
+
+    #[test]
+    fn cleanup_crdownloads_removes_guid_owned_new_partial_only() {
+        let root = tempfile::tempdir().expect("temp root");
+        let dir = root.path().join("dl");
+        std::fs::create_dir_all(&dir).expect("dl");
+        let guid = "11111111-2222-3333-4444-555555555555";
+        let mut ownership = CleanupOwnership::begin(&dir);
+        ownership.observe(guid);
+        let own = dir.join(format!("{guid}.crdownload"));
+        let other = dir.join("99999999-8888-7777-6666-555555555555.crdownload");
+        std::fs::write(&own, b"x").expect("seed own guid partial");
+        std::fs::write(&other, b"x").expect("seed other guid partial");
+
+        cleanup_crdownloads(&dir, &ownership);
+
+        assert!(!own.exists(), "guid-owned new partial removed");
+        assert!(other.is_file(), "other-guid partial must survive");
+    }
+
+    #[test]
+    fn fallback_candidate_rejects_absolute_traversal_sibling_and_symlink() {
+        let root = tempfile::tempdir().expect("temp root");
+        let dir = root.path().join("dl");
+        let sibling = root.path().join("dl-evil");
+        std::fs::create_dir_all(&dir).expect("dl");
+        std::fs::create_dir_all(&sibling).expect("dl-evil");
+        let inside = dir.join("inside.txt");
+        let abs_victim = root.path().join("absolute-victim.txt");
+        let traversal_victim = root.path().join("traversal-victim.txt");
+        let sibling_file = sibling.join("secret.txt");
+        for p in [&inside, &abs_victim, &traversal_victim, &sibling_file] {
+            std::fs::write(p, b"x").expect("seed file");
+        }
+
+        assert_eq!(
+            fallback_candidate(&dir, "inside.txt"),
+            Some(inside.clone()),
+            "plain in-dir file still accepted (no happy-path regression)"
+        );
+        assert_eq!(
+            fallback_candidate(&dir, &abs_victim.to_string_lossy()),
+            None,
+            "absolute candidate refused"
+        );
+        assert_eq!(
+            fallback_candidate(&dir, "../traversal-victim.txt"),
+            None,
+            "../ traversal candidate refused"
+        );
+        assert_eq!(
+            fallback_candidate(&dir, "../dl-evil/secret.txt"),
+            None,
+            "sibling-prefix candidate refused"
+        );
+
+        let link = dir.join("link.crdownload");
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&abs_victim, &link);
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&abs_victim, &link);
+        match made {
+            Ok(()) => {
+                assert_eq!(
+                    fallback_candidate(&dir, "link.crdownload"),
+                    None,
+                    "symlink-to-outside candidate refused"
+                );
+                let mut ownership = CleanupOwnership::begin(&dir);
+                ownership.observe("link.crdownload");
+                cleanup_partials(&dir, &["link.crdownload".to_string()], &ownership);
+                assert!(
+                    std::fs::symlink_metadata(&link).is_ok(),
+                    "cleanup must skip symlinks"
+                );
+                assert!(abs_victim.is_file(), "symlink target untouched by cleanup");
+            }
+            Err(e) => {
+                eprintln!(
+                    "ENV LIMITATION: symlink creation refused ({e}); symlink assertions skipped; deterministic absolute/traversal/sibling assertions still enforced"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plain_file_name_rejects_non_plain_components() {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "a/b.txt",
+            "a\\b.txt",
+            "a\0b.txt",
+            "C:evil.txt",
+            "C:\\evil.txt",
+            "\\\\server\\share\\evil.txt",
+            "../evil.txt",
+        ] {
+            assert!(!plain_file_name(bad), "must reject {bad:?}");
+        }
+        for good in ["report.txt", "my file (1).pdf", ".hidden"] {
+            assert!(plain_file_name(good), "must accept {good:?}");
+        }
+    }
+
+    #[test]
+    fn open_confined_file_reads_in_dir_file_and_refuses_symlink() {
+        let root = tempfile::tempdir().expect("temp root");
+        let dir = root.path().join("dl");
+        std::fs::create_dir_all(&dir).expect("dl");
+        let inside = dir.join("inside.txt");
+        std::fs::write(&inside, b"data").expect("seed in-dir file");
+
+        let mut handle = open_confined_file(&dir, &inside).expect("in-dir file opens");
+        let mut buf = Vec::new();
+        handle.read_to_end(&mut buf).expect("read pinned handle");
+        assert_eq!(buf, b"data", "in-dir bytes readable");
+
+        let outside = root.path().join("secret.txt");
+        std::fs::write(&outside, b"secret").expect("seed outside file");
+        let link = dir.join("leak.txt");
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&outside, &link);
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&outside, &link);
+        match made {
+            Ok(()) => assert!(
+                open_confined_file(&dir, &link).is_err(),
+                "symlink-to-outside open refused"
+            ),
+            Err(e) => eprintln!(
+                "ENV LIMITATION: symlink creation refused ({e}); open symlink assertion skipped"
+            ),
+        }
     }
 }
