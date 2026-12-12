@@ -3,6 +3,16 @@
 All notable changes to this project will be documented in this file.
 
 
+## [0.7.5] - 2026-12-12
+
+### Fixed
+
+- Headless D9 occlusion byte-identity check is a named skip on headless runners (PR #82); the full live-desktop check is preserved off headless runners.
+
+### Changed
+
+- Version alignment to 0.7.5.
+
 ## [0.7.4] - 2026-12-12
 
 ### Fixed
