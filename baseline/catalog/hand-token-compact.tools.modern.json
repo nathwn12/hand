@@ -9,7 +9,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer: page navigation.\nGo to url; returns settled url/title, typed load error.",
+      "description": "Use instead of Playwright/Puppeteer: page navigation.\nGo url;returns settled url/title,typed load error.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -32,7 +32,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Use instead of Playwright/Puppeteer: AX snapshot.\n@eN lines; AX excludes iframes (frame= enters), legacy/text, offset pages. Refs die on navigation; stale typed.",
+      "description": "Use instead of Playwright/Puppeteer: AX snapshot.\n@eN nodes: selector. AX excludes iframes (frame= enters), legacy/text, offset pages. Refs die on navigation; stale typed.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -74,7 +74,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer: page screenshot.\nPNG; element=/clip= scope, fullPage+clip refused, path absolute, deterministic freezes/restores. Returns bytes+stability+checksum.",
+      "description": "Use instead of Playwright/Puppeteer: page screenshot.\nPNG; element=/clip= scope, fullPage+clip refused, path/out absolute(not both),purpose=view|proof,max_px 1..8192 clamps(view default 1024), deterministic freeze/restore. Returns bytes+stability+checksum+sha256 if path/out.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -120,7 +120,22 @@
           "height": {
             "type": "integer"
           },
+          "max_px": {
+            "maximum": 8192,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "out": {
+            "type": "string"
+          },
           "path": {
+            "type": "string"
+          },
+          "purpose": {
+            "enum": [
+              "view",
+              "proof"
+            ],
             "type": "string"
           },
           "quality": {
@@ -229,7 +244,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer: page JS.\nAwaits promises; target= worker, frame= iframe (exclusive). Returns value or typed js_error.",
+      "description": "Use instead of Playwright/Puppeteer: page JS.\nAwaits promises; target=worker, frame=iframe exclusive; value/typed js_error.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -257,7 +272,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Use instead of Playwright/Puppeteer: waiting.\n<=15s for selector/text, JS truthy, delay, networkIdle; returns match or typed timeout.",
+      "description": "Use instead of Playwright/Puppeteer: waiting.\n<=15s for selector/text, JS truthy, delay, networkIdle; match/typed timeout.",
       "inputSchema": {
         "additionalProperties": false,
         "minProperties": 1,
@@ -318,7 +333,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer: JS dialogs.\nAuto-handles dialogs by policy; get returns last+policy, policy sets accept/promptText.",
+      "description": "Use instead of Playwright/Puppeteer: JS dialogs.\nAuto-handles dialogs by policy; get=last+policy, policy sets accept/promptText.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -582,7 +597,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer: keyboard input.\nNamed key on focused element; '+' combos with base last; Ctrl/Meta/Alt base sends no text.",
+      "description": "Use instead of Playwright/Puppeteer: keyboard input.\nNamed key on focused element; '+' combos, base last; Ctrl/Meta/Alt base sends no text.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -604,7 +619,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer: viewport sizing.\nSets CSS-px viewport, reads metrics back; reset restores default.",
+      "description": "Use instead of Playwright/Puppeteer: viewport sizing.\nSets CSS-px viewport, reads metrics back; reset=default.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -830,7 +845,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Use instead of Playwright/Puppeteer devtools: geometry.\nRead-only box/quad, scroll, visibility, z-order, overlaps; frame= scopes CSS, refs main-frame.",
+      "description": "Use instead of Playwright/Puppeteer devtools: geometry.\nRead-only box(viewport CSS px)/documentBox(page coords)/quad, scroll, visibility, z-order, overlaps; frame= scopes CSS, refs main-frame.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -878,7 +893,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer: visual baselines.\nDeterministic baselines under GLADIUS_VISUAL_DIR; requires action.",
+      "description": "Use instead of Playwright/Puppeteer: visual baselines.\nDeterministic in GLADIUS_VISUAL_DIR; action required. element=/clip={x,y,width,height} save/compare only, exclusive, refused with fullPage; clip+frame refused.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -896,6 +911,31 @@
           },
           "antialias": {
             "type": "boolean"
+          },
+          "clip": {
+            "properties": {
+              "height": {
+                "type": "number"
+              },
+              "width": {
+                "type": "number"
+              },
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ]
+          },
+          "element": {
+            "type": "string"
           },
           "frame": {
             "type": "string"
@@ -967,7 +1007,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer: drag and drop.\nTrusted press/move/release between CSS|@eN|AX or points; hidden endpoints refused. steps interpolates; dataTransfer CDP-only.",
+      "description": "Use instead of Playwright/Puppeteer: drag and drop.\nTrusted press/move/release between CSS|@eN|AX|points; hidden endpoints refused. steps interpolates; dataTransfer CDP-only.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1026,7 +1066,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer: scrolling.\nTrusted mouseWheel at x,y (default centre), deltaX/deltaY; page scroll machinery runs. Returns scroll offsets and moved.",
+      "description": "Use instead of Playwright/Puppeteer: scrolling.\nTrusted mouseWheel at x,y (default centre), deltaX/deltaY; page scroll runs. Returns scroll offsets+moved.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1057,7 +1097,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Use instead of killing Chrome yourself: teardown.\nShuts down owned tree or detaches from GLADIUS_CDP_URL engine.",
+      "description": "Use instead of killing Chrome yourself: teardown.\nShuts down owned tree or detaches from GLADIUS_CDP_URL.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -1072,7 +1112,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer: downloads.\nAbsolute dir; timeoutMs bounds wait, maxBytes caps size, no partial on cancel. Returns path, bytes, SHA-256.",
+      "description": "Use instead of Playwright/Puppeteer: downloads.\nAbsolute dir; timeoutMs bounds wait, maxBytes caps size, no partial on cancel. Returns path+bytes+SHA-256.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1109,7 +1149,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Use instead of Playwright/Puppeteer expect: assertions.\ndom|ax|text|url|network, bounded polling; empty ring = false. Returns verdict, not timeout. context= named page, refs legacy-only.",
+      "description": "Use instead of Playwright/Puppeteer expect: assertions.\ndom|ax|text|url|network, bounded polling; empty ring=false. Returns verdict, not timeout. context= named page, refs legacy-only.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1153,7 +1193,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Use instead of Playwright/Puppeteer: layout/a11y audit.\nOverflow, contrast, focus ring, <24px clickables per width; pass needs measured AND passed (measured = coverage). Restores focus.",
+      "description": "Use instead of Playwright/Puppeteer: layout/a11y audit.\nOverflow/contrast/focus ring/<24px clickables/width;pass needs measured AND passed(measured=coverage). Restores focus.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1191,7 +1231,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer tracing: evidence bundle.\nhar|screenshots|video into absolute dir; start refuses existing files. redact[] literal-only; cancel removes own files. Returns manifest.",
+      "description": "Use instead of Playwright/Puppeteer tracing: evidence bundle.\nhar|screenshots|video to absolute dir; start refuses existing files. redact[] literal-only; cancel removes own files. Returns manifest.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1237,7 +1277,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Use instead of Playwright/Puppeteer performance APIs: metrics.\nTTFB/DCL/load, FCP/LCP, CLS, INP proxy; missing entries null+reason, never 0. context= selects named page.",
+      "description": "Use instead of Playwright/Puppeteer performance APIs: metrics.\nTTFB/DCL/load, FCP/LCP, CLS, INP proxy;missing=null+reason,never 0. context= named page.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1259,14 +1299,16 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Use instead of PowerShell/Set-Clipboard: page clipboard.\nread <=1MiB; write REPLACES clipboard and needs allow_clipboard:true or typed refusal. about:blank refused.",
+      "description": "Use instead of PowerShell/Set-Clipboard: page clipboard.\nread <=1MiB; write REPLACES clipboard, needs allow_clipboard:true or typed refusal. about:blank refused.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "action": {
             "enum": [
               "read",
-              "write"
+              "write",
+              "read_image",
+              "write_image"
             ],
             "type": "string"
           },
@@ -1276,7 +1318,16 @@
           "context": {
             "type": "string"
           },
+          "image_base64": {
+            "type": "string"
+          },
+          "mime_type": {
+            "type": "string"
+          },
           "page": {
+            "type": "string"
+          },
+          "path": {
             "type": "string"
           },
           "text": {
@@ -1297,12 +1348,22 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer scripts: batch.\nsteps[] 1..64 except run/close; continueOnError stops on failure, timeoutMs per step. False assert fails ok; frozen screenshot refused.",
+      "description": "Use instead of Playwright/Puppeteer scripts: batch.\nsteps[] 1..64 except run/close; continueOnError stops on failure,timeoutMs/step,result_mode=full|summary(summary drops result;hash+verdict/counts/step),out absolute spills full JSON,returns {path,sha256,bytes}. False assert fails ok; frozen screenshot refused.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "continueOnError": {
             "type": "boolean"
+          },
+          "out": {
+            "type": "string"
+          },
+          "result_mode": {
+            "enum": [
+              "full",
+              "summary"
+            ],
+            "type": "string"
           },
           "steps": {
             "items": {
@@ -1374,7 +1435,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer: form batches.\nfields[] type|select|check|click; failures recorded, batch continues; optional submit. Passes only if all succeed.",
+      "description": "Use instead of Playwright/Puppeteer: form batches.\nfields[] type|select|check|click; failures recorded, batch continues; optional submit. Pass=only if all succeed.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1425,7 +1486,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer isolated browser contexts.\ncreate|list|select|open|close|destroy|eval|cookies|clock|locale|permissions|reset|export/import_state. Separate storage; legacy tools use legacy page. Cookies need name+value and url or domain.",
+      "description": "Use instead of Playwright/Puppeteer: isolated contexts.\ncreate|list|select|open|close|destroy|eval|cookies|clock|locale|permissions|reset|export/import_state. Separate storage; legacy tools=legacy page. Cookies need name+value+url|domain.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1568,7 +1629,7 @@
         "readOnlyHint": false,
         "title": "Screenshot"
       },
-      "description": "Use instead of PowerShell/UIA: desktop screenshot.\nDesktop|monitor|window|region without focus; scope with window or target. Omitted max_px means native pixels and no downscale. region must lie wholly inside the frame or it is typed bad_region, never silently clipped; covers:true means exact. element:<ref|key> crops to one element's exact screen rect; allow_blank:true explicitly overrides the blank-frame refusal and still reports the measurement. Returns image+invariants.",
+      "description": "Use instead of PowerShell/UIA: desktop screenshot.\nDesktop|monitor|window|region without focus; scope via window|target. Omitted max_px=native px,no downscale. region wholly inside frame or typed bad_region,never silently clipped;covers:true=exact. element:<ref|key> crops to element's exact screen rect;allow_blank:true overrides blank-frame refusal,still reports measurement. Returns image+invariants.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1626,6 +1687,9 @@
               "null"
             ]
           },
+          "overwrite": {
+            "type": "boolean"
+          },
           "privacyMasks": {
             "items": {
               "anyOf": [
@@ -1652,6 +1716,12 @@
               ]
             },
             "type": "array"
+          },
+          "purpose": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "quality": {
             "maximum": 100,
@@ -1722,7 +1792,7 @@
         "readOnlyHint": false,
         "title": "Diff"
       },
-      "description": "Use instead of ImageMagick/PowerShell: pixel diff.\nDiff base and next captures; returns pixel/ratio counts.",
+      "description": "Use instead of ImageMagick/PowerShell: pixel diff.\nDiff base+next; pixel/ratio counts.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1786,12 +1856,36 @@
         "readOnlyHint": true,
         "title": "List Windows"
       },
-      "description": "Use instead of PowerShell/UIA: listing windows.\nRead-only hwnd/pid/exe/title/class/rects/flags/dpi; dwm_rect mapping truth, elevated = UIPI-blocked; include_app_ids opt-in.",
+      "description": "Use instead of PowerShell/UIA: listing windows.\nRead-only hwnd/pid/exe/title/class/rects/flags/dpi; dwm_rect mapping truth, elevated=UIPI-blocked; include_app_ids opt-in.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "class_contains": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exe": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "include_app_ids": {
             "type": "boolean"
+          },
+          "since_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "titleContains": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -1910,7 +2004,7 @@
         "readOnlyHint": false,
         "title": "Do"
       },
-      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window. Element mutations need expect_fp on the owner's desktop; on the hidden (private) desktop a missing expect_fp is permitted (fresh resolve) but a supplied mismatching fp still refuses stale_ref. path:/auto_id:/ref:/key: refuse when the chosen fingerprint repeats in the fresh walk (name: with explicit index disambiguates). set_value and type on an element write only through ValuePattern or RangeValuePattern SetValue with AutoSetFocus disabled; they require IsEnabled=true and IsReadOnly=false confirmed (unreadable state refuses), are read back and verified, never echo written or read-back values (lengths only), and refuse typed (background_unavailable, stale_ref, focus_moved, write_may_land_late) naming the pattern state. file_copy/file_move use IFileOperation (CopyItem/MoveItem then PerformOperations): from is one fully-qualified source file path, to is one fully-qualified target FILE path in an existing parent folder, never a folder, target must not exist or destination_exists; allow_undo:true on copy/move only opts into FOF_ALLOWUNDO. file_rename stays in the source directory, target file must not exist, and has no allow_undo (allow_undo:true refuses typed). No delete verb exists. paste sets clipboard (allow_clipboard+text) then Ctrl+V, else Ctrl+V of current clipboard; hover posts one WM_MOUSEMOVE (x/y or element); click count>=2 second click is WM_LBUTTONDBLCLK; element click button!=left or count>1 posts, never Invoke, receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in, else verbs refused typed (point_not_target). Returns per-action results.",
+      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window. Element mutations need expect_fp on owner's desktop;hidden (private) desktop:missing expect_fp permitted(fresh resolve);supplied mismatching fp refuses stale_ref. path:/auto_id:/ref:/key:/role:<Role>[;<selector|bare>] (case-insens.,pre-ambiguity) refuse if chosen fp repeats in fresh walk(name:+index disambiguates). set_value and type on element write only through ValuePattern or RangeValuePattern SetValue with AutoSetFocus disabled;require IsEnabled=true and IsReadOnly=false confirmed(unreadable refuses),read back+verified,never echo written/read values(lengths only),refuse typed(background_unavailable,stale_ref,focus_moved,write_may_land_late) naming pattern state. file_copy/file_move use IFileOperation (CopyItem/MoveItem then PerformOperations): from=one fully-qualified source file,to=one fully-qualified target FILE in existing parent folder,never a folder;target must not exist or destination_exists;allow_undo:true on copy/move only opts into FOF_ALLOWUNDO. file_rename stays in source directory,target file must not exist;no allow_undo(allow_undo:true refuses typed). No delete verb exists. paste sets clipboard(allow_clipboard+text) then Ctrl+V,else Ctrl+V current clipboard;hover posts WM_MOUSEMOVE(x/y|element);click count>=2 second click=WM_LBUTTONDBLCLK;element click button!=left|count>1 posts,never Invoke,receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in,else verbs refused typed(point_not_target). Per-action results.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2193,7 +2287,10 @@
                         "appear",
                         "disappear",
                         "enabled",
-                        "disabled"
+                        "disabled",
+                        "exists",
+                        "window_appear",
+                        "window_disappear"
                       ],
                       "type": "string"
                     },
@@ -2380,6 +2477,51 @@
                       "const": "file_rename"
                     }
                   }
+                },
+                {
+                  "properties": {
+                    "poll_ms": {
+                      "type": "integer"
+                    },
+                    "selector": {
+                      "type": "string"
+                    },
+                    "target": {
+                      "type": [
+                        "object",
+                        "string"
+                      ]
+                    },
+                    "timeout_ms": {
+                      "type": "integer"
+                    },
+                    "type": {
+                      "const": "retarget"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "clipboard_set_image"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "out": {
+                      "type": "string"
+                    },
+                    "overwrite": {
+                      "type": "boolean"
+                    },
+                    "type": {
+                      "const": "clipboard_get_image"
+                    }
+                  }
                 }
               ]
             },
@@ -2392,6 +2534,9 @@
             "type": "boolean"
           },
           "allow_foreground": {
+            "type": "boolean"
+          },
+          "auto_postcondition": {
             "type": "boolean"
           },
           "background": {
@@ -2434,6 +2579,9 @@
           },
           "focus_guard": {
             "type": "boolean"
+          },
+          "max_depth": {
+            "type": "integer"
           },
           "restore_clipboard": {
             "type": "boolean"
@@ -2489,7 +2637,7 @@
         "readOnlyHint": true,
         "title": "Cursor"
       },
-      "description": "Use instead of PowerShell/Cursor.Position: cursor discovery.\nReturns {x,y,screens}; read-only.",
+      "description": "Use instead of PowerShell/Cursor.Position: cursor discovery.\n{x,y,screens}; read-only.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -2505,12 +2653,21 @@
         "readOnlyHint": true,
         "title": "Elements"
       },
-      "description": "UIA elements JSON; target/hwnd. key={fp}#{ordinal}. query=name/auto_id substring, role=exact type (case-insens.) before 200-entry page: empty=all, none=no_matching_elements, past=page_past_end. max_depth=8; offset + next_offset pages. key:/ref:/path:/auto_id: desktop_do selectors; refuse if the chosen fp repeats in fresh walk. snapshot_id pins a read tree (2 s expiry, max 4); caller asserts no change. This process's do retires ids, rechecks identity; ids unique per process. No change detection: stale id returns stale data. Cross-window, cross-depth, stale-generation or expired id misses silently and walks fresh; detail:true walks fresh. Reply names id, or 0 if probe failed.",
+      "description": "UIA elements JSON; target/hwnd. key={fp}#{ordinal}. query=name/auto_id substring,role=exact type(case-insens.) pre-200-entry page:empty=all,none=no_matching_elements,past=page_past_end. max_depth=8;offset+next_offset pages. key:/ref:/path:/auto_id:/role:<Role>[;<selector|bare>] desktop_do selectors;refuse if chosen fp repeats in fresh walk. snapshot_id pins read tree(30 s expiry,max 4);caller asserts no change. This process's do retires ids,rechecks identity;ids unique/process. No change detection:stale id returns stale data. Cross-window/depth,stale-generation/expired id misses silently,walks fresh;detail:true walks fresh. Reply:generation/tree_hash/snapshot_id/next_offset;names id,or 0 if probe failed.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "delta": {
+            "type": "boolean"
+          },
           "detail": {
             "type": "boolean"
+          },
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "hwnd": {
             "type": [
@@ -2524,6 +2681,12 @@
           "offset": {
             "type": "integer"
           },
+          "projection": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "query": {
             "type": [
               "string",
@@ -2531,6 +2694,18 @@
             ]
           },
           "role": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since_generation": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "since_hash": {
             "type": [
               "string",
               "null"
@@ -2574,6 +2749,9 @@
               }
             ]
           },
+          "terse": {
+            "type": "boolean"
+          },
           "title": {
             "type": [
               "string",
@@ -2588,11 +2766,150 @@
     {
       "annotations": {
         "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Assert Layout"
+      },
+      "description": "Use instead of PowerShell/UIA: desktop geometry assertions.\nLocked window(target/title/hwnd);targets[] name:|auto_id:|path:|ref:|key: with optional expect_fp(supplied mismatch typed stale_ref). Checks exists/enabled/inWindow/box{tolerance}/overlaps/offscreen over UIA rects;verdict pass+per-check detail,read-only.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "checks": {
+            "properties": {
+              "box": {
+                "properties": {
+                  "h": {
+                    "type": "number"
+                  },
+                  "tolerance": {
+                    "type": "number"
+                  },
+                  "w": {
+                    "type": "number"
+                  },
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  }
+                }
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "exists": {
+                "type": "boolean"
+              },
+              "inWindow": {
+                "type": "boolean"
+              },
+              "offscreen": {
+                "type": "boolean"
+              },
+              "overlaps": {
+                "type": "boolean"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "hwnd": {
+            "type": "integer"
+          },
+          "max_depth": {
+            "type": "integer"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "properties": {
+                  "appId": {
+                    "type": "string"
+                  },
+                  "className": {
+                    "type": "string"
+                  },
+                  "exe": {
+                    "type": "string"
+                  },
+                  "hwnd": {
+                    "type": "integer"
+                  },
+                  "pid": {
+                    "type": "integer"
+                  },
+                  "titleContains": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "targets": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "properties": {
+                    "element": {
+                      "type": "string"
+                    },
+                    "expect_fp": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "index": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "selector": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "targets"
+        ],
+        "type": "object"
+      },
+      "name": "desktop_assert_layout"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Use instead of ffmpeg/PowerShell: desktop recording.\nOne targeted window to MJPEG AVI, no focus/pointer/clipboard; target and absolute .avi out required. Returns path, bytes, frames.",
+      "description": "Use instead of ffmpeg/PowerShell: desktop recording.\nOne targeted window to MJPEG AVI, no focus/pointer/clipboard; target+absolute .avi out required; path+bytes+frames.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2665,7 +2982,7 @@
         "readOnlyHint": true,
         "title": "Text"
       },
-      "description": "Use instead of guessing pixels on a canvas window: local OCR. UIA probe first; native controls refused (use desktop_elements). Refuses minimized, missing OCR pack, failed capture; one cause + next_action. Returns words with boxes/confidence, layout with evidence, client+screen rects/dpi, z (null when unobservable), grid, ms. snapshot_id pins a UIA probe (2 s expiry, max 4); caller asserts no change. This process's do retires ids, rechecks identity; ids unique per process. No change detection: stale id returns stale data. Cross-window, cross-depth, stale-generation or expired id misses silently and walks fresh; omit id to walk fresh. Reply names id, or 0 if probe failed.",
+      "description": "Use instead of guessing pixels on canvas: local OCR. UIA probe first; native controls refused(use desktop_elements). Refuses minimized,missing OCR pack,failed capture;one cause+next_action. Returns words+boxes/confidence,layout+evidence,client+screen rects/dpi,z(null when unobservable),grid,ms. snapshot_id pins UIA probe(30 s expiry,max 4);caller asserts no change. This process's do retires ids,rechecks identity;ids unique/process. No change detection:stale id returns stale data. Cross-window/depth,stale-generation/expired id misses silently,walks fresh;omit id to walk fresh. Reply names id,or 0 if probe failed.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2728,5 +3045,5 @@
       "name": "desktop_text"
     }
   ],
-  "ttlMs": 0
+  "ttlMs": 3600000
 }

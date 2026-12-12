@@ -21,58 +21,14 @@ Executable check:
 node baseline/scripts/compare-catalog.mjs --serve <path-to-hand.exe> --baseline hand
 ```
 
-Observed on a release build of this tree, quoted verbatim:
+Observed on a debug build of this tree (`target/debug/hand.exe`), quoted verbatim:
 
 ```text
-PASS hand baseline: 32 baseline tools vs 44 candidate tools
+PASS hand baseline: 32 baseline tools vs 46 candidate tools
   compared   32 tools
-  extra      12: browser_drag, browser_wheel, browser_download, browser_assert, browser_audit, browser_trace, browser_metrics, browser_clipboard, browser_run, browser_form, browser_context, desktop_record
+  extra      14: browser_drag, browser_wheel, browser_download, browser_assert, browser_audit, browser_trace, browser_metrics, browser_clipboard, browser_run, browser_form, browser_context, desktop_assert_layout, desktop_record, desktop_text
   metadata   0 title/description difference(s) (strict: on)
-  rewrites   1 property description rewrite(s) applied
-             desktop_do inputSchema.properties.allow_clipboard.description
-  declared   42 addition group(s) allowed by baseline/declared-additions.json:
-             browser_navigate outputSchema += properties.observed, properties.viewport
-             browser_snapshot inputSchema += properties.context, properties.page
-             browser_snapshot outputSchema += properties.viewport, properties.context, properties.target
-             browser_snapshot metadata.description += description
-             browser_screenshot inputSchema += properties.clip, properties.element, properties.format, properties.quality, properties.selector, properties.freeze, properties.waitForStable, properties.force, properties.scale
-             browser_screenshot outputSchema += properties.clip, properties.element, properties.format, properties.stability, properties.motion, properties.paused
-             browser_screenshot metadata.description += description
-             browser_click inputSchema += properties.button, properties.clickCount, properties.selector, anyOf
-             browser_click outputSchema += properties.actionability, properties.resolved
-             browser_click metadata.description += description
-             browser_type inputSchema += properties.selector, anyOf
-             browser_type outputSchema += properties.actionability, properties.resolved
-             browser_type metadata.description += description
-             browser_evaluate outputSchema += properties.void
-             browser_upload inputSchema += properties.selector, anyOf
-             browser_upload outputSchema += properties.resolved
-             browser_upload metadata.description += description
-             browser_hover inputSchema += properties.selector, anyOf
-             browser_hover outputSchema += properties.resolved
-             browser_hover metadata.description += description
-             browser_select inputSchema += properties.selector, anyOf
-             browser_select outputSchema += properties.actionability, properties.resolved
-             browser_select metadata.description += description
-             browser_assert_layout inputSchema += properties.frame
-             browser_assert_layout metadata.description += description
-             browser_layout inputSchema += properties.frame
-             browser_layout metadata.description += description
-             browser_visual inputSchema += properties.frame
-             browser_visual outputSchema += properties.frame, properties.clip
-             browser_visual metadata.description += description
-             desktop_screenshot inputSchema += properties.privacyMasks
-             desktop_screenshot outputSchema += properties.noSteal, properties.clipboardUnchanged, properties.masks
-             desktop_screenshot metadata.description += description
-             desktop_diff metadata.description += description
-             desktop_window inputSchema += properties.allow_foreground.description
-             desktop_window outputSchema += properties.foregroundAfter, properties.foregroundBefore, properties.foregroundChanged
-             desktop_window metadata.description += description
-             desktop_do inputSchema += properties.allow_cursor.description, properties.allow_foreground.description, properties.cursor_restore, properties.restore_clipboard
-             desktop_do outputSchema += properties.clipboard, properties.cursorMoved, properties.cursorRestored, properties.foregroundRestored
-             desktop_do metadata.description += description
-             desktop_elements outputSchema += properties.noSteal
-             desktop_elements metadata.description += description
+  rewrites   0 property description rewrite(s) applied
 ```
 
 The 32-name floor is served with **no declared allowances** and this exact
@@ -82,10 +38,10 @@ property descriptions are compacted locally and pinned in the regenerated
 `baseline/hand-catalog.json`; `outputSchema`, `title` and
 `additionalProperties:false` are not published by hand, because no runtime
 consumer reads them and `check_unknown` still refuses unknown keys by name.
-The twelve extras above are hand's own tools, not legacy bodies. The live
-catalog is 44 tools (36 `browser_*`, 8 `desktop_*`) against the same 32-name
+The fourteen extras above are hand's own tools, not legacy bodies. The live
+catalog is 46 tools (36 `browser_*`, 10 `desktop_*`) against the same 32-name
 floor: 25 Gladius browser bodies plus 11 hand browser tools, and 7 Puppet
-desktop bodies plus `desktop_record`. Any published difference from the
+desktop bodies plus `desktop_record`, `desktop_text` and `desktop_assert_layout`. Any published difference from the
 regenerated floor fails the gate.
 
 ## Name mapping
@@ -94,7 +50,7 @@ The only catalog change is the prefix. A client migrates one-to-one:
 
 - Gladius `navigate` → `browser_navigate` … `fetch_text` → `browser_fetch_text`
 - Puppet `screenshot` → `desktop_screenshot` … `elements` → `desktop_elements`
-- hand adds eleven browser tools and one desktop tool with no legacy counterpart:
+- hand adds eleven browser tools and three desktop tools with no legacy counterpart:
   `browser_context` (isolated named contexts), `browser_wheel` and `browser_drag`
   (trusted pointer primitives), `browser_form`, `browser_download`,
   `browser_assert`, `browser_audit`, `browser_trace`, `browser_metrics`
@@ -102,8 +58,8 @@ The only catalog change is the prefix. A client migrates one-to-one:
   (page clipboard read/write through the page's `navigator.clipboard`, which in
   Chromium is the Windows system clipboard; a write replaces the owner's
   clipboard text and requires `allow_clipboard:true`; hand calls no Windows
-  clipboard API itself) and `desktop_record`
-  (targeted-window MJPEG AVI recording). Their bodies are new; a migration
+  clipboard API itself), `desktop_record`
+  (targeted-window MJPEG AVI recording), `desktop_text` (local OCR for a window with no native controls) and `desktop_assert_layout` (read-only geometry checks on named elements of a locked window). Their bodies are new; a migration
   stays one-to-one for every legacy name.
 
 `tests/discovery.rs::tool_bodies_are_engine_bodies_under_the_prefix` parses the
@@ -153,15 +109,15 @@ modified or retired; no drop-in compatibility is claimed.
 {
   "name": "hand",
   "title": "hand",
-  "version": "0.4.0",
+  "version": "0.7.3",
   "platform": "windows-x64",
   "engines": {
     "browser": {"engine": "gladius", "sourcePin": "59c6d77", "version": "0.8.0",
                  "backend": "chromium", "caps": "render", "cdpUrl": null, "toolCount": 35},
     "desktop": {"engine": "puppet", "sourcePin": "0f790be", "version": "8.0.0",
-                 "available": true, "backend": "uia+win32", "toolCount": 8}
+                 "available": true, "backend": "uia+win32", "toolCount": 10}
   },
-  "count": 44,
+  "count": 46,
   "isolatedContexts": {"tool": "browser_context", "available": true, "…": "…"}
 }
 ```
@@ -172,7 +128,7 @@ so an attached or capability-restricted engine is described as it really is.
 `wheel`, `drag`, `form`, `download`, `assert`, `audit`, `trace`, `metrics`,
 `run` and `clipboard`). `browser_context` is published from the engine's
 context module beside that list, so the wire carries 36 `browser_*` bodies and
-44 tools in total.
+46 tools in total.
 
 ## Preserved behavior
 

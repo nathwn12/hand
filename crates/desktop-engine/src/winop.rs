@@ -148,6 +148,25 @@ pub(crate) fn checked_i32(v: i64, name: &str) -> Result<i32, String> {
     }
 }
 
+/// Pure resize verdict: the measured size after SetWindowPos drives the
+/// reply, and `clamped` is true exactly when the window kept a different
+/// size than asked (min/max tracking). No readback means no actuals.
+/// Pure resize verdict: the measured size after SetWindowPos drives the
+/// reply, and `clamped` is true exactly when the window kept a different
+/// size than asked (min/max tracking). No readback means no actuals and
+/// no clamped verdict (None): the resize is never reported unclamped on a
+/// guess.
+pub(crate) fn resize_clamp_report(
+    requested_w: i64,
+    requested_h: i64,
+    actual: Option<(i64, i64)>,
+) -> (Option<i64>, Option<i64>, Option<bool>) {
+    match actual {
+        Some((w, h)) => (Some(w), Some(h), Some(w != requested_w || h != requested_h)),
+        None => (None, None, None),
+    }
+}
+
 pub fn do_window(a: &WinArgs) -> String {
     let fg_before = unsafe { GetForegroundWindow() as i64 };
     let cur_before = unsafe {
@@ -257,6 +276,7 @@ pub fn do_window(a: &WinArgs) -> String {
                         {
                             return Err(crate::win32_text(GetLastError()));
                         }
+                        crate::shot::bump_window_geometry_generation();
                         let mut o = Map::new();
                         o.insert("ok".to_string(), Value::from(true));
                         o.insert("action".to_string(), Value::from(act));
@@ -317,12 +337,66 @@ pub fn do_window(a: &WinArgs) -> String {
                         {
                             return Err(crate::win32_text(GetLastError()));
                         }
+                        let mut rc = RECT::default();
+                        let mut readback = None;
+                        for _ in 0..5 {
+                            if GetWindowRect(h, &mut rc) != 0 {
+                                readback = Some((
+                                    (rc.right - rc.left) as i64,
+                                    (rc.bottom - rc.top) as i64,
+                                ));
+                                break;
+                            }
+                            if IsWindow(h) == 0 {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                        crate::shot::bump_window_geometry_generation();
+                        let (aw, ah, clamped) = resize_clamp_report(wi, hi2, readback);
                         let mut o = Map::new();
                         o.insert("ok".to_string(), Value::from(true));
                         o.insert("action".to_string(), Value::from(act));
                         o.insert("hwnd".to_string(), Value::from(hi));
-                        o.insert("width".to_string(), Value::from(wi));
-                        o.insert("height".to_string(), Value::from(hi2));
+                        o.insert(
+                            "width".to_string(),
+                            aw.map(Value::from).unwrap_or(Value::Null),
+                        );
+                        o.insert(
+                            "height".to_string(),
+                            ah.map(Value::from).unwrap_or(Value::Null),
+                        );
+                        o.insert("requested_width".to_string(), Value::from(wi));
+                        o.insert("requested_height".to_string(), Value::from(hi2));
+                        o.insert(
+                            "actual_width".to_string(),
+                            aw.map(Value::from).unwrap_or(Value::Null),
+                        );
+                        o.insert(
+                            "actual_height".to_string(),
+                            ah.map(Value::from).unwrap_or(Value::Null),
+                        );
+                        o.insert(
+                            "clamped".to_string(),
+                            clamped.map(Value::from).unwrap_or(Value::Null),
+                        );
+                        o.insert(
+                            "readback_failed".to_string(),
+                            Value::from(readback.is_none()),
+                        );
+                        o.insert(
+                            "rect".to_string(),
+                            readback
+                                .map(|_| {
+                                    Value::from(vec![
+                                        Value::from(rc.left as i64),
+                                        Value::from(rc.top as i64),
+                                        Value::from(rc.right as i64),
+                                        Value::from(rc.bottom as i64),
+                                    ])
+                                })
+                                .unwrap_or(Value::Null),
+                        );
                         return Ok(crate::py_dumps(&Value::Object(o)));
                     }
                     _ => {
@@ -482,22 +556,90 @@ pub fn do_window(a: &WinArgs) -> String {
     wrapped_text(&crate::py_dumps(&payload))
 }
 
-pub fn do_list_windows(include_app_ids: bool) -> String {
+pub fn windows_hash(wins: &[Map<String, Value>]) -> String {
+    let text = crate::py_dumps(&Value::Array(
+        wins.iter().cloned().map(Value::Object).collect::<Vec<_>>(),
+    ));
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+fn window_matches_filters(
+    info: &Map<String, Value>,
+    exe: Option<&str>,
+    title_contains: Option<&str>,
+    class_contains: Option<&str>,
+) -> bool {
+    let text = |k: &str| {
+        info.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_lowercase()
+    };
+    if let Some(f) = exe.filter(|s| !s.trim().is_empty()) {
+        let needle = f.trim().to_lowercase();
+        let have = text("exe");
+        if !(have == needle
+            || have.contains(&needle)
+            || crate::exe_stem(&have) == crate::exe_stem(&needle))
+        {
+            return false;
+        }
+    }
+    if let Some(f) = title_contains.filter(|s| !s.trim().is_empty()) {
+        if !text("title").contains(&f.trim().to_lowercase()) {
+            return false;
+        }
+    }
+    if let Some(f) = class_contains.filter(|s| !s.trim().is_empty()) {
+        if !text("class").contains(&f.trim().to_lowercase()) {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn do_list_windows_filtered(
+    include_app_ids: bool,
+    exe: Option<&str>,
+    title_contains: Option<&str>,
+    class_contains: Option<&str>,
+    since_hash: Option<&str>,
+) -> String {
     let mut out: Vec<Map<String, Value>> = Vec::new();
-    // EnumWindows walks top-level windows front to back. Counting only the
-    // rows we actually publish keeps z_index 0 = frontmost with no gaps, and
-    // uses the same order the capture reply's z_index reads.
     let mut z = 0i64;
     for h in enum_windows() {
         if let Some(mut info) = window_info(h, include_app_ids) {
+            if !window_matches_filters(&info, exe, title_contains, class_contains) {
+                continue;
+            }
             info.insert("z_index".to_string(), Value::from(z));
             z += 1;
             out.push(info);
         }
     }
-    wrapped_text(&crate::py_dumps(&Value::Array(
-        out.into_iter().map(Value::Object).collect(),
-    )))
+    let hash = windows_hash(&out);
+    let unchanged = since_hash.is_some_and(|s| !s.trim().is_empty() && s.trim() == hash);
+    let mut payload = Map::new();
+    payload.insert(
+        "windows".to_string(),
+        Value::Array(if unchanged {
+            Vec::new()
+        } else {
+            out.into_iter().map(Value::Object).collect()
+        }),
+    );
+    payload.insert("windows_hash".to_string(), Value::from(hash));
+    payload.insert("unchanged".to_string(), Value::from(unchanged));
+    wrapped_text(&crate::py_dumps(&Value::Object(payload)))
+}
+
+pub fn do_list_windows(include_app_ids: bool) -> String {
+    do_list_windows_filtered(include_app_ids, None, None, None, None)
 }
 
 pub fn do_cursor() -> String {
@@ -528,6 +670,65 @@ mod tests {
     /// Gap-2 proof (fails before the fix, passes after): every listed window
     /// carries its elevation so a caller can tell an elevated target apart
     /// from an unresponsive one.
+    #[test]
+    fn list_windows_filters_and_since_hash() {
+        let _g = crate::fixture::desktop();
+        let all = do_list_windows_filtered(false, None, None, None, None);
+        let outer: Value = serde_json::from_str(&all).expect("outer frame");
+        let sc = outer.get("structuredContent").expect("structuredContent");
+        let wins = sc
+            .get("windows")
+            .and_then(|v| v.as_array())
+            .expect("windows array");
+        assert!(
+            !wins.is_empty(),
+            "a desktop has at least one visible window"
+        );
+        let hash = sc
+            .get("windows_hash")
+            .and_then(Value::as_str)
+            .expect("windows_hash")
+            .to_string();
+        assert_eq!(sc.get("unchanged"), Some(&Value::from(false)));
+        let some_exe = wins[0]
+            .get("exe")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let filtered = do_list_windows_filtered(false, Some(&some_exe), None, None, None);
+        let fo: Value = serde_json::from_str(&filtered).expect("filtered frame");
+        let fwins = fo["structuredContent"]["windows"]
+            .as_array()
+            .expect("filtered windows");
+        assert!(fwins.len() < wins.len(), "exe filter must shrink the reply");
+        for win in fwins {
+            assert!(window_matches_filters(
+                win.as_object().expect("window"),
+                Some(&some_exe),
+                None,
+                None
+            ));
+        }
+        let fhash = fo["structuredContent"]["windows_hash"]
+            .as_str()
+            .expect("filtered hash")
+            .to_string();
+        let since = do_list_windows_filtered(false, Some(&some_exe), None, None, Some(&fhash));
+        let so: Value = serde_json::from_str(&since).expect("since frame");
+        assert_eq!(so["structuredContent"]["unchanged"], Value::from(true));
+        assert!(so["structuredContent"]["windows"]
+            .as_array()
+            .expect("since windows")
+            .is_empty());
+        assert!(
+            since.len() < filtered.len() / 2,
+            "since_hash reply must be tiny: {} vs {}",
+            since.len(),
+            filtered.len()
+        );
+        let _ = hash;
+    }
+
     #[test]
     fn list_windows_entries_carry_elevated_flag() {
         let out = do_list_windows(false);
@@ -1116,6 +1317,90 @@ mod tests {
         }
     }
 
+    #[test]
+    fn resize_clamp_report_names_clamped_only_on_mismatch() {
+        assert_eq!(
+            resize_clamp_report(800, 600, Some((800, 600))),
+            (Some(800), Some(600), Some(false))
+        );
+        assert_eq!(
+            resize_clamp_report(10, 600, Some((120, 600))),
+            (Some(120), Some(600), Some(true))
+        );
+        assert_eq!(
+            resize_clamp_report(800, 10, Some((800, 45))),
+            (Some(800), Some(45), Some(true))
+        );
+        assert_eq!(resize_clamp_report(800, 600, None), (None, None, None));
+    }
+
+    /// Resize truthfulness on the tool's own private fixture window: the
+    /// reply's actual size is the GetWindowRect readback, width/height carry
+    /// that actual size, and clamped is exactly actual != requested.
+    #[test]
+    fn resize_reports_the_read_back_size() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::private();
+        let hi = f.hwnd_i64();
+        let out = do_window(&WinArgs {
+            action: "resize".to_string(),
+            title: None,
+            hwnd: None,
+            x: None,
+            y: None,
+            width: Some(640),
+            height: Some(480),
+            target: Some(serde_json::json!({ "hwnd": hi })),
+            allow_foreground: false,
+        });
+        let v: Value = serde_json::from_str(&out).expect("outer");
+        let sc = v.get("structuredContent").cloned().expect("payload");
+        assert_eq!(sc["ok"], Value::from(true), "resize: {sc}");
+        assert_eq!(sc["requested_width"], Value::from(640));
+        assert_eq!(sc["requested_height"], Value::from(480));
+        let want = window_rect(f.hwnd());
+        let (ww, wh) = ((want[2] - want[0]) as i64, (want[3] - want[1]) as i64);
+        assert_eq!(
+            sc["actual_width"],
+            Value::from(ww),
+            "actual must be the readback: {sc}"
+        );
+        assert_eq!(
+            sc["actual_height"],
+            Value::from(wh),
+            "actual must be the readback: {sc}"
+        );
+        assert_eq!(
+            sc["width"],
+            Value::from(ww),
+            "width must carry the actual size: {sc}"
+        );
+        assert_eq!(
+            sc["height"],
+            Value::from(wh),
+            "height must carry the actual size: {sc}"
+        );
+        assert_eq!(
+            sc["readback_failed"],
+            Value::from(false),
+            "readback must succeed here: {sc}"
+        );
+        assert_eq!(
+            sc["clamped"],
+            Value::from(ww != 640 || wh != 480),
+            "clamped is exactly actual != requested: {sc}"
+        );
+        assert_eq!(
+            sc["rect"],
+            Value::from(vec![
+                Value::from(want[0] as i64),
+                Value::from(want[1] as i64),
+                Value::from(want[2] as i64),
+                Value::from(want[3] as i64),
+            ]),
+            "rect must be the GetWindowRect readback: {sc}"
+        );
+    }
     /// LIVE opt-in (ignored by default): activating the fixture really takes
     /// the foreground and the reply reports the measured before/after. Run with
     /// cargo test -p desktop-engine --lib live_focus_with_allow_foreground -- --ignored --nocapture.

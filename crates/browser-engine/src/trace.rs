@@ -589,6 +589,8 @@ async fn capture_step(browser: &Browser, dir: &Path) -> Result<(String, usize), 
         None,
         false,
         1.0,
+        None,
+        None,
     )
     .await?;
     let bytes = std::fs::metadata(&path)

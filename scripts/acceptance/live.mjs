@@ -277,7 +277,7 @@ const EXPECTED_BROWSER = [
   "key", "upload", "layout", "assert_layout", "visual", "cdp", "close", "fetch_text", "context",
   "wheel", "drag", "form", "download", "assert", "audit", "trace", "run", "metrics", "clipboard",
 ];
-const EXPECTED_DESKTOP = ["screenshot", "diff", "list_windows", "window", "do", "cursor", "elements", "record", "text"];
+const EXPECTED_DESKTOP = ["screenshot", "diff", "list_windows", "window", "do", "cursor", "elements", "assert_layout", "record", "text"];
 
 let client = null;
 let fixture = null;
@@ -328,12 +328,12 @@ try {
     const b = names.filter((n) => n.startsWith("browser_")).length;
     const d = names.filter((n) => n.startsWith("desktop_")).length;
     const seen = names.length + " tools (" + b + " browser_, " + d + " desktop_)";
-    requireThat(names.length === 45 && b === 36 && d === 9,
-      "saw " + seen + ", expected 45 (36 browser_, 9 desktop_)");
+    requireThat(names.length === 46 && b === 36 && d === 10,
+      "saw " + seen + ", expected 46 (36 browser_, 10 desktop_)");
     requireThat(names.includes("browser_metrics"), "browser_metrics missing from tools/list (" + seen + ")");
     requireThat(missing.length === 0, "missing tools: " + missing.join(", ") + " (" + seen + ")");
     requireThat(bad.length === 0, "unprefixed tools: " + bad.join(", ") + " (" + seen + ")");
-    return seen + "; exact 45/36/9; all advertised names present incl browser_metrics";
+    return seen + "; exact 46/36/10; all advertised names present incl browser_metrics";
   });
 
   await run("browser_navigate", async () => {

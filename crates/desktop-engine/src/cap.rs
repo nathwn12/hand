@@ -977,6 +977,107 @@ pub fn encode_png(img: &Img) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
+pub struct RgbaImg {
+    pub w: i32,
+    pub h: i32,
+    pub rgba: Vec<u8>,
+}
+
+pub fn encode_png_rgba(img: &RgbaImg) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    let mut enc = png::Encoder::new(&mut buf, img.w as u32, img.h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut w = enc.write_header().map_err(|e| format!("{e}"))?;
+    w.write_image_data(&img.rgba).map_err(|e| format!("{e}"))?;
+    drop(w);
+    Ok(buf)
+}
+
+pub fn decode_png_rgba(bytes: &[u8]) -> Result<RgbaImg, String> {
+    use std::io::Cursor;
+    let dec = png::Decoder::new(Cursor::new(bytes));
+    let mut reader = dec.read_info().map_err(|e| format!("{e}"))?;
+    let buf_len = reader
+        .output_buffer_size()
+        .ok_or_else(|| "error: bad_png: cannot size the decode buffer".to_string())?;
+    let mut buf = vec![0u8; buf_len];
+    let info = reader.next_frame(&mut buf).map_err(|e| format!("{e}"))?;
+    if info.bit_depth != png::BitDepth::Eight {
+        return Err(format!(
+            "error: bad_png: only 8-bit PNGs decode (got {:?})",
+            info.bit_depth
+        ));
+    }
+    let (w, h) = (info.width as i32, info.height as i32);
+    let n = (w as usize) * (h as usize);
+    let rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => {
+            if buf.len() < n * 4 {
+                return Err(format!(
+                    "error: bad_png: short RGBA frame ({} bytes for a {w}x{h} image)",
+                    buf.len()
+                ));
+            }
+            buf[..n * 4].to_vec()
+        }
+        png::ColorType::Rgb => {
+            if buf.len() < n * 3 {
+                return Err(format!(
+                    "error: bad_png: short RGB frame ({} bytes for a {w}x{h} image)",
+                    buf.len()
+                ));
+            }
+            let mut out = vec![0u8; n * 4];
+            for i in 0..n {
+                out[4 * i] = buf[3 * i];
+                out[4 * i + 1] = buf[3 * i + 1];
+                out[4 * i + 2] = buf[3 * i + 2];
+                out[4 * i + 3] = 255;
+            }
+            out
+        }
+        png::ColorType::Grayscale => {
+            if buf.len() < n {
+                return Err(format!(
+                    "error: bad_png: short grayscale frame ({} bytes for a {w}x{h} image)",
+                    buf.len()
+                ));
+            }
+            let mut out = vec![0u8; n * 4];
+            for i in 0..n {
+                out[4 * i] = buf[i];
+                out[4 * i + 1] = buf[i];
+                out[4 * i + 2] = buf[i];
+                out[4 * i + 3] = 255;
+            }
+            out
+        }
+        png::ColorType::GrayscaleAlpha => {
+            if buf.len() < n * 2 {
+                return Err(format!(
+                    "error: bad_png: short grayscale+alpha frame ({} bytes for a {w}x{h} image)",
+                    buf.len()
+                ));
+            }
+            let mut out = vec![0u8; n * 4];
+            for i in 0..n {
+                out[4 * i] = buf[2 * i];
+                out[4 * i + 1] = buf[2 * i];
+                out[4 * i + 2] = buf[2 * i];
+                out[4 * i + 3] = buf[2 * i + 1];
+            }
+            out
+        }
+        t => {
+            return Err(format!(
+                "error: bad_png: unsupported PNG color type ({t:?}); save an RGB/RGBA PNG"
+            ))
+        }
+    };
+    Ok(RgbaImg { w, h, rgba })
+}
+
 pub fn encode_jpeg(img: &Img, q: u8) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     let enc = jpeg_encoder::Encoder::new(&mut buf, q);
@@ -1263,25 +1364,150 @@ pub fn diff_image(
     })
 }
 
-/// Write already-encoded capture bytes to `path` (parent dirs created).
-/// `path` must be absolute; a write failure is a typed refusal, never a
-/// silent drop of the file half of the call.
-pub fn write_bytes_out(path: &str, bytes: &[u8]) -> Result<(), String> {
+/// SHA-256 round constants (same self-contained table as the browser download row).
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/// SHA-256 over `bytes`, lowercase hex. Self-contained: no new dependency.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (bytes.len() as u64).wrapping_mul(8);
+    let mut msg = bytes.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for (i, word) in w[..16].iter_mut().enumerate() {
+            *word = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d) = (h[0], h[1], h[2], h[3]);
+        let (mut e, mut f, mut g, mut hh) = (h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    h.iter().map(|word| format!("{word:08x}")).collect()
+}
+
+/// Typed refusal when the target exists and overwrite was not requested.
+/// Ok when the path is absent, relative (rechecked at write), or overwrite is true.
+/// Callers check before capture so the refusal costs no frame.
+pub fn check_out_overwrite(path: &str, overwrite: bool) -> Result<(), String> {
+    if !overwrite && std::path::Path::new(path).exists() {
+        return Err(format!(
+            "error: bad_out: 'out' already exists; refusing to overwrite {path} (pass overwrite:true)"
+        ));
+    }
+    Ok(())
+}
+
+/// Write encoded capture bytes to `path` (parent dirs created) and return
+/// the SHA-256 hex of the written bytes. `path` must be absolute.
+/// When `overwrite` is false an existing target is a typed refusal and the
+/// file is opened create_new, so a race cannot clobber it either.
+pub fn write_bytes_out_overwrite(
+    path: &str,
+    bytes: &[u8],
+    overwrite: bool,
+) -> Result<String, String> {
     let p = std::path::Path::new(path);
     if !p.is_absolute() {
         return Err(format!(
             "error: bad_out: out must be an absolute path (got {path})"
         ));
     }
+    check_out_overwrite(path, overwrite)?;
     if let Some(parent) = p.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("error: bad_out: cannot create {}: {e}", parent.display()))?;
         }
     }
-    std::fs::write(p, bytes)
-        .map_err(|e| format!("error: bad_out: cannot write {}: {e}", p.display()))?;
-    Ok(())
+    let sha = sha256_hex(bytes);
+    if overwrite {
+        std::fs::write(p, bytes)
+            .map_err(|e| format!("error: bad_out: cannot write {}: {e}", p.display()))?;
+    } else {
+        use std::io::Write;
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(p)
+        {
+            Ok(mut f) => {
+                f.write_all(bytes)
+                    .map_err(|e| format!("error: bad_out: cannot write {}: {e}", p.display()))?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(format!(
+                    "error: bad_out: 'out' already exists; refusing to overwrite {path} (pass overwrite:true)"
+                ));
+            }
+            Err(e) => {
+                return Err(format!("error: bad_out: cannot write {}: {e}", p.display()));
+            }
+        }
+    }
+    Ok(sha)
+}
+
+/// Legacy write: overwrites an existing target. Kept for the diff tool,
+/// whose out predates this gate; screenshot callers use the checked write
+/// so an existing capture is never clobbered silently.
+pub fn write_bytes_out(path: &str, bytes: &[u8]) -> Result<(), String> {
+    write_bytes_out_overwrite(path, bytes, true).map(|_| ())
 }
 
 /// The `out:{path,bytes,fmt}` payload object for a written capture.
@@ -1290,6 +1516,18 @@ pub fn out_object(path: &str, bytes_len: usize, fmt: &str) -> Map<String, Value>
     o.insert("path".to_string(), Value::from(path.to_string()));
     o.insert("bytes".to_string(), Value::from(bytes_len as i64));
     o.insert("fmt".to_string(), Value::from(fmt.to_string()));
+    o
+}
+
+/// The out payload with sha256: digest of the exact bytes written, from the checked write.
+pub fn out_object_with_sha(
+    path: &str,
+    bytes_len: usize,
+    fmt: &str,
+    sha256: &str,
+) -> Map<String, Value> {
+    let mut o = out_object(path, bytes_len, fmt);
+    o.insert("sha256".to_string(), Value::from(sha256.to_string()));
     o
 }
 /// Finalize output: encoded bytes, image w/h, applied scale, resolved
@@ -1407,6 +1645,54 @@ mod tests {
     }
 
     #[test]
+    fn sha256_hex_matches_known_vectors() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    #[test]
+    fn checked_write_refuses_overwrite_and_reports_sha() {
+        let dir = std::env::temp_dir().join(format!("puppet-cap-out-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("shot.png");
+        let p = path.to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&path);
+        let sha = write_bytes_out_overwrite(&p, b"abc", false).expect("first write");
+        assert_eq!(sha, sha256_hex(b"abc"));
+        assert_eq!(std::fs::read(&path).expect("read back"), b"abc");
+        let err =
+            write_bytes_out_overwrite(&p, b"xyz", false).expect_err("second write must refuse");
+        assert!(
+            err.contains("bad_out")
+                && err.contains("refusing to overwrite")
+                && err.contains("overwrite:true"),
+            "typed refusal, got: {err}"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("read back"),
+            b"abc",
+            "refusal must not clobber"
+        );
+        let sha2 = write_bytes_out_overwrite(&p, b"xyz", true).expect("overwrite opt-in");
+        assert_eq!(sha2, sha256_hex(b"xyz"));
+        assert_eq!(std::fs::read(&path).expect("read back"), b"xyz");
+        let obj = out_object_with_sha(&p, 3, "png", &sha2);
+        assert_eq!(
+            obj.get("sha256").and_then(Value::as_str),
+            Some(sha2.as_str())
+        );
+        assert!(check_out_overwrite(&p, true).is_ok());
+        assert!(check_out_overwrite(&p, false).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn finalize_rejects_nonpositive_max_px() {
         assert!(finalize(tiny(), Some(0), "jpeg", Some(80), false).is_err());
         assert!(finalize(tiny(), Some(-5), "jpeg", Some(80), false).is_err());
@@ -1441,6 +1727,34 @@ mod tests {
             px[3 * i + 2] = b;
         }
         Img { w, h, px }
+    }
+
+    #[test]
+    fn png_rgba_roundtrip_preserves_alpha_exactly() {
+        let mut rgba = vec![0u8; 16 * 16 * 4];
+        for i in 0..16 * 16 {
+            rgba[4 * i] = (i % 251) as u8;
+            rgba[4 * i + 1] = ((i * 7) % 253) as u8;
+            rgba[4 * i + 2] = ((i * 13) % 255) as u8;
+            rgba[4 * i + 3] = [0u8, 128, 255, 64][i % 4];
+        }
+        let img = RgbaImg {
+            w: 16,
+            h: 16,
+            rgba: rgba.clone(),
+        };
+        let png = encode_png_rgba(&img).expect("encode rgba png");
+        let back = decode_png_rgba(&png).expect("decode rgba png");
+        assert_eq!((back.w, back.h), (16, 16));
+        assert_eq!(
+            back.rgba, rgba,
+            "alpha must round-trip pixel-exact, never flattened to 255"
+        );
+        assert_eq!(back.rgba[3], 0);
+        assert_eq!(back.rgba[7], 128);
+        assert_eq!(back.rgba[11], 255);
+        let rgb = decode_png(&png).expect("rgb decode still works");
+        assert_eq!(rgb.px.len(), 16 * 16 * 3);
     }
 
     /// Two generated PNGs, round-tripped through encode/decode: identical

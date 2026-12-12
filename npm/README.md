@@ -4,7 +4,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/hand-mcp"><img src="https://img.shields.io/npm/v/hand-mcp" alt="npm version" /></a>
   <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/tools-45-brightgreen" alt="45 tools" />
+  <img src="https://img.shields.io/badge/tools-46-brightgreen" alt="46 tools" />
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license" />
 </p>
 
@@ -74,7 +74,7 @@ npm renders this file as the package page. It is a copy, not the GitHub README. 
 
 ## First start downloads Chrome
 
-The pinned artifact is Chrome for Testing `chrome-headless-shell` 158.0.8127.36. The launcher reads `chromium-manifest.json`. On the first `mcp` start it downloads `chrome-headless-shell-win64.zip` from `storage.googleapis.com`, about 128 MB. It checks size and SHA-256, extracts with Windows `tar.exe`, and caches the result under `%LOCALAPPDATA%\gladius\chromium\158.0.8127.36-9655950d`. Later starts reuse the cache.
+The pinned artifact is Chrome for Testing `chrome-headless-shell` 158.0.8127.36. The launcher reads `chromium-manifest.json`. On the first `mcp` start it downloads `chrome-headless-shell-win64.zip` from `storage.googleapis.com`, about 128 MB. It checks size and SHA-256, extracts with Windows `tar.exe`, and caches the result under `%LOCALAPPDATA%\gladius\chromium\158.0.8127.36-9655950d`. Later starts re-verify every cached file against the pin. Provisioning stages to a unique path under a lock the installer owns and rolls back a failed placement.
 
 Two settings skip that download:
 
@@ -83,9 +83,15 @@ Two settings skip that download:
 
 `npx -y hand-mcp provision` performs the download explicitly. `GLADIUS_CHROMIUM_CACHE` overrides the cache root. Full Chrome for Testing is an opt-in fallback through `GLADIUS_CHROMIUM`.
 
+## Optional non-Chromium backend
+
+Chromium is the default. Obscura is opt-in: set `GLADIUS_OBSCURA_EXE` to a user-supplied executable or `GLADIUS_OBSCURA_CACHE` to a user-supplied cache. No Obscura engine is bundled. `initialize` reports the selected backend.
+
+Measured limits: private-IP navigation is blocked, context destruction reports a still-tracked leak until the engine exits, and mute is unverified. The pinned artifact is authenticated by the GitHub release asset digest, not a publisher signature. Chromium stays the default.
+
 ## Tools
 
-One connection, two domains, 45 tools: 36 browser tools and 9 desktop tools.
+One connection, two domains, 46 tools: 36 browser tools and 10 desktop tools.
 
 Browser:
 
@@ -99,7 +105,7 @@ Browser:
 
 Desktop:
 
-- `desktop_list_windows`, `desktop_elements`, `desktop_text`, `desktop_do`, `desktop_window`, `desktop_screenshot`, `desktop_diff`, `desktop_cursor`, `desktop_record`.
+- `desktop_list_windows`, `desktop_elements`, `desktop_text`, `desktop_do`, `desktop_window`, `desktop_screenshot`, `desktop_diff`, `desktop_assert_layout`, `desktop_cursor`, `desktop_record`.
 
 `desktop_text` runs local OCR after a UIA probe. It needs a Windows OCR language pack. `desktop_record` writes one targeted window to a playable MJPEG AVI. It does not activate the window, move the pointer, or touch the clipboard.
 
@@ -115,6 +121,7 @@ Other limits:
 - `HAND_DEBUG` prints engine diagnostics to stderr. It is off by default.
 - WebP screenshot `size` is read from the encoded file. It has not been checked against a live capture. Screenshot byte size has no fixed target.
 - Other pointer or foreground activity on the machine can still affect an observation. hand reports its own actions instead of trusting a raw flag.
+- There is no self-update path. hand ships updates as new package versions; it has no trust root for an in-place upgrade.
 - Status: experimental. Interfaces may change.
 
 ## Data handling

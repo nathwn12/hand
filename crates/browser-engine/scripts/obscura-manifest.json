@@ -1,0 +1,70 @@
+{
+  "_comment": "Pinned Obscura v0.2.7 (win64) manifest for hand. Provenance: source https://github.com/h4ckf0r0day/obscura/releases/tag/v0.2.7 asset obscura-x86_64-windows.zip; GitHub API asset digest sha256:be983b663552e11faf8c1e07696578bad622dbeb48afb9f59036032ca8e97fb3 re-fetched 2026-12-12 from https://api.github.com/repos/h4ckf0r0day/obscura/releases/assets/745456995 and https://api.github.com/repos/h4ckf0r0day/obscura/releases/tags/v0.2.7 (assets[]), matching digest+size+name. Unlike crates/browser-engine/scripts/chromium-manifest.json (repo-computed hashes only, upstream had NO sha256), this pin additionally has the GitHub-published asset digest as an independent cross-check over TLS; the digest is NOT a publisher signature. Hashes computed BY US on 2026-12-12 from the real downloaded archive per docs/BACKEND-PLAN.md P1: downloaded the pinned archive into .build/obscura-quarantine/v0.2.7/, hashed the zip (72427564 bytes) and streamed every entry (no extraction, no execution in this slice) recording SHA256 and size per file; safe-listing found no traversal, duplicates, or symlinks, and no LICENSE/NOTICE entry inside the archive. Signature: none published for v0.2.7; not verified — never claim signed. scripts/fetch-obscura.ps1 (-VerifyOnly slice) verifies the zip AND every listed entry (exact set, no extras) before any later provisioning use. Keep this file and the script pin constants in lockstep.",
+  "browser": {
+    "project": "Obscura",
+    "version": "0.2.7",
+    "platform": "win64",
+    "resolvedFrom": "explicit release tag v0.2.7 (measured continuity, docs/COMPATIBILITY.md:506-507)"
+  },
+  "asset": {
+    "name": "obscura-x86_64-windows.zip",
+    "url": "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.7/obscura-x86_64-windows.zip",
+    "size": 72427564,
+    "sha256": "be983b663552e11faf8c1e07696578bad622dbeb48afb9f59036032ca8e97fb3"
+  },
+  "authenticatedBy": {
+    "type": "github-asset-digest",
+    "urls": [
+      "https://api.github.com/repos/h4ckf0r0day/obscura/releases/assets/745456995",
+      "https://api.github.com/repos/h4ckf0r0day/obscura/releases/tags/v0.2.7"
+    ],
+    "sha256": "be983b663552e11faf8c1e07696578bad622dbeb48afb9f59036032ca8e97fb3"
+  },
+  "signature": {
+    "status": "none published for v0.2.7",
+    "verified": false
+  },
+  "license": {
+    "spdx": "Apache-2.0",
+    "url": "https://raw.githubusercontent.com/h4ckf0r0day/obscura/v0.2.7/LICENSE",
+    "inArchive": {
+      "present": false
+    }
+  },
+  "notice": {
+    "inArchive": "absent",
+    "repoRoot": "absent"
+  },
+  "root": ".",
+  "entryCount": 4,
+  "totalSize": 152783736,
+  "files": [
+    {
+      "name": "obscura-worker.exe",
+      "sha256": "c00afa8372820e114c0736e8e8d949e0884da28ec8718e9d422057951f2bc110",
+      "size": 73161728
+    },
+    {
+      "name": "obscura.exe",
+      "sha256": "34555bac6fd0e0bbeccea052bf94894896a11cc81d4bf45eee7e4deb56238dea",
+      "size": 79393280
+    },
+    {
+      "name": "vcruntime140.dll",
+      "sha256": "d1f4225df2cd877dbf130d5668a021dce3f94118455ff5ec952061c30afc9ce7",
+      "size": 178616
+    },
+    {
+      "name": "vcruntime140_1.dll",
+      "sha256": "a7146c08f89fe5b04541ab507cdb59ff7b44534d4ba3c668a426c6450a03434e",
+      "size": 50112
+    }
+  ],
+  "defaults": {
+    "fileAccess": "disabled",
+    "allowFileAccess": false,
+    "allowPrivateNetwork": false,
+    "presence": "headless/muted/out-of-sight (invisible by default)",
+    "contextDestroy": "unsupported -> typed refusal / still-tracked leak report; never claim disposal"
+  }
+}

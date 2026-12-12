@@ -105,7 +105,7 @@ reported for it.
 ## Comparison with 0.3.3
 
 The same two measurements, in the same run C, against
-C:/Users/nathan/.local/share/hand-mcp-0.3.3/node_modules/hand-mcp/hand.exe
+<hand-mcp-0.3.3-install-dir>/node_modules/hand-mcp/hand.exe
 (hand 0.3.3 (2e8b48b5b42d0d5958fab6871d4f9e5369718292; release)).
 
 | Metric | 0.3.3 median | 0.3.3 min-max | 0.4.0 median | Change |
@@ -179,7 +179,7 @@ The change was four landed seams: `28c7e6e` added opt-in real keyboard input
 and action readback; `89f241f` added typed canvas absence and local OCR
 (`desktop_text`); `a866f56` named the capture frame, DPI and z order;
 `1709199` reused verified frames. The catalog seam's working-tree additions
-published the 45th tool (36 browser, 9 desktop) in the current binary. The
+published the 46th tool (36 browser, 10 desktop) in the current binary. The
 costs are in the same table: 316,416 more binary bytes, 1,203 more frame bytes
 and a 2.97 ms slower launcher median. Handshake and desktop screenshot are
 unchanged within noise. Cold navigate has a wide tail in both columns (max

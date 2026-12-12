@@ -1,9 +1,9 @@
 {
   "args": [],
-  "capturedAtLocal": "Wed Dec 09 2026 23:21:37 GMT+0800 (Philippine Standard Time)",
-  "capturedAtUtc": "2026-12-09T15:21:37.142Z",
+  "capturedAtLocal": "Fri Dec 11 2026 18:36:11 GMT+0800 (Philippine Standard Time)",
+  "capturedAtUtc": "2026-12-11T10:36:11.643Z",
   "catalog": {
-    "canonicalHash": "sha256:61f93629e6783f3e3d6de2c4f4edb45c42818810d8184102c549747d79837e81",
+    "canonicalHash": "sha256:84ddb30aaad50d9e4d5f2840a691c093c67a318a4f00519fe77d5bac74b26bf0",
     "duplicateNames": [],
     "legacyVsModernResultDiff": [
       "cacheScope",
@@ -32,7 +32,7 @@
         "output": null
       },
       "browser_clipboard": {
-        "input": "sha256:b58545851713bb6437e29d29cc18560f09a49337d990977aa80c37f27797284c",
+        "input": "sha256:cfb854009e6f96cf47eff8f944e04089b580806c2574333af614ab50ad6c9483",
         "output": null
       },
       "browser_close": {
@@ -100,11 +100,11 @@
         "output": null
       },
       "browser_run": {
-        "input": "sha256:e39909f790c7575c8e421b4496cc470a2d71c6ba9dca16d7ee75f37d4556bcde",
+        "input": "sha256:99398d345b9d22d9451b8210839fb9e8c1a11db026cae302c840d4896bde3e65",
         "output": null
       },
       "browser_screenshot": {
-        "input": "sha256:67f80e417dcc147d82d40476ffbd5c81b63ce43fdb7923f88d9f289173810f83",
+        "input": "sha256:86149a040b0e8bd34534c1afe4f3f489e8780aa238eeef2a8fd09efa0f17cd80",
         "output": null
       },
       "browser_select": {
@@ -144,7 +144,7 @@
         "output": null
       },
       "browser_visual": {
-        "input": "sha256:1ff0c6b974e8ceaf72fab36c42342ca064cb5a28761551c67191eb2633fbb867",
+        "input": "sha256:223f7efe5523a99385332e79de5366dbfea5d3f2b33ede7ea5348d549204c41c",
         "output": null
       },
       "browser_wait_for": {
@@ -153,6 +153,10 @@
       },
       "browser_wheel": {
         "input": "sha256:72d6ba5f5e5d0482109c65a20abce7d845d09a66a22509c7c21a49a1928a318a",
+        "output": null
+      },
+      "desktop_assert_layout": {
+        "input": "sha256:c4c6e20a6a828d5b34a5c0c19a977673b079b2f3fa1654946cb02a5e31bfea7d",
         "output": null
       },
       "desktop_cursor": {
@@ -164,15 +168,15 @@
         "output": null
       },
       "desktop_do": {
-        "input": "sha256:bd8f29136fce96d6d98a33c083e03681489fe19f5ed40877a4f48b39e50b1301",
+        "input": "sha256:8ebb8663b033be60b9dc62d39aefcc86fc6b3afee899a4216177c9bf23a68bad",
         "output": null
       },
       "desktop_elements": {
-        "input": "sha256:49df54dd382d50b1b1d8556e6209add12ab92bd56977efdef84ad2f380ee7d10",
+        "input": "sha256:b5a5853b4a5b3fb69ad376a4a5d5e92d0b6a59080470f2cd42e5c60f63f27c94",
         "output": null
       },
       "desktop_list_windows": {
-        "input": "sha256:78a1c846bae0e516602a70230e1fa14fff9c695909b5aa0667167d9aa2106dfd",
+        "input": "sha256:4146fd723486b86a4b65911a07aa495b180a7c3be23b45f5505883fe560bf878",
         "output": null
       },
       "desktop_record": {
@@ -180,7 +184,7 @@
         "output": null
       },
       "desktop_screenshot": {
-        "input": "sha256:989ca413eddcb655fbf9da6da7e471e798d874b8e4df1dcd811d8bc1558ad49f",
+        "input": "sha256:0e70470bacf85b4ae9a57ab4b36ce2148ea7713006d953320295d1ea70b47308",
         "output": null
       },
       "desktop_text": {
@@ -192,7 +196,7 @@
         "output": null
       }
     },
-    "toolCount": 45,
+    "toolCount": 46,
     "toolNames": [
       "browser_navigate",
       "browser_snapshot",
@@ -237,66 +241,67 @@
       "desktop_do",
       "desktop_cursor",
       "desktop_elements",
+      "desktop_assert_layout",
       "desktop_record",
       "desktop_text"
     ]
   },
-  "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\debug\\hand.exe",
+  "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\test-suite-0.7.0\\target\\pristine-candidate-r6\\release\\hand.exe",
   "cwd": "Q:\\PROJECTS\\PERSONAL\\public\\hand",
   "executable": {
-    "bytes": 20932096,
-    "path": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\debug\\hand.exe",
-    "sha256": "sha256:9aad24016dc0960f31ba6d68666e65d138c637e527bae6db057566202b2d37ca"
+    "bytes": 14509568,
+    "path": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\test-suite-0.7.0\\target\\pristine-candidate-r6\\release\\hand.exe",
+    "sha256": "sha256:0b57c074f66572c79a2064e63e91706634b89d08f4f4f385e2d73b98f3cec256"
   },
   "files": {
     "discover.json": {
-      "bytes": 10936,
-      "canonical": "sha256:8083f12dc80600e3e31796b145d188a47b2ade931d063a8da8db485270912559",
+      "bytes": 11297,
+      "canonical": "sha256:284fbde63053b52bf5f826b91acdb986aeaddae7d7d5fbc628e1028e57e4da6e",
       "path": "baseline/catalog/hand-token-compact.discover.json",
-      "sha256": "sha256:813aab9437af444d11e472b3ed021b6ab0e601f83d2adaf132cea646052bc7cc"
+      "sha256": "sha256:247ec1a4c838d12a2abb8a04de1b46f04a3602c95769fe75ecc0d7e3d9afe406"
     },
     "initialize.json": {
-      "bytes": 10819,
-      "canonical": "sha256:24ffaa6f071a2331d7a800ee5c1d75d9190a4e55f5d098028126124c31dcb474",
+      "bytes": 11180,
+      "canonical": "sha256:ce9cd72bf9dcd9e61d407c7fd0991c1b3d34270d61dc28dcebbe79e097796b8b",
       "path": "baseline/catalog/hand-token-compact.initialize.json",
-      "sha256": "sha256:c7469b465814e4071f3cf23e799afbab6bab71adbdc09711c8a0d7c67503fa10"
+      "sha256": "sha256:6d825a44ed29f7a9d7159595f25f460c91d0b760f43a06528beb30883e39afa5"
     },
     "ping.json": {
-      "bytes": 3,
-      "canonical": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "bytes": 31,
+      "canonical": "sha256:e61536706e10e7169bac1661763b6838e428a2caf9871218300dc899a568d5e9",
       "path": "baseline/catalog/hand-token-compact.ping.json",
-      "sha256": "sha256:ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+      "sha256": "sha256:8c45b39bb8ba2e6c62d03819cd9b2389f65bd5baddd5d11b4ca33a4ee7c63930"
     },
     "tools.json": {
-      "bytes": 75010,
-      "canonical": "sha256:61f93629e6783f3e3d6de2c4f4edb45c42818810d8184102c549747d79837e81",
+      "bytes": 83031,
+      "canonical": "sha256:84ddb30aaad50d9e4d5f2840a691c093c67a318a4f00519fe77d5bac74b26bf0",
       "path": "baseline/catalog/hand-token-compact.tools.json",
-      "sha256": "sha256:22ff099c99c20e74fd212cd0f8def34e4438999ea344364cedd3a2d032a8ef9e"
+      "sha256": "sha256:9edc594234874870f70d95b02d22bc51b831cea1ff38895ff1e35c4a253cac2e"
     },
     "tools.modern.json": {
-      "bytes": 75079,
-      "canonical": "sha256:90d06ed45f06867a9a662d08bf9d060f01b00d300c636dacd2c43d3846af2645",
+      "bytes": 83106,
+      "canonical": "sha256:ccee6e15c7463a3cdf7c6b9aee35e68f806a1c53c86ff3a30eeb3645b8f40ad0",
       "path": "baseline/catalog/hand-token-compact.tools.modern.json",
-      "sha256": "sha256:c4b249cbd95e2308010c30969af6b9c748a0cd4d593df63ecf8439c4afbc8d29"
+      "sha256": "sha256:aacbc0a89c3aec54f4ab5da42f9e23de78851047df9b42870352aa7a51f21d1f"
     },
     "transcript.jsonl": {
-      "bytes": 104834,
+      "bytes": 112463,
       "path": "baseline/catalog/hand-token-compact.transcript.jsonl",
-      "sha256": "sha256:e2b625da97cfeef79eddb20b4d6127af17e727c877aa47c51db2ba73e0ee6881"
+      "sha256": "sha256:a92752edc6e7f8309a716c4b8746effd7cb62abcce21cef981ef2c603e0f9187"
     }
   },
-  "label": "hand-token-compact",
-  "node": "v26.14.0",
+  "label": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\test-suite-0.7.0\\target\\pristine-candidate-r6\\release\\hand.exe",
+  "node": "v26.15.0",
   "platform": "win32 x64",
   "requests": {
     "modernProtocol": "2026-07-28",
     "protocol": "2025-11-25",
     "timingsMs": {
-      "discoverMs": 20.955,
-      "initializeMs": 45.149,
-      "pingMs": 0.306,
-      "toolsListModernMs": 13.693,
-      "toolsListMs": 17.137
+      "discoverMs": 11.453,
+      "initializeMs": 29.234,
+      "pingMs": 0.424,
+      "toolsListModernMs": 7.273,
+      "toolsListMs": 7.134
     }
   },
   "server": {
@@ -319,7 +324,7 @@
       },
       "protocolVersion": "2025-11-25",
       "serverInfo": {
-        "count": 45,
+        "count": 46,
         "engines": {
           "browser": {
             "available": true,
@@ -336,7 +341,7 @@
             "backend": "uia+win32",
             "engine": "puppet",
             "sourcePin": "0f790be",
-            "toolCount": 9,
+            "toolCount": 10,
             "version": "8.0.0"
           }
         },
@@ -392,16 +397,16 @@
         "name": "hand",
         "platform": "windows-x64",
         "title": "hand",
-        "version": "0.6.9"
+        "version": "0.7.0"
       }
     },
     "stderr": ""
   },
   "unsolicitedFrames": [],
   "version": {
-    "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\debug\\hand.exe --version",
+    "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\test-suite-0.7.0\\target\\pristine-candidate-r6\\release\\hand.exe --version",
     "status": 0,
     "stderr": "",
-    "stdout": "hand 0.6.9 (0686f3e7a4f9018310c721a9c2a062c66bbb1e85-dirty; debug)"
+    "stdout": "hand 0.7.0 (cd466dc11e739da5f4c04d41a6f3106c34ea7bbc-dirty; release)"
   }
 }

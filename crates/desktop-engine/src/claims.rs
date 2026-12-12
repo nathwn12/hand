@@ -9,8 +9,8 @@
 //! Nothing in this module talks to Windows. A claim is a string; the code
 //! that honours it lives in `gate`, `burst`, `uia`, `shot`, `cap`, `winop`.
 
-/// The seven tools, one line each, in `tools_list_result` order.
-pub const TOOL_LINES: [(&str, &str); 8] = [
+/// The ten tools, one line each, in `tools_list_result` order.
+pub const TOOL_LINES: [(&str, &str); 10] = [
     (
         "screenshot",
         "capture the whole virtual desktop (display=-1), one monitor, a window (window=<selector> or target={...}) or a region, without activating the window; returns the image, source{x,y,w,h}, scale, the monitor list and the image-to-screen formula",
@@ -37,8 +37,16 @@ pub const TOOL_LINES: [(&str, &str); 8] = [
         "read-only structured UI elements for a window (target/title/hwnd; zero pixels, no focus change); each entry carries ref, fp, rect, offscreen and invokable",
     ),
     (
+        "assert_layout",
+        "read-only geometry assertions over live UIA rects on one locked window (exists/enabled/inWindow/box/overlaps/offscreen); pass is the verdict, a false verdict is a successful reply, never a tool error",
+    ),
+    (
         "record",
         "record ONE targeted window to a playable MJPEG AVI without stealing focus, pointer or clipboard; duration/fps/max_px/quality are bounded, overruns become droppedFrames, and a partial recording is reported with the frames written",
+    ),
+    (
+        "text",
+        "local OCR perception for a canvas-drawn window with no native controls (UIA probe first; native controls are refused to elements); read-only words, lines, blocks and layout with boxes, and a confidence pixel heuristic",
     ),
 ];
 
@@ -55,6 +63,8 @@ pub const ERROR_CODES: &[&str] = &[
     "bad_args",
     "bad_coordinates",
     "bad_display",
+    "bad_image_format",
+    "bad_image_path",
     "bad_out",
     "bad_path",
     "bad_region",
@@ -66,9 +76,11 @@ pub const ERROR_CODES: &[&str] = &[
     "no_delete_verb",
     "blank_frame",
     "burst_budget_exceeded",
+    "cancelled",
     "capture_failed",
     "capture_timeout",
     "capture_unavailable",
+    "clipboard_restore_unsafe",
     "clipboard_unavailable",
     "empty_crop",
     "expect_fp_required",
@@ -76,12 +88,14 @@ pub const ERROR_CODES: &[&str] = &[
     "no_clipboard_policy",
     "no_cursor_policy",
     "no_foreground_policy",
+    "no_image_format",
     "no_steal_violation",
     "no_text_format",
     "point_not_target",
     "occluded_unavailable",
     "offscreen_element",
     "restore_failed",
+    "retarget_failed",
     "secure_desktop",
     "size_mismatch",
     "stale_frame",
@@ -131,6 +145,9 @@ pub const REFUSALS: &[(&str, &str, &str)] = &[
     ("set_value", "pattern", "background_unavailable"),
     ("clipboard_set", "gated", "no_clipboard_policy"),
     ("clipboard_get", "read", ""),
+    ("clipboard_set_image", "gated", "no_clipboard_policy"),
+    ("clipboard_get_image", "read", ""),
+    ("retarget", "read", ""),
 ];
 
 /// The invariants (I1ÔÇôI6), as an agent reads them.
@@ -174,7 +191,7 @@ pub const LIMITS: &[(&str, &str)] = &[
     ),
     (
         "fp_scope",
-        "`fp` is identity, never state: rect, text and control state (checked, selected, expanded, range) do not participate, so an fp match means the same control, not the same control in the same condition; a state-sensitive action needs a readback (effect, satisfied_by), never a fingerprint",
+        "`fp` binds role, name, auto_id and invokable with the entry rect and the window-geometry generation, so a pre-resize or pre-move fp refuses stale_ref after a resize while a same-geometry fp still validates; text and control state (checked, selected, expanded, range) do not participate, and a state-sensitive action still needs a readback (effect, satisfied_by)",
     ),
     (
         "wait_for",

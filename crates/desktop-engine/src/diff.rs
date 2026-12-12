@@ -230,7 +230,120 @@ fn image_object(iw: i64, ih: i64, fmt: &str, quality: i64) -> Value {
     Value::Object(m)
 }
 
+pub const REGION_CAP: usize = 128;
+
+fn changed_pixels(base: &Img, next: &Img, thr: u8, mask_rects: &[[i64; 4]]) -> Vec<bool> {
+    let w = base.w.max(0) as usize;
+    let h = base.h.max(0) as usize;
+    let n = w * h;
+    let mut masked = vec![false; n];
+    for &[l, t, r, b] in mask_rects {
+        for y in t.max(0)..b.min(h as i64) {
+            for x in l.max(0)..r.min(w as i64) {
+                masked[y as usize * w + x as usize] = true;
+            }
+        }
+    }
+    let mut changed = vec![false; n];
+    for p in 0..n {
+        if masked[p] {
+            continue;
+        }
+        let d = (0..3)
+            .map(|c| base.px[3 * p + c].abs_diff(next.px[3 * p + c]))
+            .max()
+            .unwrap_or(0);
+        changed[p] = d > thr;
+    }
+    changed
+}
+
+/// regions: 4-connected components of changed pixels (row-major scan, largest first by changed desc then rect y,x), rect=[x,y,w,h] native pixels, capped at REGION_CAP with region_count/regions_truncated stating the full count.
+fn compute_regions(changed: &[bool], w: i32, h: i32) -> (Vec<Value>, i64, bool) {
+    let wu = w.max(0) as usize;
+    let mut visited = vec![false; changed.len()];
+    let mut comps: Vec<([i64; 4], i64)> = Vec::new();
+    for start in 0..changed.len() {
+        if !changed[start] || visited[start] {
+            continue;
+        }
+        let (mut minx, mut miny) = (wu as i64, h.max(0) as i64);
+        let (mut maxx, mut maxy) = (-1i64, -1i64);
+        let mut count: i64 = 0;
+        let mut stack = vec![start];
+        visited[start] = true;
+        while let Some(p) = stack.pop() {
+            let (x, y) = ((p % wu) as i64, (p / wu) as i64);
+            count += 1;
+            minx = minx.min(x);
+            miny = miny.min(y);
+            maxx = maxx.max(x);
+            maxy = maxy.max(y);
+            let push = |q: usize, stack: &mut Vec<usize>, visited: &mut Vec<bool>| {
+                if changed[q] && !visited[q] {
+                    visited[q] = true;
+                    stack.push(q);
+                }
+            };
+            if x > 0 {
+                push(p - 1, &mut stack, &mut visited);
+            }
+            if x + 1 < wu as i64 {
+                push(p + 1, &mut stack, &mut visited);
+            }
+            if y > 0 {
+                push(p - wu, &mut stack, &mut visited);
+            }
+            if y + 1 < h.max(0) as i64 {
+                push(p + wu, &mut stack, &mut visited);
+            }
+        }
+        comps.push(([minx, miny, maxx - minx + 1, maxy - miny + 1], count));
+    }
+    comps.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then(a.0[1].cmp(&b.0[1]))
+            .then(a.0[0].cmp(&b.0[0]))
+    });
+    let total_count = comps.len() as i64;
+    let truncated = comps.len() > REGION_CAP;
+    let regions = comps
+        .into_iter()
+        .take(REGION_CAP)
+        .map(|(rect, changed_n)| {
+            let area = rect[2] * rect[3];
+            let mut m = Map::new();
+            m.insert(
+                "rect".to_string(),
+                Value::from(vec![
+                    Value::from(rect[0]),
+                    Value::from(rect[1]),
+                    Value::from(rect[2]),
+                    Value::from(rect[3]),
+                ]),
+            );
+            m.insert("changed".to_string(), Value::from(changed_n));
+            m.insert("total".to_string(), Value::from(area));
+            m.insert(
+                "ratio".to_string(),
+                Value::from(if area > 0 {
+                    changed_n as f64 / area as f64
+                } else {
+                    0.0
+                }),
+            );
+            Value::Object(m)
+        })
+        .collect();
+    (regions, total_count, truncated)
+}
+
 pub fn dispatch_diff(a: &DiffArgs) -> String {
+    dispatch_diff_overwrite(a, false)
+}
+
+/// Checked-write entry: caller-facing `out` refuses an existing file unless overwrite; internal test/baseline writes bypass dispatch and stay direct.
+pub fn dispatch_diff_overwrite(a: &DiffArgs, overwrite: bool) -> String {
     if !(0..=255).contains(&a.threshold) {
         return err_payload(vec![(
             "error",
@@ -249,10 +362,15 @@ pub fn dispatch_diff(a: &DiffArgs) -> String {
         Ok(v) => v,
         Err(e) => return err_payload(vec![("error", Value::from(e))]),
     };
+    let mut mask_rects: Vec<[i64; 4]> = Vec::new();
     let mask = match a.mask.as_ref() {
         None => None,
         Some(v) => {
-            match parse_mask(v).and_then(|rects| crate::cap::Mask::new(&rects, base.w, base.h)) {
+            match parse_mask(v).and_then(|rects| {
+                let m = crate::cap::Mask::new(&rects, base.w, base.h)?;
+                mask_rects = rects;
+                Ok(m)
+            }) {
                 Ok(m) => Some(m),
                 Err(e) => {
                     return err_payload(vec![
@@ -309,6 +427,15 @@ pub fn dispatch_diff(a: &DiffArgs) -> String {
         },
     );
     payload.insert("identical".to_string(), Value::from(d.identical));
+    let changed_map = changed_pixels(&base, &next, thr, &mask_rects);
+    let (region_values, region_count, regions_truncated) =
+        compute_regions(&changed_map, base.w, base.h);
+    payload.insert("regions".to_string(), Value::Array(region_values));
+    payload.insert("region_count".to_string(), Value::from(region_count));
+    payload.insert(
+        "regions_truncated".to_string(),
+        Value::from(regions_truncated),
+    );
     let mut base_o = Map::new();
     base_o.insert("w".to_string(), Value::from(base.w as i64));
     base_o.insert("h".to_string(), Value::from(base.h as i64));
@@ -350,11 +477,11 @@ pub fn dispatch_diff(a: &DiffArgs) -> String {
             };
             payload.insert("image".to_string(), image_object(iw, ih, &f, q));
             payload.insert("scale".to_string(), Value::from(scale));
-            match crate::cap::write_bytes_out(path, &data) {
-                Ok(()) => {
+            match crate::cap::write_bytes_out_overwrite(path, &data, overwrite) {
+                Ok(sha) => {
                     payload.insert(
                         "diff_out".to_string(),
-                        Value::from(crate::cap::out_object(path, data.len(), &f)),
+                        Value::from(crate::cap::out_object_with_sha(path, data.len(), &f, &sha)),
                     );
                 }
                 Err(e) => return err_payload(vec![("error", Value::from(e))]),
@@ -375,11 +502,11 @@ pub fn dispatch_diff(a: &DiffArgs) -> String {
     payload.insert("image".to_string(), image_object(iw, ih, &f, q));
     payload.insert("scale".to_string(), Value::from(scale));
     if let Some(path) = a.out.as_deref() {
-        match crate::cap::write_bytes_out(path, &data) {
-            Ok(()) => {
+        match crate::cap::write_bytes_out_overwrite(path, &data, overwrite) {
+            Ok(sha) => {
                 payload.insert(
                     "diff_out".to_string(),
-                    Value::from(crate::cap::out_object(path, data.len(), &f)),
+                    Value::from(crate::cap::out_object_with_sha(path, data.len(), &f, &sha)),
                 );
             }
             Err(e) => return err_payload(vec![("error", Value::from(e))]),
@@ -583,6 +710,192 @@ mod tests {
         );
         assert_payload_valid_against_output_schema(&sc2);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn set_px(img: &mut crate::cap::Img, x: usize, y: usize) {
+        let p = y * img.w as usize + x;
+        img.px[3 * p] = 255;
+        img.px[3 * p + 1] = 0;
+        img.px[3 * p + 2] = 0;
+    }
+
+    #[test]
+    fn regions_group_changed_pixels_into_connected_components() {
+        let base = solid_img(12, 8, 60, 120, 200);
+        let mut next = solid_img(12, 8, 60, 120, 200);
+        for (x, y) in [
+            (2usize, 2usize),
+            (3, 2),
+            (3, 3),
+            (9, 5),
+            (10, 5),
+            (10, 6),
+            (4, 4),
+            (0, 7),
+        ] {
+            set_px(&mut next, x, y);
+        }
+        let changed = changed_pixels(&base, &next, 0, &[]);
+        let (regions, count, truncated) = compute_regions(&changed, 12, 8);
+        assert_eq!(count, 4, "{regions:?}");
+        assert!(!truncated);
+        assert_eq!(regions.len(), 4, "{regions:?}");
+        assert_eq!(
+            regions[0]["rect"],
+            serde_json::json!([2, 2, 2, 2]),
+            "{regions:?}"
+        );
+        assert_eq!(regions[0]["changed"], 3, "{regions:?}");
+        assert_eq!(regions[0]["total"], 4, "{regions:?}");
+        assert_eq!(regions[0]["ratio"], 0.75, "{regions:?}");
+        assert_eq!(
+            regions[1]["rect"],
+            serde_json::json!([9, 5, 2, 2]),
+            "{regions:?}"
+        );
+        assert_eq!(regions[1]["changed"], 3, "{regions:?}");
+        assert_eq!(
+            regions[2]["rect"],
+            serde_json::json!([4, 4, 1, 1]),
+            "diagonal pixels stay separate: {regions:?}"
+        );
+        assert_eq!(
+            regions[3]["rect"],
+            serde_json::json!([0, 7, 1, 1]),
+            "{regions:?}"
+        );
+        let masked = changed_pixels(&base, &next, 0, &[[9, 5, 11, 7]]);
+        let (regions2, count2, _) = compute_regions(&masked, 12, 8);
+        assert_eq!(count2, 3, "masked component excluded: {regions2:?}");
+        let (empty, empty_count, empty_trunc) = compute_regions(&[false; 96], 12, 8);
+        assert!(empty.is_empty() && empty_count == 0 && !empty_trunc);
+    }
+
+    fn diff_args(base: Value, next: Value, out: Option<String>) -> DiffArgs {
+        DiffArgs {
+            base,
+            next,
+            threshold: 0,
+            max_px: None,
+            out,
+            bbox: true,
+            mask: None,
+        }
+    }
+
+    #[test]
+    fn diff_dispatch_reports_regions_and_checked_out_writes() {
+        let dir = std::env::temp_dir().join(format!("puppet-diff-regions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let base_p = dir.join("base.png");
+        let next_p = dir.join("next.png");
+        let solid = solid_img(10, 10, 60, 120, 200);
+        write_png(&base_p, &solid);
+        let mut altered = solid_img(10, 10, 60, 120, 200);
+        for (x, y) in [(2usize, 2usize), (3, 2), (8, 8)] {
+            set_px(&mut altered, x, y);
+        }
+        write_png(&next_p, &altered);
+        let sc = structured_of_dispatch(&diff_args(path_arg(&base_p), path_arg(&next_p), None));
+        assert_eq!(sc["changed"], 3, "{sc}");
+        assert_eq!(sc["region_count"], 2, "{sc}");
+        assert_eq!(sc["regions_truncated"], false, "{sc}");
+        assert_eq!(
+            sc["regions"][0]["rect"],
+            serde_json::json!([2, 2, 2, 1]),
+            "{sc}"
+        );
+        assert_eq!(sc["regions"][0]["changed"], 2, "{sc}");
+        assert_eq!(
+            sc["regions"][1]["rect"],
+            serde_json::json!([8, 8, 1, 1]),
+            "{sc}"
+        );
+        let same = structured_of_dispatch(&diff_args(path_arg(&base_p), path_arg(&base_p), None));
+        assert_eq!(same["regions"], serde_json::json!([]), "{same}");
+        assert_eq!(same["region_count"], 0, "{same}");
+        let out_p = dir.join("diff-out.png");
+        let out_s = out_p.to_string_lossy().to_string();
+        std::fs::write(&out_p, b"sentinel").expect("seed out");
+        let refused_outer: Value = serde_json::from_str(&dispatch_diff(&diff_args(
+            path_arg(&base_p),
+            path_arg(&next_p),
+            Some(out_s.clone()),
+        )))
+        .expect("outer parses");
+        let refusal = refused_outer["structuredContent"]["error"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        assert!(
+            refusal.contains("bad_out") && refusal.contains("refusing to overwrite"),
+            "differing-branch checked refusal: {refused_outer}"
+        );
+        assert_eq!(
+            std::fs::read(&out_p).expect("read out"),
+            b"sentinel",
+            "refusal must not clobber"
+        );
+        let refused_same: Value = serde_json::from_str(&dispatch_diff(&diff_args(
+            path_arg(&base_p),
+            path_arg(&base_p),
+            Some(out_s.clone()),
+        )))
+        .expect("outer parses");
+        let refusal2 = refused_same["structuredContent"]["error"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        assert!(
+            refusal2.contains("refusing to overwrite"),
+            "identical-branch checked refusal: {refused_same}"
+        );
+        assert_eq!(std::fs::read(&out_p).expect("read out"), b"sentinel");
+        let fresh_p = dir.join("fresh-out.png");
+        let fresh_s = fresh_p.to_string_lossy().to_string();
+        let wrote = structured_of_dispatch(&diff_args(
+            path_arg(&base_p),
+            path_arg(&next_p),
+            Some(fresh_s.clone()),
+        ));
+        let on_disk = std::fs::read(&fresh_p).expect("diff out written");
+        assert_eq!(wrote["diff_out"]["path"], fresh_s, "{wrote}");
+        assert_eq!(wrote["diff_out"]["bytes"], on_disk.len(), "{wrote}");
+        assert_eq!(
+            wrote["diff_out"]["sha256"],
+            crate::cap::sha256_hex(&on_disk),
+            "{wrote}"
+        );
+        let again_outer: Value = serde_json::from_str(&dispatch_diff(&diff_args(
+            path_arg(&base_p),
+            path_arg(&next_p),
+            Some(fresh_s.clone()),
+        )))
+        .expect("outer parses");
+        assert!(
+            again_outer["structuredContent"]["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("refusing to overwrite"),
+            "second write must refuse: {again_outer}"
+        );
+        assert_eq!(
+            std::fs::read(&fresh_p).expect("read fresh"),
+            on_disk,
+            "refusal must not clobber"
+        );
+        let overwritten_s = dispatch_diff_overwrite(
+            &diff_args(path_arg(&base_p), path_arg(&next_p), Some(fresh_s.clone())),
+            true,
+        );
+        let overwritten: Value = serde_json::from_str(&overwritten_s).expect("outer parses");
+        assert_eq!(
+            overwritten.get("isError"),
+            Some(&Value::from(false)),
+            "overwrite opt-in must succeed: {overwritten}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

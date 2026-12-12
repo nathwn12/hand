@@ -682,7 +682,13 @@ fn win32_element_walk(hwnd: HWND, offset: usize, cap: usize) -> Result<ElementPa
                 );
                 e.insert(
                     "fp".to_string(),
-                    Value::from(element_fp(&role, &name, &aid, inv)),
+                    Value::from(element_fp(
+                        &role,
+                        &name,
+                        &aid,
+                        inv,
+                        [rect[0], rect[1], rect[2], rect[3]],
+                    )),
                 );
                 entries.push(e);
             }
@@ -708,17 +714,72 @@ pub struct ElementModel {
     pub next_offset: Option<usize>,
 }
 
-/// Stable per-element identity fingerprint (gap 1): FNV-1a 64 over
-/// role/name/auto_id/invokable, rendered as 16 lowercase hex digits.
-/// Deliberately NOT DefaultHasher (random seed per process): a fingerprint
-/// captured in one `elements` snapshot stays comparable against a later
-/// re-walk. Geometry (rect) is NOT part of the identity: a move, resize,
-/// or scroll must not invalidate the fingerprint, so `expect_fp` refuses
-/// only a genuinely changed control, never one that merely moved. The
-/// path is the enumeration address, never part of the identity either.
-/// Element text cap: at most this many chars per entry, with a
-/// `text_truncated` flag when the source was longer. Applied only when
-/// `detail:true` requests text; identity (`fp`) never covers text.
+/// Per-element fingerprint: FNV-1a 64 over role/name/auto_id/invokable,
+/// the entry rect, and the window-geometry generation, rendered as 16
+/// lowercase hex digits. Deliberately NOT DefaultHasher (random seed per
+/// process). A resize or move changes rects and bumps the geometry
+/// generation, so a pre-resize fp refuses stale_ref after resize while a
+/// same-geometry fp still validates. Text and control state never
+/// participate. The path is the enumeration address, never identity.
+pub static WINDOW_GEOMETRY_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn bump_window_geometry_generation() -> u64 {
+    WINDOW_GEOMETRY_GENERATION.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+pub fn window_geometry_generation() -> u64 {
+    WINDOW_GEOMETRY_GENERATION.load(Ordering::Relaxed)
+}
+
+pub fn element_fp(
+    role: &str,
+    name: &str,
+    auto_id: &str,
+    invokable: bool,
+    rect: [i64; 4],
+) -> String {
+    element_fp_geo(
+        role,
+        name,
+        auto_id,
+        invokable,
+        rect,
+        window_geometry_generation(),
+    )
+}
+
+pub fn element_fp_geo(
+    role: &str,
+    name: &str,
+    auto_id: &str,
+    invokable: bool,
+    rect: [i64; 4],
+    geom_gen: u64,
+) -> String {
+    let s = format!(
+        "{role}\0{name}\0{auto_id}\0{invokable}\0{},{},{},{}\0{geom_gen}",
+        rect[0], rect[1], rect[2], rect[3]
+    );
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+pub fn rect4_of(entry: &Map<String, Value>) -> [i64; 4] {
+    let g = |i: usize| {
+        entry
+            .get("rect")
+            .and_then(Value::as_array)
+            .and_then(|a| a.get(i))
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+    };
+    [g(0), g(1), g(2), g(3)]
+}
+
 pub const ELEMENT_TEXT_CAP: usize = 4000;
 
 /// Cap element text at `ELEMENT_TEXT_CAP` chars, reporting truncation.
@@ -731,14 +792,64 @@ pub fn cap_text(s: &str) -> (String, bool) {
     }
 }
 
-pub fn element_fp(role: &str, name: &str, auto_id: &str, invokable: bool) -> String {
-    let s = format!("{role}\0{name}\0{auto_id}\0{invokable}");
+/// FNV-1a 64 over the walked entry shape (role/name/auto_id/rect/invokable/
+/// offscreen), 16 lowercase hex digits. Advisory freshness signal over data
+/// already walked: no new UIA walk, and expect_fp semantics are unchanged.
+pub fn tree_hash(entries: &[Map<String, Value>]) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in s.bytes() {
-        h ^= b as u64;
+    let mut feed = |s: &str| {
+        for b in s.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h ^= 0;
         h = h.wrapping_mul(0x100000001b3);
+    };
+    for e in entries {
+        feed(entry_text(e, "role"));
+        feed(entry_text(e, "name"));
+        feed(entry_text(e, "auto_id"));
+        let rect = e.get("rect").map(|v| v.to_string()).unwrap_or_default();
+        feed(&rect);
+        feed(
+            if e.get("invokable").and_then(Value::as_bool).unwrap_or(false) {
+                "1"
+            } else {
+                "0"
+            },
+        );
+        feed(
+            if e.get("offscreen").and_then(Value::as_bool).unwrap_or(false) {
+                "1"
+            } else {
+                "0"
+            },
+        );
     }
     format!("{h:016x}")
+}
+
+/// Monotonic element-tree generation. Incremented on every fresh stamped
+/// walk and on retire_snapshots (this process's tree mutation). A memo hit
+/// keeps the generation of the walk that stored it.
+pub static ELEMENT_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn next_element_generation() -> u64 {
+    ELEMENT_GENERATION.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// Stamp a freshly walked model with its generation and tree hash. Both
+/// also ride in detail so elements_object surfaces them with no serve change.
+pub fn stamp_model(mut model: ElementModel) -> ElementModel {
+    let generation = next_element_generation();
+    let hash = tree_hash(&model.entries);
+    model
+        .detail
+        .insert("generation".to_string(), Value::from(generation));
+    model
+        .detail
+        .insert("tree_hash".to_string(), Value::from(hash));
+    model
 }
 
 fn entry_text<'a>(entry: &'a Map<String, Value>, field: &str) -> &'a str {
@@ -781,6 +892,18 @@ pub fn entry_matches(entry: &Map<String, Value>, query: Option<&str>, role: Opti
         .is_none_or(|r| entry_text(entry, "role").to_lowercase() == *r)
 }
 
+pub fn split_role_prefix(s: &str) -> (Option<&str>, &str) {
+    let t = s.trim_start();
+    if t.len() < 5 || !t.as_bytes()[..5].eq_ignore_ascii_case(b"role:") {
+        return (None, s);
+    }
+    let rest = &t[5..];
+    match rest.find(';') {
+        Some(p) => (Some(rest[..p].trim()), rest[p + 1..].trim_start()),
+        None => (Some(rest.trim()), ""),
+    }
+}
+
 pub fn filter_element_entries(
     entries: Vec<Map<String, Value>>,
     query: Option<&str>,
@@ -796,6 +919,10 @@ pub fn filter_element_entries(
 }
 
 pub fn element_model(hwnd: HWND, max_depth: i64, offset: usize) -> ElementModel {
+    stamp_model(element_model_walk(hwnd, max_depth, offset))
+}
+
+fn element_model_walk(hwnd: HWND, max_depth: i64, offset: usize) -> ElementModel {
     let uia_avail = crate::uia::uia_available();
     let mut uia_error: Option<String> = None;
     match crate::uia::uia_element_list(hwnd, max_depth, offset) {
@@ -879,6 +1006,10 @@ pub fn element_model(hwnd: HWND, max_depth: i64, offset: usize) -> ElementModel 
 /// Filtered discovery pages this result in memory: re-calling `element_model`
 /// per 200-entry page would revisit every tree node for each page.
 fn all_elements_model(hwnd: HWND, max_depth: i64) -> ElementModel {
+    stamp_model(all_elements_model_walk(hwnd, max_depth))
+}
+
+fn all_elements_model_walk(hwnd: HWND, max_depth: i64) -> ElementModel {
     let uia_avail = crate::uia::uia_available();
     let mut uia_error: Option<String> = None;
     match crate::uia::uia_element_walk_all(hwnd, max_depth) {
@@ -1020,8 +1151,21 @@ static SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Bound on simultaneous stored read snapshots; the oldest is evicted first.
 const MEMO_CAP: usize = 4;
-/// Eviction-only TTL. An unexpired entry says nothing about tree currency.
-const MEMO_EVICT_AFTER: Duration = Duration::from_secs(2);
+/// Eviction-only TTL default. An unexpired entry says nothing about tree currency.
+const MEMO_EVICT_AFTER_MS_DEFAULT: u64 = 30000;
+
+/// MEMO_EVICT_AFTER_MS override, deadline.rs pattern: trim, parse u64, fall back
+/// to the 30000ms default on absent/invalid/zero. Read per lookup/store.
+fn parse_memo_evict_ms(raw: Option<&str>) -> Duration {
+    match raw.map(str::trim).and_then(|s| s.parse::<u64>().ok()) {
+        Some(ms) if ms > 0 => Duration::from_millis(ms),
+        _ => Duration::from_millis(MEMO_EVICT_AFTER_MS_DEFAULT),
+    }
+}
+
+fn memo_evict_after() -> Duration {
+    parse_memo_evict_ms(std::env::var("MEMO_EVICT_AFTER_MS").ok().as_deref())
+}
 
 struct MemoEntry {
     id: u64,
@@ -1056,13 +1200,85 @@ pub fn retire_snapshots() {
     // Exclusive gate: wait for every in-flight read reply before retiring.
     let _gate = REPLY_GATE.write().unwrap_or_else(|e| e.into_inner());
     MUTATION_GENERATION.fetch_add(1, Ordering::Relaxed);
+    ELEMENT_GENERATION.fetch_add(1, Ordering::Relaxed);
     memo_lock().clear();
+    walk_cache_lock().clear();
+}
+
+struct WalkCacheEntry {
+    hwnd: i64,
+    max_depth: i64,
+    mutation: u64,
+    geom: u64,
+    stored: Instant,
+    model: Arc<ElementModel>,
+}
+
+static WALK_CACHE: LazyLock<Mutex<VecDeque<WalkCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+fn walk_cache_lock() -> std::sync::MutexGuard<'static, VecDeque<WalkCacheEntry>> {
+    WALK_CACHE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn invalidate_walk_cache() {
+    walk_cache_lock().clear();
+}
+
+pub fn cached_model(hwnd: HWND, max_depth: i64) -> Arc<ElementModel> {
+    let key_mutation = MUTATION_GENERATION.load(Ordering::Relaxed);
+    let key_geom = window_geometry_generation();
+    {
+        let mut cache = walk_cache_lock();
+        cache.retain(|e| e.stored.elapsed() < memo_evict_after());
+        if let Some(pos) = cache.iter().position(|e| {
+            e.hwnd == hwnd as i64
+                && e.max_depth == max_depth
+                && e.mutation == key_mutation
+                && e.geom == key_geom
+        }) {
+            cache[pos].stored = Instant::now();
+            let hit = cache.remove(pos).expect("position came from iter");
+            let model = Arc::clone(&hit.model);
+            cache.push_back(hit);
+            return model;
+        }
+    }
+    let model = Arc::new(all_elements_model(hwnd, max_depth));
+    if !has_walk_error(&model) {
+        let mut cache = walk_cache_lock();
+        cache.retain(|e| e.stored.elapsed() < memo_evict_after());
+        while cache.len() >= 8 {
+            cache.pop_front();
+        }
+        cache.push_back(WalkCacheEntry {
+            hwnd: hwnd as i64,
+            max_depth,
+            mutation: key_mutation,
+            geom: key_geom,
+            stored: Instant::now(),
+            model: Arc::clone(&model),
+        });
+    }
+    model
+}
+
+pub fn fresh_model(hwnd: HWND, max_depth: i64) -> ElementModel {
+    all_elements_model(hwnd, max_depth)
+}
+
+pub fn refresh_model(hwnd: HWND, max_depth: i64) -> Arc<ElementModel> {
+    {
+        let mut cache = walk_cache_lock();
+        cache.retain(|e| !(e.hwnd == hwnd as i64 && e.max_depth == max_depth));
+    }
+    cached_model(hwnd, max_depth)
 }
 
 fn memo_lookup(id: u64, hwnd: i64, max_depth: i64, generation: u64) -> Option<Arc<ElementModel>> {
     let mut memo = memo_lock();
     // Expiry only removes memory. It is never a freshness condition.
-    memo.retain(|s| s.stored.elapsed() < MEMO_EVICT_AFTER);
+    memo.retain(|s| s.stored.elapsed() < memo_evict_after());
     let pos = memo.iter().position(|s| {
         s.id == id && s.hwnd == hwnd && s.max_depth == max_depth && s.generation == generation
     })?;
@@ -1077,7 +1293,7 @@ fn memo_lookup(id: u64, hwnd: i64, max_depth: i64, generation: u64) -> Option<Ar
 
 fn memo_store(hwnd: i64, max_depth: i64, generation: u64, model: Arc<ElementModel>) -> u64 {
     let mut memo = memo_lock();
-    memo.retain(|s| s.stored.elapsed() < MEMO_EVICT_AFTER);
+    memo.retain(|s| s.stored.elapsed() < memo_evict_after());
     while memo.len() >= MEMO_CAP {
         memo.pop_front();
     }
@@ -1219,7 +1435,7 @@ pub fn read_model(
             return (view_model(&whole, offset, query, role), id, lease);
         }
     }
-    let whole = Arc::new(all_elements_model(hwnd, max_depth));
+    let whole = cached_model(hwnd, max_depth);
     let model = view_model(&whole, offset, query, role);
     let id = store_snapshot(hwnd as i64, max_depth, generation, whole);
     (model, id, lease)
@@ -1264,6 +1480,14 @@ pub fn elements_object(
     detail: &Map<String, Value>,
     next_offset: Option<usize>,
 ) -> Map<String, Value> {
+    let fallback_hash = {
+        let objs: Vec<Map<String, Value>> = entries
+            .iter()
+            .filter_map(Value::as_object)
+            .cloned()
+            .collect();
+        tree_hash(&objs)
+    };
     let mut o = Map::new();
     o.insert("backend".to_string(), Value::from(backend));
     o.insert("truncated".to_string(), Value::from(truncated));
@@ -1300,6 +1524,17 @@ pub fn elements_object(
     o.insert(
         "depth_limit".to_string(),
         detail.get("depth_limit").cloned().unwrap_or(Value::from(8)),
+    );
+    o.insert(
+        "generation".to_string(),
+        detail.get("generation").cloned().unwrap_or(Value::from(0)),
+    );
+    o.insert(
+        "tree_hash".to_string(),
+        detail
+            .get("tree_hash")
+            .cloned()
+            .unwrap_or_else(|| Value::from(fallback_hash.clone())),
     );
     o.insert(
         "next_offset".to_string(),
@@ -1381,7 +1616,7 @@ mod tests {
         e.insert("path".to_string(), Value::from("3"));
         e.insert("hwnd".to_string(), Value::from(199340));
         e.insert("ref".to_string(), Value::from("199210.3"));
-        let fp = element_fp("Button", "OK", "2", true);
+        let fp = element_fp("Button", "OK", "2", true, [10, 20, 80, 24]);
         e.insert("fp".to_string(), Value::from(fp.clone()));
         e.insert("key".to_string(), Value::from(format!("{fp}#0")));
         e
@@ -1432,8 +1667,30 @@ mod tests {
         assert!(!c.contains_key("hwnd"), "compact must omit hwnd");
     }
 
+    #[test]
+    fn split_role_prefix_only_leading_role_colon() {
+        assert_eq!(split_role_prefix("name:OK"), (None, "name:OK"));
+        assert_eq!(
+            split_role_prefix("name:role:Edit"),
+            (None, "name:role:Edit")
+        );
+        assert_eq!(
+            split_role_prefix("rolex:Edit;name:OK"),
+            (None, "rolex:Edit;name:OK")
+        );
+        assert_eq!(
+            split_role_prefix("role:Edit;name:OK"),
+            (Some("Edit"), "name:OK")
+        );
+        assert_eq!(split_role_prefix("ROLE:Edit"), (Some("Edit"), ""));
+        assert_eq!(
+            split_role_prefix("role:Edit;name:café"),
+            (Some("Edit"), "name:café")
+        );
+    }
+
     fn synthetic_entry(role: &str, name: &str, aid: &str, path: &str) -> Map<String, Value> {
-        let fp = element_fp(role, name, aid, true);
+        let fp = element_fp(role, name, aid, true, [0, 0, 0, 0]);
         let mut e = Map::new();
         e.insert("ref".to_string(), Value::from(format!("42.{path}")));
         e.insert("role".to_string(), Value::from(role));
@@ -1473,12 +1730,18 @@ mod tests {
 
     #[test]
     fn element_keys_distinguish_duplicate_fingerprints() {
-        let fp = element_fp("Button", "OK", "", true);
+        let _g = crate::fixture::desktop();
         let entries = vec![
             synthetic_entry("Button", "OK", "", "0"),
             synthetic_entry("Edit", "", "100", "1"),
             synthetic_entry("Button", "OK", "", "2"),
         ];
+        let fp = entry_text(&entries[0], "fp").to_string();
+        assert_eq!(
+            entry_text(&entries[2], "fp"),
+            fp.as_str(),
+            "duplicate synthetic entries must share one fp"
+        );
         let keys = element_keys(&entries);
         assert_eq!(keys[0], format!("{fp}#0"));
         assert_eq!(keys[2], format!("{fp}#1"));
@@ -1598,94 +1861,71 @@ mod tests {
 
     #[test]
     fn element_fp_stable_and_identity_sensitive() {
-        let a = element_fp("Button", "OK", "2", true);
+        let a = element_fp("Button", "OK", "2", true, [10, 20, 80, 24]);
         assert_eq!(a.len(), 16, "fp is 16 hex chars, got: {a}");
-        assert_eq!(a, element_fp("Button", "OK", "2", true));
+        assert_eq!(a, element_fp("Button", "OK", "2", true, [10, 20, 80, 24]));
         assert_ne!(
             a,
-            element_fp("Button", "Cancel", "2", true),
+            element_fp("Button", "Cancel", "2", true, [10, 20, 80, 24]),
             "name is identity"
         );
-        assert_ne!(a, element_fp("Edit", "OK", "2", true), "role is identity");
         assert_ne!(
             a,
-            element_fp("Button", "OK", "3", true),
+            element_fp("Edit", "OK", "2", true, [10, 20, 80, 24]),
+            "role is identity"
+        );
+        assert_ne!(
+            a,
+            element_fp("Button", "OK", "3", true, [10, 20, 80, 24]),
             "auto_id is identity"
         );
         assert_ne!(
             a,
-            element_fp("Button", "OK", "2", false),
+            element_fp("Button", "OK", "2", false, [10, 20, 80, 24]),
             "invokable is identity"
         );
     }
 
     #[test]
-    fn element_fp_ignores_geometry() {
-        let mut e = full_win32_entry();
-        let ident = |e: &Map<String, Value>| {
-            (
-                e.get("role")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                e.get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                e.get("auto_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                e.get("invokable")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-                e.get("rect").cloned().unwrap_or(Value::Null),
-            )
-        };
-        let (role, name, aid, inv, rect_before) = ident(&e);
-        let fp1 = element_fp(&role, &name, &aid, inv);
+    fn element_fp_binds_geometry_and_generation() {
+        let before = element_fp_geo("Button", "OK", "2", true, [10, 20, 80, 24], 7);
+        assert_ne!(
+            before,
+            element_fp_geo("Button", "OK", "2", true, [510, 320, 80, 24], 7),
+            "moved rect must change fp"
+        );
+        assert_ne!(
+            before,
+            element_fp_geo("Button", "OK", "2", true, [10, 20, 800, 240], 7),
+            "resized rect must change fp"
+        );
+        assert_ne!(
+            before,
+            element_fp_geo("Button", "OK", "2", true, [10, 20, 80, 24], 8),
+            "geometry generation bump must change fp"
+        );
+        assert_eq!(
+            before,
+            element_fp_geo("Button", "OK", "2", true, [10, 20, 80, 24], 7),
+            "same geometry and generation must validate"
+        );
+        assert_eq!(
+            element_fp("Button", "OK", "2", true, [10, 20, 80, 24]),
+            element_fp("Button", "OK", "2", true, [10, 20, 80, 24])
+        );
+        let e = full_win32_entry();
         assert_eq!(
             e.get("fp").and_then(|v| v.as_str()),
-            Some(fp1.as_str()),
-            "the walk must store exactly what element_fp returns"
-        );
-        e.insert(
-            "rect".to_string(),
-            Value::from(vec![
-                Value::from(510),
-                Value::from(320),
-                Value::from(80),
-                Value::from(24),
-            ]),
-        );
-        let (role2, name2, aid2, inv2, rect_after) = ident(&e);
-        assert_ne!(
-            rect_before, rect_after,
-            "probe needs two different rects, got: {rect_before} vs {rect_after}"
-        );
-        assert_eq!(
-            (role.as_str(), name.as_str(), aid.as_str(), inv),
-            (role2.as_str(), name2.as_str(), aid2.as_str(), inv2)
-        );
-        let fp2 = element_fp(&role2, &name2, &aid2, inv2);
-        assert_eq!(
-            fp1, fp2,
-            "same role/name/auto_id/invokable at a new rect must hash equal"
-        );
-        e.insert("name".to_string(), Value::from("Cancel"));
-        let (role3, name3, aid3, inv3, _) = ident(&e);
-        let fp3 = element_fp(&role3, &name3, &aid3, inv3);
-        assert_ne!(
-            fp1, fp3,
-            "a changed name must re-hash even at the same rect"
+            Some(element_fp("Button", "OK", "2", true, [10, 20, 80, 24]).as_str()),
+            "walk stores the production fp"
         );
     }
 
     #[test]
     fn element_fp_changes_with_name() {
         assert_ne!(
-            element_fp("Button", "OK", "2", true),
-            element_fp("Button", "Cancel", "2", true),
+            element_fp("Button", "OK", "2", true, [10, 20, 80, 24]),
+            element_fp("Button", "Cancel", "2", true, [10, 20, 80, 24]),
             "a changed name must re-hash"
         );
     }
@@ -1775,8 +2015,8 @@ mod tests {
     #[test]
     fn element_fp_changes_with_invokable() {
         assert_ne!(
-            element_fp("Button", "OK", "2", true),
-            element_fp("Button", "OK", "2", false),
+            element_fp("Button", "OK", "2", true, [10, 20, 80, 24]),
+            element_fp("Button", "OK", "2", false, [10, 20, 80, 24]),
             "a changed invokable must re-hash"
         );
     }
@@ -1799,14 +2039,16 @@ mod tests {
     #[test]
     fn element_fp_excludes_text() {
         let mut e = full_win32_entry();
-        let before = element_fp(
-            e.get("role").and_then(|v| v.as_str()).unwrap_or(""),
-            e.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-            e.get("auto_id").and_then(|v| v.as_str()).unwrap_or(""),
-            e.get("invokable")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-        );
+        let fp_of = |e: &Map<String, Value>| {
+            element_fp(
+                entry_text(e, "role"),
+                entry_text(e, "name"),
+                entry_text(e, "auto_id"),
+                e.get("invokable").and_then(Value::as_bool).unwrap_or(false),
+                rect4_of(e),
+            )
+        };
+        let before = fp_of(&e);
         assert_eq!(
             e.get("fp").and_then(|v| v.as_str()),
             Some(before.as_str()),
@@ -1814,15 +2056,7 @@ mod tests {
         );
         e.insert("text".to_string(), Value::from("hello"));
         e.insert("text_truncated".to_string(), Value::from(false));
-        let after = element_fp(
-            e.get("role").and_then(|v| v.as_str()).unwrap_or(""),
-            e.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-            e.get("auto_id").and_then(|v| v.as_str()).unwrap_or(""),
-            e.get("invokable")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-        );
-        assert_eq!(before, after, "text must not participate in fp");
+        assert_eq!(before, fp_of(&e), "text must not participate in fp");
     }
 
     #[test]
@@ -1875,6 +2109,8 @@ mod tests {
                 "empty",
                 "depth_capped",
                 "depth_limit",
+                "generation",
+                "tree_hash",
                 "next_offset",
             ],
             "top-level keys must match the documented elements object, got: {keys:?}"
@@ -1948,18 +2184,15 @@ mod tests {
         assert_eq!(next_empty, None);
     }
 
-    /// SPEC W2.2: `fp` is identity, never state. Two entries that differ only
-    /// in rect, path or text carry the same fingerprint, and each identity
-    /// field that differs moves it ÔÇö so an `fp` match means the same control,
-    /// not the same control in the same condition.
     #[test]
     fn element_fp_is_identity_and_never_state() {
         let fp_of = |e: &Map<String, Value>| {
             element_fp(
-                e["role"].as_str().expect("role"),
-                e["name"].as_str().expect("name"),
-                e["auto_id"].as_str().expect("auto_id"),
-                e["invokable"].as_bool().expect("invokable"),
+                entry_text(e, "role"),
+                entry_text(e, "name"),
+                entry_text(e, "auto_id"),
+                e.get("invokable").and_then(Value::as_bool).unwrap_or(false),
+                rect4_of(e),
             )
         };
         let entry = |rect: [i64; 4], path: &str, text: &str| {
@@ -1977,10 +2210,10 @@ mod tests {
             e
         };
         let base = fp_of(&entry([10, 10, 80, 24], "0/1", ""));
-        assert_eq!(
+        assert_ne!(
             fp_of(&entry([400, 900, 4, 4], "0/1", "")),
             base,
-            "rect must never participate in fp"
+            "rect participates in fp: a moved control is stale"
         );
         assert_eq!(
             fp_of(&entry([10, 10, 80, 24], "0/7", "")),
@@ -1988,7 +2221,7 @@ mod tests {
             "path must never participate in fp"
         );
         assert_eq!(
-            fp_of(&entry([10, 10, 80, 24], "0/1", "the button's text changed")),
+            fp_of(&entry([10, 10, 80, 24], "0/1", "the button text changed")),
             base,
             "text must never participate in fp"
         );
@@ -1999,16 +2232,116 @@ mod tests {
             ("Button", "OK", "101", false),
         ] {
             assert_ne!(
-                element_fp(role, name, auto_id, invokable),
+                element_fp(role, name, auto_id, invokable, [10, 10, 80, 24]),
                 base,
-                "({role}, {name}, {auto_id}, {invokable}) must be a different identity"
+                "({role}, {name}, {auto_id}, {invokable}) must differ"
             );
         }
-        let walk = include_str!("uia.rs");
-        assert!(
-            walk.contains("element_fp(&role, &name, &aid, inv)"),
-            "the element walk must hash exactly role/name/auto_id/invokable"
+    }
+
+    #[test]
+    fn memo_evict_ms_parses_env_with_30000_default() {
+        assert_eq!(parse_memo_evict_ms(None), Duration::from_millis(30000));
+        assert_eq!(
+            parse_memo_evict_ms(Some(" 5000 ")),
+            Duration::from_millis(5000)
         );
+        assert_eq!(
+            parse_memo_evict_ms(Some("junk")),
+            Duration::from_millis(30000)
+        );
+        assert_eq!(parse_memo_evict_ms(Some("0")), Duration::from_millis(30000));
+        assert_eq!(
+            memo_evict_after(),
+            parse_memo_evict_ms(std::env::var("MEMO_EVICT_AFTER_MS").ok().as_deref())
+        );
+    }
+
+    #[test]
+    fn snapshot_pin_survives_cadence_within_generation() {
+        let _g = crate::fixture::desktop();
+        let f = crate::fixture::Fixture::private();
+        let (m1, id1, _l1) = read_model(f.hwnd(), UIA_DEPTH_LIMIT, 0, None, None, None);
+        assert!(id1 > 0, "first read issues a snapshot id");
+        drop(_l1);
+        std::thread::sleep(Duration::from_millis(2100));
+        let (m2, id2, _l2) = read_model(f.hwnd(), UIA_DEPTH_LIMIT, 0, None, None, Some(id1));
+        assert_eq!(
+            id2, id1,
+            "pin must survive the 2100ms cadence within one generation"
+        );
+        assert_eq!(
+            m2.detail.get("generation"),
+            m1.detail.get("generation"),
+            "pin hit keeps the storing generation"
+        );
+        drop(_l2);
+        retire_snapshots();
+        let (_m3, id3, _l3) = read_model(f.hwnd(), UIA_DEPTH_LIMIT, 0, None, None, Some(id1));
+        assert_ne!(id3, id1, "generation change must invalidate the pin");
+    }
+
+    #[test]
+    fn tree_hash_tracks_rect_and_name_but_generation_increments_per_stamp() {
+        let mut a = synthetic_entry("Button", "OK", "1", "0");
+        a.insert("rect".to_string(), Value::from(vec![1, 2, 3, 4]));
+        let mut b = a.clone();
+        assert_eq!(
+            tree_hash(std::slice::from_ref(&a)),
+            tree_hash(std::slice::from_ref(&b))
+        );
+        b.insert("rect".to_string(), Value::from(vec![9, 2, 3, 4]));
+        assert_ne!(
+            tree_hash(std::slice::from_ref(&a)),
+            tree_hash(std::slice::from_ref(&b)),
+            "a moved control must change the tree hash"
+        );
+        let mut c = a.clone();
+        c.insert("name".to_string(), Value::from("Cancel"));
+        assert_ne!(
+            tree_hash(std::slice::from_ref(&a)),
+            tree_hash(std::slice::from_ref(&c))
+        );
+        let mk = || ElementModel {
+            entries: vec![a.clone()],
+            truncated: false,
+            backend: "uia".to_string(),
+            detail: Map::new(),
+            next_offset: None,
+        };
+        let m1 = stamp_model(mk());
+        let g1 = m1
+            .detail
+            .get("generation")
+            .and_then(Value::as_u64)
+            .expect("generation stamped");
+        let m2 = stamp_model(mk());
+        let g2 = m2
+            .detail
+            .get("generation")
+            .and_then(Value::as_u64)
+            .expect("generation stamped");
+        assert!(
+            g2 > g1,
+            "each fresh stamp must advance generation: {g1} -> {g2}"
+        );
+        assert_eq!(
+            m1.detail.get("tree_hash"),
+            m2.detail.get("tree_hash"),
+            "same walked entries, same hash"
+        );
+        let o = elements_object(
+            "uia",
+            false,
+            vec![Value::Object(a.clone())],
+            &m1.detail,
+            None,
+        );
+        assert_eq!(o.get("generation").and_then(Value::as_u64), Some(g1));
+        assert!(o
+            .get("tree_hash")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.len() == 16));
     }
 
     #[test]

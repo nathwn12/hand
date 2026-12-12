@@ -120,6 +120,7 @@ test("the live block records the server's own tools/list beside the 32-name floo
     "browser_run",
     "browser_trace",
     "browser_wheel",
+    "desktop_assert_layout",
     "desktop_record",
     "desktop_text",
   ]);

@@ -1804,6 +1804,6 @@ mod tests {
         assert_eq!(info["version"], json!(UPSTREAM_VERSION));
         assert_eq!(info["available"], json!(true));
         assert_eq!(info["backend"], json!("uia+win32"));
-        assert_eq!(info["toolCount"], json!(9));
+        assert_eq!(info["toolCount"], json!(10));
     }
 }

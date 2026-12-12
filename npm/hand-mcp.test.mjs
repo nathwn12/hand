@@ -1,0 +1,537 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { acquireLock, cleanupProvision, provision, provisionLockPath, recoverStaleLock, releaseLock, tryAcquireLock, verifyCache } from './bin/hand-mcp.js';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const TAR = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+const EXE_CONTENT = Buffer.from('fake-exe-bytes-v1\n');
+const DATA_CONTENT = Buffer.from('data-v1\n');
+const INNER_CONTENT = Buffer.from('inner-v1\n');
+
+function sha256(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function snapshotTree(dir) {
+  const out = {};
+  const stack = [dir];
+  while (stack.length) {
+    const current = stack.pop();
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = join(current, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile()) out[full.slice(dir.length + 1).replaceAll('\\', '/')] = readFileSync(full, 'utf8');
+    }
+  }
+  return out;
+}
+
+function versionedFor(cacheRoot, manifest) {
+  return join(cacheRoot, `${manifest.browser.version}-${manifest.browser.asset.sha256.slice(0, 8)}`);
+}
+
+async function fixture(t, options = {}) {
+  const base = mkdtempSync(join(HERE, '.tmp-hand-mcp-'));
+  let server = null;
+  t.after(async () => {
+    try { server?.closeAllConnections?.(); } catch {}
+    server?.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+  const srcDir = join(base, 'src');
+  const innerDir = join(srcDir, 'chrome-headless-shell-win64');
+  mkdirSync(join(innerDir, 'locales'), { recursive: true });
+  writeFileSync(join(innerDir, 'chrome-headless-shell.exe'), EXE_CONTENT);
+  writeFileSync(join(innerDir, 'data.pak'), DATA_CONTENT);
+  writeFileSync(join(innerDir, 'locales', 'en-US.pak'), INNER_CONTENT);
+  const files = [
+    { name: 'chrome-headless-shell-win64/chrome-headless-shell.exe', sha256: sha256(EXE_CONTENT), size: EXE_CONTENT.length },
+    { name: 'chrome-headless-shell-win64/data.pak', sha256: sha256(DATA_CONTENT), size: DATA_CONTENT.length },
+    { name: 'chrome-headless-shell-win64/locales/en-US.pak', sha256: sha256(INNER_CONTENT), size: INNER_CONTENT.length },
+  ];
+  const zipPath = join(base, 'fixture.zip');
+  const zipResult = spawnSync(TAR, ['-a', '-cf', zipPath, '-C', srcDir, 'chrome-headless-shell-win64'], { encoding: 'utf8' });
+  assert.equal(zipResult.status, 0, `tar fixture creation failed: ${zipResult.stderr}`);
+  const zipBytes = readFileSync(zipPath);
+  const state = { hits: 0 };
+  server = createServer((req, res) => {
+    state.hits++;
+    const respond = () => {
+      if (options.status && options.status !== 200) {
+        res.writeHead(options.status, { 'content-type': 'text/plain' });
+        res.end('fixture error');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/zip', 'content-length': zipBytes.length });
+      res.end(zipBytes);
+    };
+    if (options.delayMs) setTimeout(respond, options.delayMs);
+    else respond();
+  });
+  await new Promise((resolvePromise) => server.listen(0, '127.0.0.1', resolvePromise));
+  const url = `http://127.0.0.1:${server.address().port}/fixture.zip`;
+  const manifestFor = (urlOverride) => ({
+    browser: {
+      version: '0.0.0-test',
+      root: 'chrome-headless-shell-win64',
+      asset: { name: 'fixture.zip', url: urlOverride || url, sha256: sha256(zipBytes), size: zipBytes.length },
+      files,
+    },
+  });
+  const populate = (cacheRoot, manifest, mutate) => {
+    const versioned = versionedFor(cacheRoot, manifest);
+    cpSync(srcDir, versioned, { recursive: true });
+    if (mutate) mutate(versioned);
+    return versioned;
+  };
+  return { base, srcDir, manifestFor, populate, state, url };
+}
+
+const quiet = { log: () => {}, lockPollMs: 20, lockTimeoutMs: 8000 };
+
+test('two concurrent provisioners end with one verified tree and no residue', async (t) => {
+  const f = await fixture(t, { delayMs: 300 });
+  const cacheRoot = join(f.base, 'cache');
+  const manifest = f.manifestFor();
+  const opts = { cacheRoot, manifest, ...quiet };
+  const [a, b] = await Promise.all([provision(opts), provision(opts)]);
+  assert.equal(a.target, b.target);
+  assert.equal(readFileSync(a.target, 'utf8'), EXE_CONTENT.toString());
+  const check = await verifyCache(a.versioned, manifest.browser);
+  assert.equal(check.ok, true, check.errors.join('; '));
+  const entries = readdirSync(cacheRoot);
+  assert.deepEqual(entries, [a.versioned.split(/[\\/]/).pop()]);
+  assert.equal(f.state.hits, 1);
+});
+
+test('corrupt cache is refused by name and left untouched', async (t) => {
+  const f = await fixture(t);
+  const manifest = f.manifestFor();
+
+  const cacheRoot = join(f.base, 'cache-corrupt');
+  const versioned = f.populate(cacheRoot, manifest, (dir) => {
+    const exePath = join(dir, 'chrome-headless-shell-win64', 'chrome-headless-shell.exe');
+    writeFileSync(exePath, Buffer.from('Xake-exe-bytes-v1\n'));
+  });
+  const before = snapshotTree(versioned);
+  await assert.rejects(
+    provision({ cacheRoot, manifest, ...quiet }),
+    /chrome-headless-shell\.exe.*sha256 mismatch expected [0-9a-f]{64}, actual [0-9a-f]{64}/,
+  );
+  assert.deepEqual(snapshotTree(versioned), before);
+
+  const missingRoot = join(f.base, 'cache-missing');
+  const missingVersioned = f.populate(missingRoot, manifest, (dir) => {
+    unlinkSync(join(dir, 'chrome-headless-shell-win64', 'data.pak'));
+  });
+  const missingBefore = snapshotTree(missingVersioned);
+  await assert.rejects(
+    provision({ cacheRoot: missingRoot, manifest, ...quiet }),
+    /data\.pak: missing file/,
+  );
+  assert.deepEqual(snapshotTree(missingVersioned), missingBefore);
+
+  const extraRoot = join(f.base, 'cache-extra');
+  const extraVersioned = f.populate(extraRoot, manifest, (dir) => {
+    writeFileSync(join(dir, 'chrome-headless-shell-win64', 'extra.txt'), 'extra\n');
+  });
+  const extraBefore = snapshotTree(extraVersioned);
+  await assert.rejects(
+    provision({ cacheRoot: extraRoot, manifest, ...quiet }),
+    /extra file chrome-headless-shell-win64\/extra\.txt/,
+  );
+  assert.deepEqual(snapshotTree(extraVersioned), extraBefore);
+});
+
+test('offline verified cache reuses with zero network', async (t) => {
+  const f = await fixture(t);
+  const manifest = f.manifestFor('http://127.0.0.1:1/unreachable.zip');
+  const cacheRoot = join(f.base, 'cache');
+  f.populate(cacheRoot, manifest);
+  const result = await provision({ cacheRoot, manifest, ...quiet });
+  assert.equal(result.reused, true);
+  assert.equal(f.state.hits, 0);
+});
+
+test('manifest without a files list fails closed', async (t) => {
+  const f = await fixture(t);
+  const manifest = f.manifestFor();
+  delete manifest.browser.files;
+  const cacheRoot = join(f.base, 'cache');
+  const versioned = f.populate(cacheRoot, manifest);
+  const before = snapshotTree(versioned);
+  await assert.rejects(
+    provision({ cacheRoot, manifest, ...quiet }),
+    /has no browser\.files list/,
+  );
+  assert.deepEqual(snapshotTree(versioned), before);
+});
+
+test('unowned legacy staging survives success and failure; failure cleans only own paths', async (t) => {
+  const f = await fixture(t);
+  const manifest = f.manifestFor();
+  const cacheRoot = join(f.base, 'cache');
+  const legacy = join(cacheRoot, `.stage-${manifest.browser.asset.sha256.slice(0, 8)}`);
+  mkdirSync(join(legacy, 'nested'), { recursive: true });
+  writeFileSync(join(legacy, 'keep.txt'), 'legacy-keep\n');
+  writeFileSync(join(legacy, 'nested', 'keep2.txt'), 'legacy-keep-2\n');
+  await provision({ cacheRoot, manifest, ...quiet });
+  assert.equal(readFileSync(join(legacy, 'keep.txt'), 'utf8'), 'legacy-keep\n');
+  assert.equal(readFileSync(join(legacy, 'nested', 'keep2.txt'), 'utf8'), 'legacy-keep-2\n');
+  const staged = readdirSync(cacheRoot).filter((name) => name.startsWith('.stage-'));
+  assert.deepEqual(staged, [`.stage-${manifest.browser.asset.sha256.slice(0, 8)}`]);
+
+  const bad = await fixture(t, { status: 404 });
+  const badManifest = bad.manifestFor();
+  const badRoot = join(bad.base, 'cache');
+  const badLegacy = join(badRoot, `.stage-${badManifest.browser.asset.sha256.slice(0, 8)}`);
+  mkdirSync(badLegacy, { recursive: true });
+  writeFileSync(join(badLegacy, 'keep.txt'), 'bad-legacy-keep\n');
+  await assert.rejects(provision({ cacheRoot: badRoot, manifest: badManifest, ...quiet }), /HTTP 404/);
+  assert.equal(readFileSync(join(badLegacy, 'keep.txt'), 'utf8'), 'bad-legacy-keep\n');
+  assert.deepEqual(readdirSync(badRoot), [`.stage-${badManifest.browser.asset.sha256.slice(0, 8)}`]);
+});
+
+test('lock ownership: foreign lock is not stolen, own lock is released on success and failure', async (t) => {
+  const f = await fixture(t);
+  const manifest = f.manifestFor();
+  const cacheRoot = join(f.base, 'cache');
+  mkdirSync(cacheRoot, { recursive: true });
+  const versioned = versionedFor(cacheRoot, manifest);
+  const lockPath = provisionLockPath(cacheRoot, versioned);
+  assert.equal(tryAcquireLock(lockPath, 'owner-token'), true);
+  assert.equal(tryAcquireLock(lockPath, 'other-token'), false);
+  assert.equal(releaseLock(lockPath, 'other-token'), false);
+  assert.match(readFileSync(lockPath, 'utf8'), /^owner-token\n/);
+  await assert.rejects(
+    provision({ cacheRoot, manifest, log: () => {}, lockPollMs: 20, lockTimeoutMs: 200 }),
+    /timed out after 200ms waiting for provisioning lock/,
+  );
+  assert.match(readFileSync(lockPath, 'utf8'), /^owner-token\n/);
+  assert.equal(existsSync(versioned), false);
+  assert.equal(releaseLock(lockPath, 'owner-token'), true);
+  assert.equal(existsSync(lockPath), false);
+
+  await provision({ cacheRoot, manifest, ...quiet });
+  assert.equal(existsSync(lockPath), false);
+
+  const badRoot = join(f.base, 'cache-bad');
+  const badManifest = f.manifestFor('http://127.0.0.1:1/nope.zip');
+  await assert.rejects(provision({ cacheRoot: badRoot, manifest: badManifest, ...quiet }));
+  assert.equal(existsSync(provisionLockPath(badRoot, versionedFor(badRoot, badManifest))), false);
+  assert.deepEqual(readdirSync(badRoot), []);
+});
+
+
+test('stale lock held by a dead pid is reclaimed and provisioning finishes quickly', async (t) => {
+  const f = await fixture(t);
+  const manifest = f.manifestFor();
+  const cacheRoot = join(f.base, 'cache');
+  mkdirSync(cacheRoot, { recursive: true });
+  const versioned = versionedFor(cacheRoot, manifest);
+  const lockPath = provisionLockPath(cacheRoot, versioned);
+  const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  const deadPid = child.pid;
+  await once(child, 'exit');
+  assert.throws(() => process.kill(deadPid, 0), (error) => error.code === 'ESRCH');
+  writeFileSync(lockPath, `stale-token\n${deadPid}\n`);
+  const start = Date.now();
+  await provision({ cacheRoot, manifest, ...quiet, lockTimeoutMs: 5000 });
+  const elapsed = Date.now() - start;
+  assert.ok(elapsed < 1000, `stale lock recovery took ${elapsed}ms (expected < 1000ms)`);
+  assert.equal(existsSync(lockPath), false);
+  assert.equal(existsSync(versioned), true);
+  assert.equal(readdirSync(cacheRoot).some((name) => name.includes('.stale-')), false);
+});
+
+test('acquireLock keeps live holders blocked and reclaims only via isAlive seam', async (t) => {
+  const base = mkdtempSync(join(HERE, '.tmp-hand-mcp-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const lockPath = join(base, 'seam.lock');
+  const content = `foreign-token\n${process.pid}\n`;
+  writeFileSync(lockPath, content);
+  await assert.rejects(
+    acquireLock(lockPath, { token: 'me', pollMs: 10, timeoutMs: 120, isAlive: () => true }),
+    /timed out after 120ms waiting for provisioning lock/,
+  );
+  assert.equal(readFileSync(lockPath, 'utf8'), content);
+  const got = await acquireLock(lockPath, { token: 'me', pollMs: 10, timeoutMs: 1000, isAlive: () => false });
+  assert.equal(got.acquired, true);
+  assert.equal(got.token, 'me');
+  assert.equal(releaseLock(lockPath, 'me'), true);
+  assert.equal(existsSync(lockPath), false);
+});
+
+test('releaseLock refuses forged token and pid lines', (t) => {
+  const base = mkdtempSync(join(HERE, '.tmp-hand-mcp-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const lockPath = join(base, 'forged.lock');
+  const forged = [
+    `owner-token\n99999999\n`,
+    `owner-token\nnot-a-pid\n`,
+    `owner-token\n`,
+    `garbage\n${process.pid}\n`,
+  ];
+  for (const content of forged) {
+    writeFileSync(lockPath, content);
+    assert.equal(releaseLock(lockPath, 'owner-token'), false);
+    assert.equal(readFileSync(lockPath, 'utf8'), content);
+  }
+});
+
+test('verifyCache rejects symlink and empty-directory extras and accepts a clean tree', async (t) => {
+  const f = await fixture(t);
+  const manifest = f.manifestFor();
+  const cacheRoot = join(f.base, 'cache-unsafe');
+  const versioned = f.populate(cacheRoot, manifest);
+  assert.equal((await verifyCache(versioned, manifest.browser)).ok, true);
+  const linkPath = join(versioned, 'chrome-headless-shell-win64', 'extra-link.exe');
+  symlinkSync(join(versioned, 'chrome-headless-shell-win64', 'chrome-headless-shell.exe'), linkPath, 'file');
+  const linkCheck = await verifyCache(versioned, manifest.browser);
+  assert.equal(linkCheck.ok, false);
+  assert.ok(linkCheck.errors.some((e) => /unsafe extra chrome-headless-shell-win64\/extra-link\.exe/.test(e)), linkCheck.errors.join('; '));
+  unlinkSync(linkPath);
+  assert.equal((await verifyCache(versioned, manifest.browser)).ok, true);
+
+  const emptyRoot = join(f.base, 'cache-empty');
+  const emptyVersioned = f.populate(emptyRoot, manifest, (dir) => mkdirSync(join(dir, 'chrome-headless-shell-win64', 'emptydir')));
+  const emptyCheck = await verifyCache(emptyVersioned, manifest.browser);
+  assert.equal(emptyCheck.ok, false);
+  assert.ok(emptyCheck.errors.some((e) => /extra directory chrome-headless-shell-win64\/emptydir/.test(e)), emptyCheck.errors.join('; '));
+});
+
+test('cleanupProvision isolates step failures and never masks a primary error', (t) => {
+  const base = mkdtempSync(join(HERE, '.tmp-hand-mcp-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const lockPath = join(base, 'bad.lock');
+  writeFileSync(lockPath, 'malformed\n');
+  const warnings = [];
+  const state = { staging: null, zip: null, lock: { lockPath, token: 'owner-token' } };
+  const failures = cleanupProvision(state, (message) => warnings.push(message));
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].step, 'lock');
+  assert.match(warnings.join('\n'), /cleanup warning: failed to clean lock/);
+  assert.equal(existsSync(lockPath), true);
+
+  const primary = new Error('primary failure from download');
+  let caught = null;
+  try {
+    try {
+      throw primary;
+    } finally {
+      cleanupProvision(state, () => {});
+    }
+  } catch (error) {
+    caught = error;
+  }
+  assert.equal(caught, primary);
+});
+
+test('manifest version/root traversal is rejected before any network or filesystem effect', async (t) => {
+  const f = await fixture(t);
+  const cacheRoot = join(f.base, 'cache-traversal');
+  for (const version of ['../evil', 'a/b', 'a\\b', '.hidden', '..', 'a\0b']) {
+    const manifest = f.manifestFor();
+    manifest.browser.version = version;
+    await assert.rejects(provision({ cacheRoot, manifest, ...quiet }), /invalid browser\.version/);
+  }
+  let i = 0;
+  for (const root of ['../evil', 'a/../b', '/abs', 'C:\\abs', 'a\\..\\b', '..']) {
+    const manifest = f.manifestFor();
+    manifest.browser.root = root;
+    await assert.rejects(provision({ cacheRoot: join(f.base, `cache-root-${i++}`), manifest, ...quiet }), /invalid browser\.root/);
+  }
+  assert.equal(f.state.hits, 0);
+  assert.equal(existsSync(cacheRoot), false);
+  assert.equal(existsSync(join(f.base, 'evil')), false);
+});
+
+test('manifest validation accepts real version and root values', async (t) => {
+  const f = await fixture(t);
+  const manifest = f.manifestFor();
+  manifest.browser.version = '141.0.7390.65';
+  manifest.browser.root = 'chrome-headless-shell-win64';
+  const result = await provision({ cacheRoot: join(f.base, 'cache-real'), manifest, ...quiet });
+  assert.equal(result.reused, false);
+  assert.equal(f.state.hits, 1);
+  assert.equal((await verifyCache(result.versioned, manifest.browser)).ok, true);
+});
+test('asset.sha256 traversal and non-hex values are rejected before network or filesystem effects', async (t) => {
+  const f = await fixture(t);
+  const badValues = [
+    '/../../x',
+    'zzzzzzzz' + '0'.repeat(56),
+    'abc123',
+    'g'.repeat(64),
+    'a'.repeat(63) + ' ',
+    'a'.repeat(65),
+  ];
+  let i = 0;
+  for (const bad of badValues) {
+    const manifest = f.manifestFor();
+    manifest.browser.asset.sha256 = bad;
+    const cacheRoot = join(f.base, `cache-sha-${i++}`);
+    await assert.rejects(provision({ cacheRoot, manifest, ...quiet }), /invalid asset\.sha256/);
+    assert.equal(existsSync(cacheRoot), false, `cache root created for sha256 ${JSON.stringify(bad)}`);
+  }
+  assert.equal(f.state.hits, 0);
+  assert.equal(existsSync(join(f.base, 'x')), false);
+});
+
+test('malformed, empty, and out-of-range-pid locks are reclaimed quickly by acquireLock', async (t) => {
+  const base = mkdtempSync(join(HERE, '.tmp-hand-mcp-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const variants = [
+    ['empty', ''],
+    ['garbage', 'not-a-lock\n'],
+    ['missing-pid', 'some-token\n'],
+    ['non-numeric-pid', 'some-token\nnot-a-pid\n'],
+    ['huge-pid', `some-token\n${'9'.repeat(30)}\n`],
+    ['unsafe-pid', 'some-token\n9007199254740993\n'],
+  ];
+  for (const [name, content] of variants) {
+    const lockPath = join(base, `${name}.lock`);
+    writeFileSync(lockPath, content);
+    const start = Date.now();
+    const got = await acquireLock(lockPath, { token: `me-${name}`, pollMs: 10, timeoutMs: 1000 });
+    const elapsed = Date.now() - start;
+    assert.equal(got.acquired, true, `${name}: expected fast reclaim`);
+    assert.ok(elapsed < 1000, `${name}: reclaim took ${elapsed}ms`);
+    assert.match(readFileSync(lockPath, 'utf8'), new RegExp(`^me-${name}\\n`));
+    assert.equal(releaseLock(lockPath, `me-${name}`), true, `${name}: release own reclaimed lock`);
+    assert.equal(existsSync(lockPath), false);
+  }
+});
+
+test('releaseLock does not delete a successor lock swapped in after the ownership read', (t) => {
+  const base = mkdtempSync(join(HERE, '.tmp-hand-mcp-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const lockPath = join(base, 'release-race.lock');
+  writeFileSync(lockPath, `owner-token\n${process.pid}\n`);
+  const successor = `successor-token\n${process.pid}\n`;
+  let hookCalls = 0;
+  const released = releaseLock(lockPath, 'owner-token', {
+    afterRead: () => {
+      hookCalls++;
+      writeFileSync(lockPath, successor);
+    },
+  });
+  assert.equal(hookCalls, 1);
+  assert.equal(released, false);
+  assert.equal(readFileSync(lockPath, 'utf8'), successor);
+  assert.deepEqual(readdirSync(base).filter((name) => name.includes('.release-')), []);
+});
+
+test('recoverStaleLock snapshot mismatch with competing lock leaves no orphan claim and does not clobber competitor', (t) => {
+  const base = mkdtempSync(join(HERE, '.tmp-hand-mcp-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const lockPath = join(base, 'stale-mismatch.lock');
+  writeFileSync(lockPath, 'stale-token\n424242\n');
+  const successor = `successor-token\n${process.pid}\n`;
+  let hookCalls = 0;
+  const result = recoverStaleLock(lockPath, {
+    isAlive: () => false,
+    afterRename: (claimedLockPath, claimPath) => {
+      hookCalls++;
+      writeFileSync(claimPath, 'mutated-token\n424243\n');
+      writeFileSync(claimedLockPath, successor);
+    },
+  });
+  assert.equal(hookCalls, 1);
+  assert.equal(result, false);
+  assert.equal(readFileSync(lockPath, 'utf8'), successor);
+  assert.deepEqual(readdirSync(base).filter((name) => name.includes('.stale-')), []);
+});
+
+test('recoverStaleLock restore after snapshot mismatch does not clobber a fresh lock created before restore', (t) => {
+  const base = mkdtempSync(join(HERE, '.tmp-hand-mcp-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const lockPath = join(base, 'stale-restore-race.lock');
+  writeFileSync(lockPath, 'stale-token\n424242\n');
+  const successor = `successor-token\n${process.pid}\n`;
+  let restoreCalls = 0;
+  const result = recoverStaleLock(lockPath, {
+    isAlive: () => false,
+    afterRename: (_claimedLockPath, claimPath) => {
+      writeFileSync(claimPath, 'mutated-token\n424243\n');
+    },
+    beforeRestore: (claimedLockPath) => {
+      restoreCalls++;
+      writeFileSync(claimedLockPath, successor);
+    },
+  });
+  assert.equal(restoreCalls, 1);
+  assert.equal(result, false);
+  assert.equal(readFileSync(lockPath, 'utf8'), successor);
+  assert.deepEqual(readdirSync(base).filter((name) => name.includes('.stale-')), []);
+});
+
+test('verifyCache refuses a versioned directory replaced by a directory symlink/junction', async (t) => {
+  const f = await fixture(t);
+  const manifest = f.manifestFor();
+  const cacheRoot = join(f.base, 'cache-root-link');
+  mkdirSync(cacheRoot, { recursive: true });
+  const realDir = join(f.base, 'real-tree');
+  cpSync(f.srcDir, realDir, { recursive: true });
+  const versioned = versionedFor(cacheRoot, manifest);
+  symlinkSync(realDir, versioned, process.platform === 'win32' ? 'junction' : 'dir');
+  const check = await verifyCache(versioned, manifest.browser);
+  assert.equal(check.ok, false, check.errors.join('; '));
+  assert.ok(check.errors.some((e) => /symbolic link|junction|symlink/i.test(e)), check.errors.join('; '));
+});
+
+test('verifyCache reports a directory symlink inside the tree as unsafe', async (t) => {
+  const f = await fixture(t);
+  const manifest = f.manifestFor();
+  const cacheRoot = join(f.base, 'cache-dirlink-inside');
+  const versioned = f.populate(cacheRoot, manifest);
+  const linkPath = join(versioned, 'chrome-headless-shell-win64', 'linkdir');
+  symlinkSync(join(f.srcDir, 'chrome-headless-shell-win64', 'locales'), linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+  const check = await verifyCache(versioned, manifest.browser);
+  assert.equal(check.ok, false);
+  assert.ok(check.errors.some((e) => /unsafe extra chrome-headless-shell-win64\/linkdir/.test(e)), check.errors.join('; '));
+  const fifoPath = join(versioned, 'chrome-headless-shell-win64', 'extra-fifo');
+  const mk = process.platform === 'win32' ? { error: new Error('mkfifo not attempted on win32'), status: null } : spawnSync('mkfifo', [fifoPath], { encoding: 'utf8' });
+  if (mk.error || mk.status !== 0) {
+    t.diagnostic(`FIFO not reproduced on ${process.platform}: mkfifo unavailable (${mk.error ? mk.error.message : `exit ${mk.status}`})`);
+  } else {
+    const fifoCheck = await verifyCache(versioned, manifest.browser);
+    assert.ok(fifoCheck.errors.some((e) => /unsafe extra .*extra-fifo/.test(e)), fifoCheck.errors.join('; '));
+  }
+});
+
+test('provision does not report success when lock cleanup fails after a foreign lock replacement', async (t) => {
+  const f = await fixture(t);
+  const manifest = f.manifestFor();
+  const cacheRoot = join(f.base, 'cache-lock-cleanup');
+  const versioned = versionedFor(cacheRoot, manifest);
+  const lockPath = provisionLockPath(cacheRoot, versioned);
+  const foreign = `foreign-token\n${process.pid}\n`;
+  let swapped = false;
+  const fetchImpl = async (url) => {
+    const response = await fetch(url);
+    if (!swapped) {
+      swapped = true;
+      writeFileSync(lockPath, foreign);
+    }
+    return response;
+  };
+  await assert.rejects(
+    provision({ cacheRoot, manifest, ...quiet, fetchImpl }),
+    (error) => {
+      assert.match(error.message, /lock cleanup failed|cleanup.*lock|lock.*cleanup/i);
+      assert.match(error.message, /\.lock/);
+      return true;
+    },
+  );
+  assert.equal(swapped, true);
+  assert.equal(readFileSync(lockPath, 'utf8'), foreign);
+  assert.equal(existsSync(join(versioned, 'chrome-headless-shell-win64', 'chrome-headless-shell.exe')), true);
+});

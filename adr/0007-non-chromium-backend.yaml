@@ -1,0 +1,127 @@
+id: 7
+title: Non-Chromium backend is optional and Obscura-first; Chromium stays default
+status: decided
+date: "2026-12-12"
+context: |-
+  One Obscura attach measurement exists and no owned-launch measurement exists.
+  [Superseded: an owned-launch measurement now exists; see the updated
+  owned-launch statement below. The attach measurement above still stands.]
+  Measured: v0.2.7, obscura-x86_64-windows.zip, attach over loopback, data:
+  fixture, no credentials (docs/COMPATIBILITY.md:506-507).
+  Measured working on that attach: navigate, Accessibility.getFullAXTree via
+  browser_cdp, snapshot, click, assert_layout, screenshot PNG 1280x720
+  (docs/COMPATIBILITY.md:509-516).
+  Vendor performance numbers are vendor claims, not measurements here
+  (docs/COMPATIBILITY.md:539-542).
+  [Superseded] Owned-launch behaviour is UNVERIFIED. Non-win64 platforms
+  are UNVERIFIED.
+  Current measured truth for owned launch: hand launches Obscura with a
+  bind preflight before launch (crates/browser-engine/src/browser.rs:5182-5203
+  `obscura_launch_preflight` refuses unless the pinned loopback bind
+  evidence is intact and argv carries exactly `--host 127.0.0.1`); the
+  measured run used pinned `--host 127.0.0.1`, produced a live loopback
+  socket, and showed no window. Mute is unverified.
+  Private-IP navigation is blocked. Neither mute nor private-IP
+  navigation is claimed to work.
+  Non-win64 platforms remain UNVERIFIED.
+
+  Four gaps are real and measured or coded, not inferred:
+  - Context destroy fails -32601 on the measured attach and leaks until
+    engine exit; disposeOnDetach cannot be honoured there
+    (docs/COMPATIBILITY.md:524-529; crates/browser-engine/src/contexts.rs:3392-3393,3902-3967).
+  - Visual compare needs --allow-file-access on that engine, and that flag
+    also permits file:// navigation, so hand does not request it
+    (docs/COMPATIBILITY.md:530-533; crates/browser-engine/src/visual.rs:867-874,1107-1113,1156-1160).
+  - RootWebArea.name is absent, normalised to "" for snapshot
+    (docs/COMPATIBILITY.md:534-535).
+  - The measured artifact signature was not verified
+    (docs/COMPATIBILITY.md:543).
+
+  The existing seam is attach-only for external engines. GLADIUS_CDP_URL and
+  GLADIUS_BACKEND_CAPS select attach and capability; unset means
+  chromium/render (crates/browser-engine/src/browser.rs:384-449,492-535).
+  Attach is not owned, not reaped, and never relaunched
+  (crates/browser-engine/src/browser.rs:1246-1255,2356-2377,4860-4881;
+  docs/COMPATIBILITY.md:497-500).
+  Chromium integrity today is a pinned, repo-hashed manifest with verify on
+  reuse (crates/browser-engine/scripts/fetch-chromium.ps1:8-12,43-49,113-129,183-219,439-479,502-547;
+  crates/browser-engine/scripts/chromium-manifest.json:2-26).
+  [Superseded] The npm first-run path reuses an existing target directory
+  without per-file re-verify
+  (npm/package.json:39-47; npm/bin/hand-mcp.js:52-59,68-124,138-141).
+  Current truth: npm/bin/hand-mcp.js now verifies the cache per file on
+  reuse (`verifyCache` hashes every pinned file and refuses on any
+  size or sha256 mismatch; npm/bin/hand-mcp.js:31-34,62,105-122,450-456).
+  No runtime auto-update exists; -Update only rewrites pins manually
+  (crates/browser-engine/scripts/fetch-chromium.ps1:85-98,226-229,337-356).
+  Context isolation is a storage partition, not a crash boundary
+  (crates/browser-engine/src/contexts.rs:4-10,63-67,83-91).
+decision: |-
+  Obscura is a first-class optional backend and a bundling target.
+  Chromium stays the default until the gates in docs/BACKEND-PLAN.md pass.
+  Threat controls and workstreams live in ../docs/NONCHROMIUM-BACKEND.md
+  and ../docs/BACKEND-PLAN.md. This record states the decision only.
+
+  - Bundle Obscura only from a pinned, repo-hashed artifact.
+  - Packaged distribution inside the npm tarball is the target mode.
+  - Provisioned first-use fetch is the fallback only on a measured limit.
+  - Never describe a fetched artifact as bundled. Bundled means packaged.
+  - Never resolve or fall back to latest at runtime.
+  - Verify every file on every reuse. Refuse on any mismatch.
+  - Ship no runtime auto-update. A pin change is a reviewed commit.
+  - Keep Chromium default. Flip only when plan gates P1-P6 all pass.
+  - Allow no silent fallback. Name the backend that actually ran.
+  - Request no --allow-file-access implicitly. Require explicit opt-in.
+  - Request no --allow-private-network implicitly. Require explicit opt-in.
+  - Report a failed context destroy as leaked. Never claim disposal unproved.
+  - Keep attach unowned. Reap only processes hand itself launched.
+  - Never claim a signature. Claim signing only after verification exists.
+  - Default presence is headless, muted, and out of sight: no visible
+    window, no audio, no focus or z-order change.
+  - Prefer a typed capability refusal over any visible, audible, or
+    focus-stealing workaround. Capability reduction is accepted.
+  - Attach visibility and audio are outside hand's control and must be
+    disclosed. Never label an attach headless or muted.
+  - Headed operation is explicit opt-in only. It is never the default path.
+  - Desktop isolation is proved per release. Never inherit it from a
+    backend choice.
+  - No OS clipboard read or write on the default path. Prove it or refuse.
+
+  User-visible backend labels must distinguish owned Chromium, owned
+  Obscura, and external-cdp attach. A reply must never upgrade an attach
+  to an owned backend, and must never hide a typed refusal behind success.
+  A benchmark verdict is evidence, not a default flip by itself.
+  Eligibility must still pass every precondition gate before any flip.
+  A failed gate blocks only its dependent stage. It changes no default.
+  Success on one platform proves nothing on any other platform.
+consequences: |-
+  Release is blocked until the plan preconditions pass: artifact pin with
+  repo-computed sha256 and exact file set, Apache-2.0 NOTICE handling,
+  documented context-destroy behaviour, file-access policy, measured
+  parity verdict, and release-route proof (../docs/BACKEND-PLAN.md section 1).
+  Until then Obscura stays an attach option, not a shipped default, and
+  every capability statement stays tagged measured, vendor claim, or
+  UNVERIFIED with its citation.
+
+  Apache-2.0 obligations apply before redistribution. The licence text and
+  NOTICE handling must ship in THIRD-PARTY-NOTICES.md, root and npm copies.
+  [Superseded] Primary source fetched 2026-12-12:
+  raw.githubusercontent.com/h4ckf0r0day/obscura/main/LICENSE.
+  [Superseded] Current THIRD-PARTY-NOTICES.md covers Gladius, Puppet, and
+  Chromium only.
+  Current truth: the LICENSE provenance is tag `v0.2.7`
+  (raw.githubusercontent.com/h4ckf0r0day/obscura/v0.2.7/LICENSE, sha256
+  50e6751797c50dedd75ef1b8a0d9e42f5f8472e9fbce91f34718e9f97b0c780a
+  as recorded in THIRD-PARTY-NOTICES.md), and an Obscura entry does exist
+  in THIRD-PARTY-NOTICES.md.
+
+  Visual baselines stay engine-scoped. A cross-engine compare reports an
+  environment mismatch by design (docs/COMPATIBILITY.md:536-538).
+  Contexts that cannot be proved destroyed stay tracked and reported.
+  No platform beyond measured win64 attach may be claimed in docs or release.
+  Release notes must name the distribution mode: packaged or provisioned.
+  Swapping modes needs a new decision or an amendment to this record.
+  Capabilities that require a visible or audible surface are refused on
+  the default path. Their opt-in names the surface it touches. A release
+  that cannot prove mute or window absence must not claim them.
+undo: git revert <sha> and remove the optional Obscura artifact; the Chromium path stays untouched.

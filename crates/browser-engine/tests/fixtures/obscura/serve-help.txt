@@ -1,0 +1,43 @@
+Usage: obscura.exe serve [OPTIONS]
+
+Options:
+  -p, --port <PORT>
+          [default: 9222]
+  -v, --verbose
+
+      --host <HOST>
+          [default: 127.0.0.1]
+      --proxy <PROXY>
+
+      --user-agent <USER_AGENT>
+
+      --workers <WORKERS>
+          [default: 1]
+      --max-connections <MAX_CONNECTIONS>
+          Maximum live CDP connections. Each connection runs on its own OS thread with its own V8 isolates, so this bounds the server's thread and memory footprint. Connections beyond the limit are refused with a 503 rather than queued. With --workers N the limit applies to each worker process, so the server-wide maximum is N times this value [default: 128]
+      --worker-max-connections <N>
+          Recycle a worker after it has served this many CDP connections (/json discovery requests do not count). Needs --workers > 1. The worker drains and a replacement takes its place; off by default
+      --stealth
+          Enable stealth mode (consistent browser fingerprint, and with the `stealth` build feature, TLS impersonation plus tracker blocking). Global: applies to fetch, serve, scrape, and mcp
+      --worker-max-rss <MB>
+          Recycle a worker whose resident memory exceeds this many MB, sampled every 2s from /proc (Linux only). Needs --workers > 1
+      --obey-robots
+          Respect robots.txt before navigating to an HTTP(S) URL. Global: applies to fetch and scrape
+      --worker-max-age <SECS>
+          Recycle a worker after it has run this many seconds. Needs --workers > 1
+      --worker-drain-timeout <SECS>
+          Seconds a replaced worker may keep serving its live connections before it is killed [default: 120]
+      --ready-file <PATH>
+          Atomically publish the bound address after V8 initialization
+      --allow-file-access
+          Allow CDP clients to navigate to file:// URLs. Off by default so a CDP connection cannot read arbitrary local files. Enable only when serving local HTML for testing and the port is on a trusted network
+      --allow-private-network
+          Permit fetches to loopback, RFC1918, and link-local addresses. Default is to block them (SSRF fix from #4). Use this for local development against http://localhost:N or http://192.168.x.y. Equivalent to `OBSCURA_ALLOW_PRIVATE_NETWORK=1` but per-process and survives in command pipelines
+      --storage-dir <STORAGE_DIR>
+
+      --font-dir <DIR>
+          Recursively load TTF, TTC, OTF, and OTC files from this directory. Repeat for multiple directories. Requires a render-enabled build
+      --quiet
+          Suppress all logs (same as on `fetch`). Useful when scraping pages that flood the console with per-page script warnings (issue #264)
+  -h, --help
+          Print help

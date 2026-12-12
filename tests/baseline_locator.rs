@@ -626,23 +626,36 @@ fn ambiguity_args(amb: &Fixture) -> (Value, KeyCheck) {
         .filter(|e| e["name"].as_str() == Some("OK"))
         .collect();
     assert_eq!(oks.len(), 2, "ambiguity variant needs two OK buttons");
-    let fp = oks[0]["fp"].as_str().expect("fp").to_string();
-    assert_eq!(oks[1]["fp"].as_str(), Some(fp.as_str()), "duplicate fp");
+    let fp0 = oks[0]["fp"].as_str().expect("fp").to_string();
+    let fp1 = oks[1]["fp"].as_str().expect("fp").to_string();
     let mut ok_keys: Vec<String> = oks
         .iter()
         .map(|e| e["key"].as_str().unwrap_or("").to_string())
         .collect();
     ok_keys.sort();
+    let mut expected_keys = vec![format!("{fp0}#0"), format!("{fp1}#0")];
+    expected_keys.sort();
     assert_eq!(
-        ok_keys,
-        vec![format!("{fp}#0"), format!("{fp}#1")],
-        "the duplicate OK pair needs two distinct sequential keys"
+        ok_keys, expected_keys,
+        "the two OK buttons need distinct per-entry keys"
     );
-    let element = format!("ref:{}", oks[0]["ref"].as_str().expect("ref"));
+    let ref_element = format!("ref:{}", oks[0]["ref"].as_str().expect("ref"));
+    let (ref_frame, _) = call(
+        "do",
+        json!({
+            "target": { "hwnd": amb.hwnd },
+            "actions": [{ "type": "click", "element": ref_element, "expect_fp": fp0 }]
+        }),
+    );
+    assert!(
+        !is_error(&ref_frame),
+        "ref+expect_fp must resolve uniquely to oks[0]: {}",
+        payload(&ref_frame)
+    );
     (
         json!({
             "target": { "hwnd": amb.hwnd },
-            "actions": [{ "type": "click", "element": element, "expect_fp": fp }]
+            "actions": [{ "type": "click", "element": "auto_id:", "index": 0 }]
         }),
         key_check,
     )
@@ -719,6 +732,9 @@ fn measure(main: &Fixture, amb: &Fixture, args_do: &Value, dpi: u32, round: usiz
             }
             let fg_before = foreground_now();
             let cur_before = cursor_now();
+            if *case == "plain" {
+                desktop_engine::shot::invalidate_walk_cache();
+            }
             let before = snap();
             let (frame, total_ms) = call(command, args);
             let after = snap();

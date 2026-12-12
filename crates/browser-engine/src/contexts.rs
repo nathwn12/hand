@@ -118,7 +118,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use crate::browser::{is_session_death, js_no_value, js_thrown, Browser, EngineOwnership};
+use crate::browser::{
+    backend_name, is_session_death, js_no_value, js_thrown, Browser, EngineOwnership,
+};
 use crate::tools::{check_unknown, ok_text, typed_marker, ToolCode, ToolErr, ToolReason};
 
 /// Legacy tool name. hand's catalog prefixes it, so a client sees
@@ -184,6 +186,63 @@ fn is_engine_dead(e: &str) -> bool {
 /// context for id ..." on the storage commands. Both mean the same thing.
 fn is_unknown_context(e: &str) -> bool {
     e.contains("Failed to find context") || e.contains("Failed to find browser context")
+}
+
+/// Prove a freshly created target actually lives in the requested browser
+/// context. info is that target entry from Target.getTargets when the
+/// engine listed it at all. Anything short of an exact browserContextId
+/// match refuses: unproven membership must never be reported as isolation.
+fn verify_target_in_context(
+    backend: &str,
+    info: Option<&Value>,
+    context_id: &str,
+) -> Result<(), String> {
+    if backend == "obscura" {
+        return Err(typed_marker(
+            ToolCode::CapabilityGated,
+            ToolReason::Rejected,
+            "context: isolation UNVERIFIED on obscura backend: browserContextId \
+             membership cannot be proven for this engine (its CDP context semantics \
+             are unmeasured/unsupported); refusing to claim an isolated context",
+        ));
+    }
+    let Some(info) = info else {
+        return Err(typed_marker(
+            ToolCode::TargetChanged,
+            ToolReason::Raced,
+            "context: Target.createTarget returned a targetId the engine does not \
+             list in Target.getTargets; browserContextId membership is unproven, \
+             so no isolated page is claimed",
+        ));
+    };
+    match info.get("browserContextId").and_then(|v| v.as_str()) {
+        Some(id) if id == context_id => Ok(()),
+        other => Err(typed_marker(
+            ToolCode::TargetChanged,
+            ToolReason::Raced,
+            &format!(
+                "context: new target browserContextId {other:?} != requested {context_id}; \
+                 membership unproven, refusing to claim isolation"
+            ),
+        )),
+    }
+}
+
+/// Fail-closed disposal gate for backends whose context disposal is not
+/// proven. Some(refusal) means: never claim the context was disposed.
+fn disposal_refusal(backend: &str) -> Option<String> {
+    if backend == "obscura" {
+        Some(typed_marker(
+            ToolCode::CapabilityGated,
+            ToolReason::Rejected,
+            "context: disposal UNVERIFIED on obscura backend: \
+             Target.disposeBrowserContext is unsupported/unproven there (observed \
+             -32601 Method not found, and the context stayed); never claim a \
+             context disposed on this backend - it stays tracked",
+        ))
+    } else {
+        None
+    }
 }
 
 /// The engine's own error text without the `typed:code:reason:` scaffolding.
@@ -2933,10 +2992,10 @@ fn parse_cookie(item: &Value) -> Result<ParsedCookie, ToolErr> {
 }
 
 fn engine_label() -> &'static str {
-    if crate::browser::cdp_url_override().is_some() {
-        "external-cdp (attached; contexts are hand's, the engine is not)"
-    } else {
-        "chromium (owned)"
+    match backend_name().as_str() {
+        "external-cdp" => "external-cdp (attached; contexts are hand's, the engine is not)",
+        "obscura" => "obscura (owned)",
+        _ => "chromium (owned)",
     }
 }
 
@@ -3432,10 +3491,32 @@ async fn create_page(browser: &Browser, context_id: &str, url: &str) -> Result<S
     )
     .await?
     .ok_or_else(|| not_live("opening a page"))?;
-    r.get("targetId")
+    let target_id = r
+        .get("targetId")
         .and_then(|v| v.as_str())
         .map(str::to_string)
-        .ok_or_else(|| engine_dead("context: Target.createTarget returned no targetId"))
+        .ok_or_else(|| engine_dead("context: Target.createTarget returned no targetId"))?;
+    let infos = live_cdp(browser, "Target.getTargets", json!({}), None)
+        .await?
+        .ok_or_else(|| not_live("verifying the new page's context"))?;
+    let hit = infos
+        .get("targetInfos")
+        .and_then(|v| v.as_array())
+        .and_then(|a| {
+            a.iter()
+                .find(|t| t.get("targetId").and_then(|v| v.as_str()) == Some(target_id.as_str()))
+        });
+    if let Err(e) = verify_target_in_context(&backend_name(), hit, context_id) {
+        let _ = live_cdp(
+            browser,
+            "Target.closeTarget",
+            json!({"targetId": target_id}),
+            None,
+        )
+        .await;
+        return Err(e);
+    }
+    Ok(target_id)
 }
 
 async fn attach_page(browser: &Browser, target_id: &str) -> Result<String, String> {
@@ -3906,6 +3987,9 @@ async fn dispose_verified(
     if let Some(ms) = hook_ms("HAND_CONTEXT_TEST_SLOW_DISPOSE_MS") {
         tokio::time::sleep(Duration::from_millis(ms)).await;
     }
+    if let Some(refusal) = disposal_refusal(&backend_name()) {
+        return Err(refusal);
+    }
     if test_hook_dispose_failure() {
         return Err(verified_not_gone(browser, context_id).await);
     }
@@ -4038,6 +4122,67 @@ mod tests {
             "http://127.0.0.1:1/"
         );
         assert!(normalise_url(Some("  ")).is_err());
+    }
+
+    /// The user-visible `engine` field must follow the same backend truth as
+    /// `browser.rs::backend_name`. Regression: `engine_label` had only
+    /// external-cdp/chromium branches, so selecting owned Obscura reported the
+    /// false label `chromium (owned)`.
+    #[test]
+    fn engine_label_tracks_backend_name_including_owned_obscura() {
+        struct EnvGuard(Vec<(&'static str, Option<String>)>);
+        impl EnvGuard {
+            fn hold() -> Self {
+                let keys = [
+                    "GLADIUS_CDP_URL",
+                    "GLADIUS_OBSCURA_EXE",
+                    "GLADIUS_OBSCURA_CACHE",
+                ];
+                let saved = keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
+                for k in keys {
+                    std::env::remove_var(k);
+                }
+                EnvGuard(saved)
+            }
+        }
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                for (k, v) in self.0.drain(..) {
+                    match v {
+                        Some(val) => std::env::set_var(k, val),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
+
+        let _env = EnvGuard::hold();
+
+        assert_eq!(backend_name(), "chromium");
+        assert_eq!(engine_label(), "chromium (owned)");
+
+        std::env::set_var(
+            "GLADIUS_OBSCURA_EXE",
+            r"C:\no-such-gladius-dir-xyz\obscura.exe",
+        );
+        assert_eq!(backend_name(), "obscura");
+        assert_eq!(
+            engine_label(),
+            "obscura (owned)",
+            "owned Obscura must not be mislabeled as chromium"
+        );
+
+        std::env::remove_var("GLADIUS_OBSCURA_EXE");
+        std::env::set_var("GLADIUS_OBSCURA_CACHE", r"C:\no-such-gladius-dir-xyz\cache");
+        assert_eq!(backend_name(), "obscura");
+        assert_eq!(engine_label(), "obscura (owned)");
+
+        std::env::set_var("GLADIUS_CDP_URL", "ws://127.0.0.1:9/");
+        assert_eq!(backend_name(), "external-cdp");
+        assert_eq!(
+            engine_label(),
+            "external-cdp (attached; contexts are hand's, the engine is not)"
+        );
     }
 
     /// The published text must state the pinned shell truth: destroy runs
@@ -4502,6 +4647,135 @@ mod tests {
                 .unwrap_or("")
                 .contains("refuse a context page"),
             "the legacy boundary names the refused routes"
+        );
+    }
+
+    #[test]
+    fn target_membership_refuses_obscura_mismatch_and_missing() {
+        let hit = json!({"targetId": "T1", "type": "page", "browserContextId": "CTX1"});
+        let e = verify_target_in_context("obscura", Some(&hit), "CTX1")
+            .expect_err("obscura isolation is unproven and must refuse");
+        assert!(e.contains("obscura") && e.contains("UNVERIFIED"), "{e}");
+        assert!(
+            verify_target_in_context("chromium", Some(&hit), "CTX1").is_ok(),
+            "chromium with proven membership proceeds"
+        );
+        let wrong = json!({"targetId": "T1", "type": "page", "browserContextId": "OTHER"});
+        assert!(
+            verify_target_in_context("chromium", Some(&wrong), "CTX1").is_err(),
+            "mismatched browserContextId must refuse"
+        );
+        let no_ctx = json!({"targetId": "T1", "type": "page"});
+        assert!(
+            verify_target_in_context("chromium", Some(&no_ctx), "CTX1").is_err(),
+            "missing browserContextId must refuse"
+        );
+        assert!(
+            verify_target_in_context("chromium", None, "CTX1").is_err(),
+            "a target the engine does not list must refuse"
+        );
+    }
+
+    #[test]
+    fn disposal_refusal_covers_obscura_and_method_not_found_is_not_gone() {
+        let refusal = disposal_refusal("obscura").expect("obscura disposal must refuse");
+        assert!(
+            refusal.contains("obscura") && refusal.contains("never claim"),
+            "{refusal}"
+        );
+        assert!(disposal_refusal("chromium").is_none());
+        assert!(
+            !is_unknown_context("cdp error: {\"code\":-32601,\"message\":\"Method not found\"}"),
+            "-32601 (method not implemented) is not proof a context is gone"
+        );
+        assert!(is_unknown_context(
+            "Failed to find browser context for id CTX1"
+        ));
+    }
+
+    static FAIL_DISPOSE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    // Offline seam: acquiring=true bypasses reconcile's drop of a never-launched engine; FAIL_DISPOSE hooks short-circuit disposal, no engine contacted.
+    #[test]
+    fn forced_dispose_failure_destroy_stays_tracked_not_success() {
+        let _guard = FAIL_DISPOSE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let saved_global = std::env::var("HAND_CONTEXT_TEST_FAIL_DISPOSE").ok();
+        let saved_named = std::env::var("HAND_CONTEXT_TEST_FAIL_DISPOSE_NAME").ok();
+        std::env::set_var("HAND_CONTEXT_TEST_FAIL_DISPOSE", "1");
+        std::env::set_var("HAND_CONTEXT_TEST_FAIL_DISPOSE_NAME", "leak");
+        let (destroy_prose, destroy_tracked, all_text, all_destroyed, all_remaining) =
+            futures_lite_block(async {
+                let registry = Arc::new(ContextRegistry::new(Arc::new(Browser::new())));
+                {
+                    let mut st = registry.state.lock().await;
+                    let mut entry = state_with(&["leak"]).entries.remove(0);
+                    entry.acquiring = true;
+                    entry.context_id = Some("CTX-leak".into());
+                    st.entries.push(entry);
+                }
+                let destroy_err = registry
+                    .destroy("leak")
+                    .await
+                    .expect_err("unproved disposal must not report success");
+                let destroy_prose = destroy_err.prose().to_string();
+                let destroy_tracked = registry
+                    .state
+                    .lock()
+                    .await
+                    .entries
+                    .iter()
+                    .any(|e| e.name == "leak");
+                let all_err = registry
+                    .destroy_all()
+                    .await
+                    .expect_err("unproved disposal must not report success");
+                let envelope = all_err.envelope();
+                let all_text = envelope["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                let sc = &envelope["structuredContent"];
+                let all_destroyed = sc["destroyed"].clone();
+                let all_remaining = sc["remaining"].clone();
+                (
+                    destroy_prose,
+                    destroy_tracked,
+                    all_text,
+                    all_destroyed,
+                    all_remaining,
+                )
+            });
+        match saved_global {
+            Some(v) => std::env::set_var("HAND_CONTEXT_TEST_FAIL_DISPOSE", v),
+            None => std::env::remove_var("HAND_CONTEXT_TEST_FAIL_DISPOSE"),
+        }
+        match saved_named {
+            Some(v) => std::env::set_var("HAND_CONTEXT_TEST_FAIL_DISPOSE_NAME", v),
+            None => std::env::remove_var("HAND_CONTEXT_TEST_FAIL_DISPOSE_NAME"),
+        }
+        assert!(
+            destroy_prose.contains("still tracked"),
+            "destroy surfaces still-tracked: {destroy_prose}"
+        );
+        assert!(
+            destroy_tracked,
+            "context remains tracked after failed destroy"
+        );
+        assert!(
+            all_text.contains("could not be disposed"),
+            "destroy_all surfaces failure: {all_text}"
+        );
+        assert_eq!(
+            all_destroyed,
+            json!([]),
+            "destroy_all never lists an unproved context as destroyed"
+        );
+        assert_eq!(
+            all_remaining,
+            json!(["leak"]),
+            "destroy_all keeps the unproved context remaining/tracked"
         );
     }
 }

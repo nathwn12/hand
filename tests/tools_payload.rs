@@ -12,8 +12,12 @@ use serde_json::{json, Value};
 
 /// Measured: 31,499 before rung 2b, 31,784 after its snapshot_id field,
 /// 32,129 after the first historical-token prose, 32,134 after the full pin
-/// contract. The limit is unchanged: prose was compressed to fit; 66 bytes left.
-const PAYLOAD_LIMIT: usize = 32_200;
+/// contract; 38,096 at 46 tools (desktop_assert_layout body plus sibling
+/// lanes' schema growth); 38,461 after the IU3 do verbs. Limit set from
+/// that measurement, 104 bytes left; 39,422 after the browser catalog
+/// deltas (screenshot purpose/out/max_px, run result_mode/out). Limit set
+/// from that measurement, 104 bytes left.
+const PAYLOAD_LIMIT: usize = 39_526;
 
 fn tool<'a>(tools: &'a [Value], name: &str) -> &'a Value {
     tools
@@ -35,7 +39,7 @@ fn contains_all(actual: &Value, expected: &[&str]) {
 }
 
 #[test]
-fn tools_list_stays_within_the_measured_budget_with_all_45_tools() {
+fn tools_list_stays_within_the_measured_budget_with_all_46_tools() {
     let mut session = Session::spawn();
     let frame = session.request("tools/list", json!({}));
     let tools = frame["result"]["tools"]
@@ -44,8 +48,8 @@ fn tools_list_stays_within_the_measured_budget_with_all_45_tools() {
 
     assert_eq!(
         tools.len(),
-        45,
-        "the published catalog must keep all 45 tools"
+        46,
+        "the published catalog must keep all 46 tools"
     );
 
     let payload = serde_json::to_string(tools).expect("tools serialize");
@@ -70,6 +74,71 @@ fn restored_schema_facts_stay_published() {
         &visual["inputSchema"]["properties"]["maskRects"]["items"]["required"],
         &["x", "y", "w", "h"],
     );
+
+    let clip = &visual["inputSchema"]["properties"]["clip"];
+    for field in ["x", "y", "width", "height"] {
+        assert_eq!(
+            clip["properties"][field]["type"],
+            json!("number"),
+            "browser_visual clip.{field} must stay published"
+        );
+    }
+    contains_all(&clip["required"], &["x", "y", "width", "height"]);
+    assert_eq!(
+        visual["inputSchema"]["properties"]["element"]["type"],
+        json!("string"),
+        "browser_visual element must stay published"
+    );
+    let visual_desc = visual["description"]
+        .as_str()
+        .expect("browser_visual description");
+    for needle in [
+        "element=",
+        "clip={x,y,width,height}",
+        "save/compare",
+        "fullPage",
+        "frame",
+    ] {
+        assert!(
+            visual_desc.contains(needle),
+            "browser_visual description must name {needle:?}: {visual_desc}"
+        );
+    }
+
+    let shot = tool(tools, "browser_screenshot");
+    assert_eq!(
+        shot["inputSchema"]["properties"]["max_px"]["minimum"],
+        json!(1)
+    );
+    assert_eq!(
+        shot["inputSchema"]["properties"]["max_px"]["maximum"],
+        json!(8192)
+    );
+    for needle in ["purpose", "out", "max_px", "sha256"] {
+        let d = shot["description"]
+            .as_str()
+            .expect("browser_screenshot description");
+        assert!(
+            d.contains(needle),
+            "browser_screenshot description must name {needle:?}: {d}"
+        );
+    }
+    let snap = tool(tools, "browser_snapshot")["description"]
+        .as_str()
+        .expect("browser_snapshot description");
+    assert!(
+        snap.contains("selector"),
+        "browser_snapshot description must name selector: {snap}"
+    );
+    let run = tool(tools, "browser_run")["description"]
+        .as_str()
+        .expect("browser_run description");
+    for needle in ["result_mode", "out"] {
+        assert!(
+            run.contains(needle),
+            "browser_run description must name {needle:?}: {run}"
+        );
+    }
 
     // Without minProperties, {} runs no condition and returns ok:true.
     let wait = tool(tools, "browser_wait_for");

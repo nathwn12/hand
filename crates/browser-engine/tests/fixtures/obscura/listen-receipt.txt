@@ -1,0 +1,6 @@
+exe_sha256=34555bac6fd0e0bbeccea052bf94894896a11cc81d4bf45eee7e4deb56238dea
+argv=serve --host 127.0.0.1 --port <PORT>
+listener=127.0.0.1:<PORT> state=Listen
+main_window_handle=0
+main_window_title=
+forbidden_flags_absent=--allow-private-network --allow-file-access

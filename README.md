@@ -9,11 +9,11 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/hand-mcp"><img src="https://img.shields.io/npm/v/hand-mcp" alt="npm version"></a>
   <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64">
-  <img src="https://img.shields.io/badge/tools-45-brightgreen" alt="45 tools">
+  <img src="https://img.shields.io/badge/tools-46-brightgreen" alt="46 tools">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
 </p>
 
-hand is one Rust binary on one stdio connection. It serves 45 tools: 36 browser tools and 9 desktop tools. It runs on Windows 10 or 11, x64.
+hand is one Rust binary on one stdio connection. It serves 46 tools: 36 browser tools and 10 desktop tools. It runs on Windows 10 or 11, x64.
 
 The browser domain drives headless Chrome over CDP. The desktop domain reads Windows through UI Automation and Win32. Both domains share one MCP session.
 
@@ -35,7 +35,7 @@ Every tool below needs a caller. hand does not capture, read, or send anything o
 
 hand drives headless Chrome over CDP through its browser tools. Extension loading is not a published capability.
 
-### Desktop: 9 tools
+### Desktop: 10 tools
 
 - `desktop_list_windows`: read-only hwnd, pid, exe, title, class, rects, dpi, and flags. An elevated window is flagged as UIPI-blocked.
 - `desktop_elements`: UI Automation tree with stable fingerprints and 200-entry pages.
@@ -43,6 +43,7 @@ hand drives headless Chrome over CDP through its browser tools. Extension loadin
 - `desktop_do`: ordered actions on one locked window. Element mutation needs an expected fingerprint. Real pointer, focus, and clipboard writes need explicit flags.
 - `desktop_window`: move, resize, minimize, restore, topmost, and close. `focus` and `maximize` need `allow_foreground:true`.
 - `desktop_screenshot`, `desktop_diff`: capture and compare windows with blank and stale detection.
+- `desktop_assert_layout`: read-only geometry checks on named elements of a locked window. Checks cover exists, enabled, in-window, box with tolerance, overlaps, and offscreen; the reply gives a verdict and per-check detail.
 - `desktop_cursor`: read-only pointer position.
 - `desktop_record`: record one targeted window to a playable MJPEG AVI. It does not activate the window, move the pointer, or touch the clipboard.
 
@@ -190,6 +191,12 @@ Hosts not verified here: Cursor, Windsurf, Cline, Zed, Continue, and JetBrains A
 
 Without an override, the owned browser is the pinned Chrome for Testing `chrome-headless-shell` build, version 158.0.8127.36, at `chrome-headless-shell-win64/chrome-headless-shell.exe`. The launcher downloads it on first use and verifies SHA-256. Full Chrome for Testing is an opt-in fallback through `GLADIUS_CHROMIUM`.
 
+## Optional non-Chromium backend
+
+Chromium is the default. Obscura is an optional non-Chromium backend, off unless you opt in: set `GLADIUS_OBSCURA_EXE` to a user-supplied executable, or `GLADIUS_OBSCURA_CACHE` to a user-supplied cache. hand does not bundle the Obscura engine. `initialize` names the backend it selected.
+
+Measured Obscura limits: private-IP navigation is blocked, context destruction reports a still-tracked leak until the engine exits, and mute is unverified. The pinned artifact is authenticated by the GitHub release asset digest, not a publisher signature, and no publisher signature is available. Chromium stays the default until parity gates pass.
+
 ## Evidence and verification
 
 Receipts, their dates, and their limits live in [docs/CAPABILITIES.md](docs/CAPABILITIES.md). Re-run them on the tree you ship.
@@ -214,7 +221,8 @@ Read [PRIVACY.md](PRIVACY.md) for the data list, local storage paths, recipients
 ## Compatibility, limits, and releasing
 
 - Windows 10 or 11, x64. Node 22.14 or newer runs the launcher. Rust 1.95 builds the source.
-- The first browser start downloads Chrome for Testing, about 205 MB, from Google storage. Later starts reuse the cache.
+- The first browser start downloads the pinned Chrome for Testing, about 205 MB, from Google storage and verifies its SHA-256. Provisioning stages to a unique path under a lock the installer owns, re-verifies every cached file on reuse, and rolls back a failed placement.
+- There is no self-update path. hand has no trust root for an in-place upgrade; a version change is a reviewed change to the pins.
 - WebP screenshot `size` parsing is implemented but has not been checked against a live capture. Screenshot byte size has no fixed target.
 - Attached external browsers survive a clean detach. A restore cut at the EOF drain bound is unverified.
 - Engine pins and source versions are in `baseline/pins.json` and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, CountClipboardFormats, EmptyClipboard, GetClipboardData,
+    CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
     IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
@@ -579,6 +579,22 @@ fn sendinput_target_ok(locked: i64, foreground: i64) -> Result<(), String> {
 struct RelockState {
     attempts: u8,
     relocked: bool,
+    retargets: u8,
+}
+
+fn retarget_allows(typ: &str) -> bool {
+    matches!(
+        typ,
+        "retarget"
+            | "wait"
+            | "clipboard_set"
+            | "clipboard_get"
+            | "clipboard_set_image"
+            | "clipboard_get_image"
+            | "file_copy"
+            | "file_move"
+            | "file_rename"
+    )
 }
 
 fn relock_after_gone<R>(state: &mut RelockState, code: &str, relock: R) -> bool
@@ -610,6 +626,8 @@ fn monitor_for_point(mons: &[[i32; 4]], x: i64, y: i64) -> Option<[i32; 4]> {
 /// Clipboard text budget: 1 MiB of characters. Reads truncate, writes
 /// fail typed ÔÇö never silently, never unbounded.
 pub(crate) const MAX_CLIP_CHARS: usize = 1_048_576;
+pub(crate) const MAX_CLIP_IMAGE_BYTES: usize = 33_554_432;
+pub(crate) const MAX_CLIP_IMAGE_PIXELS: i64 = 8_388_608;
 
 /// Typed bound check shared by clipboard_set (before OpenClipboard, so a
 /// rejection never touches the clipboard).
@@ -620,6 +638,29 @@ fn check_clip_len(n_chars: usize) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn check_clip_image_len(n_bytes: usize) -> Result<(), String> {
+    if n_bytes > MAX_CLIP_IMAGE_BYTES {
+        return Err(format!(
+            "clipboard image too large ({n_bytes} bytes, max {MAX_CLIP_IMAGE_BYTES})"
+        ));
+    }
+    Ok(())
+}
+
+fn check_clip_image_dims(width: i64, height: i64) -> Result<(), String> {
+    if width <= 0 || height <= 0 {
+        return Err(format!(
+            "bad_image_format: image dimensions must be positive (got {width}x{height})"
+        ));
+    }
+    match width.checked_mul(height) {
+        Some(n) if n <= MAX_CLIP_IMAGE_PIXELS => Ok(()),
+        _ => Err(format!(
+            "too_large: clipboard image {width}x{height} exceeds the {MAX_CLIP_IMAGE_PIXELS}-pixel cap"
+        )),
+    }
 }
 
 /// A typed clipboard failure: stage, Win32 last-error code and the number of
@@ -794,6 +835,11 @@ fn clipboard_get() -> Result<(String, usize, bool, u32), ClipboardGetError> {
 
 /// CF_UNICODETEXT, the one text format the reader and writer use.
 const CF_UNICODETEXT: u32 = 13;
+const CF_DIB: u32 = 8;
+const CF_TEXT: u32 = 1;
+const CF_BITMAP: u32 = 2;
+const CF_OEMTEXT: u32 = 7;
+const CF_LOCALE: u32 = 16;
 
 /// The owner's clipboard before the first write of a burst. `non_text`
 /// means another format was present: those bytes cannot be copied back, so
@@ -802,7 +848,10 @@ const CF_UNICODETEXT: u32 = 13;
 enum ClipboardPrevious {
     Empty,
     Text(String),
+    Image(Vec<u8>),
+    TextImage(String, Vec<u8>),
     NonText,
+    Incomplete(String),
 }
 
 impl ClipboardPrevious {
@@ -810,7 +859,10 @@ impl ClipboardPrevious {
         match self {
             ClipboardPrevious::Empty => "empty",
             ClipboardPrevious::Text(_) => "text",
+            ClipboardPrevious::Image(_) => "image",
+            ClipboardPrevious::TextImage(_, _) => "text+image",
             ClipboardPrevious::NonText => "non_text",
+            ClipboardPrevious::Incomplete(_) => "incomplete",
         }
     }
 }
@@ -818,33 +870,86 @@ impl ClipboardPrevious {
 /// Read the current clipboard state while the handle is already open.
 /// Shared by the snapshot and the reader; every failure is typed.
 unsafe fn clipboard_snapshot_open(attempts: u32) -> Result<ClipboardPrevious, ClipboardError> {
+    let mut formats: Vec<u32> = Vec::new();
+    let mut fmt = EnumClipboardFormats(0);
+    while fmt != 0 {
+        formats.push(fmt);
+        fmt = EnumClipboardFormats(fmt);
+    }
+    let mut text: Option<String> = None;
+    let mut text_truncated = false;
     if IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 {
         let h = GetClipboardData(CF_UNICODETEXT);
         if h.is_null() {
             return Err(clip_last_error("GetClipboardData", attempts));
         }
         let bytes = GlobalSize(h) as usize;
-        if bytes < 2 {
-            return Ok(ClipboardPrevious::Empty);
+        if bytes >= 2 {
+            let p = GlobalLock(h);
+            if p.is_null() {
+                return Err(clip_last_error("GlobalLock", attempts));
+            }
+            let s = clip_read_u16(p as *const u16, bytes / 2, attempts);
+            GlobalUnlock(h);
+            let s = s?;
+            text_truncated = s.chars().count() > MAX_CLIP_CHARS;
+            text = Some(if text_truncated {
+                s.chars().take(MAX_CLIP_CHARS).collect()
+            } else {
+                s
+            });
         }
-        let p = GlobalLock(h);
-        if p.is_null() {
-            return Err(clip_last_error("GlobalLock", attempts));
-        }
-        let s = clip_read_u16(p as *const u16, bytes / 2, attempts);
-        GlobalUnlock(h);
-        let s = s?;
-        let s = if s.chars().count() > MAX_CLIP_CHARS {
-            s.chars().take(MAX_CLIP_CHARS).collect()
-        } else {
-            s
-        };
-        return Ok(ClipboardPrevious::Text(s));
     }
-    if CountClipboardFormats() == 0 {
-        Ok(ClipboardPrevious::Empty)
-    } else {
-        Ok(ClipboardPrevious::NonText)
+    let mut image: Option<Vec<u8>> = None;
+    if IsClipboardFormatAvailable(CF_DIB) != 0 {
+        let h = GetClipboardData(CF_DIB);
+        if h.is_null() {
+            return Err(clip_last_error("GetClipboardData", attempts));
+        }
+        let bytes = GlobalSize(h) as usize;
+        if (40..=MAX_CLIP_IMAGE_BYTES).contains(&bytes) {
+            let p = GlobalLock(h);
+            if p.is_null() {
+                return Err(clip_last_error("GlobalLock", attempts));
+            }
+            let dib = std::slice::from_raw_parts(p as *const u8, bytes).to_vec();
+            GlobalUnlock(h);
+            image = Some(dib);
+        }
+    }
+    let mut missing: Vec<String> = Vec::new();
+    for present in &formats {
+        match *present {
+            CF_UNICODETEXT if text.is_some() && !text_truncated => {}
+            CF_TEXT | CF_OEMTEXT | CF_LOCALE if text.is_some() && !text_truncated => {}
+            CF_DIB if image.is_some() => {}
+            CF_BITMAP if image.is_some() => {}
+            CF_UNICODETEXT => missing.push(format!(
+                "CF_UNICODETEXT (not fully snapshotable: empty or over the {MAX_CLIP_CHARS}-char snapshot cap)"
+            )),
+            CF_DIB => missing.push(format!(
+                "CF_DIB (not fully snapshotable: outside the 40..{MAX_CLIP_IMAGE_BYTES}-byte snapshot bounds)"
+            )),
+            other => missing.push(format!("clipboard format {other}")),
+        }
+    }
+    if !missing.is_empty() {
+        return Ok(ClipboardPrevious::Incomplete(format!(
+            "present clipboard formats not captured: {}",
+            missing.join(", ")
+        )));
+    }
+    match (text, image) {
+        (Some(t), Some(d)) => Ok(ClipboardPrevious::TextImage(t, d)),
+        (Some(t), None) => Ok(ClipboardPrevious::Text(t)),
+        (None, Some(d)) => Ok(ClipboardPrevious::Image(d)),
+        (None, None) => {
+            if formats.is_empty() && CountClipboardFormats() == 0 {
+                Ok(ClipboardPrevious::Empty)
+            } else {
+                Ok(ClipboardPrevious::NonText)
+            }
+        }
     }
 }
 
@@ -939,6 +1044,491 @@ fn clipboard_clear() -> Result<u32, ClipboardError> {
     }
 }
 
+#[derive(Debug)]
+struct ClipImageFile {
+    dib: Vec<u8>,
+    width: i64,
+    height: i64,
+    format: &'static str,
+    sha256: String,
+    source_bytes: usize,
+}
+
+#[derive(Clone, Copy)]
+struct DibLayout {
+    width: i64,
+    height: i64,
+    bits: u16,
+    top_down: bool,
+    pixel_offset: usize,
+    row_bytes: usize,
+    total: usize,
+}
+
+fn dib_layout(dib: &[u8]) -> Result<DibLayout, String> {
+    let bad = |m: String| format!("bad_image_format: {m}");
+    if dib.len() < 40 {
+        return Err(bad(format!("dib too short ({} bytes)", dib.len())));
+    }
+    let u32le = |i: usize| u32::from_le_bytes([dib[i], dib[i + 1], dib[i + 2], dib[i + 3]]);
+    let header_size = u32le(0) as usize;
+    if header_size < 40 {
+        return Err(bad(format!("unsupported dib header size {header_size}")));
+    }
+    let width = i32::from_le_bytes([dib[4], dib[5], dib[6], dib[7]]) as i64;
+    let raw_height = i32::from_le_bytes([dib[8], dib[9], dib[10], dib[11]]) as i64;
+    let planes = u16::from_le_bytes([dib[12], dib[13]]);
+    let bits = u16::from_le_bytes([dib[14], dib[15]]);
+    let compression = u32le(16);
+    let clr_used = u32le(32) as usize;
+    if planes != 1 {
+        return Err(bad(format!("unsupported dib planes {planes}")));
+    }
+    if compression != 0 {
+        return Err(bad(format!("unsupported dib compression {compression}")));
+    }
+    if bits != 24 && bits != 32 {
+        return Err(bad(format!(
+            "unsupported dib bit count {bits} (want 24 or 32)"
+        )));
+    }
+    if width <= 0 || raw_height == 0 {
+        return Err(bad(format!("bad dib dimensions {width}x{raw_height}")));
+    }
+    let height = raw_height.abs();
+    check_clip_image_dims(width, height)?;
+    let row_bytes = ((width as usize) * (bits as usize) / 8).div_ceil(4) * 4;
+    let pixel_offset = header_size
+        .checked_add(clr_used.saturating_mul(4))
+        .ok_or_else(|| bad("dib palette offset overflow".to_string()))?;
+    let total = pixel_offset
+        .checked_add(row_bytes.saturating_mul(height as usize))
+        .ok_or_else(|| bad("dib size overflow".to_string()))?;
+    check_clip_image_len(total).map_err(|e| format!("too_large: {e}"))?;
+    if dib.len() < total {
+        return Err(bad(format!(
+            "dib truncated ({} bytes available, {total} required)",
+            dib.len()
+        )));
+    }
+    Ok(DibLayout {
+        width,
+        height,
+        bits,
+        top_down: raw_height < 0,
+        pixel_offset,
+        row_bytes,
+        total,
+    })
+}
+
+fn dib_to_rgba(dib: &[u8]) -> Result<crate::cap::RgbaImg, String> {
+    let layout = dib_layout(dib)?;
+    let w = layout.width as usize;
+    let h = layout.height as usize;
+    let bpp = (layout.bits / 8) as usize;
+    let mut rgba = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let src_row = if layout.top_down { y } else { h - 1 - y };
+        let row_start = layout.pixel_offset + src_row * layout.row_bytes;
+        for x in 0..w {
+            let s = row_start + x * bpp;
+            let d = (y * w + x) * 4;
+            rgba[d] = dib[s + 2];
+            rgba[d + 1] = dib[s + 1];
+            rgba[d + 2] = dib[s];
+            rgba[d + 3] = if bpp >= 4 { dib[s + 3] } else { 255 };
+        }
+    }
+    Ok(crate::cap::RgbaImg {
+        w: layout.width as i32,
+        h: layout.height as i32,
+        rgba,
+    })
+}
+
+fn rgba_to_dib(img: &crate::cap::RgbaImg) -> Result<Vec<u8>, String> {
+    let bad = |m: String| format!("bad_image_format: {m}");
+    let width = img.w as i64;
+    let height = img.h as i64;
+    check_clip_image_dims(width, height)?;
+    let w = width as usize;
+    let h = height as usize;
+    if img.rgba.len() < w * h * 4 {
+        return Err(bad(format!(
+            "short pixel buffer ({} bytes for {width}x{height} RGBA)",
+            img.rgba.len()
+        )));
+    }
+    let pixel_bytes = w * h * 4;
+    let total = 40 + pixel_bytes;
+    check_clip_image_len(total).map_err(|e| format!("too_large: {e}"))?;
+    let mut dib = vec![0u8; total];
+    dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+    dib[4..8].copy_from_slice(&(width as i32).to_le_bytes());
+    dib[8..12].copy_from_slice(&(height as i32).to_le_bytes());
+    dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+    dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+    dib[20..24].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    for y in 0..h {
+        let src_row = h - 1 - y;
+        for x in 0..w {
+            let s = (src_row * w + x) * 4;
+            let d = 40 + (y * w + x) * 4;
+            dib[d] = img.rgba[s + 2];
+            dib[d + 1] = img.rgba[s + 1];
+            dib[d + 2] = img.rgba[s];
+            dib[d + 3] = img.rgba[s + 3];
+        }
+    }
+    Ok(dib)
+}
+
+#[cfg(test)]
+fn dib_to_img(dib: &[u8]) -> Result<crate::cap::Img, String> {
+    let layout = dib_layout(dib)?;
+    let w = layout.width as usize;
+    let h = layout.height as usize;
+    let bytes_per_pixel = (layout.bits / 8) as usize;
+    let mut px = vec![0u8; w * h * 3];
+    for y in 0..h {
+        let src_row = if layout.top_down { y } else { h - 1 - y };
+        let row_start = layout.pixel_offset + src_row * layout.row_bytes;
+        for x in 0..w {
+            let s = row_start + x * bytes_per_pixel;
+            let d = (y * w + x) * 3;
+            px[d] = dib[s + 2];
+            px[d + 1] = dib[s + 1];
+            px[d + 2] = dib[s];
+        }
+    }
+    Ok(crate::cap::Img {
+        w: layout.width as i32,
+        h: layout.height as i32,
+        px,
+    })
+}
+
+#[cfg(test)]
+fn img_to_dib(img: &crate::cap::Img) -> Result<Vec<u8>, String> {
+    let bad = |m: String| format!("bad_image_format: {m}");
+    let width = img.w as i64;
+    let height = img.h as i64;
+    check_clip_image_dims(width, height)?;
+    let w = width as usize;
+    let h = height as usize;
+    if img.px.len() < w * h * 3 {
+        return Err(bad(format!(
+            "short pixel buffer ({} bytes for {width}x{height} RGB)",
+            img.px.len()
+        )));
+    }
+    let pixel_bytes = w * h * 4;
+    let total = 40 + pixel_bytes;
+    check_clip_image_len(total).map_err(|e| format!("too_large: {e}"))?;
+    let mut dib = vec![0u8; total];
+    dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+    dib[4..8].copy_from_slice(&(width as i32).to_le_bytes());
+    dib[8..12].copy_from_slice(&(height as i32).to_le_bytes());
+    dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+    dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+    dib[20..24].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    for y in 0..h {
+        let src_row = h - 1 - y;
+        for x in 0..w {
+            let s = (src_row * w + x) * 3;
+            let d = 40 + (y * w + x) * 4;
+            dib[d] = img.px[s + 2];
+            dib[d + 1] = img.px[s + 1];
+            dib[d + 2] = img.px[s];
+            dib[d + 3] = 255;
+        }
+    }
+    Ok(dib)
+}
+
+fn png_dimensions(bytes: &[u8]) -> Result<(i64, i64), String> {
+    let bad = |m: String| format!("bad_image_format: {m}");
+    if bytes.len() < 24 || bytes[12..16] != *b"IHDR" {
+        return Err(bad("png missing IHDR".to_string()));
+    }
+    let be =
+        |i: usize| u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as i64;
+    let (w, h) = (be(16), be(20));
+    check_clip_image_dims(w, h)?;
+    Ok((w, h))
+}
+
+fn parse_clip_image_file(bytes: &[u8]) -> Result<ClipImageFile, String> {
+    let bad = |m: String| format!("bad_image_format: {m}");
+    check_clip_image_len(bytes.len()).map_err(|e| format!("too_large: {e}"))?;
+    let sha256 = crate::cap::sha256_hex(bytes);
+    let source_bytes = bytes.len();
+    let done = |dib: Vec<u8>, width: i64, height: i64, format: &'static str| ClipImageFile {
+        dib,
+        width,
+        height,
+        format,
+        sha256: sha256.clone(),
+        source_bytes,
+    };
+    if bytes.len() >= 8 && bytes[0..8] == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] {
+        let _ = png_dimensions(bytes)?;
+        let img = crate::cap::decode_png_rgba(bytes).map_err(&bad)?;
+        let dib = rgba_to_dib(&img)?;
+        return Ok(done(dib, img.w as i64, img.h as i64, "png"));
+    }
+    if bytes.len() >= 18 && bytes[0] == b'B' && bytes[1] == b'M' {
+        let dib = &bytes[14..];
+        let layout = dib_layout(dib)?;
+        return Ok(done(
+            dib[..layout.total].to_vec(),
+            layout.width,
+            layout.height,
+            "bmp",
+        ));
+    }
+    if bytes.len() >= 4 {
+        let hs = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        if (40..=124).contains(&hs) {
+            let layout = dib_layout(bytes)?;
+            return Ok(done(
+                bytes[..layout.total].to_vec(),
+                layout.width,
+                layout.height,
+                "dib",
+            ));
+        }
+    }
+    Err(bad(format!(
+        "unsupported image file ({} bytes; want PNG, BMP or DIB)",
+        bytes.len()
+    )))
+}
+
+fn clipboard_image_path_arg(ad: &Map<String, Value>) -> Result<String, String> {
+    match ad.get("path").and_then(|v| v.as_str()) {
+        Some(s) if !s.trim().is_empty() => Ok(s.to_string()),
+        _ => Err("clipboard_set_image needs a path string".to_string()),
+    }
+}
+
+fn read_clip_image_file(path: &str) -> Result<ClipImageFile, (&'static str, String)> {
+    let meta = std::fs::metadata(path).map_err(|e| {
+        (
+            "bad_image_path",
+            format!("bad_image_path: cannot read image file {path}: {e}"),
+        )
+    })?;
+    if !meta.is_file() {
+        return Err((
+            "bad_image_path",
+            format!("bad_image_path: image path is not a file: {path}"),
+        ));
+    }
+    if meta.len() > MAX_CLIP_IMAGE_BYTES as u64 {
+        return Err((
+            "too_large",
+            format!(
+                "too_large: clipboard image too large ({} bytes, max {MAX_CLIP_IMAGE_BYTES})",
+                meta.len()
+            ),
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|e| {
+        (
+            "bad_image_path",
+            format!("bad_image_path: cannot read image file {path}: {e}"),
+        )
+    })?;
+    parse_clip_image_file(&bytes).map_err(|e| {
+        if e.starts_with("too_large:") {
+            ("too_large", e)
+        } else {
+            ("bad_image_format", e)
+        }
+    })
+}
+
+unsafe fn clip_alloc_copy(data: &[u8]) -> Result<*mut std::ffi::c_void, ClipboardError> {
+    let h = GlobalAlloc(GMEM_MOVEABLE, data.len());
+    if h.is_null() {
+        return Err(clip_last_error("GlobalAlloc", 0));
+    }
+    let p = GlobalLock(h);
+    if p.is_null() {
+        let e = clip_last_error("GlobalLock", 0);
+        GlobalFree(h);
+        return Err(e);
+    }
+    std::ptr::copy_nonoverlapping(data.as_ptr(), p as *mut u8, data.len());
+    GlobalUnlock(h);
+    Ok(h)
+}
+
+fn clipboard_set_formats(formats: &[(u32, Vec<u8>)]) -> Result<(usize, u32), ClipboardError> {
+    let total: usize = formats.iter().map(|(_, b)| b.len()).sum();
+    let mut handles: Vec<(*mut std::ffi::c_void, bool)> = Vec::new();
+    for (_, bytes) in formats {
+        match unsafe { clip_alloc_copy(bytes) } {
+            Ok(h) => handles.push((h, false)),
+            Err(e) => {
+                for (h, _) in &handles {
+                    unsafe { GlobalFree(*h) };
+                }
+                return Err(e);
+            }
+        }
+    }
+    let attempts = match clipboard_open() {
+        Ok(n) => n,
+        Err(e) => {
+            for (h, _) in &handles {
+                unsafe { GlobalFree(*h) };
+            }
+            return Err(e);
+        }
+    };
+    let outcome = unsafe {
+        let mut oc: Result<(), ClipboardError> = Ok(());
+        if EmptyClipboard() == 0 {
+            oc = Err(clip_last_error("EmptyClipboard", attempts));
+        } else {
+            for (idx, (fmt, _)) in formats.iter().enumerate() {
+                if SetClipboardData(*fmt, handles[idx].0).is_null() {
+                    oc = Err(clip_last_error("SetClipboardData", attempts));
+                    break;
+                }
+                handles[idx].1 = true;
+            }
+        }
+        let close_ok = CloseClipboard() != 0;
+        let close_code = if close_ok { 0 } else { GetLastError() };
+        if oc.is_ok() && !close_ok {
+            oc = Err(ClipboardError::new("CloseClipboard", close_code, attempts));
+        }
+        for (h, handed) in &handles {
+            if !handed {
+                GlobalFree(*h);
+            }
+        }
+        oc
+    };
+    outcome.map(|_| (total, attempts))
+}
+
+fn clipboard_set_dib(dib: &[u8]) -> Result<(usize, u32), ClipboardError> {
+    check_clip_image_len(dib.len()).map_err(|_| ClipboardError::new("clip_dib_len", 0, 0))?;
+    clipboard_set_formats(&[(CF_DIB, dib.to_vec())])
+}
+
+fn clipboard_restore_previous(previous: &ClipboardPrevious) -> Result<(), ClipboardError> {
+    match previous {
+        ClipboardPrevious::Text(s) => clipboard_set_text(s).map(|_| ()),
+        ClipboardPrevious::Image(d) => clipboard_set_dib(d).map(|_| ()),
+        ClipboardPrevious::TextImage(s, d) => {
+            check_clip_len(s.chars().count()).map_err(|_| ClipboardError::new("clip_len", 0, 0))?;
+            check_clip_image_len(d.len()).map_err(|_| ClipboardError::new("clip_dib_len", 0, 0))?;
+            let units: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut text_bytes = Vec::with_capacity(units.len() * 2);
+            for u in &units {
+                text_bytes.extend_from_slice(&u.to_le_bytes());
+            }
+            clipboard_set_formats(&[(CF_UNICODETEXT, text_bytes), (CF_DIB, d.clone())]).map(|_| ())
+        }
+        ClipboardPrevious::Empty | ClipboardPrevious::NonText => clipboard_clear().map(|_| ()),
+        ClipboardPrevious::Incomplete(_) => Ok(()),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ClipboardGetImageError {
+    NoImageFormat,
+    TooLarge(usize),
+    Unavailable(ClipboardError),
+}
+
+impl From<ClipboardError> for ClipboardGetImageError {
+    fn from(e: ClipboardError) -> Self {
+        ClipboardGetImageError::Unavailable(e)
+    }
+}
+
+impl ClipboardGetImageError {
+    fn wire(&self) -> (&'static str, String) {
+        match self {
+            ClipboardGetImageError::NoImageFormat => (
+                "no_image_format",
+                "no_image_format: the clipboard holds no CF_DIB (it may be empty or hold text or another format)".to_string(),
+            ),
+            ClipboardGetImageError::TooLarge(n) => (
+                "too_large",
+                format!("too_large: clipboard image too large ({n} bytes, max {MAX_CLIP_IMAGE_BYTES})"),
+            ),
+            ClipboardGetImageError::Unavailable(e) => ("clipboard_unavailable", e.text()),
+        }
+    }
+}
+
+fn clipboard_get_image_dib() -> Result<(Vec<u8>, u32), ClipboardGetImageError> {
+    if unsafe { IsClipboardFormatAvailable(CF_DIB) } == 0 {
+        return Err(ClipboardGetImageError::NoImageFormat);
+    }
+    unsafe {
+        let attempts = clipboard_open()?;
+        let r = (|| -> Result<Vec<u8>, ClipboardGetImageError> {
+            if IsClipboardFormatAvailable(CF_DIB) == 0 {
+                return Err(ClipboardGetImageError::NoImageFormat);
+            }
+            let h = GetClipboardData(CF_DIB);
+            if h.is_null() {
+                return Err(clip_last_error("GetClipboardData", attempts).into());
+            }
+            let bytes = GlobalSize(h) as usize;
+            if bytes > MAX_CLIP_IMAGE_BYTES {
+                return Err(ClipboardGetImageError::TooLarge(bytes));
+            }
+            if bytes < 40 {
+                return Err(ClipboardError::new("GlobalSize", 0, attempts).into());
+            }
+            let p = GlobalLock(h);
+            if p.is_null() {
+                return Err(clip_last_error("GlobalLock", attempts).into());
+            }
+            let dib = std::slice::from_raw_parts(p as *const u8, bytes).to_vec();
+            GlobalUnlock(h);
+            Ok(dib)
+        })();
+        let close_ok = CloseClipboard() != 0;
+        let close_code = if close_ok { 0 } else { GetLastError() };
+        let dib = r?;
+        if !close_ok {
+            return Err(ClipboardError::new("CloseClipboard", close_code, attempts).into());
+        }
+        Ok((dib, attempts))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ClipboardWriteError {
+    Unavailable(ClipboardError),
+    RestoreUnsafe(String),
+}
+
+impl ClipboardWriteError {
+    fn wire(&self) -> (&'static str, String) {
+        match self {
+            ClipboardWriteError::Unavailable(e) => ("clipboard_unavailable", e.text()),
+            ClipboardWriteError::RestoreUnsafe(reason) => (
+                "clipboard_restore_unsafe",
+                format!(
+                    "clipboard_restore_unsafe: restore_clipboard:true but the current clipboard cannot be fully snapshot, so nothing was written and the clipboard was left untouched ({reason})"
+                ),
+            ),
+        }
+    }
+}
+
 /// Per-burst clipboard ledger: one snapshot before the first write, one
 /// restore after the last action, with typed failures reported and never
 /// panicking. No clipboard handle is held between actions, so the owner is
@@ -964,11 +1554,15 @@ impl ClipboardLedger {
         }
     }
 
-    /// Snapshot before a write. A failed snapshot refuses the write rather
-    /// than overwriting what we could not read.
-    fn before_write(&mut self) -> Result<(), ClipboardError> {
+    fn before_write(&mut self) -> Result<(), ClipboardWriteError> {
         if self.previous.is_none() {
-            self.previous = Some(clipboard_snapshot()?);
+            let snap = clipboard_snapshot().map_err(ClipboardWriteError::Unavailable)?;
+            self.previous = Some(snap);
+        }
+        if self.restore {
+            if let Some(ClipboardPrevious::Incomplete(reason)) = &self.previous {
+                return Err(ClipboardWriteError::RestoreUnsafe(reason.clone()));
+            }
         }
         Ok(())
     }
@@ -987,10 +1581,7 @@ impl ClipboardLedger {
         let Some(previous) = self.previous.clone() else {
             return;
         };
-        let r = match previous {
-            ClipboardPrevious::Text(ref s) => clipboard_set_text(s).map(|_| ()),
-            ClipboardPrevious::Empty | ClipboardPrevious::NonText => clipboard_clear().map(|_| ()),
-        };
+        let r = clipboard_restore_previous(&previous);
         match r {
             Ok(()) => self.restores += 1,
             Err(e) => self.error = Some(e),
@@ -1003,7 +1594,7 @@ impl ClipboardLedger {
         m.insert("restores".to_string(), Value::from(self.restores));
         m.insert(
             "previous".to_string(),
-            Value::from(self.previous.as_ref().map(|p| p.label()).unwrap_or("empty")),
+            Value::from(self.previous.as_ref().map(|p| p.label()).unwrap_or("none")),
         );
         m.insert("bytes".to_string(), Value::from(self.bytes));
         if let Some(e) = &self.error {
@@ -1737,17 +2328,94 @@ fn wf_element_enabled(tgt: i64, backend: &str, entry: &Map<String, Value>) -> Op
 /// named; the scan pages exactly like the polling loop, so a control past the
 /// first page is confirmed where it was found.
 fn wf_winner_current(hwnd: HWND, elem: &Value, winner: &Map<String, Value>) -> bool {
-    let mut offset = 0usize;
-    loop {
-        let model = element_model(hwnd, crate::UIA_DEPTH_LIMIT, offset);
-        if let Some(e) = match_element(&model.entries, Some(elem), None).0 {
-            return entry_str(&e, "fp") == entry_str(winner, "fp");
-        }
-        match model.next_offset {
-            Some(n) => offset = n,
-            None => return false,
+    let model = crate::shot::fresh_model(hwnd, 20);
+    match match_element(&model.entries, Some(elem), None).0 {
+        Some(e) => entry_str(&e, "fp") == entry_str(winner, "fp"),
+        None => false,
+    }
+}
+
+fn resolve_model_entry(
+    hwnd: i64,
+    prefer_depth: i64,
+    spec: Option<&Value>,
+    index: Option<&Value>,
+) -> (crate::shot::ElementModel, MatchOut) {
+    fn model_of(whole: &crate::shot::ElementModel) -> crate::shot::ElementModel {
+        crate::shot::ElementModel {
+            entries: whole.entries.clone(),
+            truncated: whole.truncated,
+            backend: whole.backend.clone(),
+            detail: whole.detail.clone(),
+            next_offset: None,
         }
     }
+    let mut depth = prefer_depth.clamp(1, 20);
+    loop {
+        let whole = crate::shot::cached_model(hwnd as HWND, depth);
+        let model = model_of(&whole);
+        let out = match_element(&model.entries, spec, index);
+        if out.0.is_some() || out.2.is_some() {
+            return (model, out);
+        }
+        if depth >= 20 {
+            let fresh = crate::shot::refresh_model(hwnd as HWND, 20);
+            let fmodel = model_of(&fresh);
+            let fout = match_element(&fmodel.entries, spec, index);
+            return (fmodel, fout);
+        }
+        depth = (depth * 2).min(20);
+    }
+}
+
+fn apply_postcondition(m: &mut Map<String, Value>, satisfied: bool, waited_ms: f64) {
+    let mut pc = Map::new();
+    pc.insert("kind".to_string(), Value::from("stable"));
+    pc.insert("satisfied".to_string(), Value::from(satisfied));
+    pc.insert("waited_ms".to_string(), Value::from(waited_ms));
+    m.insert("postcondition".to_string(), Value::Object(pc));
+    if !satisfied {
+        m.insert("ok".to_string(), Value::from(false));
+        m.insert("code".to_string(), Value::from("effect_unverified"));
+        m.insert("effect".to_string(), Value::from("effect_unverified"));
+        m.insert("next_action".to_string(), Value::from("effect_unverified: the posted click was delivered but the target window did not settle within the postcondition timeout; re-snapshot with elements or screenshot to confirm the effect before retrying (pass auto_postcondition:false to skip the wait)."));
+    }
+}
+
+fn run_click_postcondition(
+    m: &mut Map<String, Value>,
+    target: i64,
+    ad: &Map<String, Value>,
+    enabled: bool,
+) {
+    if !enabled {
+        return;
+    }
+    if ad.get("auto_postcondition").is_some_and(|v| !py_truthy(v)) {
+        return;
+    }
+    let timeout_ms = opt_py_int(ad, "postcondition_timeout_ms", 2000)
+        .unwrap_or(2000)
+        .clamp(100, 10000);
+    let (dwm, _fb) = crate::dwm_rect(target as HWND);
+    let mut a = Map::new();
+    a.insert("kind".to_string(), Value::from("stable"));
+    a.insert(
+        "region".to_string(),
+        Value::from(vec![
+            Value::from(dwm[0]),
+            Value::from(dwm[1]),
+            Value::from(dwm[2]),
+            Value::from(dwm[3]),
+        ]),
+    );
+    a.insert("timeout_ms".to_string(), Value::from(timeout_ms));
+    a.insert("poll_ms".to_string(), Value::from(50));
+    let t0 = Instant::now();
+    let wr = wait_for(&a, &t0);
+    let satisfied = wr.get("satisfied") == Some(&Value::from(true));
+    let waited = wr.get("waited_ms").and_then(Value::as_f64).unwrap_or(0.0);
+    apply_postcondition(m, satisfied, waited);
 }
 
 fn wf_done(t0: &Instant, ok: bool, sat: bool, err: Option<String>) -> Map<String, Value> {
@@ -1816,10 +2484,24 @@ fn wf_nap(t0: &Instant, timeout_s: f64, poll_s: f64) -> bool {
 }
 
 fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
-    let kind = match a.get("kind") {
-        None => String::new(),
-        Some(v) => py_str(v),
+    let state_raw = match a.get("state") {
+        None | Some(Value::Null) => String::new(),
+        Some(v) => py_str(v).trim().to_lowercase(),
     };
+    let mut kind = match a.get("kind") {
+        None | Some(Value::Null) => String::new(),
+        Some(v) => py_str(v).trim().to_lowercase(),
+    };
+    if kind.is_empty() {
+        if state_raw == "window_appear" || state_raw == "window_disappear" {
+            kind = state_raw.clone();
+        } else if a
+            .get("element")
+            .is_some_and(|v| py_truthy(v) && !py_str(v).trim().is_empty())
+        {
+            kind = "element".to_string();
+        }
+    }
     let (timeout_ms, poll_ms) = match (
         opt_py_int(a, "timeout_ms", 5000),
         opt_py_int(a, "poll_ms", 50),
@@ -1871,12 +2553,31 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
         let sel = match sel {
             Some(s) if !s.is_empty() => s,
             _ => {
-                return wf_done(
-                    t0,
-                    false,
-                    false,
-                    Some(format!("wait_for kind={kind} needs \"selector\"")),
-                );
+                let baseline: Vec<i64> = match a.get("_appear_baseline") {
+                    Some(Value::Array(arr)) => arr.iter().filter_map(|v| v.as_i64()).collect(),
+                    _ => crate::enum_windows().iter().map(|h| *h as i64).collect(),
+                };
+                loop {
+                    if crate::cancel::cancelled() {
+                        return wf_done(t0, false, false, Some("cancelled".to_string()));
+                    }
+                    let current: Vec<i64> =
+                        crate::enum_windows().iter().map(|h| *h as i64).collect();
+                    let hit = if kind == "window_appear" {
+                        current.iter().any(|h| !baseline.contains(h))
+                    } else {
+                        baseline.iter().any(|h| !current.contains(h))
+                    };
+                    if hit {
+                        return wf_done(t0, true, true, None);
+                    }
+                    if t0.elapsed().as_secs_f64() >= timeout_s {
+                        return wf_done(t0, true, false, None);
+                    }
+                    if wf_nap(t0, timeout_s, poll_s) {
+                        return wf_done(t0, false, false, Some("cancelled".to_string()));
+                    }
+                }
             }
         };
         let want_present = kind == "window_appear";
@@ -2109,6 +2810,7 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
             "path",
             "ref",
             "key",
+            "role",
         ]
         .contains(&ekind.as_str())
         {
@@ -2117,13 +2819,16 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
                 false,
                 false,
                 Some(format!(
-                    "unknown element selector kind \"{ekind}\" (want name:|auto_id:|path:|ref:|key:)"
+                    "unknown element selector kind \"{ekind}\" (want name:|auto_id:|path:|ref:|key:) or role:<Role>[;<body>]"
                 )),
             );
         }
         let state = match a.get("state") {
             None | Some(Value::Null) => "appear".to_string(),
-            Some(v) => py_str(v).to_lowercase(),
+            Some(v) => match py_str(v).trim().to_lowercase().as_str() {
+                "exists" | "present" | "visible" => "appear".to_string(),
+                other => other.to_string(),
+            },
         };
         if !["appear", "disappear", "enabled", "disabled"].contains(&state.as_str()) {
             return wf_done(
@@ -2161,16 +2866,24 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
             let tgt: Option<HWND> = match win_sel.as_deref() {
                 Some(sel) => resolve_selector(sel).0,
                 None => {
-                    let f = fg_now();
-                    if f == 0 {
-                        return wf_done(
-                            t0,
-                            true,
-                            false,
-                            Some("wait_for kind=element: no foreground window".to_string()),
-                        );
+                    let injected = a
+                        .get("_target_hwnd")
+                        .and_then(|v| v.as_i64())
+                        .filter(|h| *h > 0);
+                    if let Some(h) = injected {
+                        Some(h as HWND)
+                    } else {
+                        let f = fg_now();
+                        if f == 0 {
+                            return wf_done(
+                                t0,
+                                true,
+                                false,
+                                Some("wait_for kind=element: no foreground window".to_string()),
+                            );
+                        }
+                        Some(f as HWND)
                     }
-                    Some(f as HWND)
                 }
             };
             let alive = tgt.is_some_and(|h| unsafe { IsWindow(h) != 0 });
@@ -2182,31 +2895,15 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
                 let h = tgt.unwrap() as i64;
                 let mut hits: Vec<(Map<String, Value>, String)> = Vec::new();
                 let mut refused: Option<String> = None;
-                let mut offset = 0usize;
-                loop {
-                    if crate::cancel::cancelled() {
-                        return wf_done(t0, false, false, Some("cancelled".to_string()));
-                    }
-                    let model = element_model(h as HWND, crate::UIA_DEPTH_LIMIT, offset);
+                {
+                    let model = crate::shot::fresh_model(h as HWND, 20);
                     let (entry, merr, mcands) = match_element(&model.entries, Some(&elem_v), None);
                     if let Some(me) = merr {
                         if mcands.is_some() || me.contains("unknown element selector kind") {
                             refused = Some(me);
-                            break;
                         }
                     } else if let Some(e) = entry {
-                        if hits.is_empty() {
-                            hits.push((e, model.backend));
-                        } else {
-                            refused = Some(format!(
-                                "ambiguous element: multiple elements match \"{elem_s}\" across pages"
-                            ));
-                            break;
-                        }
-                    }
-                    match model.next_offset {
-                        Some(n) => offset = n,
-                        None => break,
+                        hits.push((e, model.backend));
                     }
                 }
                 if let Some(me) = refused {
@@ -2299,6 +2996,70 @@ fn resolution_label(mcands: &Option<Vec<Map<String, Value>>>) -> &'static str {
 /// meant, so focus goes through the lock (pid + process creation time +
 /// image + class) and is revalidated immediately before the focus call ÔÇö
 /// the same seam `screenshot`'s legacy `window:` selector uses.
+fn retarget_spec(
+    ad: &Map<String, Value>,
+) -> Result<crate::target::TargetSpec, crate::target::TargetError> {
+    if let Some(v) = ad.get("target").filter(|v| !v.is_null()) {
+        return crate::target::TargetSpec::parse(v);
+    }
+    if let Some(v) = ad.get("selector").filter(|v| !v.is_null() && py_truthy(v)) {
+        return crate::target::TargetSpec::parse(&Value::String(py_str(v)));
+    }
+    if let Some(v) = ad.get("title").filter(|v| !v.is_null() && py_truthy(v)) {
+        let mut obj = Map::new();
+        obj.insert("titleContains".to_string(), Value::String(py_str(v)));
+        return crate::target::TargetSpec::parse(&Value::Object(obj));
+    }
+    let mut obj = Map::new();
+    for k in ["hwnd", "pid", "exe", "appId", "titleContains", "className"] {
+        if let Some(v) = ad.get(k).filter(|v| !v.is_null()) {
+            obj.insert(k.to_string(), v.clone());
+        }
+    }
+    if !obj.is_empty() {
+        return crate::target::TargetSpec::parse(&Value::Object(obj));
+    }
+    Err(crate::target::TargetError {
+        code: crate::target::BAD,
+        message: "retarget needs target {hwnd?,pid?,exe?,appId?,titleContains?,className?} or a selector string".to_string(),
+        candidates: None,
+    })
+}
+
+fn retarget_lock_poll(
+    spec: &crate::target::TargetSpec,
+    timeout_ms: i64,
+    poll_ms: i64,
+    t0: &Instant,
+) -> Result<crate::target::TargetLock, crate::target::TargetError> {
+    let timeout_s = timeout_ms.max(0) as f64 / 1000.0;
+    let poll_s = poll_ms.max(1) as f64 / 1000.0;
+    loop {
+        match crate::target::lock(spec) {
+            Ok(l) => return Ok(l),
+            Err(e) => {
+                if crate::cancel::cancelled() {
+                    return Err(crate::target::TargetError {
+                        code: "cancelled",
+                        message: format!("retarget cancelled while locking ({})", e.text()),
+                        candidates: None,
+                    });
+                }
+                if timeout_ms <= 0 || t0.elapsed().as_secs_f64() >= timeout_s {
+                    return Err(e);
+                }
+                if wf_nap(t0, timeout_s, poll_s) {
+                    return Err(crate::target::TargetError {
+                        code: "cancelled",
+                        message: format!("retarget cancelled while locking ({})", e.text()),
+                        candidates: None,
+                    });
+                }
+            }
+        }
+    }
+}
+
 fn focus_lock(
     title: Option<&Value>,
     hwnd: Option<&Value>,
@@ -2400,9 +3161,40 @@ fn positional_collision_refusal(
 ) -> Option<MatchOut> {
     if kind == "path" || ["auto_id", "autoid", "automationid", "id"].contains(&kind) {
         let fp = entry_str(chosen, "fp");
-        if !fp.is_empty() {
-            return colliding_selector_refusal(entries, selector, kind, &fp);
+        if fp.is_empty() {
+            return None;
         }
+        // fp binds rect and geometry generation, so identical controls at
+        // different rects carry different fps. Positional selectors are
+        // snapshot-local: a twin with the same fp identity inputs
+        // (role/name/auto_id/invokable) makes path/auto_id name no single
+        // control, exactly as a repeated fp does for ref:/key:.
+        let identity = |e: &Map<String, Value>| {
+            (
+                entry_str(e, "role"),
+                entry_str(e, "name"),
+                entry_str(e, "auto_id"),
+                e.get("invokable").and_then(Value::as_bool).unwrap_or(false),
+            )
+        };
+        let chosen_id = identity(chosen);
+        let same: Vec<&Map<String, Value>> = entries
+            .iter()
+            .filter(|e| entry_str(e, "fp") == fp || identity(e) == chosen_id)
+            .collect();
+        if same.len() < 2 {
+            return None;
+        }
+        let collisions = same.len();
+        let candidates: Vec<Map<String, Value>> = same.into_iter().map(element_public).collect();
+        EXPECT_FP_REFUSAL_COUNT.fetch_add(1, Ordering::Relaxed);
+        return Some((
+            None,
+            Some(format!(
+                "ambiguous {kind} \"{selector}\": fingerprint {fp} identity occurs {collisions} times in this fresh walk. {kind}: is snapshot-local and cannot name one control; expect_fp cannot disambiguate identical controls. Use name: with an explicit index, or a selector that matches one control. Nothing was sent."
+            )),
+            Some(candidates),
+        ));
     }
     None
 }
@@ -2429,11 +3221,21 @@ fn match_element(
             None,
         );
     }
-    let (kind, val) = match s.find(':') {
-        Some(p) => (s[..p].trim().to_lowercase(), s[p + 1..].trim().to_string()),
-        None => ("name".to_string(), s.trim().to_string()),
+    let (role_prefix, body) = crate::shot::split_role_prefix(&s);
+    let (kind, val) = if role_prefix.is_some() && body.trim().is_empty() {
+        ("role".to_string(), String::new())
+    } else {
+        match body.find(':') {
+            Some(p) => (
+                body[..p].trim().to_lowercase(),
+                body[p + 1..].trim().to_string(),
+            ),
+            None => ("name".to_string(), body.trim().to_string()),
+        }
     };
-    let hits: Vec<Map<String, Value>> = if kind == "path" {
+    let mut hits: Vec<Map<String, Value>> = if kind == "role" {
+        entries.to_vec()
+    } else if kind == "path" {
         entries
             .iter()
             .filter(|e| entry_str(e, "path") == val)
@@ -2491,11 +3293,20 @@ fn match_element(
         return (
             None,
             Some(format!(
-                "unknown element selector kind \"{kind}\" (want name:|auto_id:|path:|ref:|key:)"
+                "unknown element selector kind \"{kind}\" (want name:|auto_id:|path:|ref:|key:) or role:<Role>[;<body>]{}",
+                match role_prefix {
+                    Some(r) if !r.is_empty() => format!(" (role \"{r}\")"),
+                    _ => String::new(),
+                }
             )),
             None,
         );
     };
+    if let Some(role) = role_prefix {
+        if !role.is_empty() {
+            hits.retain(|e| crate::shot::entry_matches(e, None, Some(role)));
+        }
+    }
     if hits.is_empty() {
         return (
             None,
@@ -3661,6 +4472,8 @@ pub struct DoArgs<'a> {
     /// `allow_cursor:true` burst, including a partial or failed one. Default
     /// true; false leaves the pointer wherever the real input put it.
     pub cursor_restore: bool,
+    pub auto_postcondition: bool,
+    pub max_depth: i64,
 }
 
 impl<'a> DoArgs<'a> {
@@ -3680,6 +4493,8 @@ impl<'a> DoArgs<'a> {
             allow_clipboard: false,
             restore_clipboard: false,
             cursor_restore: true,
+            auto_postcondition: false,
+            max_depth: 0,
         }
     }
 
@@ -3720,7 +4535,13 @@ pub fn do_burst(args: &DoArgs) -> String {
     // whole call so finish() runs even when actions fail or the burst stops.
     let mut clip = ClipboardLedger::new(args.restore_clipboard);
     let t_all = Instant::now();
+    let appear_baseline: Vec<i64> = crate::enum_windows().iter().map(|h| *h as i64).collect();
     let budget = burst_budget();
+    let resolve_depth: i64 = if args.max_depth > 0 {
+        args.max_depth.clamp(1, 20)
+    } else {
+        8
+    };
     let focus_before = fg_now();
     let cursor_before = cursor_now();
     let tick_before = crate::no_steal::input_tick();
@@ -3788,8 +4609,8 @@ pub fn do_burst(args: &DoArgs) -> String {
     let mut hidden_title = String::new();
     let mut hidden_win_pid: u32 = 0;
 
-    let bg_mode = background.is_some() || hidden_mode || target_lock.is_some();
-    let (mut bg_hwnd, bg_error): (Option<i64>, Option<String>) = if let Some(l) = &target_lock {
+    let mut bg_mode = background.is_some() || hidden_mode || target_lock.is_some();
+    let (mut bg_hwnd, mut bg_error): (Option<i64>, Option<String>) = if let Some(l) = &target_lock {
         (Some(l.hwnd), None)
     } else if hidden_mode {
         let prog = match background.as_deref() {
@@ -3843,7 +4664,7 @@ pub fn do_burst(args: &DoArgs) -> String {
             }
         }
     };
-    let private_desktop = if hidden_mode {
+    let mut private_desktop = if hidden_mode {
         let created = hidden_owner
             .as_ref()
             .map(|h| h.ready.created && !h.ready.desktop_name.is_empty())
@@ -3865,6 +4686,7 @@ pub fn do_burst(args: &DoArgs) -> String {
     };
     let mut posted_total: i64 = 0;
     let mut relock_state = RelockState::default();
+    let mut failed_retarget_index: Option<usize> = None;
 
     let mut st = Burst {
         pending: Vec::new(),
@@ -3926,6 +4748,33 @@ pub fn do_burst(args: &DoArgs) -> String {
         let typ = typ_v.as_str().unwrap_or("\u{0}");
         let has_element =
             matches!(ad.get("element"), Some(v) if py_truthy(v) && !py_str(v).trim().is_empty());
+        if let Some(failed_at) = failed_retarget_index {
+            if !retarget_allows(typ) {
+                let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                m.insert("code".to_string(), Value::from("retarget_failed"));
+                m.insert("retarget_failed".to_string(), Value::from(true));
+                m.insert(
+                    "retarget_failed_index".to_string(),
+                    Value::from(failed_at as i64),
+                );
+                m.insert(
+                    "error".to_string(),
+                    Value::from(format!(
+                        "retarget_failed: retarget at action {failed_at} failed, so action {i} ({typ}) was not run against the prior locked window; no fingerprint or result from that window is reported"
+                    )),
+                );
+                if typ == "wait_for" {
+                    m.insert("satisfied".to_string(), Value::from(false));
+                    m.insert("satisfied_by".to_string(), Value::Null);
+                    m.insert("waited_ms".to_string(), Value::from(0.0));
+                }
+                if dry_run {
+                    m.insert("dry_run".to_string(), Value::from(true));
+                }
+                st.results.push(m);
+                continue;
+            }
+        }
         let key_name_check: Option<(&str, String)> = if typ == "key" {
             match ad.get("name") {
                 Some(Value::String(s)) if !s.trim().is_empty() && vk_of(s).is_ok() => None,
@@ -4017,7 +4866,11 @@ pub fn do_burst(args: &DoArgs) -> String {
             st.results.push(m);
             continue;
         }
-        let revalidate_error = target_lock.as_ref().and_then(|l| l.revalidate().err());
+        let revalidate_error = if typ == "retarget" {
+            None
+        } else {
+            target_lock.as_ref().and_then(|l| l.revalidate().err())
+        };
         if let Some(e) = revalidate_error {
             let spec = target_lock.as_ref().unwrap().spec.clone();
             let relocked_now = relock_after_gone(&mut relock_state, e.code, || {
@@ -4215,6 +5068,14 @@ pub fn do_burst(args: &DoArgs) -> String {
                 if let Some(before) = &before {
                     apply_pixel_verify(&mut m, target, before);
                 }
+                if typ == "click" && n_b > 0 {
+                    run_click_postcondition(
+                        &mut m,
+                        target,
+                        ad,
+                        args.auto_postcondition && !dry_run,
+                    );
+                }
                 if let Some(e) = err_b {
                     m.insert("error".to_string(), Value::from(e));
                 }
@@ -4264,10 +5125,9 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                     return Ok(Some(d));
                 }
-                let model = element_model(tgt as HWND, crate::UIA_DEPTH_LIMIT, 0);
+                let (model, (entry, merr, mcands)) =
+                    resolve_model_entry(tgt, resolve_depth, ad.get("element"), ad.get("index"));
                 d.insert("backend".to_string(), Value::from(model.backend.clone()));
-                let (entry, merr, mcands) =
-                    match_element(&model.entries, ad.get("element"), ad.get("index"));
                 if let Some(me) = merr {
                     d.insert("error".to_string(), Value::from(me));
                     d.insert(
@@ -4427,13 +5287,12 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                         return Ok(Some(d));
                     }
-                    let model = element_model(tgt as HWND, crate::UIA_DEPTH_LIMIT, 0);
+                    let (model, (entry, merr, mcands)) =
+                        resolve_model_entry(tgt, resolve_depth, Some(&elem_v), ad.get("index"));
                     if dry_run {
                         d.insert("dry_run".to_string(), Value::from(true));
                     }
                     d.insert("backend".to_string(), Value::from(model.backend.clone()));
-                    let (entry, merr, mcands) =
-                        match_element(&model.entries, Some(&elem_v), ad.get("index"));
                     if let Some(me) = merr {
                         d.insert("error".to_string(), Value::from(me));
                         d.insert(
@@ -4547,14 +5406,13 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                     return Ok(Some(d));
                 }
-                let model = element_model(tgt as HWND, crate::UIA_DEPTH_LIMIT, 0);
+                let (model, (entry, merr, mcands)) =
+                    resolve_model_entry(tgt, resolve_depth, ad.get("element"), ad.get("index"));
                 if dry_run {
                     d.insert("dry_run".to_string(), Value::from(true));
                 }
                 d.insert("target_hwnd".to_string(), Value::from(tgt));
                 d.insert("backend".to_string(), Value::from(model.backend.clone()));
-                let (entry, merr, mcands) =
-                    match_element(&model.entries, ad.get("element"), ad.get("index"));
                 if let Some(me) = merr {
                     d.insert("error".to_string(), Value::from(me));
                     d.insert(
@@ -4726,6 +5584,9 @@ pub fn do_burst(args: &DoArgs) -> String {
                         }
                     }
                 }
+                if effect == "unverified" && ok_v {
+                    run_click_postcondition(&mut d, tgt, ad, args.auto_postcondition && !dry_run);
+                }
                 d.insert("ok".to_string(), Value::from(ok_v));
                 d.insert("via".to_string(), Value::from(via));
                 d.insert("delivered".to_string(), Value::from(delivered));
@@ -4773,14 +5634,13 @@ pub fn do_burst(args: &DoArgs) -> String {
                         return Ok(Some(d));
                     }
                     let text = ad.get("text").map(py_str).unwrap_or_default();
-                    let model = element_model(tgt as HWND, crate::UIA_DEPTH_LIMIT, 0);
+                    let (model, (entry, merr, mcands)) =
+                        resolve_model_entry(tgt, resolve_depth, ad.get("element"), ad.get("index"));
                     if dry_run {
                         d.insert("dry_run".to_string(), Value::from(true));
                     }
                     d.insert("target_hwnd".to_string(), Value::from(tgt));
                     d.insert("backend".to_string(), Value::from(model.backend.clone()));
-                    let (entry, merr, mcands) =
-                        match_element(&model.entries, ad.get("element"), ad.get("index"));
                     if let Some(me) = merr {
                         d.insert("error".to_string(), Value::from(me));
                         d.insert(
@@ -5545,9 +6405,8 @@ pub fn do_burst(args: &DoArgs) -> String {
                         st.marked.clear();
                     }
                     let sel = py_str(ad.get("element").unwrap_or(&Value::Null));
-                    let model = element_model(tgt as HWND, crate::UIA_DEPTH_LIMIT, 0);
-                    let (entry, merr, mcands) =
-                        match_element(&model.entries, ad.get("element"), ad.get("index"));
+                    let (_, (entry, merr, mcands)) =
+                        resolve_model_entry(tgt, resolve_depth, ad.get("element"), ad.get("index"));
                     if let Some(me) = merr {
                         let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                         d.insert("error".to_string(), Value::from(me));
@@ -5613,9 +6472,10 @@ pub fn do_burst(args: &DoArgs) -> String {
                         return Ok(Some(m));
                     }
                     if let Err(e) = clip.before_write() {
+                        let (code, text) = e.wire();
                         let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                        m.insert("code".to_string(), Value::from("clipboard_unavailable"));
-                        m.insert("error".to_string(), Value::from(e.text()));
+                        m.insert("code".to_string(), Value::from(code));
+                        m.insert("error".to_string(), Value::from(text));
                         return Ok(Some(m));
                     }
                     match clipboard_set_text(text) {
@@ -5719,9 +6579,10 @@ pub fn do_burst(args: &DoArgs) -> String {
                 // Snapshot before touching the owner's clipboard; a failed
                 // snapshot refuses the write instead of losing content.
                 if let Err(e) = clip.before_write() {
+                    let (code, text) = e.wire();
                     let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                    m.insert("code".to_string(), Value::from("clipboard_unavailable"));
-                    m.insert("error".to_string(), Value::from(e.text()));
+                    m.insert("code".to_string(), Value::from(code));
+                    m.insert("error".to_string(), Value::from(text));
                     return Ok(Some(m));
                 }
                 match clipboard_set_text(text) {
@@ -5766,6 +6627,191 @@ pub fn do_burst(args: &DoArgs) -> String {
                         if dry_run {
                             m.insert("dry_run".to_string(), Value::from(true));
                         }
+                        return Ok(Some(m));
+                    }
+                    Err(e) => {
+                        let (code, text) = e.wire();
+                        let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                        m.insert("code".to_string(), Value::from(code));
+                        m.insert("error".to_string(), Value::from(text));
+                        return Ok(Some(m));
+                    }
+                }
+            }
+            if typ == "clipboard_set_image" {
+                if !args.allow_clipboard {
+                    let e = crate::gate::no_clipboard_policy("clipboard_set_image");
+                    let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                    m.insert("code".to_string(), Value::from(e.code));
+                    m.insert("error".to_string(), Value::from(e.text()));
+                    if dry_run {
+                        m.insert("dry_run".to_string(), Value::from(true));
+                    }
+                    return Ok(Some(m));
+                }
+                let path = match clipboard_image_path_arg(ad) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                        m.insert("code".to_string(), Value::from("bad_image_path"));
+                        m.insert("error".to_string(), Value::from(e));
+                        return Ok(Some(m));
+                    }
+                };
+                let parsed = match read_clip_image_file(&path) {
+                    Ok(p) => p,
+                    Err((code, e)) => {
+                        let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                        m.insert("code".to_string(), Value::from(code));
+                        m.insert("error".to_string(), Value::from(e));
+                        return Ok(Some(m));
+                    }
+                };
+                if dry_run {
+                    let mut m = base_entry(i, &typ_v, true, elapsed_ms(&t0));
+                    m.insert("dry_run".to_string(), Value::from(true));
+                    m.insert("delivered".to_string(), Value::from("none"));
+                    m.insert("effect".to_string(), Value::from("unverified"));
+                    m.insert("path".to_string(), Value::from(path.clone()));
+                    m.insert("width".to_string(), Value::from(parsed.width));
+                    m.insert("height".to_string(), Value::from(parsed.height));
+                    m.insert("bytes".to_string(), Value::from(parsed.dib.len() as i64));
+                    m.insert("sha256".to_string(), Value::from(parsed.sha256.clone()));
+                    m.insert("format".to_string(), Value::from(parsed.format));
+                    m.insert(
+                        "source_bytes".to_string(),
+                        Value::from(parsed.source_bytes as i64),
+                    );
+                    return Ok(Some(m));
+                }
+                if let Err(e) = clip.before_write() {
+                    let (code, text) = e.wire();
+                    let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                    m.insert("code".to_string(), Value::from(code));
+                    m.insert("error".to_string(), Value::from(text));
+                    return Ok(Some(m));
+                }
+                match clipboard_set_dib(&parsed.dib) {
+                    Ok((bytes, attempts)) => {
+                        clip.wrote(bytes);
+                        let mut m = base_entry(i, &typ_v, true, elapsed_ms(&t0));
+                        m.insert("delivered".to_string(), Value::from("none"));
+                        m.insert("effect".to_string(), Value::from("unverified"));
+                        m.insert("path".to_string(), Value::from(path.clone()));
+                        m.insert("width".to_string(), Value::from(parsed.width));
+                        m.insert("height".to_string(), Value::from(parsed.height));
+                        m.insert("bytes".to_string(), Value::from(bytes as i64));
+                        m.insert("sha256".to_string(), Value::from(parsed.sha256.clone()));
+                        m.insert("format".to_string(), Value::from(parsed.format));
+                        m.insert(
+                            "source_bytes".to_string(),
+                            Value::from(parsed.source_bytes as i64),
+                        );
+                        m.insert("attempts".to_string(), Value::from(attempts as i64));
+                        return Ok(Some(m));
+                    }
+                    Err(e) => {
+                        let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                        m.insert("code".to_string(), Value::from("clipboard_unavailable"));
+                        m.insert("error".to_string(), Value::from(e.text()));
+                        return Ok(Some(m));
+                    }
+                }
+            }
+            if typ == "clipboard_get_image" {
+                let (_, ferr) = st.flush();
+                if let Some(fe) = ferr {
+                    fail_since_flush(&mut st.results, &mut st.marked, &fe, st.flush_uipi);
+                } else {
+                    st.marked.clear();
+                }
+                let out_path = match ad
+                    .get("out")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    Some(s) => s.to_string(),
+                    None => {
+                        let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                        m.insert("code".to_string(), Value::from("bad_out"));
+                        m.insert(
+                            "error".to_string(),
+                            Value::from("bad_out: clipboard_get_image needs an out path string"),
+                        );
+                        return Ok(Some(m));
+                    }
+                };
+                let overwrite = ad.get("overwrite").is_some_and(py_truthy);
+                if !std::path::Path::new(&out_path).is_absolute() {
+                    let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                    m.insert("code".to_string(), Value::from("bad_out"));
+                    m.insert(
+                        "error".to_string(),
+                        Value::from(format!(
+                            "bad_out: out must be an absolute path (got {out_path})"
+                        )),
+                    );
+                    return Ok(Some(m));
+                }
+                if let Err(e) = crate::cap::check_out_overwrite(&out_path, overwrite) {
+                    let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                    m.insert("code".to_string(), Value::from("bad_out"));
+                    m.insert("error".to_string(), Value::from(e));
+                    return Ok(Some(m));
+                }
+                if dry_run {
+                    let mut m = base_entry(i, &typ_v, true, elapsed_ms(&t0));
+                    m.insert("dry_run".to_string(), Value::from(true));
+                    m.insert("delivered".to_string(), Value::from("none"));
+                    m.insert("path".to_string(), Value::from(out_path.clone()));
+                    return Ok(Some(m));
+                }
+                match clipboard_get_image_dib() {
+                    Ok((dib, attempts)) => {
+                        let img = match dib_to_rgba(&dib) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                                m.insert("code".to_string(), Value::from("bad_image_format"));
+                                m.insert("error".to_string(), Value::from(e));
+                                return Ok(Some(m));
+                            }
+                        };
+                        let png = match crate::cap::encode_png_rgba(&img) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                                m.insert("code".to_string(), Value::from("bad_image_format"));
+                                m.insert(
+                                    "error".to_string(),
+                                    Value::from(format!("bad_image_format: {e}")),
+                                );
+                                return Ok(Some(m));
+                            }
+                        };
+                        let width = img.w as i64;
+                        let height = img.h as i64;
+                        let sha =
+                            match crate::cap::write_bytes_out_overwrite(&out_path, &png, overwrite)
+                            {
+                                Ok(s) => s,
+                                Err(e) => {
+                                    let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                                    m.insert("code".to_string(), Value::from("bad_out"));
+                                    m.insert("error".to_string(), Value::from(e));
+                                    return Ok(Some(m));
+                                }
+                            };
+                        let mut m = base_entry(i, &typ_v, true, elapsed_ms(&t0));
+                        m.insert("delivered".to_string(), Value::from("none"));
+                        m.insert("path".to_string(), Value::from(out_path.clone()));
+                        m.insert("width".to_string(), Value::from(width));
+                        m.insert("height".to_string(), Value::from(height));
+                        m.insert("bytes".to_string(), Value::from(png.len() as i64));
+                        m.insert("dib_bytes".to_string(), Value::from(dib.len() as i64));
+                        m.insert("sha256".to_string(), Value::from(sha));
+                        m.insert("format".to_string(), Value::from("png"));
+                        m.insert("attempts".to_string(), Value::from(attempts as i64));
                         return Ok(Some(m));
                     }
                     Err(e) => {
@@ -5835,13 +6881,12 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                     return Ok(Some(d));
                 }
-                let model = element_model(tgt as HWND, crate::UIA_DEPTH_LIMIT, 0);
+                let (model, (entry, merr, mcands)) =
+                    resolve_model_entry(tgt, resolve_depth, ad.get("element"), ad.get("index"));
                 if dry_run {
                     d.insert("dry_run".to_string(), Value::from(true));
                 }
                 d.insert("backend".to_string(), Value::from(model.backend.clone()));
-                let (entry, merr, mcands) =
-                    match_element(&model.entries, ad.get("element"), ad.get("index"));
                 if let Some(me) = merr {
                     d.insert("error".to_string(), Value::from(me));
                     d.insert(
@@ -6041,7 +7086,8 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                         return Ok(Some(d));
                     }
-                    let model = element_model(tgt as HWND, crate::UIA_DEPTH_LIMIT, 0);
+                    let (model, (entry, merr, mcands)) =
+                        resolve_model_entry(tgt, resolve_depth, ad.get("element"), ad.get("index"));
                     if dry_run {
                         d.insert("dry_run".to_string(), Value::from(true));
                     }
@@ -6059,8 +7105,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                         return Ok(Some(d));
                     }
-                    let (entry, merr, mcands) =
-                        match_element(&model.entries, ad.get("element"), ad.get("index"));
                     if let Some(me) = merr {
                         d.insert("error".to_string(), Value::from(me));
                         d.insert(
@@ -6201,6 +7245,165 @@ pub fn do_burst(args: &DoArgs) -> String {
                     return Ok(Some(d));
                 }
             }
+            if typ == "retarget" {
+                let (_, ferr) = st.flush();
+                if let Some(fe) = ferr {
+                    fail_since_flush(&mut st.results, &mut st.marked, &fe, st.flush_uipi);
+                } else {
+                    st.marked.clear();
+                }
+                let previous_hwnd: Option<i64> = target_lock.as_ref().map(|l| l.hwnd).or(bg_hwnd);
+                let with_previous = |mut m: Map<String, Value>| {
+                    m.insert(
+                        "previous_hwnd".to_string(),
+                        previous_hwnd.map(Value::from).unwrap_or(Value::Null),
+                    );
+                    m.insert(
+                        "retargets".to_string(),
+                        Value::from(relock_state.retargets as i64),
+                    );
+                    m
+                };
+                let (timeout_ms, poll_ms) = match (
+                    opt_py_int(ad, "timeout_ms", 0),
+                    opt_py_int(ad, "poll_ms", 50),
+                ) {
+                    (Ok(t), Ok(p)) if t >= 0 && p > 0 && t <= 300000 => (t, p),
+                    _ => {
+                        let e = crate::target::TargetError {
+                            code: crate::target::BAD,
+                            message: "retarget timeout_ms/poll_ms must be ints with 0<=timeout_ms<=300000 and poll_ms>0".to_string(),
+                            candidates: None,
+                        };
+                        return Ok(Some(with_previous(target_failure(i, &typ_v, &t0, &e))));
+                    }
+                };
+                let spec = match retarget_spec(ad) {
+                    Ok(s) => s,
+                    Err(e) => return Ok(Some(with_previous(target_failure(i, &typ_v, &t0, &e)))),
+                };
+                let left_ms = budget_left_ms(&t_all, budget).max(0);
+                let eff_timeout_ms = timeout_ms.min(left_ms);
+                let next = match retarget_lock_poll(&spec, eff_timeout_ms, poll_ms, &t0) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        let mut m = with_previous(target_failure(i, &typ_v, &t0, &e));
+                        if timeout_ms > left_ms {
+                            m.insert("budget_capped".to_string(), Value::from(true));
+                        }
+                        return Ok(Some(m));
+                    }
+                };
+                if let Err(e) = next.revalidate() {
+                    return Ok(Some(with_previous(target_failure(i, &typ_v, &t0, &e))));
+                }
+                let changed = previous_hwnd != Some(next.hwnd);
+                let (snapshot_id, generation, tree_hash, backend, elements_count, truncated, fps) =
+                    if dry_run {
+                        let model = element_model(next.hwnd as HWND, crate::UIA_DEPTH_LIMIT, 0);
+                        (
+                            0u64,
+                            model
+                                .detail
+                                .get("generation")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0),
+                            model
+                                .detail
+                                .get("tree_hash")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            model.backend.clone(),
+                            model.entries.len() as i64,
+                            model.truncated,
+                            model
+                                .entries
+                                .iter()
+                                .map(|e| Value::from(entry_str(e, "fp")))
+                                .collect::<Vec<Value>>(),
+                        )
+                    } else {
+                        crate::shot::retire_snapshots();
+                        let (model, sid, _lease) = crate::shot::read_model(
+                            next.hwnd as HWND,
+                            crate::UIA_DEPTH_LIMIT,
+                            0,
+                            None,
+                            None,
+                            None,
+                        );
+                        (
+                            sid,
+                            model
+                                .detail
+                                .get("generation")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0),
+                            model
+                                .detail
+                                .get("tree_hash")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            model.backend.clone(),
+                            model.entries.len() as i64,
+                            model.truncated,
+                            model
+                                .entries
+                                .iter()
+                                .map(|e| Value::from(entry_str(e, "fp")))
+                                .collect::<Vec<Value>>(),
+                        )
+                    };
+                target_lock = Some(next.clone());
+                bg_hwnd = Some(next.hwnd);
+                bg_mode = true;
+                bg_error = None;
+                private_desktop = if hidden_mode {
+                    private_desktop_earned(
+                        hidden_created,
+                        &hidden_name,
+                        crate::window_desktop_name(next.hwnd as HWND).as_deref(),
+                    )
+                } else {
+                    false
+                };
+                if let Some(real) = st.real.as_mut() {
+                    real.target = next.hwnd;
+                }
+                relock_state.attempts = 0;
+                relock_state.relocked = false;
+                relock_state.retargets = relock_state.retargets.saturating_add(1);
+                let mut m = base_entry(i, &typ_v, true, elapsed_ms(&t0));
+                m.insert("delivered".to_string(), Value::from("none"));
+                m.insert("via".to_string(), Value::from("none"));
+                m.insert("hwnd".to_string(), Value::from(next.hwnd));
+                m.insert(
+                    "previous_hwnd".to_string(),
+                    previous_hwnd.map(Value::from).unwrap_or(Value::Null),
+                );
+                m.insert("changed".to_string(), Value::from(changed));
+                m.insert("pid".to_string(), Value::from(next.pid as i64));
+                m.insert("exe".to_string(), Value::from(next.exe.clone()));
+                m.insert("class".to_string(), Value::from(next.class.clone()));
+                m.insert("target_spec".to_string(), Value::from(next.spec.describe()));
+                m.insert("snapshot_id".to_string(), Value::from(snapshot_id));
+                m.insert("generation".to_string(), Value::from(generation));
+                m.insert("tree_hash".to_string(), Value::from(tree_hash));
+                m.insert("backend".to_string(), Value::from(backend));
+                m.insert("elements".to_string(), Value::from(elements_count));
+                m.insert("truncated".to_string(), Value::from(truncated));
+                m.insert("fps".to_string(), Value::Array(fps));
+                m.insert(
+                    "retargets".to_string(),
+                    Value::from(relock_state.retargets as i64),
+                );
+                if dry_run {
+                    m.insert("dry_run".to_string(), Value::from(true));
+                }
+                return Ok(Some(m));
+            }
             if typ == "wait" {
                 let (_, ferr) = st.flush();
                 if let Some(fe) = ferr {
@@ -6245,13 +7448,25 @@ pub fn do_burst(args: &DoArgs) -> String {
                 }
                 let left_ms = budget_left_ms(&t_all, budget);
                 let want_ms = opt_py_int(ad, "timeout_ms", 5000).unwrap_or(5000);
-                let wf_action: Map<String, Value> = if want_ms > left_ms {
+                let mut wf_action: Map<String, Value> = if want_ms > left_ms {
                     let mut m = ad.clone();
                     m.insert("timeout_ms".to_string(), Value::from(left_ms.max(0)));
                     m
                 } else {
                     ad.clone()
                 };
+                wf_action.insert(
+                    "_appear_baseline".to_string(),
+                    Value::from(
+                        appear_baseline
+                            .iter()
+                            .map(|h| Value::from(*h))
+                            .collect::<Vec<_>>(),
+                    ),
+                );
+                if let Some(h) = bg_hwnd.or_else(|| target_lock.as_ref().map(|l| l.hwnd)) {
+                    wf_action.insert("_target_hwnd".to_string(), Value::from(h));
+                }
                 let wr = wait_for(&wf_action, &t0);
                 let mut d = Map::new();
                 d.insert("index".to_string(), Value::from(i as i64));
@@ -6263,14 +7478,11 @@ pub fn do_burst(args: &DoArgs) -> String {
                 if let Some(e) = wr.get("error") {
                     d.insert("error".to_string(), e.clone());
                 }
-                if ad.get("kind").and_then(|k| k.as_str()) == Some("element") {
-                    d.insert(
-                        "satisfied_by".to_string(),
-                        wr.get("satisfied_by").cloned().unwrap_or(Value::Null),
-                    );
-                    if let Some(m) = wr.get("fp_matched") {
-                        d.insert("fp_matched".to_string(), m.clone());
-                    }
+                if let Some(sb) = wr.get("satisfied_by") {
+                    d.insert("satisfied_by".to_string(), sb.clone());
+                }
+                if let Some(m) = wr.get("fp_matched") {
+                    d.insert("fp_matched".to_string(), m.clone());
                 }
                 if want_ms > left_ms && wr.get("satisfied") != Some(&Value::from(true)) {
                     d.insert("ok".to_string(), Value::from(false));
@@ -6386,6 +7598,20 @@ pub fn do_burst(args: &DoArgs) -> String {
 
         match step {
             Ok(Some(mut m)) => {
+                if typ == "retarget" {
+                    if m.get("ok") == Some(&Value::from(true)) {
+                        failed_retarget_index = None;
+                    } else {
+                        failed_retarget_index = Some(i);
+                    }
+                }
+                if let Some(failed_at) = failed_retarget_index {
+                    m.insert("retarget_failed".to_string(), Value::from(true));
+                    m.insert(
+                        "retarget_failed_index".to_string(),
+                        Value::from(failed_at as i64),
+                    );
+                }
                 if !m.contains_key("delivery") {
                     let d = if m.get("ok") == Some(&Value::from(true)) {
                         selected_delivery
@@ -6402,6 +7628,16 @@ pub fn do_burst(args: &DoArgs) -> String {
             Ok(None) => {}
             Err(e) => {
                 let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                if typ == "retarget" {
+                    failed_retarget_index = Some(i);
+                }
+                if let Some(failed_at) = failed_retarget_index {
+                    m.insert("retarget_failed".to_string(), Value::from(true));
+                    m.insert(
+                        "retarget_failed_index".to_string(),
+                        Value::from(failed_at as i64),
+                    );
+                }
                 m.insert("error".to_string(), Value::from(e));
                 m.insert("delivery".to_string(), Value::from("none"));
                 if healed_relock {
@@ -6730,6 +7966,19 @@ pub fn do_burst(args: &DoArgs) -> String {
         "foregroundUnchanged".to_string(),
         Value::from(fg_now() == focus_before),
     );
+    if relock_state.retargets > 0 {
+        payload.insert(
+            "retargets".to_string(),
+            Value::from(relock_state.retargets as i64),
+        );
+    }
+    if let Some(failed_at) = failed_retarget_index {
+        payload.insert("retarget_failed".to_string(), Value::from(true));
+        payload.insert(
+            "retarget_failed_index".to_string(),
+            Value::from(failed_at as i64),
+        );
+    }
     if let Some(l) = &target_lock {
         payload.insert("target_locked".to_string(), Value::from(l.hwnd));
         payload.insert("target_pid".to_string(), Value::from(l.pid as i64));
@@ -6965,6 +8214,55 @@ mod tests {
         assert_eq!(plain["results"][0]["effect"], Value::from("unverified"));
         assert!(plain["results"][0].get("changed").is_none());
         println!("TYPE_VERIFY_OK changed=0 bbox=null");
+    }
+
+    #[test]
+    fn postcondition_timeout_is_typed_effect_unverified() {
+        let mut m = Map::new();
+        m.insert("ok".to_string(), Value::from(true));
+        m.insert("effect".to_string(), Value::from("unverified"));
+        apply_postcondition(&mut m, false, 2000.0);
+        assert_eq!(m.get("ok"), Some(&Value::from(false)));
+        assert_eq!(
+            m.get("code").and_then(Value::as_str),
+            Some("effect_unverified")
+        );
+        assert_eq!(
+            m.get("effect").and_then(Value::as_str),
+            Some("effect_unverified")
+        );
+        assert!(m
+            .get("next_action")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.contains("auto_postcondition:false")));
+        assert_eq!(
+            m.get("postcondition").and_then(|p| p.get("satisfied")),
+            Some(&Value::from(false))
+        );
+    }
+
+    #[test]
+    fn posted_click_auto_postcondition_runs_stable_wait() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::private();
+        let out = do_burst(&DoArgs {
+            target: Some(serde_json::json!({"hwnd": fx.hwnd_i64()})),
+            auto_postcondition: true,
+            ..DoArgs::new(&[serde_json::json!({"type": "click", "x": 20, "y": 90})])
+        });
+        let r = sc(&out)["results"][0].clone();
+        assert!(
+            r.get("postcondition").is_some(),
+            "posted click must carry a postcondition: {r}"
+        );
+        assert_eq!(r["postcondition"]["kind"], Value::from("stable"));
+        assert!(
+            r["effect"]
+                .as_str()
+                .is_some_and(|e| e.contains("unverified")),
+            "raw click effect is never promoted to verified: {r}"
+        );
+        println!("POSTCONDITION_OK ok={}", r["ok"]);
     }
 
     #[test]
@@ -8337,11 +9635,8 @@ mod tests {
     }
 
     fn clip_restore_best_effort(previous: &Option<ClipboardPrevious>) {
-        let r = match previous.clone() {
-            Some(ClipboardPrevious::Text(ref s)) => clipboard_set_text(s).map(|_| ()),
-            Some(ClipboardPrevious::Empty) | Some(ClipboardPrevious::NonText) => {
-                clipboard_clear().map(|_| ())
-            }
+        let r = match previous {
+            Some(p) => clipboard_restore_previous(p),
             None => Ok(()),
         };
         if let Err(e) = r {
@@ -8839,7 +10134,13 @@ mod tests {
         m.insert("ref".to_string(), Value::from(format!("{win}.{path}")));
         m.insert(
             "fp".to_string(),
-            Value::from(crate::shot::element_fp("Button", name, "", true)),
+            Value::from(crate::shot::element_fp(
+                "Button",
+                name,
+                "",
+                true,
+                [0, 0, 10, 10],
+            )),
         );
         m
     }
@@ -9120,6 +10421,116 @@ mod tests {
         assert!(
             e.contains("(want name:|auto_id:|path:|ref:|key:)"),
             "the error must name every accepted form, got: {e}"
+        );
+    }
+
+    #[test]
+    fn role_prefix_disambiguates_same_name_by_role() {
+        let _g = crate::fixture::desktop();
+        let mut entries = vec![
+            ref_entry(199210, "0", "Field"),
+            ref_entry(199210, "1", "Field"),
+            ref_entry(199210, "2", "Field"),
+        ];
+        for (e, role) in entries.iter_mut().zip(["Text", "ComboBox", "Edit"]) {
+            e.insert("role".to_string(), Value::from(role));
+            e.insert(
+                "fp".to_string(),
+                Value::from(crate::shot::element_fp(
+                    role,
+                    "Field",
+                    "",
+                    true,
+                    [0, 0, 10, 10],
+                )),
+            );
+        }
+        let (hit, err, _) =
+            match_element(&entries, Some(&Value::from("role:Edit;name:Field")), None);
+        assert!(err.is_none(), "role prefix must resolve: {err:?}");
+        assert_eq!(
+            hit.expect("role hit").get("role").and_then(Value::as_str),
+            Some("Edit")
+        );
+        let (hit, err, _) = match_element(
+            &entries,
+            Some(&Value::from("ROLE:comboBOX;name:Field")),
+            None,
+        );
+        assert!(
+            err.is_none(),
+            "role matching must be case-insensitive: {err:?}"
+        );
+        assert_eq!(
+            hit.expect("case-insensitive role hit")
+                .get("role")
+                .and_then(Value::as_str),
+            Some("ComboBox")
+        );
+        let (hit, err, cands) = match_element(&entries, Some(&Value::from("name:Field")), None);
+        assert!(hit.is_none());
+        let e = err.expect("plain name: with three roles must stay ambiguous");
+        assert!(e.contains("ambiguous element"), "{e}");
+        assert_eq!(
+            cands.expect("plain name: must carry candidates").len(),
+            3,
+            "{e}"
+        );
+        let (hit, err, _) = match_element(&entries, Some(&Value::from("role:Edit")), None);
+        assert!(err.is_none(), "bare role: must resolve: {err:?}");
+        assert_eq!(
+            hit.expect("bare role hit")
+                .get("role")
+                .and_then(Value::as_str),
+            Some("Edit")
+        );
+        let (miss, err, _) =
+            match_element(&entries, Some(&Value::from("role:Edit;bogus:Field")), None);
+        assert!(miss.is_none());
+        let e = err.expect("role plus unknown kind must refuse");
+        assert!(e.contains("unknown element selector kind"), "{e}");
+        assert!(e.contains("bogus"), "{e}");
+        assert!(e.contains("Edit"), "{e}");
+    }
+
+    #[test]
+    fn role_prefix_same_role_edits_stay_ambiguous_with_candidates() {
+        let _g = crate::fixture::desktop();
+        let mut entries = vec![
+            ref_entry(199210, "0", "Field"),
+            ref_entry(199210, "1", "Field"),
+            ref_entry(199210, "2", "Field"),
+        ];
+        for (e, role) in entries.iter_mut().zip(["Edit", "Edit", "Text"]) {
+            e.insert("role".to_string(), Value::from(role));
+        }
+        entries[0].insert("fp".to_string(), Value::from("fp-edit-0"));
+        entries[1].insert("fp".to_string(), Value::from("fp-edit-1"));
+        entries[2].insert("fp".to_string(), Value::from("fp-text-2"));
+        for selector in ["role:Edit;name:Field", "role:Edit"] {
+            let (hit, err, cands) = match_element(&entries, Some(&Value::from(selector)), None);
+            assert!(hit.is_none(), "{selector} must not resolve: {hit:?}");
+            let e = err.expect("two same-role Edits must stay ambiguous");
+            assert!(e.contains("ambiguous element"), "{selector}: {e}");
+            assert_eq!(
+                cands
+                    .expect("same-role refusal must carry candidates")
+                    .len(),
+                2,
+                "{selector}: {e}"
+            );
+        }
+        let (hit, err, _) = match_element(
+            &entries,
+            Some(&Value::from("role:Edit;name:Field")),
+            Some(&Value::from(1)),
+        );
+        assert!(err.is_none(), "indexed role hit must resolve: {err:?}");
+        assert_eq!(
+            hit.expect("indexed role hit")
+                .get("path")
+                .and_then(Value::as_str),
+            Some("1")
         );
     }
 
@@ -9513,8 +10924,14 @@ mod tests {
         let _g = crate::fixture::desktop();
         let (fx, bg) = fixture_bg();
         let dups = live_entries_by_aid(fx.hwnd(), "200");
-        assert_eq!(dups.len(), 2, "two identical-fp edits");
-        assert_eq!(entry_str(&dups[0], "fp"), entry_str(&dups[1], "fp"));
+        assert_eq!(dups.len(), 2, "two identical edits");
+        for field in ["role", "name", "auto_id"] {
+            assert_eq!(
+                entry_str(&dups[0], field),
+                entry_str(&dups[1], field),
+                "dup edits must share fp identity field {field}"
+            );
+        }
         let fp = entry_str(&dups[0], "fp");
         let path_b = entry_str(&dups[1], "path");
         for element in [
@@ -9949,6 +11366,116 @@ mod tests {
             "matching fp must resolve, got: {first:?}"
         );
         assert_eq!(first.get("resolution"), Some(&Value::from("found")));
+    }
+
+    #[test]
+    fn invoke_pre_resize_fp_refused_stale_ref() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg, _w, _ro) = edit_paths();
+        let _ = fx.hwnd();
+        let fp_of_ok = |fx: &crate::fixture::Fixture| {
+            let model = crate::shot::element_model(fx.hwnd(), crate::UIA_DEPTH_LIMIT, 0);
+            model
+                .entries
+                .iter()
+                .find(|e| e.get("name").and_then(|v| v.as_str()) == Some("OK"))
+                .expect("fixture must list the OK button")
+                .get("fp")
+                .and_then(|v| v.as_str())
+                .expect("entry must carry fp")
+                .to_string()
+        };
+        let fp_before = fp_of_ok(&fx);
+        crate::shot::bump_window_geometry_generation();
+        let actions = vec![
+            serde_json::json!({"type": "invoke", "element": "name:OK", "expect_fp": fp_before}),
+        ];
+        let (_, first) = burst_bg(&actions, &bg, true);
+        assert_eq!(
+            first.get("ok"),
+            Some(&Value::from(false)),
+            "pre-resize fp must refuse, got: {first:?}"
+        );
+        assert_eq!(
+            first.get("code").and_then(|c| c.as_str()),
+            Some("stale_ref"),
+            "{first:?}"
+        );
+        let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(
+            e.contains("stale_ref"),
+            "refusal must be typed stale_ref, got: {e}"
+        );
+        let fp_after = fp_of_ok(&fx);
+        assert_ne!(
+            fp_before, fp_after,
+            "geometry generation bump must change fp"
+        );
+        let actions = vec![
+            serde_json::json!({"type": "invoke", "element": "name:OK", "expect_fp": fp_after}),
+        ];
+        let (_, second) = burst_bg(&actions, &bg, true);
+        assert_eq!(
+            second.get("ok"),
+            Some(&Value::from(true)),
+            "fresh fp must resolve, got: {second:?}"
+        );
+    }
+
+    #[test]
+    fn wait_for_state_aliases_resolve_against_burst_target() {
+        let _g = crate::fixture::desktop();
+        let (fx, bg, _w, _ro) = edit_paths();
+        let _ = fx.hwnd();
+        let actions = vec![
+            serde_json::json!({"type": "wait_for", "element": "name:OK", "state": "exists", "timeout_ms": 3000, "poll_ms": 50}),
+            serde_json::json!({"type": "wait_for", "state": "window_appear", "timeout_ms": 200, "poll_ms": 50}),
+        ];
+        let (payload, first) = burst_bg(&actions, &bg, true);
+        let results: Vec<Value> = serde_json::from_str(&payload)
+            .ok()
+            .and_then(|v: Value| v.get("structuredContent").cloned())
+            .and_then(|sc| sc.get("results").cloned())
+            .and_then(|r| r.as_array().cloned())
+            .unwrap_or_default();
+        assert_eq!(
+            results.len(),
+            2,
+            "both alias waits must report, payload: {payload}"
+        );
+        assert_eq!(
+            first.get("type").and_then(|v| v.as_str()),
+            Some("wait_for"),
+            "{first:?}"
+        );
+        assert_eq!(
+            results[0].get("ok"),
+            Some(&Value::from(true)),
+            "element exists alias must satisfy: {:?}",
+            results[0]
+        );
+        assert_eq!(
+            results[0].get("satisfied"),
+            Some(&Value::from(true)),
+            "{:?}",
+            results[0]
+        );
+        assert!(
+            results[0].get("satisfied_by").is_some_and(|v| !v.is_null()),
+            "alias element wait must name satisfied_by: {:?}",
+            results[0]
+        );
+        assert_eq!(
+            results[1].get("ok"),
+            Some(&Value::from(true)),
+            "window_appear alias must not error: {:?}",
+            results[1]
+        );
+        assert!(
+            results[1].get("error").is_none(),
+            "window_appear alias must not carry an error: {:?}",
+            results[1]
+        );
     }
 
     /// Gap-2 proof: the detection logic under test. Blocked exactly when the
@@ -11405,5 +12932,703 @@ mod tests {
         assert_eq!(r["effect"], Value::from("none"), "{r}");
         assert_eq!(payload["sendinput_calls"], Value::from(0), "{payload}");
         assert_eq!(payload["events"], Value::from(0), "{payload}");
+    }
+
+    fn clip_image_tmp(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("hand-clip-image-{}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn clip_rgba_png_dib_roundtrip_preserves_alpha() {
+        let mut rgba = vec![0u8; 16 * 16 * 4];
+        for i in 0..16 * 16 {
+            rgba[4 * i] = (i % 251) as u8;
+            rgba[4 * i + 1] = ((i * 7) % 253) as u8;
+            rgba[4 * i + 2] = ((i * 13) % 255) as u8;
+            rgba[4 * i + 3] = [0u8, 128, 255, 64][i % 4];
+        }
+        let img = crate::cap::RgbaImg {
+            w: 16,
+            h: 16,
+            rgba: rgba.clone(),
+        };
+        let dib = rgba_to_dib(&img).expect("rgba to dib");
+        assert_eq!(dib[43], 0, "first pixel alpha 0 must survive into CF_DIB");
+        assert_eq!(
+            dib[47], 128,
+            "second pixel alpha 128 must survive into CF_DIB"
+        );
+        assert_eq!(dib[51], 255);
+        let back = dib_to_rgba(&dib).expect("dib to rgba");
+        assert_eq!(
+            back.rgba, rgba,
+            "CF_DIB round-trip must preserve alpha exactly"
+        );
+        let png = crate::cap::encode_png_rgba(&img).expect("encode rgba png");
+        let parsed = parse_clip_image_file(&png).expect("parse rgba png");
+        assert_eq!(parsed.format, "png");
+        let back2 = dib_to_rgba(&parsed.dib).expect("parsed dib to rgba");
+        assert_eq!(
+            back2.rgba, rgba,
+            "PNG file to CF_DIB must preserve alpha exactly"
+        );
+        let png2 = crate::cap::encode_png_rgba(&back).expect("re-encode");
+        assert_eq!(
+            crate::cap::decode_png_rgba(&png2).expect("decode").rgba,
+            rgba
+        );
+        println!("CLIP_RGBA_ALPHA_OK 16x16");
+    }
+
+    #[test]
+    fn clip_image_dib_png_bmp_roundtrip_pure() {
+        let img = crate::cap::Img {
+            w: 2,
+            h: 1,
+            px: vec![255, 0, 0, 0, 0, 255],
+        };
+        let dib = img_to_dib(&img).expect("img to dib");
+        assert_eq!(dib.len(), 48);
+        let back = dib_to_img(&dib).expect("dib to img");
+        assert_eq!((back.w, back.h), (2, 1));
+        assert_eq!(back.px, img.px);
+        let png = crate::cap::encode_png(&img).expect("encode png");
+        assert_eq!(png_dimensions(&png).expect("png dims"), (2, 1));
+        let parsed_png = parse_clip_image_file(&png).expect("parse png");
+        assert_eq!(parsed_png.format, "png");
+        assert_eq!(
+            dib_to_img(&parsed_png.dib).expect("png dib pixels").px,
+            img.px
+        );
+        let parsed_dib = parse_clip_image_file(&dib).expect("parse raw dib");
+        assert_eq!(parsed_dib.format, "dib");
+        let mut bmp = vec![0u8; 14];
+        bmp[0] = b'B';
+        bmp[1] = b'M';
+        bmp[2..6].copy_from_slice(&((14 + dib.len()) as u32).to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp.extend_from_slice(&dib);
+        let parsed_bmp = parse_clip_image_file(&bmp).expect("parse bmp");
+        assert_eq!(parsed_bmp.format, "bmp");
+        assert_eq!((parsed_bmp.width, parsed_bmp.height), (2, 1));
+        assert_eq!(
+            dib_to_img(&parsed_bmp.dib).expect("bmp dib pixels").px,
+            img.px
+        );
+        let mut dib24 = vec![0u8; 48];
+        dib24[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib24[4..8].copy_from_slice(&2i32.to_le_bytes());
+        dib24[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib24[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib24[14..16].copy_from_slice(&24u16.to_le_bytes());
+        dib24[40..48].copy_from_slice(&[0, 0, 255, 255, 0, 0, 0, 0]);
+        let img24 = dib_to_img(&dib24).expect("24bpp dib");
+        assert_eq!(img24.px, img.px);
+        println!("CLIP_IMAGE_ROUNDTRIP_OK png=bmp=dib=24bpp");
+    }
+
+    #[test]
+    fn clip_image_rejects_bad_and_oversize_pure() {
+        let e = parse_clip_image_file(b"hello world, not an image").unwrap_err();
+        assert!(e.contains("bad_image_format"), "{e}");
+        assert!(e.contains("unsupported image file"), "{e}");
+        let mut fake_png = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+        fake_png.extend_from_slice(&[0, 0, 0, 13]);
+        fake_png.extend_from_slice(b"IHDR");
+        fake_png.extend_from_slice(&9000u32.to_be_bytes());
+        fake_png.extend_from_slice(&9000u32.to_be_bytes());
+        let e = png_dimensions(&fake_png).unwrap_err();
+        assert!(e.contains("too_large"), "{e}");
+        let img = crate::cap::Img {
+            w: 1,
+            h: 1,
+            px: vec![1, 2, 3],
+        };
+        let dib = img_to_dib(&img).expect("dib");
+        assert!(dib_to_img(&dib[..20]).is_err(), "truncated dib must refuse");
+        assert!(check_clip_image_len(MAX_CLIP_IMAGE_BYTES).is_ok());
+        let e = check_clip_image_len(MAX_CLIP_IMAGE_BYTES + 1).unwrap_err();
+        assert!(e.contains("33554432"), "{e}");
+        let ad: Map<String, Value> = serde_json::json!({"type": "clipboard_set_image"})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert!(clipboard_image_path_arg(&ad).is_err());
+        let ad: Map<String, Value> =
+            serde_json::json!({"type": "clipboard_set_image", "path": "  "})
+                .as_object()
+                .unwrap()
+                .clone();
+        assert!(clipboard_image_path_arg(&ad).is_err());
+        let ad: Map<String, Value> =
+            serde_json::json!({"type": "clipboard_set_image", "path": "C:\\tmp\\a.png"})
+                .as_object()
+                .unwrap()
+                .clone();
+        assert_eq!(
+            clipboard_image_path_arg(&ad).expect("path arg"),
+            "C:\\tmp\\a.png"
+        );
+        println!("CLIP_IMAGE_REJECT_OK");
+    }
+
+    #[test]
+    fn clipboard_set_image_without_flag_refused_before_touch() {
+        let _lock = clip_test_lock();
+        use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+        let missing = clip_image_tmp("never-created-for-refusal.png");
+        let actions = vec![
+            serde_json::json!({"type": "clipboard_set_image", "path": missing.to_string_lossy()}),
+            serde_json::json!({"type": "wait", "ms": 1}),
+        ];
+        let before = unsafe { GetClipboardSequenceNumber() };
+        let payload = sc(&do_burst(&DoArgs::new(&actions)));
+        let after = unsafe { GetClipboardSequenceNumber() };
+        assert_eq!(
+            before, after,
+            "unflagged image write must not touch the clipboard"
+        );
+        let r = &payload["results"][0];
+        assert_eq!(r["ok"], Value::from(false), "{r}");
+        assert_eq!(r["code"], Value::from("no_clipboard_policy"), "{r}");
+        assert_eq!(payload["results"][1]["ok"], Value::from(true), "{payload}");
+        assert_eq!(payload["clipboard"]["writes"], Value::from(0), "{payload}");
+        println!("CLIP_SET_IMAGE_GATE_OK");
+    }
+
+    #[test]
+    fn clipboard_set_image_bad_file_typed_refusal_no_write() {
+        let missing = clip_image_tmp("does-not-exist-12345.png");
+        let _ = std::fs::remove_file(&missing);
+        let actions = vec![
+            serde_json::json!({"type": "clipboard_set_image", "path": missing.to_string_lossy()}),
+            serde_json::json!({"type": "wait", "ms": 1}),
+        ];
+        let payload = sc(&do_burst(&DoArgs {
+            allow_clipboard: true,
+            ..DoArgs::new(&actions)
+        }));
+        let r = &payload["results"][0];
+        assert_eq!(r["ok"], Value::from(false), "{r}");
+        assert_eq!(r["code"], Value::from("bad_image_path"), "{r}");
+        assert_eq!(payload["results"][1]["ok"], Value::from(true), "{payload}");
+        assert_eq!(payload["clipboard"]["writes"], Value::from(0), "{payload}");
+        println!("CLIP_SET_IMAGE_BAD_FILE_OK");
+    }
+
+    #[test]
+    fn clipboard_get_image_dry_and_bad_out_typed() {
+        let out_path = clip_image_tmp("dry-out.png");
+        let _ = std::fs::remove_file(&out_path);
+        let actions = vec![
+            serde_json::json!({"type": "clipboard_get_image", "out": out_path.to_string_lossy()}),
+            serde_json::json!({"type": "clipboard_get_image", "out": "relative-out.png"}),
+            serde_json::json!({"type": "clipboard_get_image"}),
+            serde_json::json!({"type": "wait", "ms": 1}),
+        ];
+        let payload = sc(&do_burst(&DoArgs::dry(&actions)));
+        let results = payload["results"].as_array().expect("results");
+        assert_eq!(results[0]["ok"], Value::from(true), "{results:?}");
+        assert_eq!(results[0]["dry_run"], Value::from(true), "{results:?}");
+        assert!(!out_path.exists(), "dry get_image must not write a file");
+        assert_eq!(results[1]["code"], Value::from("bad_out"), "{results:?}");
+        assert_eq!(results[2]["code"], Value::from("bad_out"), "{results:?}");
+        assert_eq!(results[3]["ok"], Value::from(true), "{results:?}");
+        println!("CLIP_GET_IMAGE_DRY_OK");
+    }
+
+    #[test]
+    fn retarget_spec_parse_pure() {
+        let ad = serde_json::json!({"type": "retarget", "target": {"hwnd": 123}})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(retarget_spec(&ad).expect("object spec").hwnd, Some(123));
+        let ad = serde_json::json!({"type": "retarget", "target": "hwnd:42"})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(retarget_spec(&ad).expect("string spec").hwnd, Some(42));
+        let ad = serde_json::json!({"type": "retarget", "hwnd": 7})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(retarget_spec(&ad).expect("direct spec").hwnd, Some(7));
+        let ad = serde_json::json!({"type": "retarget", "selector": "title:Dialog"})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            retarget_spec(&ad)
+                .expect("selector spec")
+                .title_contains
+                .as_deref(),
+            Some("Dialog")
+        );
+        let ad = serde_json::json!({"type": "retarget"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let e = retarget_spec(&ad).unwrap_err();
+        assert_eq!(e.code, crate::target::BAD, "{e:?}");
+        let ad = serde_json::json!({"type": "retarget", "target": {"bogus": 1}})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert!(retarget_spec(&ad).is_err());
+        println!("RETARGET_PARSE_OK");
+    }
+
+    #[test]
+    fn retarget_missing_and_bogus_are_typed_and_burst_continues() {
+        let actions = vec![
+            serde_json::json!({"type": "retarget"}),
+            serde_json::json!({"type": "retarget", "target": {"hwnd": 987654321}}),
+            serde_json::json!({"type": "wait", "ms": 1}),
+        ];
+        let payload = sc(&do_burst(&DoArgs::new(&actions)));
+        let results = payload["results"].as_array().expect("results");
+        assert_eq!(results[0]["ok"], Value::from(false), "{results:?}");
+        assert_eq!(
+            results[0]["code"],
+            Value::from(crate::target::BAD),
+            "{results:?}"
+        );
+        assert_eq!(results[1]["ok"], Value::from(false), "{results:?}");
+        assert_eq!(
+            results[1]["code"],
+            Value::from(crate::target::GONE),
+            "{results:?}"
+        );
+        assert_eq!(results[2]["ok"], Value::from(true), "{results:?}");
+        assert!(payload.get("target_locked").is_none(), "{payload}");
+        println!("RETARGET_REFUSAL_OK");
+    }
+
+    #[test]
+    fn retarget_poll_waits_then_refuses_typed() {
+        let started = Instant::now();
+        let actions = vec![serde_json::json!({
+            "type": "retarget", "target": {"hwnd": 987654321}, "timeout_ms": 150, "poll_ms": 30
+        })];
+        let payload = sc(&do_burst(&DoArgs::new(&actions)));
+        let elapsed = started.elapsed();
+        let r = &payload["results"][0];
+        assert_eq!(r["ok"], Value::from(false), "{r}");
+        assert_eq!(r["code"], Value::from(crate::target::GONE), "{r}");
+        assert!(
+            elapsed >= Duration::from_millis(130),
+            "polling retarget must wait for its timeout, took {elapsed:?}"
+        );
+        println!("RETARGET_POLL_OK elapsed_ms={}", elapsed.as_millis());
+    }
+
+    #[test]
+    fn retarget_locks_new_window_and_retires_previous_memo() {
+        let _g = crate::fixture::desktop();
+        let fx1 = crate::fixture::Fixture::private();
+        let fx2 = crate::fixture::Fixture::private();
+        let h1 = fx1.hwnd_i64();
+        let h2 = fx2.hwnd_i64();
+        let id_old = {
+            let (_m, id, _lease) =
+                crate::shot::read_model(fx1.hwnd(), crate::UIA_DEPTH_LIMIT, 0, None, None, None);
+            id
+        };
+        assert!(id_old > 0, "fixture walk must issue a snapshot id");
+        let actions = vec![
+            serde_json::json!({"type": "retarget", "target": {"hwnd": h2}}),
+            serde_json::json!({"type": "wait", "ms": 1}),
+        ];
+        let payload = sc(&do_burst(&DoArgs {
+            target: Some(serde_json::json!({"hwnd": h1})),
+            ..DoArgs::new(&actions)
+        }));
+        let r = &payload["results"][0];
+        assert_eq!(r["ok"], Value::from(true), "{r}");
+        assert_eq!(r["hwnd"], Value::from(h2), "{r}");
+        assert_eq!(r["previous_hwnd"], Value::from(h1), "{r}");
+        assert_eq!(r["changed"], Value::from(true), "{r}");
+        let sid = r["snapshot_id"].as_u64().expect("snapshot_id");
+        assert!(sid > 0, "{r}");
+        assert!(r["generation"].as_u64().unwrap_or(0) > 0, "{r}");
+        assert!(r["fps"].is_array(), "{r}");
+        assert_eq!(payload["target_locked"], Value::from(h2), "{payload}");
+        assert_eq!(payload["retargets"], Value::from(1), "{payload}");
+        let id_hit = {
+            let (_m2, id, _lease2) = crate::shot::read_model(
+                fx2.hwnd(),
+                crate::UIA_DEPTH_LIMIT,
+                0,
+                None,
+                None,
+                Some(sid),
+            );
+            id
+        };
+        assert_eq!(
+            id_hit, sid,
+            "fresh snapshot must be stored for the new window"
+        );
+        let id_rewalk = {
+            let (_m3, id, _lease3) = crate::shot::read_model(
+                fx1.hwnd(),
+                crate::UIA_DEPTH_LIMIT,
+                0,
+                None,
+                None,
+                Some(id_old),
+            );
+            id
+        };
+        assert_ne!(
+            id_rewalk, id_old,
+            "previous memo must be retired by retarget"
+        );
+        println!("RETARGET_LIVE_OK h1={h1} h2={h2} snapshot={sid}");
+    }
+
+    /// The latch is a burst-level gate: once a retarget fails, later element
+    /// waits and actions must refuse before they resolve a model or touch a
+    /// window. No fixture and no window is needed: a retarget to a
+    /// nonexistent hwnd is the failure, and a plain `wait` plus a second
+    /// `retarget` prove the allowlist still admits the retry path.
+    #[test]
+    fn failed_retarget_blocks_later_element_wait_and_action_fingerprints() {
+        let actions = vec![
+            serde_json::json!({"type": "retarget", "target": {"hwnd": 987654321}, "timeout_ms": 0, "poll_ms": 50}),
+            serde_json::json!({"type": "wait_for", "element": "name:OK", "state": "exists", "timeout_ms": 2000, "poll_ms": 50}),
+            serde_json::json!({"type": "invoke", "element": "name:OK"}),
+            serde_json::json!({"type": "wait", "ms": 1}),
+            serde_json::json!({"type": "retarget", "target": {"hwnd": 987654322}, "timeout_ms": 0, "poll_ms": 50}),
+        ];
+        let payload = sc(&do_burst(&DoArgs {
+            dry_run: true,
+            ..DoArgs::new(&actions)
+        }));
+        let results = payload["results"].as_array().expect("results");
+        assert_eq!(results.len(), 5, "{results:?}");
+        assert_eq!(results[0]["ok"], Value::from(false), "{results:?}");
+        assert_eq!(
+            results[0]["code"],
+            Value::from(crate::target::GONE),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[0]["retarget_failed"],
+            Value::from(true),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[0]["retarget_failed_index"],
+            Value::from(0),
+            "{results:?}"
+        );
+        assert_eq!(results[1]["ok"], Value::from(false), "{results:?}");
+        assert_eq!(
+            results[1]["code"],
+            Value::from("retarget_failed"),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[1]["retarget_failed"],
+            Value::from(true),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[1]["retarget_failed_index"],
+            Value::from(0),
+            "{results:?}"
+        );
+        assert_eq!(results[1]["satisfied"], Value::from(false), "{results:?}");
+        assert!(results[1]["satisfied_by"].is_null(), "{results:?}");
+        assert!(results[1].get("fp").is_none(), "{results:?}");
+        assert!(results[1].get("fp_matched").is_none(), "{results:?}");
+        assert!(results[1].get("element").is_none(), "{results:?}");
+        assert!(results[1].get("candidates").is_none(), "{results:?}");
+        assert_eq!(results[2]["ok"], Value::from(false), "{results:?}");
+        assert_eq!(
+            results[2]["code"],
+            Value::from("retarget_failed"),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[2]["retarget_failed_index"],
+            Value::from(0),
+            "{results:?}"
+        );
+        assert!(results[2].get("fp").is_none(), "{results:?}");
+        assert!(results[2].get("element").is_none(), "{results:?}");
+        assert!(results[2].get("candidates").is_none(), "{results:?}");
+        assert_eq!(results[3]["ok"], Value::from(true), "{results:?}");
+        assert_eq!(
+            results[3]["retarget_failed"],
+            Value::from(true),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[3]["retarget_failed_index"],
+            Value::from(0),
+            "{results:?}"
+        );
+        // A retry is still allowed while latched; its own failure becomes the
+        // new latch index, so the gate never hides the latest failure.
+        assert_eq!(results[4]["ok"], Value::from(false), "{results:?}");
+        assert_eq!(
+            results[4]["code"],
+            Value::from(crate::target::GONE),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[4]["retarget_failed_index"],
+            Value::from(4),
+            "{results:?}"
+        );
+        assert_eq!(payload["retarget_failed"], Value::from(true), "{payload}");
+        assert_eq!(
+            payload["retarget_failed_index"],
+            Value::from(4),
+            "{payload}"
+        );
+        assert!(payload.get("target_locked").is_none(), "{payload}");
+        // Policy control, pure: only the retry-capable verbs survive the latch.
+        assert!(retarget_allows("retarget"), "a retry must be admitted");
+        assert!(retarget_allows("wait"), "a plain wait must be admitted");
+        assert!(
+            !retarget_allows("wait_for"),
+            "an element wait must be blocked"
+        );
+        assert!(!retarget_allows("invoke"), "an action must be blocked");
+        println!("FAILED_RETARGET_FAILCLOSED_OK");
+    }
+
+    #[test]
+    fn clipboard_image_roundtrip_live_restores_owner_text() {
+        let _lock = clip_test_lock();
+        let _owner = ClipboardOwnerGuard(clip_snapshot_retry());
+        clip_write_retry("A");
+        let src = crate::cap::Img {
+            w: 3,
+            h: 2,
+            px: vec![
+                255, 0, 0, 0, 255, 0, 0, 0, 255, 10, 20, 30, 40, 50, 60, 70, 80, 90,
+            ],
+        };
+        let png = crate::cap::encode_png(&src).expect("source png");
+        let src_path = clip_image_tmp("roundtrip-src.png");
+        let out_path = clip_image_tmp("roundtrip-out.png");
+        std::fs::write(&src_path, &png).expect("write source png");
+        let _ = std::fs::remove_file(&out_path);
+        let actions = vec![
+            serde_json::json!({"type": "clipboard_set_image", "path": src_path.to_string_lossy()}),
+            serde_json::json!({"type": "clipboard_get_image", "out": out_path.to_string_lossy(), "overwrite": true}),
+        ];
+        let payload = do_burst_clip_retry(&DoArgs {
+            allow_clipboard: true,
+            restore_clipboard: true,
+            ..DoArgs::new(&actions)
+        });
+        let results = payload["results"].as_array().expect("results");
+        assert_eq!(results[0]["ok"], Value::from(true), "{results:?}");
+        assert_eq!(results[0]["width"], Value::from(3), "{results:?}");
+        assert_eq!(results[0]["height"], Value::from(2), "{results:?}");
+        assert_eq!(results[0]["format"], Value::from("png"), "{results:?}");
+        assert_eq!(
+            results[0]["sha256"],
+            Value::from(crate::cap::sha256_hex(&png)),
+            "{results:?}"
+        );
+        assert!(
+            results[0].get("text").is_none(),
+            "no pixel bytes in reply: {results:?}"
+        );
+        assert!(results[0].get("px").is_none(), "{results:?}");
+        assert_eq!(results[1]["ok"], Value::from(true), "{results:?}");
+        assert_eq!(results[1]["width"], Value::from(3), "{results:?}");
+        assert_eq!(results[1]["height"], Value::from(2), "{results:?}");
+        assert!(results[1].get("text").is_none(), "{results:?}");
+        let written = std::fs::read(&out_path).expect("get_image wrote the png");
+        assert_eq!(
+            results[1]["sha256"],
+            Value::from(crate::cap::sha256_hex(&written)),
+            "{results:?}"
+        );
+        let decoded = crate::cap::decode_png(&written).expect("decode written png");
+        assert_eq!(
+            decoded.px, src.px,
+            "clipboard image round trip must keep pixels"
+        );
+        assert_eq!(
+            payload["clipboard"]["previous"],
+            Value::from("text"),
+            "{payload}"
+        );
+        assert_eq!(
+            payload["clipboard"]["restores"],
+            Value::from(1),
+            "{payload}"
+        );
+        assert_eq!(
+            clip_get_retry(),
+            "A",
+            "restore verified: owner text must be back"
+        );
+        let _ = std::fs::remove_file(&src_path);
+        let _ = std::fs::remove_file(&out_path);
+        println!("CLIP_IMAGE_LIVE_OK");
+    }
+
+    #[test]
+    fn restore_clipboard_refuses_when_snapshot_incomplete_live() {
+        let _lock = clip_test_lock();
+        let owner_snap = clip_snapshot_retry();
+        let _owner = ClipboardOwnerGuard(owner_snap.clone());
+        use windows_sys::Win32::System::DataExchange::{
+            IsClipboardFormatAvailable, RegisterClipboardFormatW,
+        };
+        fn utf16_bytes(s: &str) -> Vec<u8> {
+            let mut out = Vec::new();
+            for u in s.encode_utf16().chain(std::iter::once(0)) {
+                out.extend_from_slice(&u.to_le_bytes());
+            }
+            out
+        }
+        fn seed_formats(formats: &[(u32, Vec<u8>)]) {
+            for _ in 0..10 {
+                if clipboard_set_formats(formats).is_ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("could not seed clipboard formats for test setup");
+        }
+        let custom_name: Vec<u16> = "HAND_TEST_EXTRA_FORMAT"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let custom = unsafe { RegisterClipboardFormatW(custom_name.as_ptr()) };
+        assert!(custom != 0, "custom clipboard format registration failed");
+        seed_formats(&[(CF_UNICODETEXT, utf16_bytes("A")), (custom, vec![9, 9, 9])]);
+        let snap = clipboard_snapshot().expect("snapshot of seeded clipboard");
+        assert!(
+            matches!(snap, ClipboardPrevious::Incomplete(_)),
+            "text beside an uncaptured format must snapshot incomplete, got {snap:?}"
+        );
+        let actions = vec![serde_json::json!({"type": "clipboard_set", "text": "B"})];
+        let payload = do_burst_clip_retry(&DoArgs {
+            allow_clipboard: true,
+            restore_clipboard: true,
+            ..DoArgs::new(&actions)
+        });
+        let r = &payload["results"][0];
+        assert_eq!(r["ok"], Value::from(false), "{r}");
+        assert_eq!(r["code"], Value::from("clipboard_restore_unsafe"), "{r}");
+        assert_eq!(
+            payload["clipboard"]["previous"],
+            Value::from("incomplete"),
+            "{payload}"
+        );
+        assert_eq!(payload["clipboard"]["writes"], Value::from(0), "{payload}");
+        assert_eq!(
+            payload["clipboard"]["restores"],
+            Value::from(0),
+            "{payload}"
+        );
+        assert_eq!(
+            clip_get_retry(),
+            "A",
+            "refused write must leave owner text untouched"
+        );
+        assert_ne!(
+            unsafe { IsClipboardFormatAvailable(custom) },
+            0,
+            "refused write must leave the extra format untouched"
+        );
+        seed_formats(&[(CF_UNICODETEXT, utf16_bytes("A")), (CF_DIB, vec![0u8; 10])]);
+        let payload = do_burst_clip_retry(&DoArgs {
+            allow_clipboard: true,
+            restore_clipboard: true,
+            ..DoArgs::new(&actions)
+        });
+        let r = &payload["results"][0];
+        assert_eq!(r["code"], Value::from("clipboard_restore_unsafe"), "{r}");
+        assert_eq!(
+            payload["clipboard"]["previous"],
+            Value::from("incomplete"),
+            "{payload}"
+        );
+        assert_eq!(
+            clip_get_retry(),
+            "A",
+            "tiny-DIB refusal must leave owner text untouched"
+        );
+        seed_formats(&[(CF_UNICODETEXT, utf16_bytes("A")), (custom, vec![9, 9, 9])]);
+        let payload = do_burst_clip_retry(&DoArgs {
+            allow_clipboard: true,
+            restore_clipboard: false,
+            ..DoArgs::new(&actions)
+        });
+        let r = &payload["results"][0];
+        assert_eq!(r["ok"], Value::from(true), "{r}");
+        assert_eq!(
+            payload["clipboard"]["previous"],
+            Value::from("incomplete"),
+            "{payload}"
+        );
+        assert_eq!(payload["clipboard"]["writes"], Value::from(1), "{payload}");
+        assert_eq!(
+            payload["clipboard"]["restores"],
+            Value::from(0),
+            "{payload}"
+        );
+        assert_eq!(clip_get_retry(), "B");
+        clip_restore_best_effort(&owner_snap);
+        println!("CLIP_RESTORE_UNSAFE_OK");
+    }
+
+    #[test]
+    fn clipboard_previous_none_when_never_observed_and_empty_when_observed_empty() {
+        let dry = sc(&do_burst(&DoArgs {
+            allow_clipboard: true,
+            ..DoArgs::dry(&[serde_json::json!({"type": "clipboard_set", "text": "X"})])
+        }));
+        assert_eq!(dry["clipboard"]["previous"], Value::from("none"), "{dry}");
+        assert_eq!(dry["clipboard"]["writes"], Value::from(0), "{dry}");
+        let read_only = sc(&do_burst(&DoArgs::new(&[
+            serde_json::json!({"type": "wait", "ms": 1}),
+        ])));
+        assert_eq!(
+            read_only["clipboard"]["previous"],
+            Value::from("none"),
+            "{read_only}"
+        );
+        let _lock = clip_test_lock();
+        let _owner = ClipboardOwnerGuard(clip_snapshot_retry());
+        let mut cleared = false;
+        for _ in 0..10 {
+            if clipboard_clear().is_ok() {
+                cleared = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(cleared, "could not clear the clipboard for test setup");
+        let payload = do_burst_clip_retry(&DoArgs {
+            allow_clipboard: true,
+            restore_clipboard: true,
+            ..DoArgs::new(&[serde_json::json!({"type": "clipboard_set", "text": "X"})])
+        });
+        assert_eq!(payload["results"][0]["ok"], Value::from(true), "{payload}");
+        assert_eq!(
+            payload["clipboard"]["previous"],
+            Value::from("empty"),
+            "{payload}"
+        );
+        assert_eq!(
+            payload["clipboard"]["restores"],
+            Value::from(1),
+            "{payload}"
+        );
+        println!("CLIP_PREVIOUS_NONE_VS_EMPTY_OK");
     }
 }

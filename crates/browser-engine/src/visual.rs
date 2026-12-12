@@ -73,7 +73,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use crate::browser::Browser;
+use crate::browser::{backend_name, Browser};
 use crate::capture::{self, Clip, Options};
 use crate::tools::{ToolCode, ToolErr, ToolReason};
 
@@ -905,6 +905,36 @@ fn scratch_background_unsupported(detail: &str) -> ToolErr {
     )
 }
 
+// Fail-closed: only owned Chromium has proven file:// scratch access; other engines are unknown/unmeasured there.
+fn file_access_refusal(backend: &str) -> Option<ToolErr> {
+    match backend {
+        "chromium" => None,
+        _ => Some(ToolErr::typed(
+            format!(
+                "visual: file_access_unsupported: visual compare on backend '{backend}' needs \
+                 --allow-file-access for the file:// scratch page (attach engine unknown/unmeasured); \
+                 hand will not enable that flag implicitly"
+            ),
+            json!({"code": ToolCode::CapabilityGated.as_str(),
+                   "reason": ToolReason::Rejected.as_str(), "tool": "visual",
+                   "backend": backend}),
+        )),
+    }
+}
+
+/// The capability gate for EVERY compare path. It runs before any write,
+/// on the update path too: update:true must never overwrite a baseline
+/// the gate rejects. The gate ignores update by construction.
+fn visual_compare_refusal(backend: &str, _update: bool) -> Option<ToolErr> {
+    file_access_refusal(backend)
+}
+
+/// scratchBackground is claimed only when a background scratch target was
+/// actually created and accepted by the engine on this path.
+fn scratch_background_claim(background_accepted: bool) -> bool {
+    background_accepted
+}
+
 /// Test-only hook (never set in production): pretend the engine rejected
 /// `background:true`, so the refusal path can be exercised without an engine
 /// that actually rejects it. The target is NOT created in that case.
@@ -1104,6 +1134,9 @@ pub async fn png_diff(
     current: &[u8],
     opts: &DiffOpts,
 ) -> Result<PixelDiff, ToolErr> {
+    if let Some(refusal) = file_access_refusal(&backend_name()) {
+        return Err(refusal);
+    }
     let dir =
         tempfile::tempdir().map_err(|e| ToolErr::fallback(format!("visual: scratch dir: {e}")))?;
     let page = dir.path().join("diff.html");
@@ -1130,6 +1163,8 @@ pub async fn png_diff(
             )))
         }
     };
+    // createTarget accepted background:true above; the rejection paths returned early.
+    let background_accepted = true;
     let tid = created
         .get("targetId")
         .and_then(|v| v.as_str())
@@ -1266,7 +1301,7 @@ pub async fn png_diff(
             masked_pixels: 0,
             mask_rects_applied: Vec::new(),
             mask_rects_dropped: 0,
-            scratch_background: true,
+            scratch_background: scratch_background_claim(background_accepted),
         });
     }
     let num = |k: &str| v.get(k).and_then(|n| n.as_i64()).unwrap_or(0);
@@ -1291,7 +1326,7 @@ pub async fn png_diff(
             .cloned()
             .unwrap_or_default(),
         mask_rects_dropped: num("maskRectsDropped"),
-        scratch_background: true,
+        scratch_background: scratch_background_claim(background_accepted),
     })
 }
 
@@ -1318,6 +1353,9 @@ fn aa_warning(ignored_pixels: i64, ignored_clusters: i64) -> Option<String> {
 
 pub async fn compare(browser: &Browser, name: &str, opts: &DiffOpts) -> Result<Value, ToolErr> {
     let safe = sanitise_name(name).map_err(ToolErr::fallback)?;
+    if let Some(refusal) = visual_compare_refusal(&backend_name(), opts.update) {
+        return Err(refusal);
+    }
     let base = baseline_path(&safe);
     if !base.is_file() {
         return Err(ToolErr::fallback(format!(
@@ -1377,7 +1415,7 @@ pub async fn compare(browser: &Browser, name: &str, opts: &DiffOpts) -> Result<V
             "environment": {"match": true, "baseline": current_env.to_json(),
                             "current": current_env.to_json()},
             "warning": Value::Null,
-            "scratchBackground": true,
+            "scratchBackground": scratch_background_claim(false),
         }));
     }
 
@@ -1624,5 +1662,50 @@ mod tests {
             ..DiffOpts::default()
         };
         assert!(harness_html("AAA", "BBB", &off).contains("\"antialias\":false"));
+    }
+
+    #[test]
+    fn compare_gate_refuses_every_path_on_unproven_backend() {
+        for update in [false, true] {
+            let refusal = visual_compare_refusal("obscura", update)
+                .expect("obscura compare must refuse on both paths");
+            let prose = refusal.prose();
+            assert!(
+                prose.contains("file_access_unsupported"),
+                "update path must hit the same gate: {prose}"
+            );
+        }
+        assert!(visual_compare_refusal("chromium", false).is_none());
+        assert!(visual_compare_refusal("chromium", true).is_none());
+    }
+
+    #[test]
+    fn scratch_background_claim_requires_an_accepted_background_target() {
+        assert!(
+            !scratch_background_claim(false),
+            "no background target created (e.g. the update path) may not claim it"
+        );
+        assert!(
+            scratch_background_claim(true),
+            "an accepted background target may claim it"
+        );
+    }
+
+    #[test]
+    fn file_access_refusal_is_none_only_for_chromium() {
+        assert!(
+            file_access_refusal("chromium").is_none(),
+            "owned chromium proceeds"
+        );
+        for backend in ["obscura", "external-cdp", "unknown-engine"] {
+            let refusal = file_access_refusal(backend).expect("non-chromium refused");
+            let prose = refusal.prose();
+            assert!(prose.contains("--allow-file-access"), "{prose}");
+            assert!(prose.contains(backend), "{prose}");
+            assert!(
+                prose.contains("will not enable that flag implicitly"),
+                "{prose}"
+            );
+        }
     }
 }

@@ -71,6 +71,7 @@ pub fn list() -> Value {
                     "properties": {"ref": {"type": "string"}, "role": {"type": "string"},
                         "name": {"type": "string"}, "tag": {"type": "string"},
                         "disabled": {"type": "boolean"}, "value": {"type": "string"},
+                        "selector": {"type": "string"},
                         "box": {"type": "object", "description": "top-level viewport CSS pixels; x/y are not screenshot clip page space",
                             "properties": {"x": {"type": "number", "description": "viewport CSS x"}, "y": {"type": "number", "description": "viewport CSS y"}, "w": {"type": "number"}, "h": {"type": "number"}},
                             "required": ["x", "y", "w", "h"], "additionalProperties": false}},
@@ -89,7 +90,9 @@ pub fn list() -> Value {
         {"name": "screenshot", "title": "Screenshot",
          "description": "PNG screenshot of the active page (unavailable with GLADIUS_BACKEND_CAPS=dom-only: no rendering pipeline). Optional path: an ABSOLUTE filesystem path the decoded PNG is also written to (missing parent directories are created; a failed write is a typed error, never a silent success). There is no allowlisted screenshot root: only absolute paths are accepted, and a relative path is rejected. When path is absent the reply shape is unchanged. deterministic:true pins the capture: device metrics fixed (current viewport, or width/height; deviceScaleFactor 1, mobile false) and restored afterwards, prefers-reduced-motion:reduce while the capture runs, cleared back to the engine/host default afterwards (a host that asks for reduced motion reports reduce again, so the guarantee is unchanged-from-baseline; reducedMotionEmulated reports whether the emulation was applied at all, and the freeze stylesheet is what stops CSS animation), a temporary style element freezing animation/transition/caret-color/scrollbars, applied by a walk that reaches the main document, every same-process descendant frame and every OPEN shadow root, and that pauses WAAPI animations, SVG SMIL timelines and media playback (each pinned to its start, because a pause at a wall-clock position is not reproducible); a realm the walk cannot reach is named in freeze.skipped, then `document.fonts.status === 'loaded'` plus every `FontFace` reaching `loaded` or `error` (a face still loading at the budget is counted in `fontsPending` and named in `settleTimeouts`), every img complete and two animation-frame ticks before Page.captureScreenshot({format:png, fromSurface:true, captureBeyondViewport for full page}). The reply then carries viewport, deviceScaleFactor, url, byte length, a cheap content checksum, reducedMotionEmulated, settled, settleTimeouts, fontsPending, freezeMode and freeze. deterministic pins the capture so two captures of the same page in the same engine produce the same PNG bytes; the scope of the freeze is the main document, same-process frames, open shadow roots, CSS animation, WAAPI, SMIL and media (see freeze). Canvas, WebGL, video frames and cross-process iframes are sampled, not frozen. Everything rides CDP: no OS cursor, no OS keyboard, no window, no foreground tab. Scope: element= (a CSS selector or an @eN ref from browser_snapshot) captures exactly that element's border box, and clip={x,y,width,height} captures a page-coordinate region (the same space browser_layout's box reports); both ride Page.captureScreenshot's clip, so the pixel size is the box size at deviceScaleFactor 1, and an element with no layout box (display:none, detached) is a typed not_actionable/hidden refusal rather than an empty image. An unknown ref is a typed stale_ref. fullPage and clip together are refused. format=png (default)|jpeg|webp sets the encoding and the reply's mimeType; quality=0-100 applies to jpeg/webp only and is refused with png instead of being silently ignored. The default capture (no element, no clip, no format) is byte-for-byte the historic PNG.",
          "inputSchema": {"type": "object", "properties": {
-             "fullPage": {"type": "boolean"}, "path": {"type": "string"},
+             "fullPage": {"type": "boolean"}, "path": {"type": "string"}, "out": {"type": "string"},
+             "purpose": {"type": "string", "enum": ["view", "proof"]},
+             "max_px": {"type": "integer", "minimum": 1, "maximum": 8192},
              "deterministic": {"type": "boolean"},
              "width": {"type": "integer"}, "height": {"type": "integer"},
              "element": {"type": "string", "description": "CSS selector or @eN ref: capture that element's box"},
@@ -111,7 +114,8 @@ pub fn list() -> Value {
                 "element": {"type": "string"}, "clip": {"type": "object"},
                 "viewport": {"type": "object"}, "deviceScaleFactor": {"type": "number"},
                 "size": {"type": "object", "properties": {"width": {"type": "integer"}, "height": {"type": "integer"}}, "required": ["width", "height"]},
-                "url": {"type": "string"}, "checksum": {"type": "string"}, "stability": {"type": "object"},
+                "url": {"type": "string"}, "checksum": {"type": "string"}, "sha256": {"type": "string"},
+                "purpose": {"type": "string"}, "max_px": {"type": "integer", "minimum": 0}, "stability": {"type": "object"},
                 "reducedMotionEmulated": {"type": "boolean"},
                 "settled": {"type": "boolean"}, "settleTimeouts": {"type": "array"},
                 "freeze": {"type": "object"}, "freezeMode": {"type": "string"},
@@ -367,10 +371,16 @@ pub fn list() -> Value {
              "required": ["elements", "overlaps", "viewport"], "additionalProperties": false},
           "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}));
         tools.insert(at + 2, json!({"name": "visual", "title": "Visual Baselines",
-          "description": "Deterministic visual-regression baselines under GLADIUS_VISUAL_DIR (default %LOCALAPPDATA%/gladius/visual on Windows, never the caller's cwd), names sanitised to [A-Za-z0-9._-]. The store is capped at 500 baselines and 500 .diff.png by-products (GLADIUS_VISUAL_CAP overrides both): a save at the cap is a typed refusal naming `visual delete` and GLADIUS_VISUAL_CAP, never a silent eviction, while overwriting a stored baseline is always allowed; .diff.png files are the only by-products aged out automatically (oldest first) and `list` reports dir, count, cap and diffCount. action save captures a deterministic PNG named <name> plus <name>.meta.json (browser, viewport, deviceScaleFactor, url, checksum, createdAt). frame=<CDP frameId> from targets scopes a save/compare capture to that iframe's box and reports the clip used; refs are main-frame only and the main frame is captured when frame is absent. compare captures the same deterministic shot and diffs it against the baseline in a scratch headless target created with background:true (the engine decodes both PNGs onto a canvas - no new runtime dependency), returning two separate verdicts plus the numbers: pixelsIdentical (checksum == baselineChecksum, a fact about the bytes, never a judgement) and passWithinTolerance (the whole predicate: no size mismatch, diffPixels/maxDiffPixels, ratio/maxDiffRatio, ignoredPixels when allowIgnoredAA is off, and environment.match when requireEnvironmentMatch is on). pass is an ALIAS of passWithinTolerance, always equal to it, kept for 0.7.x clients; it means 'the diff is within the requested tolerance', never 'the images are the same'. Also returned: diffPixels, totalPixels, ratio, bbox, maxChannelDelta, baselinePath, diffPath and environment {match, known, unknownAxes, baseline, current}; the environment compares browser major AND full version, viewport, deviceScaleFactor, platform, user agent, colour scheme, forced colours, contrast and reduced-motion preferences, the installed-font fingerprint and the scrollbar width - all read live - and any mismatch adds a baseline_environment_mismatch warning (not a failure unless requireEnvironmentMatch:true), while an axis a 0.7.x sidecar does not record is named in unknownAxes and reported as baseline_environment_unknown_axes, never as a silent match. Anti-aliasing is subtracted by a deterministic rule - a candidate whose 3x3 luminance neighbourhood has >=32 levels of contrast in BOTH images is suppressed when its 4-connected component is no larger than minDiffCluster (default 2) - and that subtraction does NOT pass by default: allowIgnoredAA:true is the explicit opt-in that re-admits it, and the warning always names the count and the flag. The threshold is never raised for tolerance. antialias (default true) and includeAA (default false) are inverses. threshold is a per-channel fraction of the 0-255 range (default 0.1), maxDiffPixels/maxDiffRatio set the pass bar (default 0/0), maskRects skip regions and are metered (maskRectsApplied echoes the clipped rects, maskedPixels counts their union, maskCoverageRatio is that over totalPixels, a rect that clips away is named mask_rect_dropped and coverage over 10% warns mask_coverage); update:true rewrites the baseline and its sidecar; list and delete manage them. compare opens and closes one scratch target on the connected engine, always created with background:true so it never activates (on an external attach that is a real extra tab for a moment); an engine that refuses a background target is refused with a typed scratch_background_unsupported error, never retried in the foreground. Headless + CDP only: no OS input, no window.",
+          "description": "Deterministic visual-regression baselines under GLADIUS_VISUAL_DIR (default %LOCALAPPDATA%/gladius/visual on Windows, never the caller's cwd), names sanitised to [A-Za-z0-9._-]. The store is capped at 500 baselines and 500 .diff.png by-products (GLADIUS_VISUAL_CAP overrides both): a save at the cap is a typed refusal naming `visual delete` and GLADIUS_VISUAL_CAP, never a silent eviction, while overwriting a stored baseline is always allowed; .diff.png files are the only by-products aged out automatically (oldest first) and `list` reports dir, count, cap and diffCount. action save captures a deterministic PNG named <name> plus <name>.meta.json (browser, viewport, deviceScaleFactor, url, checksum, createdAt). frame=<CDP frameId> from targets scopes a save/compare capture to that iframe's box and reports the clip used; refs are main-frame only and the main frame is captured when frame is absent. element= (a CSS selector, an AX selector form, or an @eN ref) captures exactly that element's border box for save/compare, and clip={x,y,width,height} captures exactly that page-coordinate region (CSS px from the document origin, the same space element boxes report); the reply echoes element and the clip used. element and clip are two framings of one capture and are refused together, each is refused together with fullPage:true, and clip is refused together with frame= (a clip is already in main-frame page coordinates, so it cannot also scope to a frame); an @eN ref together with frame= is refused by name (refs are main-frame only - with frame= use a CSS or AX selector, which resolves inside that frame and maps to the main page clip). A hidden, detached or box-less element is a typed not_actionable/hidden refusal, an unknown ref a typed stale_ref, and a missing element a typed invalid_target/not_found - a region is never silently widened to the full page. element/clip are refused on list/delete, where they would mean nothing. compare captures the same deterministic shot and diffs it against the baseline in a scratch headless target created with background:true (the engine decodes both PNGs onto a canvas - no new runtime dependency), returning two separate verdicts plus the numbers: pixelsIdentical (checksum == baselineChecksum, a fact about the bytes, never a judgement) and passWithinTolerance (the whole predicate: no size mismatch, diffPixels/maxDiffPixels, ratio/maxDiffRatio, ignoredPixels when allowIgnoredAA is off, and environment.match when requireEnvironmentMatch is on). pass is an ALIAS of passWithinTolerance, always equal to it, kept for 0.7.x clients; it means 'the diff is within the requested tolerance', never 'the images are the same'. Also returned: diffPixels, totalPixels, ratio, bbox, maxChannelDelta, baselinePath, diffPath and environment {match, known, unknownAxes, baseline, current}; the environment compares browser major AND full version, viewport, deviceScaleFactor, platform, user agent, colour scheme, forced colours, contrast and reduced-motion preferences, the installed-font fingerprint and the scrollbar width - all read live - and any mismatch adds a baseline_environment_mismatch warning (not a failure unless requireEnvironmentMatch:true), while an axis a 0.7.x sidecar does not record is named in unknownAxes and reported as baseline_environment_unknown_axes, never as a silent match. Anti-aliasing is subtracted by a deterministic rule - a candidate whose 3x3 luminance neighbourhood has >=32 levels of contrast in BOTH images is suppressed when its 4-connected component is no larger than minDiffCluster (default 2) - and that subtraction does NOT pass by default: allowIgnoredAA:true is the explicit opt-in that re-admits it, and the warning always names the count and the flag. The threshold is never raised for tolerance. antialias (default true) and includeAA (default false) are inverses. threshold is a per-channel fraction of the 0-255 range (default 0.1), maxDiffPixels/maxDiffRatio set the pass bar (default 0/0), maskRects skip regions and are metered (maskRectsApplied echoes the clipped rects, maskedPixels counts their union, maskCoverageRatio is that over totalPixels, a rect that clips away is named mask_rect_dropped and coverage over 10% warns mask_coverage); update:true rewrites the baseline and its sidecar; list and delete manage them. compare opens and closes one scratch target on the connected engine, always created with background:true so it never activates (on an external attach that is a real extra tab for a moment); an engine that refuses a background target is refused with a typed scratch_background_unsupported error, never retried in the foreground. Headless + CDP only: no OS input, no window.",
           "inputSchema": {"type": "object", "properties": {
               "action": {"type": "string", "enum": ["save", "compare", "list", "delete"]},
               "name": {"type": "string"}, "fullPage": {"type": "boolean"},
+              "element": {"type": "string", "description": "CSS selector, AX selector form, or @eN ref (main frame only): capture that element's border box on save/compare"},
+              "clip": {"type": "object", "description": "page-coordinate region to capture on save/compare",
+                  "properties": {"x": {"type": "number"}, "y": {"type": "number"},
+                      "width": {"type": "number", "exclusiveMinimum": 0},
+                      "height": {"type": "number", "exclusiveMinimum": 0}},
+                  "required": ["x", "y", "width", "height"], "additionalProperties": false},
                "frame": {"type": "string"},
               "threshold": {"type": "number"}, "maxDiffPixels": {"type": "integer"},
               "maxDiffRatio": {"type": "number"},
@@ -413,7 +423,8 @@ pub fn list() -> Value {
                  "sizeMismatch": {"type": "boolean"}, "size": {"type": "object"},
                  "threshold": {"type": "number"}, "maxDiffPixels": {"type": "integer"},
                  "maxDiffRatio": {"type": "number"}, "fullPage": {"type": "boolean"},
-                  "frame": {"type": "string"}, "clip": {"type": "object"}},
+                  "frame": {"type": "string"}, "clip": {"type": "object"},
+                 "element": {"type": "string"}},
              "required": ["ok", "action"], "additionalProperties": false},
           "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}}));
         tools.insert(at + 3, json!({"name": "drag", "title": "Drag",
@@ -481,6 +492,8 @@ pub fn list() -> Value {
                                "args": {"type": "object"}},
                 "required": ["tool"], "additionalProperties": false}},
             "continueOnError": {"type": "boolean"},
+            "result_mode": {"type": "string", "enum": ["full", "summary"]},
+            "out": {"type": "string"},
             "timeoutMs": {"type": "integer", "minimum": 1, "maximum": 120000}},
             "required": ["steps"], "additionalProperties": false},
         "outputSchema": {"type": "object", "properties": {
@@ -488,8 +501,12 @@ pub fn list() -> Value {
             "steps": {"type": "array", "items": {"type": "object", "properties": {
                 "index": {"type": "integer"}, "tool": {"type": "string"},
                 "status": {"type": "string"}, "ms": {"type": "integer", "minimum": 0},
+                "ok": {"type": "boolean"}, "verdict": {}, "counts": {"type": "object"},
+                "hash": {"type": "string"},
                 "result": {"type": "object"}, "error": {}},
                 "required": ["index", "tool", "status", "ms"], "additionalProperties": false}},
+            "result_mode": {"type": "string"},
+            "out": {"type": "object", "properties": {"path": {"type": "string"}, "sha256": {"type": "string"}, "bytes": {"type": "integer", "minimum": 0}}, "required": ["path", "sha256", "bytes"]},
             "failed": {"type": "integer", "minimum": 0},
             "assertions": {"type": "object", "properties": {
                 "passed": {"type": "integer", "minimum": 0},
@@ -1243,6 +1260,9 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 &[
                     "fullPage",
                     "path",
+                    "out",
+                    "purpose",
+                    "max_px",
                     "deterministic",
                     "width",
                     "height",
@@ -1279,7 +1299,43 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 .get("fullPage")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let path = args.get("path").and_then(|v| v.as_str());
+            let path_arg = args.get("path").and_then(|v| v.as_str());
+            let out_arg = args.get("out").and_then(|v| v.as_str());
+            if path_arg.is_some() && out_arg.is_some() {
+                return ToolErr::typed(
+                    "screenshot: pass 'path' or 'out', not both".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "out"}),
+                )
+                .envelope();
+            }
+            let path = path_arg.or(out_arg);
+            let purpose = match args.get("purpose") {
+                None => None,
+                Some(v) => match v.as_str() {
+                    Some(p @ ("view" | "proof")) => Some(p),
+                    _ => {
+                        return ToolErr::typed(
+                            "screenshot: 'purpose' must be 'view' or 'proof'".to_string(),
+                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "purpose"}),
+                        )
+                        .envelope()
+                    }
+                },
+            };
+            let max_px_arg = match args.get("max_px") {
+                None => None,
+                Some(v) => match v.as_i64() {
+                    Some(n) if (1..=8192).contains(&n) => Some(n),
+                    _ => {
+                        return ToolErr::typed(
+                            "screenshot: 'max_px' must be an integer 1..8192".to_string(),
+                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "max_px"}),
+                        )
+                        .envelope()
+                    }
+                },
+            };
+            let max_px = max_px_arg.or(if purpose == Some("view") { Some(1024) } else { None });
             let deterministic = args
                 .get("deterministic")
                 .and_then(|v| v.as_bool())
@@ -1381,6 +1437,8 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 wait_for_stable,
                 force,
                 scale,
+                max_px,
+                purpose,
             )
             .await
         }
@@ -3115,6 +3173,11 @@ fn node_json(it: &Value) -> Value {
         "disabled": it.get("disabled").and_then(|x| x.as_bool()).unwrap_or(false),
         "value": it.get("value").and_then(|x| x.as_str()).unwrap_or(""),
     });
+    if let Some(selector) = it.get("selector").and_then(|x| x.as_str()) {
+        if !selector.is_empty() {
+            node["selector"] = json!(selector);
+        }
+    }
     if let Some(box_value) = it.get("box").filter(|b| b.is_object()) {
         node["box"] = box_value.clone();
     }
@@ -3541,6 +3604,31 @@ async fn tool_snapshot_legacy(
     const ac = String((el.getAttribute && el.getAttribute("autocomplete")) || el.autocomplete || "");
     return ac.toLowerCase().split(/\s+/).filter(Boolean).some((tok) => SENS_AUTOCOMPLETE.has(tok));
   };
+  const cssPath = (el) => {
+    try {
+      if (el.id) {
+        const esc = (window.CSS && CSS.escape) ? CSS.escape(el.id) : String(el.id).replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+        try { if (document.querySelectorAll('#' + esc).length === 1) return '#' + esc; } catch (e) {}
+      }
+      const parts = [];
+      let cur = el;
+      while (cur && cur.nodeType === 1) {
+        let seg = (cur.tagName || "").toLowerCase();
+        let parent = cur.parentElement || null;
+        if (!parent) { try { const rn = cur.getRootNode && cur.getRootNode(); parent = (rn && rn.host) || null; } catch (e) {} }
+        try {
+          if (parent && parent.children) {
+            const sibs = Array.prototype.filter.call(parent.children, (n) => n.tagName === cur.tagName);
+            if (sibs.length > 1) seg += ":nth-of-type(" + (Array.prototype.indexOf.call(sibs, cur) + 1) + ")";
+          }
+        } catch (e) {}
+        parts.unshift(seg);
+        if (cur.tagName === "HTML") break;
+        cur = parent;
+      }
+      return parts.join(" > ");
+    } catch (e) { return ""; }
+  };
   const cands = Array.from(document.querySelectorAll("a,button,input,select,textarea,[role],[tabindex],[onclick],[onmouseover]"));
   const seen = new Set(); const items = []; let n = 0;
   for (const el of cands) {
@@ -3576,7 +3664,7 @@ async fn tool_snapshot_legacy(
     n++;
     const ref = "e" + (base + n);
     try { el.dataset.gladiusRef = ref; } catch (e) {}
-    items.push({ref: ref, role: role, name: name, value: value,
+    items.push({ref: ref, role: role, name: name, value: value, selector: cssPath(el),
                 tag: (el.tagName || "").toLowerCase(), disabled: !!el.disabled});
   }
   return {url: location.href, title: document.title, items: items};
@@ -3680,7 +3768,32 @@ const ENRICH_FN: &str = r#"function(...rest) {
     let enm = ""; try { enm = el.name || ""; } catch (e) {}
     let selText = "";
     try { if (tag === "select" && el.options && el.selectedIndex >= 0) { const o = el.options[el.selectedIndex]; selText = (o && (o.text || o.textContent)) || ""; } } catch (e) {}
-    return {tag: tag, disabled: !!el.disabled, value: rawVal.slice(0, 60), fullVal: rawVal, sens: sens, ph: String(ph || ""), eid: String(eid || ""), enm: String(enm || ""), selText: String(selText || ""), ty: String(ty || "").slice(0, 20)};
+    const cssPath = (el) => {
+    try {
+      if (el.id) {
+        const esc = (window.CSS && CSS.escape) ? CSS.escape(el.id) : String(el.id).replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+        try { if (document.querySelectorAll('#' + esc).length === 1) return '#' + esc; } catch (e) {}
+      }
+      const parts = [];
+      let cur = el;
+      while (cur && cur.nodeType === 1) {
+        let seg = (cur.tagName || "").toLowerCase();
+        let parent = cur.parentElement || null;
+        if (!parent) { try { const rn = cur.getRootNode && cur.getRootNode(); parent = (rn && rn.host) || null; } catch (e) {} }
+        try {
+          if (parent && parent.children) {
+            const sibs = Array.prototype.filter.call(parent.children, (n) => n.tagName === cur.tagName);
+            if (sibs.length > 1) seg += ":nth-of-type(" + (Array.prototype.indexOf.call(sibs, cur) + 1) + ")";
+          }
+        } catch (e) {}
+        parts.unshift(seg);
+        if (cur.tagName === "HTML") break;
+        cur = parent;
+      }
+      return parts.join(" > ");
+    } catch (e) { return ""; }
+  };
+    return {tag: tag, disabled: !!el.disabled, value: rawVal.slice(0, 60), fullVal: rawVal, sens: sens, ph: String(ph || ""), eid: String(eid || ""), enm: String(enm || ""), selText: String(selText || ""), ty: String(ty || "").slice(0, 20), selector: cssPath(el)};
   });
 }"#;
 
@@ -4071,6 +4184,154 @@ mod tests {
         );
     }
 
+    #[test]
+    fn visual_schema_publishes_element_and_clip_region_inputs() {
+        let tools = list();
+        let visual = tools["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .find(|t| t["name"] == "visual")
+            .expect("visual tool");
+        let props = &visual["inputSchema"]["properties"];
+        assert_eq!(props["element"]["type"], "string", "{visual}");
+        assert_eq!(props["clip"]["type"], "object", "{visual}");
+        assert_eq!(
+            props["clip"]["required"],
+            json!(["x", "y", "width", "height"]),
+            "{visual}"
+        );
+        assert_eq!(
+            props["clip"]["properties"]["width"]["exclusiveMinimum"], 0,
+            "{visual}"
+        );
+        assert_eq!(
+            props["clip"]["properties"]["height"]["exclusiveMinimum"], 0,
+            "{visual}"
+        );
+        let out = &visual["outputSchema"]["properties"];
+        assert_eq!(out["element"]["type"], "string", "{visual}");
+        assert_eq!(out["clip"]["type"], "object", "{visual}");
+        let desc = visual["description"].as_str().expect("description");
+        assert!(
+            desc.contains("element="),
+            "description names element=: {desc}"
+        );
+        assert!(
+            desc.contains("clip={x,y,width,height}"),
+            "description names clip=: {desc}"
+        );
+        assert!(
+            desc.contains("never silently widened"),
+            "description forbids widening: {desc}"
+        );
+    }
+
+    #[test]
+    fn visual_region_combinations_are_refused_not_widened() {
+        use super::visual_region_validate as v;
+        assert!(v("save", Some("#demo-canvas"), false, false, None).is_ok());
+        assert!(v("compare", Some("@e3"), false, false, None).is_ok());
+        assert!(v("save", None, true, false, None).is_ok());
+        assert!(v("save", None, false, true, None).is_ok());
+        assert!(v("save", None, false, false, Some("F1")).is_ok());
+        assert!(v("compare", Some("#demo-canvas"), false, false, Some("F1")).is_ok());
+        type Case = (
+            &'static str,
+            Option<&'static str>,
+            bool,
+            bool,
+            Option<&'static str>,
+            &'static str,
+        );
+        let cases: Vec<Case> = vec![
+            ("save", Some("#demo-canvas"), true, false, None, "clip"),
+            ("save", Some("#demo-canvas"), false, true, None, "fullPage"),
+            ("compare", None, true, true, None, "fullPage"),
+            ("compare", None, true, false, Some("F1"), "frame"),
+            ("save", None, false, true, Some("F1"), "frame"),
+            ("compare", Some("@e3"), false, false, Some("F1"), "frame"),
+            ("list", Some("#demo-canvas"), false, false, None, "element"),
+            ("delete", None, true, false, None, "clip"),
+            ("save", Some("  "), false, false, None, "element"),
+        ];
+        for (action, element, clip, full, fid, arg) in cases {
+            let err = v(action, element, clip, full, fid).unwrap_err();
+            assert_eq!(
+                err.sc["code"], "invalid_args",
+                "{action} {element:?} clip={clip} full={full} fid={fid:?}: {}",
+                err.sc
+            );
+            assert_eq!(
+                err.sc["arg"], arg,
+                "{action} {element:?} clip={clip} full={full} fid={fid:?}: {}",
+                err.sc
+            );
+            assert_eq!(err.sc["tool"], "visual", "{}", err.sc);
+        }
+    }
+
+    #[test]
+    fn visual_clip_arg_parses_page_region_and_refuses_bad_shapes() {
+        use super::visual_clip_arg;
+        let clip =
+            visual_clip_arg(&json!({"clip": {"x": 10, "y": 20.5, "width": 300, "height": 150}}))
+                .expect("valid clip")
+                .expect("clip present");
+        assert_eq!(
+            (clip.x, clip.y, clip.width, clip.height),
+            (10.0, 20.5, 300.0, 150.0)
+        );
+        assert!(visual_clip_arg(&json!({})).expect("absent").is_none());
+        for bad in [
+            json!({"clip": {"x": 10, "y": 20, "width": 300}}),
+            json!({"clip": {"x": 10, "y": 20, "width": 0, "height": 150}}),
+            json!({"clip": {"x": "10", "y": 20, "width": 300, "height": 150}}),
+        ] {
+            let err = visual_clip_arg(&bad).unwrap_err();
+            assert_eq!(err.sc["code"], "invalid_args", "{bad}: {}", err.sc);
+            assert_eq!(err.sc["arg"], "clip", "{bad}: {}", err.sc);
+        }
+    }
+
+    #[test]
+    fn visual_leaf_rect_maps_probe_markers_to_typed_refusals() {
+        use super::visual_leaf_rect;
+        let (x, y, w, h) = visual_leaf_rect(
+            &json!({"x": 1, "y": 2, "w": 300, "h": 150}),
+            "#demo-canvas",
+            Some("F1"),
+        )
+        .expect("measurable box");
+        assert_eq!((x, y, w, h), (1.0, 2.0, 300.0, 150.0));
+        let hidden =
+            visual_leaf_rect(&json!("GLADIUS_HIDDEN"), "#demo-canvas", Some("F1")).unwrap_err();
+        assert_eq!(hidden.sc["code"], "not_actionable", "{}", hidden.sc);
+        assert_eq!(hidden.sc["frame"], "F1", "{}", hidden.sc);
+        let gone = visual_leaf_rect(&json!("GLADIUS_NOTFOUND"), "#demo-canvas", None).unwrap_err();
+        assert_eq!(gone.sc["code"], "invalid_target", "{}", gone.sc);
+        let empty = visual_leaf_rect(
+            &json!({"x": 1, "y": 2, "w": 0, "h": 150}),
+            "#demo-canvas",
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(empty.sc["code"], "not_actionable", "{}", empty.sc);
+    }
+
+    #[tokio::test]
+    async fn visual_tool_refuses_element_with_full_page_before_capture() {
+        let browser = crate::Browser::new();
+        let err = super::tool_visual(
+            &browser,
+            &json!({"action": "save", "name": "demo", "element": "#demo-canvas", "fullPage": true}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.sc["code"], "invalid_args", "{}", err.sc);
+        assert_eq!(err.sc["arg"], "fullPage", "{}", err.sc);
+    }
+
     /// The unreadable fallback is the ONE branch where the value comes from
     /// the AX tree instead of the live element, so it cannot consult the
     /// element's `sens` flag; a text-entry node must mask, everything else
@@ -4167,6 +4428,242 @@ mod tests {
             120.0,
             "viewport y must move by the scroll delta: {before} -> {after}"
         );
+    }
+
+    #[tokio::test]
+    async fn snapshot_nodes_carry_selector_paths_with_boxes_parity_and_paging() {
+        let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
+        let mut buttons = String::new();
+        for i in 0..260 {
+            buttons.push_str(&format!("<button id=\"btn-{i}\">{i}</button>"));
+        }
+        let dir = std::env::temp_dir().join(format!("hand-snapshot-sel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let page = dir.join("page.html");
+        std::fs::write(
+            &page,
+            format!(
+                "<!doctype html><body style=\"margin:0\"><button id=\"btn-alert\" class=\"stable-btn\">Show alert</button><label>Text <input id=\"text-input\" type=\"text\" value=\"initial\"></label>{buttons}</body>"
+            ),
+        )
+        .expect("write page");
+        let url = format!("file:///{}", page.to_string_lossy().replace('\\', "/"));
+        let browser = crate::metrics::launch_and_navigate(&url).await;
+        let plain = super::call("snapshot", &json!({}), &browser).await;
+        assert!(plain.get("isError").is_none(), "{plain}");
+        let find_named = |env: &serde_json::Value, name: &str| {
+            env["structuredContent"]["nodes"]
+                .as_array()
+                .expect("nodes")
+                .iter()
+                .find(|n| n["name"] == name)
+                .cloned()
+        };
+        let alert_plain = find_named(&plain, "Show alert").expect("alert node");
+        let sel_plain = alert_plain["selector"].as_str().expect("selector path");
+        assert!(
+            !sel_plain.is_empty(),
+            "selector path present: {alert_plain}"
+        );
+        assert_eq!(sel_plain, "#btn-alert", "{alert_plain}");
+        let boxed = super::call("snapshot", &json!({"boxes": true}), &browser).await;
+        assert!(boxed.get("isError").is_none(), "{boxed}");
+        let alert_boxed = find_named(&boxed, "Show alert").expect("alert node boxed");
+        assert_eq!(
+            alert_boxed["selector"], sel_plain,
+            "boxes parity: {alert_boxed}"
+        );
+        assert!(
+            alert_boxed.get("box").is_some(),
+            "box present: {alert_boxed}"
+        );
+        let legacy = super::call("snapshot", &json!({"mode": "legacy"}), &browser).await;
+        assert!(legacy.get("isError").is_none(), "{legacy}");
+        let alert_legacy = find_named(&legacy, "Show alert").expect("alert legacy node");
+        assert_eq!(
+            alert_legacy["selector"], sel_plain,
+            "legacy parity: {alert_legacy}"
+        );
+        let first = super::call("snapshot", &json!({}), &browser).await;
+        let next = first["structuredContent"]["nextOffset"]
+            .as_u64()
+            .expect("nextOffset paging");
+        let sid = first["structuredContent"]["snapshotId"]
+            .as_str()
+            .expect("snapshotId")
+            .to_string();
+        let second = super::call(
+            "snapshot",
+            &json!({"snapshotId": sid, "offset": next}),
+            &browser,
+        )
+        .await;
+        assert!(second.get("isError").is_none(), "{second}");
+        let second_nodes = second["structuredContent"]["nodes"]
+            .as_array()
+            .expect("paged nodes");
+        assert!(!second_nodes.is_empty(), "second page has nodes");
+        assert!(
+            second_nodes
+                .iter()
+                .all(|n| n["selector"].as_str().is_some_and(|s| !s.is_empty())),
+            "paged nodes keep selector paths: {second_nodes:?}"
+        );
+        let typed = super::call(
+            "type",
+            &json!({"element": "#text-input", "text": "stable-07"}),
+            &browser,
+        )
+        .await;
+        let _ = browser.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            typed.get("isError").is_none(),
+            "selector type after nav: {typed}"
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_selector_path_resolves_after_navigation() {
+        let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
+        let browser = crate::metrics::launch_and_navigate(
+            "data:text/html,<!doctype html><body style=\"margin:0\"><button id=\"btn-alert\">Show alert</button><p id=\"out\"></p><script>document.getElementById('btn-alert').addEventListener('click',()=>{document.getElementById('out').textContent='clicked';});</script></body>",
+        )
+        .await;
+        let snap = super::call("snapshot", &json!({}), &browser).await;
+        let node = snap["structuredContent"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|n| n["name"] == "Show alert")
+            .cloned()
+            .expect("alert node");
+        let sel = node["selector"].as_str().expect("selector").to_string();
+        let clicked = super::call("click", &json!({"element": sel}), &browser).await;
+        let out = browser
+            .eval("document.getElementById('out').textContent")
+            .await;
+        let _ = browser.close().await;
+        assert!(
+            clicked.get("isError").is_none(),
+            "click by snapshot selector: {clicked}"
+        );
+        assert_eq!(
+            out.ok().and_then(|v| v.as_str().map(str::to_string)),
+            Some("clicked".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn screenshot_out_suppresses_base64_and_view_purpose_clamps_long_edge() {
+        let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
+        let browser = crate::metrics::launch_and_navigate(
+            "data:text/html,<!doctype html><body style=\"margin:0;background:%23369\"><div style=\"width:2000px;height:1200px;background:%23964\"></div></body>",
+        )
+        .await;
+        let dir = std::env::temp_dir().join(format!("hand-shot-e2-{}", std::process::id()));
+        let view_path = dir.join("view.png");
+        let view = super::call(
+            "screenshot",
+            &json!({"purpose": "view", "clip": {"x": 0, "y": 0, "width": 2000, "height": 1200}, "path": view_path.to_string_lossy().to_string()}),
+            &browser,
+        )
+        .await;
+        assert!(
+            view.get("isError").is_none(),
+            "view screenshot errored: {view}"
+        );
+        let content = view["content"].as_array().expect("content");
+        assert!(
+            content.iter().all(|b| b.get("data").is_none()),
+            "path set suppresses base64 image block: {view}"
+        );
+        let sc = &view["structuredContent"];
+        assert_eq!(
+            sc["path"],
+            view_path.to_string_lossy().to_string(),
+            "{view}"
+        );
+        let on_disk = std::fs::read(&view_path).expect("view file");
+        assert_eq!(
+            sc["sha256"],
+            crate::clipboard::sha256(&on_disk),
+            "sha256 of file bytes: {view}"
+        );
+        assert_eq!(
+            sc["size"]["width"], 1024,
+            "view long edge clamped to 1024: {view}"
+        );
+        assert_eq!(sc["size"]["height"], 614, "{view}");
+        let proof_path = dir.join("proof.png");
+        let proof = super::call(
+            "screenshot",
+            &json!({"purpose": "proof", "clip": {"x": 0, "y": 0, "width": 2000, "height": 1200}, "out": proof_path.to_string_lossy().to_string()}),
+            &browser,
+        )
+        .await;
+        let _ = browser.close().await;
+        assert!(
+            proof.get("isError").is_none(),
+            "proof screenshot errored: {proof}"
+        );
+        assert_eq!(
+            proof["structuredContent"]["size"]["width"], 2000,
+            "proof keeps full res: {proof}"
+        );
+        assert!(
+            proof["content"]
+                .as_array()
+                .expect("content")
+                .iter()
+                .all(|b| b.get("data").is_none()),
+            "out alias also suppresses base64: {proof}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn run_summary_mode_spills_full_results_to_out_with_sha() {
+        let browser = crate::browser::Browser::new();
+        let dir = std::env::temp_dir().join(format!("hand-run-e2-{}", std::process::id()));
+        let out_path = dir.join("steps.json");
+        let reply = super::call(
+            "run",
+            &json!({"steps": [{"tool": "evaluate", "args": {}}], "result_mode": "summary", "out": out_path.to_string_lossy().to_string()}),
+            &browser,
+        )
+        .await;
+        assert!(reply.get("isError").is_none(), "run errored: {reply}");
+        let sc = &reply["structuredContent"];
+        let step = &sc["steps"][0];
+        assert_eq!(step["ok"], false, "evaluate on cold engine fails: {reply}");
+        assert!(step["ms"].as_i64().is_some(), "{step}");
+        assert!(
+            step.get("result").is_none() && step.get("error").is_none(),
+            "summary drops full result: {step}"
+        );
+        assert!(
+            step["hash"].as_str().is_some_and(|h| h.len() == 64),
+            "summary hash: {step}"
+        );
+        assert_eq!(sc["result_mode"], "summary", "{reply}");
+        let on_disk = std::fs::read(&out_path).expect("spill file");
+        assert_eq!(
+            sc["out"]["sha256"],
+            crate::clipboard::sha256(&on_disk),
+            "spill sha: {reply}"
+        );
+        assert_eq!(
+            sc["out"]["path"],
+            out_path.to_string_lossy().to_string(),
+            "{reply}"
+        );
+        let spilled: serde_json::Value = serde_json::from_slice(&on_disk).expect("spill json");
+        assert!(
+            spilled["steps"][0].get("error").is_some(),
+            "spill keeps full error: {spilled}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -4442,7 +4939,7 @@ async fn tool_snapshot_ax(
         n_ok += 1;
         items.push(json!({
             "ref": format!("e{}", start + n_ok), "role": cand.role,
-            "name": cand.name, "value": cand.ax_value, "tag": "",
+            "name": cand.name, "value": cand.ax_value, "tag": "", "selector": "",
             "disabled": cand.ax_disabled, "backend": cand.backend,
         }));
         object_ids.push(oid);
@@ -4514,6 +5011,10 @@ async fn tool_snapshot_ax(
                 it["tag"] = json!(tag);
                 it["value"] = json!(value);
                 it["disabled"] = json!(ax_disabled || live_dis);
+                let sel = info.get("selector").and_then(|v| v.as_str()).unwrap_or("");
+                if !sel.is_empty() {
+                    it["selector"] = json!(sel);
+                }
             }
         }
     }
@@ -4734,27 +5235,52 @@ fn write_screenshot_file(path: &str, png: &[u8]) -> Result<(), ToolErr> {
     Ok(())
 }
 
+/// Live page scroll offset `(x, y)` in CSS px. Fails closed: every caller
+/// turns a viewport-relative box into a page-space screenshot clip by adding
+/// this offset, so a read that cannot answer must be a typed refusal - a
+/// guessed `[0, 0]` origin is a wrong region, not a default.
+async fn page_scroll(browser: &Browser, tool: &str) -> Result<(f64, f64), ToolErr> {
+    let v = browser
+        .eval("[window.scrollX, window.scrollY]")
+        .await
+        .map_err(ToolErr::from)?;
+    let coord = |i: usize, axis: &str| -> Result<f64, ToolErr> {
+        v.get(i).and_then(|x| x.as_f64()).ok_or_else(|| {
+            ToolErr::typed(
+                format!("{tool}: scroll offset read returned no numeric {axis} offset: {v}"),
+                json!({"code": ToolCode::NotActionable.as_str(),
+                       "reason": ToolReason::UndefinedResult.as_str(), "tool": tool}),
+            )
+        })
+    };
+    Ok((coord(0, "x")?, coord(1, "y")?))
+}
+
 /// Resolve an element target (`@eN` ref, AX selector form, or CSS selector) to
-/// its border box in PAGE coordinates, for a clipped capture. The box comes
-/// from `DOM.getBoxModel` - the same engine measurement `browser_layout`
-/// reports - so a capture of `element` is exactly the box layout names, and a
-/// node with no layout box is a typed refusal instead of an empty image.
+/// its border box in PAGE coordinates, for a clipped capture. Chrome's
+/// `DOM.getBoxModel` border quad is viewport-relative (it moves with the page
+/// when scrolled), so the live scroll offset is added - and a failed read is a
+/// typed refusal, never `[0, 0]`. The box is the same engine measurement
+/// `browser_layout` reports, so a capture of `element` is exactly the box
+/// layout names, and a node with no layout box is a typed refusal instead of
+/// an empty image.
 async fn screenshot_element_box(
     browser: &Browser,
+    tool: &str,
     element: &str,
 ) -> Result<crate::capture::Clip, ToolErr> {
     let node_id: i64 = if let Some(id) = parse_ref(element) {
-        let _at = guard_ref(browser, "screenshot", element, &id).await?;
+        let _at = guard_ref(browser, tool, element, &id).await?;
         let backend = browser.ref_backend(&id).await.ok_or_else(|| {
             ToolErr::typed(
-                format!("screenshot: ref @{id} has no backend node id (take a fresh snapshot)"),
-                json!({"code": ToolCode::StaleRef.as_str(), "reason": ToolReason::Unknown.as_str(), "tool": "screenshot", "ref": format!("@{id}")}),
+                format!("{tool}: ref @{id} has no backend node id (take a fresh snapshot)"),
+                json!({"code": ToolCode::StaleRef.as_str(), "reason": ToolReason::Unknown.as_str(), "tool": tool, "ref": format!("@{id}")}),
             )
         })?;
-        push_backend_node(browser, "screenshot", element, backend).await?
-    } else if let Some(sel) = ax_sel_parse("screenshot", element)? {
-        let hit = ax_resolve(browser, "screenshot", &sel, element, None).await?;
-        push_backend_node(browser, "screenshot", element, hit.backend).await?
+        push_backend_node(browser, tool, element, backend).await?
+    } else if let Some(sel) = ax_sel_parse(tool, element)? {
+        let hit = ax_resolve(browser, tool, &sel, element, None).await?;
+        push_backend_node(browser, tool, element, hit.backend).await?
     } else {
         browser.command("DOM.enable", json!({}), true).await?;
         let doc = browser
@@ -4775,8 +5301,8 @@ async fn screenshot_element_box(
         let nid = found.get("nodeId").and_then(|n| n.as_i64()).unwrap_or(0);
         if nid == 0 {
             return Err(ToolErr::typed(
-                format!("screenshot: element not found: {element}"),
-                json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "screenshot", "element": element}),
+                format!("{tool}: element not found: {element}"),
+                json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": tool, "element": element}),
             ));
         }
         nid
@@ -4792,8 +5318,8 @@ async fn screenshot_element_box(
                 || e.contains("No node") =>
         {
             return Err(ToolErr::typed(
-                format!("screenshot: element has no layout box (not rendered, so nothing to capture): {element}"),
-                json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "screenshot", "element": element}),
+                format!("{tool}: element has no layout box (not rendered, so nothing to capture): {element}"),
+                json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": tool, "element": element}),
             ))
         }
         Err(e) => return Err(ToolErr::fallback(e)),
@@ -4807,8 +5333,8 @@ async fn screenshot_element_box(
     let nums: Vec<f64> = quad.iter().filter_map(|v| v.as_f64()).collect();
     if nums.len() < 8 {
         return Err(ToolErr::typed(
-            format!("screenshot: element has no measurable border box: {element}"),
-            json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "screenshot", "element": element}),
+            format!("{tool}: element has no measurable border box: {element}"),
+            json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": tool, "element": element}),
         ));
     }
     let xs: Vec<f64> = nums.iter().step_by(2).copied().collect();
@@ -4819,13 +5345,14 @@ async fn screenshot_element_box(
     let (w, h) = (max(&xs) - x, max(&ys) - y);
     if w <= 0.0 || h <= 0.0 {
         return Err(ToolErr::typed(
-            format!("screenshot: element box is empty ({w}x{h} CSS px): {element}"),
-            json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": "screenshot", "element": element}),
+            format!("{tool}: element box is empty ({w}x{h} CSS px): {element}"),
+            json!({"code": ToolCode::NotActionable.as_str(), "reason": ToolReason::Hidden.as_str(), "tool": tool, "element": element}),
         ));
     }
+    let (sx, sy) = page_scroll(browser, tool).await?;
     Ok(crate::capture::Clip {
-        x,
-        y,
+        x: x + sx,
+        y: y + sy,
         width: w,
         height: h,
     })
@@ -4966,6 +5493,8 @@ pub(crate) async fn tool_screenshot(
     wait_for_stable: Option<u64>,
     force: bool,
     scale: f64,
+    max_px: Option<i64>,
+    purpose: Option<&str>,
 ) -> Result<Value, ToolErr> {
     match crate::browser::backend_caps() {
         Ok(crate::browser::BackendCaps::DomOnly) => {
@@ -4981,7 +5510,7 @@ pub(crate) async fn tool_screenshot(
     // errors (unknown ref, not found, hidden); applying freeze first left the
     // injected style and paused media behind on every one of those exits.
     let clip = match element {
-        Some(el) => Some(screenshot_element_box(browser, el).await?),
+        Some(el) => Some(screenshot_element_box(browser, "screenshot", el).await?),
         None => clip,
     };
     // `freeze` pauses the page's own motion sources before any framing work;
@@ -5002,12 +5531,78 @@ pub(crate) async fn tool_screenshot(
     } else {
         Some(browser.active_target_id().await)
     };
+    let mut scale = scale;
+    let mut effective_clip = clip;
+    if let Some(bound) = max_px {
+        let source: Option<(f64, f64)> = match clip {
+            Some(c) => Some((c.width, c.height)),
+            None if full_page => {
+                let m = browser
+                    .eval("[document.documentElement.scrollWidth, document.documentElement.scrollHeight]")
+                    .await
+                    .ok();
+                let dims = m.as_ref().and_then(|v| v.as_array()).and_then(|a| {
+                    match (
+                        a.first().and_then(|x| x.as_f64()),
+                        a.get(1).and_then(|x| x.as_f64()),
+                    ) {
+                        (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some((w, h)),
+                        _ => None,
+                    }
+                });
+                match dims {
+                    Some(d) => Some(d),
+                    None => browser
+                        .viewport_readback()
+                        .await
+                        .ok()
+                        .map(|(w, h, _)| (w as f64, h as f64)),
+                }
+            }
+            None => {
+                if deterministic {
+                    let vw = width.unwrap_or(0) as f64;
+                    let vh = height.unwrap_or(0) as f64;
+                    if vw > 0.0 && vh > 0.0 {
+                        Some((vw, vh))
+                    } else {
+                        browser
+                            .viewport_readback()
+                            .await
+                            .ok()
+                            .map(|(w, h, _)| (w as f64, h as f64))
+                    }
+                } else {
+                    browser
+                        .viewport_readback()
+                        .await
+                        .ok()
+                        .map(|(w, h, _)| (w as f64, h as f64))
+                }
+            }
+        };
+        if let Some((sw, sh)) = source {
+            let long = sw.max(sh);
+            let bound_f = bound as f64;
+            if long > bound_f && long > 0.0 {
+                scale *= bound_f / long;
+                if effective_clip.is_none() {
+                    effective_clip = Some(crate::capture::Clip {
+                        x: 0.0,
+                        y: 0.0,
+                        width: sw,
+                        height: sh,
+                    });
+                }
+            }
+        }
+    }
     let opts = crate::capture::Options {
         full_page,
         deterministic,
         width,
         height,
-        clip,
+        clip: effective_clip,
         format,
         quality,
         scale,
@@ -5053,6 +5648,16 @@ pub(crate) async fn tool_screenshot(
     }
     if let Some(p) = path {
         meta.insert("path".to_string(), json!(p));
+        meta.insert(
+            "sha256".to_string(),
+            json!(crate::clipboard::sha256(&cap.bytes)),
+        );
+    }
+    if let Some(pu) = purpose {
+        meta.insert("purpose".to_string(), json!(pu));
+    }
+    if let Some(b) = max_px {
+        meta.insert("max_px".to_string(), json!(b));
     }
     if let Some(el) = element {
         meta.insert("element".to_string(), json!(el));
@@ -5064,6 +5669,12 @@ pub(crate) async fn tool_screenshot(
         );
     }
     let meta = Value::Object(meta);
+    if path.is_some() {
+        return Ok(
+            json!({"content": [{"type": "text", "text": meta.to_string()}],
+                         "structuredContent": meta}),
+        );
+    }
     Ok(
         json!({"content": [{"type": "image", "data": cap.base64, "mimeType": cap.format.mime()},
                           {"type": "text", "text": meta.to_string()}],
@@ -5206,6 +5817,236 @@ async fn tool_layout(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
         .map(|v| ok_text(v.to_string()))
 }
 
+fn visual_clip_json(clip: &crate::capture::Clip) -> Value {
+    json!({"x": clip.x, "y": clip.y, "w": clip.width, "h": clip.height})
+}
+
+fn visual_clip_arg(args: &Value) -> Result<Option<crate::capture::Clip>, ToolErr> {
+    match args.get("clip") {
+        None => Ok(None),
+        Some(v) => {
+            let pick = |k: &str| v.get(k).and_then(|x| x.as_f64());
+            match (pick("x"), pick("y"), pick("width"), pick("height")) {
+                (Some(x), Some(y), Some(w), Some(h))
+                    if x.is_finite()
+                        && y.is_finite()
+                        && w.is_finite()
+                        && h.is_finite()
+                        && w > 0.0
+                        && h > 0.0 =>
+                {
+                    Ok(Some(crate::capture::Clip {
+                        x,
+                        y,
+                        width: w,
+                        height: h,
+                    }))
+                }
+                _ => Err(ToolErr::typed(
+                    "visual: 'clip' needs finite x, y and positive width/height".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "visual", "arg": "clip"}),
+                )),
+            }
+        }
+    }
+}
+
+fn visual_region_validate(
+    action: &str,
+    element: Option<&str>,
+    clip_present: bool,
+    full: bool,
+    fid: Option<&str>,
+) -> Result<(), ToolErr> {
+    let bad = |msg: String, arg: &str| {
+        Err(ToolErr::typed(
+            msg,
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "visual", "arg": arg}),
+        ))
+    };
+    if let Some(el) = element {
+        if el.trim().is_empty() {
+            return bad(
+                "visual: 'element' must be a non-empty selector or @eN ref".to_string(),
+                "element",
+            );
+        }
+    }
+    if matches!(action, "list" | "delete") && (element.is_some() || clip_present) {
+        let arg = if element.is_some() { "element" } else { "clip" };
+        return bad(
+            format!("visual: '{arg}' applies only to save/compare (list/delete capture nothing)"),
+            arg,
+        );
+    }
+    if element.is_some() && clip_present {
+        return bad(
+            "visual: 'element' and 'clip' are two framings of one capture; pass one".to_string(),
+            "clip",
+        );
+    }
+    if full && element.is_some() {
+        return bad("visual: 'fullPage' cannot be combined with 'element' (capture the element or the full page)".to_string(), "fullPage");
+    }
+    if full && clip_present {
+        return bad("visual: 'fullPage' cannot be combined with 'clip' (capture the clip region or the full page)".to_string(), "fullPage");
+    }
+    if clip_present && fid.is_some() {
+        return bad("visual: 'clip' is in main-frame page coordinates and cannot be combined with 'frame' (drop 'frame', or drop 'clip' to capture the frame's box)".to_string(), "frame");
+    }
+    if full && fid.is_some() {
+        return Err(ToolErr::typed(
+            "visual: 'fullPage' and 'frame' are mutually exclusive".to_string(),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::NeedOption.as_str(), "tool": "visual", "arg": "frame"}),
+        ));
+    }
+    if let (Some(el), Some(f)) = (element, fid) {
+        if parse_ref(el).is_some() {
+            return Err(ref_in_frame("visual", el, f));
+        }
+    }
+    Ok(())
+}
+
+fn visual_leaf_rect(
+    v: &Value,
+    element: &str,
+    fid: Option<&str>,
+) -> Result<(f64, f64, f64, f64), ToolErr> {
+    let mut ctx = json!({"tool": "visual", "element": element});
+    if let Some(f) = fid {
+        ctx["frame"] = json!(f);
+    }
+    let typed = |code: ToolCode, reason: ToolReason, msg: String| {
+        let mut sc = ctx.clone();
+        if let Some(o) = sc.as_object_mut() {
+            o.insert("code".to_string(), json!(code.as_str()));
+            o.insert("reason".to_string(), json!(reason.as_str()));
+        }
+        ToolErr::typed(msg, sc)
+    };
+    match v.as_str() {
+        Some("GLADIUS_NOTFOUND") => Err(typed(
+            ToolCode::InvalidTarget,
+            ToolReason::NotFound,
+            format!("visual: element not found: {element}"),
+        )),
+        Some("GLADIUS_HIDDEN") => Err(typed(
+            ToolCode::NotActionable,
+            ToolReason::Hidden,
+            format!("visual: element has no layout box (not rendered, so nothing to capture): {element}"),
+        )),
+        Some("GLADIUS_SYNTAX") => Err(typed(
+            ToolCode::InvalidArgs,
+            ToolReason::BadValue,
+            format!("visual: 'element' is not a valid CSS selector: {element}"),
+        )),
+        Some(other) => Err(ToolErr::fallback(format!("visual: unexpected element probe result for {element}: {other}"))),
+        None => {
+            let g = |k: &str| v.get(k).and_then(|x| x.as_f64());
+            match (g("x"), g("y"), g("w"), g("h")) {
+                (Some(x), Some(y), Some(w), Some(h))
+                    if x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 =>
+                {
+                    Ok((x, y, w, h))
+                }
+                _ => Err(typed(
+                    ToolCode::NotActionable,
+                    ToolReason::Hidden,
+                    format!("visual: element has no measurable border box: {element}"),
+                )),
+            }
+        }
+    }
+}
+
+const VISUAL_RECT_FN: &str = r#"function() { const el = this; if (!el || !el.isConnected) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; const r = el.getBoundingClientRect(); if (!r || r.width <= 0 || r.height <= 0) return 'GLADIUS_HIDDEN'; return {x: r.left, y: r.top, w: r.width, h: r.height}; }"#;
+
+async fn visual_map_leaf_clip(
+    browser: &Browser,
+    fid: &str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> Result<(crate::capture::Clip, Value), ToolErr> {
+    let levels = browser
+        .frame_chain_points(fid, x, y)
+        .await
+        .map_err(ToolErr::from)?;
+    let (mx, my) = levels
+        .last()
+        .map(|(_, px, py)| (*px, *py))
+        .unwrap_or((x, y));
+    let (sx, sy) = page_scroll(browser, "visual").await?;
+    let clip = crate::capture::Clip {
+        x: mx + sx,
+        y: my + sy,
+        width: w,
+        height: h,
+    };
+    Ok((clip, visual_clip_json(&clip)))
+}
+
+async fn visual_frame_element_clip(
+    browser: &Browser,
+    fid: &str,
+    element: &str,
+) -> Result<(crate::capture::Clip, Value), ToolErr> {
+    let (x, y, w, h) = if let Some(sel) = ax_sel_parse("visual", element)? {
+        let hit = ax_resolve(browser, "visual", &sel, element, Some(fid)).await?;
+        let oid = ax_object(browser, "visual", element, &hit).await?;
+        let v = call_on_object_in(
+            browser,
+            hit.session.as_deref(),
+            &oid,
+            VISUAL_RECT_FN,
+            vec![],
+        )
+        .await?;
+        if let Some(s) = v.as_str() {
+            if let Some(e) = ax_status_err("visual", element, &hit, Some(s)) {
+                return Err(e);
+            }
+        }
+        visual_leaf_rect(&v, element, Some(fid))?
+    } else {
+        let sel = serde_json::to_string(element).map_err(|e| ToolErr::fallback(e.to_string()))?;
+        let expr = format!("(() => {{ let el; try {{ el = document.querySelector({sel}); }} catch (e) {{ return 'GLADIUS_SYNTAX'; }} if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; const r = el.getBoundingClientRect(); if (!r || r.width <= 0 || r.height <= 0) return 'GLADIUS_HIDDEN'; return {{x: r.left, y: r.top, w: r.width, h: r.height}}; }})()");
+        let v = frame_realm_eval(browser, "visual", fid, &expr).await?;
+        visual_leaf_rect(&v, element, Some(fid))?
+    };
+    visual_map_leaf_clip(browser, fid, x, y, w, h).await
+}
+
+async fn visual_resolve_clip(
+    browser: &Browser,
+    element: Option<&str>,
+    explicit: Option<crate::capture::Clip>,
+    fid: Option<&str>,
+) -> Result<(Option<crate::capture::Clip>, Value), ToolErr> {
+    match (element, explicit) {
+        (Some(el), _) => match fid {
+            Some(f) => {
+                let (c, j) = visual_frame_element_clip(browser, f, el).await?;
+                Ok((Some(c), j))
+            }
+            None => {
+                let c = screenshot_element_box(browser, "visual", el).await?;
+                Ok((Some(c), visual_clip_json(&c)))
+            }
+        },
+        (None, Some(c)) => Ok((Some(c), visual_clip_json(&c))),
+        (None, None) => match fid {
+            Some(f) => {
+                let (c, j) = visual_frame_clip(browser, f).await?;
+                Ok((Some(c), j))
+            }
+            None => Ok((None, Value::Null)),
+        },
+    }
+}
+
 /// Page-space clip of a frame's viewport, for frame-scoped visual captures.
 /// The leaf box is read in the frame realm, mapped to main-viewport CSS px
 /// through the owner chain, then offset by the live page scroll.
@@ -5223,34 +6064,16 @@ async fn visual_frame_clip(
     .await?;
     let g = |k: &str| b.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
     let (x, y, w, h) = (g("x"), g("y"), g("w"), g("h"));
-    let levels = browser
-        .frame_chain_points(fid, x, y)
-        .await
-        .map_err(ToolErr::from)?;
-    let (mx, my) = levels
-        .last()
-        .map(|(_, px, py)| (*px, *py))
-        .unwrap_or((x, y));
-    let scroll = browser
-        .eval("[window.scrollX, window.scrollY]")
-        .await
-        .unwrap_or_else(|_| json!([0, 0]));
-    let sx = scroll.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let sy = scroll.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let clip = crate::capture::Clip {
-        x: mx + sx,
-        y: my + sy,
-        width: w,
-        height: h,
-    };
-    let j = json!({"x": clip.x, "y": clip.y, "w": clip.width, "h": clip.height});
-    Ok((clip, j))
+    visual_map_leaf_clip(browser, fid, x, y, w, h).await
 }
 
-fn stamp_frame(v: &mut Value, fid: Option<&str>, clip: Value) {
+fn stamp_frame(v: &mut Value, fid: Option<&str>, clip: Value, element: Option<&str>) {
     if let Some(obj) = v.as_object_mut() {
         if let Some(f) = fid {
             obj.insert("frame".to_string(), json!(f));
+        }
+        if let Some(el) = element {
+            obj.insert("element".to_string(), json!(el));
         }
         if !clip.is_null() {
             obj.insert("clip".to_string(), clip);
@@ -5278,10 +6101,41 @@ async fn tool_visual(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
             "minDiffCluster",
             "requireEnvironmentMatch",
             "frame",
+            "element",
+            "clip",
         ],
     )?;
     let fid = frame_id_ok("visual", args.get("frame").and_then(|v| v.as_str()))?;
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let element: Option<String> = match args.get("element") {
+        None => None,
+        Some(v) => {
+            match v.as_str() {
+                Some(s) => Some(s.to_string()),
+                None => return Err(ToolErr::typed(
+                    "visual: 'element' must be a string CSS selector, AX selector form, or @eN ref"
+                        .to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "visual", "arg": "element"}),
+                )),
+            }
+        }
+    };
+    let full = args
+        .get("fullPage")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    visual_region_validate(
+        action,
+        element.as_deref(),
+        args.get("clip").is_some(),
+        full,
+        fid.as_deref(),
+    )?;
+    let explicit_clip = if matches!(action, "save" | "compare") {
+        visual_clip_arg(args)?
+    } else {
+        None
+    };
     if matches!(action, "save" | "compare") {
         match crate::browser::backend_caps() {
             Ok(crate::browser::BackendCaps::DomOnly) => {
@@ -5318,25 +6172,11 @@ async fn tool_visual(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
     let safe = safe.as_deref().unwrap_or_default();
     match action {
         "save" => {
-            let full = args
-                .get("fullPage")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let (clip, clip_json) = match &fid {
-                Some(f) => {
-                    let (c, j) = visual_frame_clip(browser, f).await?;
-                    (Some(c), j)
-                }
-                None => (None, Value::Null),
-            };
-            if full && clip.is_some() {
-                return Err(ToolErr::typed(
-                    "visual: 'fullPage' and 'frame' are mutually exclusive".to_string(),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::NeedOption.as_str(), "tool": "visual", "arg": "frame"}),
-                ));
-            }
+            let (clip, clip_json) =
+                visual_resolve_clip(browser, element.as_deref(), explicit_clip, fid.as_deref())
+                    .await?;
             let mut v = crate::visual::save(browser, safe, full, clip).await?;
-            stamp_frame(&mut v, fid.as_deref(), clip_json);
+            stamp_frame(&mut v, fid.as_deref(), clip_json, element.as_deref());
             Ok(ok_text(v.to_string()))
         }
         "list" => crate::visual::list()
@@ -5354,13 +6194,9 @@ async fn tool_visual(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
             if !crate::visual::exists(safe) {
                 return Err(not_found_baseline(safe));
             }
-            let (clip, clip_json) = match &fid {
-                Some(f) => {
-                    let (c, j) = visual_frame_clip(browser, f).await?;
-                    (Some(c), j)
-                }
-                None => (None, Value::Null),
-            };
+            let (clip, clip_json) =
+                visual_resolve_clip(browser, element.as_deref(), explicit_clip, fid.as_deref())
+                    .await?;
             let antialias_arg = args.get("antialias").and_then(|v| v.as_bool());
             let include_aa = args.get("includeAA").and_then(|v| v.as_bool());
             if let (Some(a), Some(i)) = (antialias_arg, include_aa) {
@@ -5404,10 +6240,7 @@ async fn tool_visual(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default(),
-                full_page: args
-                    .get("fullPage")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
+                full_page: full,
                 clip,
                 update: args
                     .get("update")
@@ -5431,7 +6264,7 @@ async fn tool_visual(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
                 ));
             }
             let mut v = crate::visual::compare(browser, safe, &opt).await?;
-            stamp_frame(&mut v, fid.as_deref(), clip_json);
+            stamp_frame(&mut v, fid.as_deref(), clip_json, element.as_deref());
             Ok(ok_text(v.to_string()))
         }
         other => Err(ToolErr::typed(
@@ -6643,7 +7476,41 @@ fn effective_step_budget_ms(requested: u64, _tool: &str, args: &Value) -> u64 {
 }
 
 async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
-    check_unknown("run", args, &["steps", "continueOnError", "timeoutMs"])?;
+    check_unknown(
+        "run",
+        args,
+        &[
+            "steps",
+            "continueOnError",
+            "timeoutMs",
+            "result_mode",
+            "out",
+        ],
+    )?;
+    let result_mode = match args.get("result_mode") {
+        None => "full",
+        Some(v) => match v.as_str() {
+            Some(m @ ("full" | "summary")) => m,
+            _ => {
+                return Err(ToolErr::typed(
+                    "run: 'result_mode' must be 'full' or 'summary'".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "run", "arg": "result_mode"}),
+                ))
+            }
+        },
+    };
+    let out_path: Option<String> = match args.get("out") {
+        None => None,
+        Some(v) => match v.as_str() {
+            Some(s) => Some(s.to_string()),
+            None => {
+                return Err(ToolErr::typed(
+                    "run: 'out' must be a string path".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "run", "arg": "out"}),
+                ))
+            }
+        },
+    };
     let steps = match args.get("steps").and_then(|v| v.as_array()) {
         Some(a) if !a.is_empty() && a.len() <= 64 => a,
         _ => {
@@ -6733,9 +7600,71 @@ async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             break;
         }
     }
-    Ok(ok_text(
-        run_account(&ran, steps.len(), started.elapsed().as_millis() as i64).to_string(),
-    ))
+    let full_account = run_account(&ran, steps.len(), started.elapsed().as_millis() as i64);
+    let mut reply = full_account.clone();
+    if result_mode == "summary" {
+        let summary_steps: Vec<Value> = full_account
+            .get("steps")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .map(|entry| {
+                        let payload = entry.get("result").or_else(|| entry.get("error"));
+                        let status = entry.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                        let verdict = payload
+                            .and_then(|p| p.get("verdict"))
+                            .cloned()
+                            .unwrap_or_else(|| match status {
+                                "ok" => json!("ok"),
+                                "assert_failed" => json!("fail"),
+                                _ => json!("error"),
+                            });
+                        let keys = payload
+                            .and_then(|p| p.as_object())
+                            .map(|o| o.len())
+                            .unwrap_or(0);
+                        json!({
+                            "index": entry.get("index").cloned().unwrap_or(Value::Null),
+                            "tool": entry.get("tool").cloned().unwrap_or(Value::Null),
+                            "status": entry.get("status").cloned().unwrap_or(Value::Null),
+                            "ok": status == "ok",
+                            "ms": entry.get("ms").cloned().unwrap_or(json!(0)),
+                            "verdict": verdict,
+                            "counts": {"keys": keys},
+                            "hash": crate::clipboard::sha256(entry.to_string().as_bytes()),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        reply["steps"] = json!(summary_steps);
+        reply["result_mode"] = json!("summary");
+    }
+    if let Some(out) = &out_path {
+        let dest = std::path::Path::new(out);
+        if !dest.is_absolute() {
+            return Err(ToolErr::typed(
+                format!("run: refusing relative 'out' path (pass an absolute path): {out}"),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "run", "arg": "out"}),
+            ));
+        }
+        if let Some(parent) = dest.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    ToolErr::fallback(format!("run: cannot create 'out' parent directory: {e}"))
+                })?;
+            }
+        }
+        let bytes = full_account.to_string().into_bytes();
+        std::fs::write(dest, &bytes)
+            .map_err(|e| ToolErr::fallback(format!("run: writing 'out' failed: {e}")))?;
+        reply["out"] =
+            json!({"path": out, "sha256": crate::clipboard::sha256(&bytes), "bytes": bytes.len()});
+        if result_mode != "summary" {
+            reply["result_mode"] = json!(result_mode);
+        }
+    }
+    Ok(ok_text(reply.to_string()))
 }
 
 async fn tool_form(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
