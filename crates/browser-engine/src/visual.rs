@@ -1,72 +1,3 @@
-//! Visual baselines: `save` / `compare` / `list` / `delete` over deterministic
-//! PNG captures stored under `GLADIUS_VISUAL_DIR` (default
-//! `<cwd>/.gladius/visual`).
-//!
-//! ## Why the diff runs inside a headless target
-//!
-//! Comparing two PNGs needs a decoder, and this crate deliberately adds no
-//! runtime dependency for it. Instead the two images are embedded as `data:`
-//! URLs in a throwaway HTML page, which is opened in a scratch target of the
-//! ALREADY RUNNING headless engine: the browser decodes both PNGs, draws them
-//! into a 2D canvas, diffs `ImageData` pixel by pixel, and hands back the
-//! counts, the union bounding box and (when something differs) a diff PNG as
-//! a data URL. The target is closed immediately afterwards. Same engine, same
-//! sandbox, zero new crates, no OS input and no window on the owned headless
-//! engine (on an external attach it is one scratch tab, created in the
-//! BACKGROUND, closed immediately - see below).
-//!
-//! `data:` URLs are same-origin for canvas purposes, so `getImageData` never
-//! taints - which is why the harness does not read the files directly
-//! (`file://` images would taint the canvas and need a launch flag we do not
-//! want).
-//!
-//! ## Anti-aliasing tolerance (the rule, so it can be argued with)
-//!
-//! Counting every channel delta above a threshold makes a baseline fail on
-//! sub-pixel rasterisation noise, so the diff follows the prior art
-//! (the pixelmatch-family `includeAA:false` default, Chromatic, odiff) and
-//! knows how to ignore anti-aliasing. The rule is deliberately mechanical:
-//!
-//! 1. A pixel is a *candidate* when its largest channel delta exceeds
-//!    `threshold` (unchanged) and it is not inside a `maskRects` region.
-//! 2. Candidate pixels are grouped into 4-connected components.
-//! 3. A candidate pixel is AA-eligible when its 3x3 luminance neighbourhood
-//!    has a range of at least 32 levels (of 255) in **both** images - i.e. it
-//!    sits on a high-contrast edge in the baseline AND in the capture.
-//! 4. A component is ignored **only** when `antialias` is on, every pixel in
-//!    it is AA-eligible, and it is no larger than `minDiffCluster` (default
-//!    2). Everything else counts.
-//!
-//! That is why a 1 px edge artefact can be subtracted while a 1 px colour
-//! change in a flat area is not (the baseline neighbourhood there has no
-//! contrast, so the pixel is not AA-eligible) and a 2x2 change fails (a
-//! 4-pixel component is larger than the minimum). The threshold is never
-//! raised to buy tolerance.
-//!
-//! Since 0.8.0 the subtraction does not buy a PASS by default: `passWithinTolerance`
-//! is false while `ignoredPixels > 0` unless the caller passes
-//! `allowIgnoredAA:true`. Strictness is the default; the escape hatch is
-//! explicit and always announced in `warning`.
-//!
-//! ## Baseline environment metadata (browser-update rot)
-//!
-//! Every `save` writes `<name>.meta.json` beside the PNG: browser product and
-//! major version, viewport, deviceScaleFactor, url, checksum and `createdAt`.
-//! `compare` reads it and reports `environment: {match, baseline, current}`,
-//! adding a `baseline_environment_mismatch` warning when the browser major,
-//! the viewport or the DSF differ. A mismatch does not fail the compare by
-//! default (the pixels still decide); `requireEnvironmentMatch:true` makes it
-//! fail. `update:true` rewrites the PNG and the sidecar together.
-//!
-//! ## Scratch target activation
-//!
-//! `Target.createTarget` is called with `background: true`, so the scratch tab
-//! never becomes the active tab. There is **no foreground fallback**: an
-//! engine that rejects the parameter gets a typed
-//! `scratch_background_unsupported` error and no target is created, because an
-//! activating tab on an engine we do not own is exactly what the owner
-//! forbids. The target is closed on every path (success, error, cancel).
-
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -77,20 +8,10 @@ use crate::browser::{backend_name, Browser};
 use crate::capture::{self, Clip, Options};
 use crate::tools::{ToolCode, ToolErr, ToolReason};
 
-/// Budget for the scratch diff target: page load + decode + pixel loop.
 const DIFF_BUDGET: Duration = Duration::from_secs(20);
 
-/// Luminance range (0..255) across a 3x3 window that makes a pixel "on a
-/// high-contrast edge" for the AA rule. Mirrors what the prior art treats as
-/// a local gradient rather than a flat fill.
 const AA_EDGE_CONTRAST: i64 = 32;
 
-/// Baseline root: `GLADIUS_VISUAL_DIR` when set, else `%LOCALAPPDATA%/gladius/
-/// visual` on Windows, else `<cwd>/.gladius/visual` when `LOCALAPPDATA` is
-/// unset (the same fallback discipline the Chromium cache uses).
-///
-/// The default used to be the caller's own repo, which is the bug S2.4 closes:
-/// a capture tool must not write into the tree it is testing.
 pub fn visual_dir() -> PathBuf {
     match std::env::var("GLADIUS_VISUAL_DIR") {
         Ok(v) if !v.trim().is_empty() => PathBuf::from(v.trim()),
@@ -106,10 +27,6 @@ pub fn visual_dir() -> PathBuf {
     }
 }
 
-/// Baseline cap (S2.4): 500 stored PNGs, and 500 `.diff.png` by-products,
-/// counted separately. `GLADIUS_VISUAL_CAP` overrides both for tests and for
-/// a caller with a smaller disk budget; it never raises the refusal's
-/// meaning, it only moves the number.
 pub fn visual_cap() -> i64 {
     std::env::var("GLADIUS_VISUAL_CAP")
         .ok()
@@ -118,8 +35,6 @@ pub fn visual_cap() -> i64 {
         .unwrap_or(500)
 }
 
-/// `(baselines, diff by-products)` stored under `dir`. Counted from the file
-/// names, so no sidecar is required to be readable.
 fn store_counts(dir: &std::path::Path) -> (i64, i64) {
     let mut pngs = 0;
     let mut diffs = 0;
@@ -136,11 +51,6 @@ fn store_counts(dir: &std::path::Path) -> (i64, i64) {
     (pngs, diffs)
 }
 
-/// Refuse a save that would grow the store past its cap.
-///
-/// Never a silent eviction: the caller is told the number and both levers
-/// (`visual delete`, `GLADIUS_VISUAL_CAP`). Overwriting a baseline that is
-/// already stored is not growth and is always allowed.
 fn cap_refusal(name: &str) -> Option<ToolErr> {
     let dir = visual_dir();
     let cap = visual_cap();
@@ -160,9 +70,6 @@ fn cap_refusal(name: &str) -> Option<ToolErr> {
     ))
 }
 
-/// Age out `.diff.png` by-products (oldest first) so the next write keeps the
-/// store under its diff cap. Diff images are the only files eligible: they are
-/// by-products of a compare, never a baseline.
 fn age_out_diffs() {
     let dir = visual_dir();
     let cap = visual_cap();
@@ -195,9 +102,6 @@ fn age_out_diffs() {
     }
 }
 
-/// Name sanitisation: only `[A-Za-z0-9._-]` survives; everything else
-/// becomes `_`. Path separators are therefore impossible, and the base names
-/// `.` / `..` / all-dots are refused.
 pub fn sanitise_name(raw: &str) -> Result<String, String> {
     let t = raw.trim();
     if t.is_empty() {
@@ -230,13 +134,10 @@ fn diff_path(name: &str) -> PathBuf {
     visual_dir().join(format!("{name}.diff.png"))
 }
 
-/// Sidecar path for the baseline's recorded environment.
 pub fn meta_path(name: &str) -> PathBuf {
     visual_dir().join(format!("{name}.meta.json"))
 }
 
-/// Whether a baseline (or its diff by-product) exists for `name`. The name
-/// is expected to be already sanitised.
 pub fn exists(name: &str) -> bool {
     baseline_path(name).is_file() || diff_path(name).is_file()
 }
@@ -263,10 +164,6 @@ fn write_json(path: &std::path::Path, v: &Value) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| format!("visual: write {}: {e}", path.display()))
 }
 
-/// The recorded environment of a baseline. This is what catches
-/// browser-update rot: the same DOM rendered by Chrome 155 and Chrome 156 is
-/// not the same baseline, and a silently accepted drift hides a real change
-/// behind "the engine updated".
 #[derive(Clone)]
 pub struct EnvMeta {
     pub browser: String,
@@ -277,29 +174,16 @@ pub struct EnvMeta {
     pub url: String,
     pub checksum: String,
     pub created_at: String,
-    /// Did the capture that produced this baseline settle? `None` means the
-    /// sidecar is from 0.7.x and records nothing - which is `unknown`, never
-    /// `true`.
     pub settled: Option<bool>,
-    /// Which settle waits lost, when the sidecar records it.
     pub settle_timeouts: Option<Vec<String>>,
-    /// Full engine version string (`155.0.8059.84`), not just the major.
     pub full_version: Option<String>,
-    /// `navigator.platform`.
     pub platform: Option<String>,
-    /// `navigator.userAgent`.
     pub user_agent: Option<String>,
-    /// `prefers-color-scheme`: `dark` or `light`.
     pub color_scheme: Option<String>,
-    /// `forced-colors: active`.
     pub forced_colors: Option<bool>,
-    /// `prefers-contrast`: `more`, `less` or `no-preference`.
     pub contrast: Option<String>,
-    /// `prefers-reduced-motion`: `reduce` or `no-preference`.
     pub reduced_motion: Option<String>,
-    /// FNV-1a over the sorted `family|weight|style` of every `FontFace`.
     pub font_count_hash: Option<String>,
-    /// `innerWidth - documentElement.clientWidth`.
     pub scrollbar_width: Option<i64>,
 }
 
@@ -389,16 +273,6 @@ impl EnvMeta {
         })
     }
 
-    /// Every axis that decides `environment.match`: browser major, viewport,
-    /// deviceScaleFactor, and (S1.8) the full version, platform, user agent,
-    /// colour scheme, forced colours, contrast preference, reduced-motion
-    /// preference, the installed-font fingerprint and the scrollbar width. The
-    /// url is recorded (and returned) but a baseline is allowed to be compared
-    /// from a different path.
-    ///
-    /// Returns `(differences, unknown_axes)`. An axis the BASELINE does not
-    /// record (a 0.7.x sidecar) is unknown, never a match: the caller reports
-    /// it so the compare cannot look clean by omission.
     fn differences(&self, current: &EnvMeta) -> (Vec<String>, Vec<String>) {
         fn axis<T: PartialEq + std::fmt::Debug>(
             name: &str,
@@ -500,10 +374,6 @@ impl EnvMeta {
     }
 }
 
-/// What the sidecar actually told us. `Missing`, `Malformed` and
-/// `Unreadable` are deliberately NOT collapsed into "no metadata": treating
-/// them as a match would let `requireEnvironmentMatch:true` pass without
-/// evidence.
 pub enum MetaState {
     Recorded(Box<EnvMeta>),
     Missing,
@@ -512,7 +382,6 @@ pub enum MetaState {
 }
 
 impl MetaState {
-    /// `missing` / `malformed` / `unreadable` / `recorded`.
     fn reason(&self) -> ToolReason {
         match self {
             MetaState::Recorded(_) => ToolReason::Recorded,
@@ -560,9 +429,6 @@ fn read_meta(name: &str) -> MetaState {
     }
 }
 
-/// `(browser product, major version, full version)` from the engine itself.
-/// Never fails the caller: an engine that will not answer `Browser.getVersion`
-/// is recorded as `unknown`/0 and the mismatch logic simply never keys on it.
 async fn engine_identity(browser: &Browser) -> (String, i64, String) {
     let v = match browser.cdp_raw("Browser.getVersion", json!({}), None).await {
         Ok(v) => v,
@@ -595,9 +461,6 @@ async fn engine_identity(browser: &Browser) -> (String, i64, String) {
     (browser, major, full)
 }
 
-/// The environment axes the PAGE can answer (S1.8): platform, user agent,
-/// media preferences, the installed-font fingerprint and the scrollbar width.
-/// Read live in one evaluate - never assumed, never cached across calls.
 async fn live_axes(browser: &Browser) -> Value {
     let expr = "(() => { \
         const mq = (q) => { try { return matchMedia(q).matches; } catch (e) { return null; } }; \
@@ -649,8 +512,6 @@ async fn current_environment(browser: &Browser, cap: &capture::Capture) -> EnvMe
     }
 }
 
-/// UTC timestamp, `1970-01-01T00:00:00Z` shape. Dependency free: seconds from
-/// the Unix epoch through Hinnant's civil-from-days.
 fn iso8601_now() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -666,8 +527,6 @@ fn iso8601_now() -> String {
     )
 }
 
-/// Howard Hinnant's `civil_from_days` (proleptic Gregorian), exact for all
-/// dates we can produce.
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -681,10 +540,6 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// Capture deterministically and store the PNG plus its environment sidecar.
-///
-/// The cap is checked BEFORE the capture: a refused save costs no capture and
-/// writes nothing (S2.4).
 pub async fn save(
     browser: &Browser,
     name: &str,
@@ -728,7 +583,6 @@ pub async fn save(
     }))
 }
 
-/// Every stored baseline (diff images are excluded: they are by-products).
 pub fn list() -> Result<Value, String> {
     let dir = visual_dir();
     let mut entries: Vec<Value> = Vec::new();
@@ -776,7 +630,6 @@ pub fn list() -> Result<Value, String> {
     )
 }
 
-/// Remove the baseline, its sidecar and its diff by-product for `name`.
 pub fn delete(name: &str) -> Result<Value, String> {
     let safe = sanitise_name(name)?;
     let base = baseline_path(&safe);
@@ -803,10 +656,6 @@ pub fn delete(name: &str) -> Result<Value, String> {
     Ok(json!({"ok": true, "action": "delete", "name": safe, "deleted": deleted}))
 }
 
-/// Compare tuning. `threshold` is a per-channel fraction of the 0..255 range
-/// (0.1 means a channel must move by more than 25.5 levels to count).
-/// `antialias` enables the documented AA rule; `min_diff_cluster` is the
-/// largest AA-eligible component that is ignored (default 2).
 pub struct DiffOpts {
     pub threshold: f64,
     pub max_diff_pixels: i64,
@@ -818,9 +667,6 @@ pub struct DiffOpts {
     pub antialias: bool,
     pub min_diff_cluster: i64,
     pub require_environment_match: bool,
-    /// When false (the default since 0.8.0), a compare passes only if NO
-    /// anti-aliased component was subtracted (`ignored_pixels == 0`).
-    /// `allowIgnoredAA:true` re-admits the AA rule explicitly.
     pub allow_ignored_aa: bool,
 }
 
@@ -842,7 +688,6 @@ impl Default for DiffOpts {
     }
 }
 
-/// Result of the in-engine pixel diff.
 pub struct PixelDiff {
     pub width: i64,
     pub height: i64,
@@ -854,13 +699,9 @@ pub struct PixelDiff {
     pub size_mismatch: bool,
     pub ignored_pixels: i64,
     pub ignored_clusters: i64,
-    /// Pixels covered by at least one applied mask rect (union, not sum).
     pub masked_pixels: i64,
-    /// The rects actually used, after clipping to the image and rounding.
     pub mask_rects_applied: Vec<Value>,
-    /// Requested rects that clipped away to nothing and were not applied.
     pub mask_rects_dropped: i64,
-    /// True when the engine accepted `Target.createTarget {background:true}`.
     pub scratch_background: bool,
 }
 
@@ -873,16 +714,10 @@ fn file_url(path: &std::path::Path) -> String {
     )
 }
 
-/// `Target.createTarget` params for the scratch diff tab: ALWAYS
-/// `background: true`. The compare must never activate a tab, so there is no
-/// foreground variant to fall back to (`background` is the only spelling).
 fn create_target_params() -> Value {
     json!({"url": "about:blank", "background": true})
 }
 
-/// Does this CDP error mean "this engine does not know/accept the
-/// `background` parameter"? Such an engine cannot host the diff tab without
-/// taking the foreground, so the compare refuses instead of falling back.
 fn background_param_unsupported(err: &str) -> bool {
     let e = err.to_ascii_lowercase();
     e.contains("background")
@@ -890,10 +725,6 @@ fn background_param_unsupported(err: &str) -> bool {
         || e.contains("failed to deserialize")
 }
 
-/// The refusal for an engine that cannot host the diff tab in the
-/// background. Typed, so a caller can tell "this engine cannot do it" from a
-/// generic failure - and so nobody is tempted to fall back to a foreground
-/// tab.
 fn scratch_background_unsupported(detail: &str) -> ToolErr {
     ToolErr::typed(
         format!(
@@ -905,7 +736,6 @@ fn scratch_background_unsupported(detail: &str) -> ToolErr {
     )
 }
 
-// Fail-closed: only owned Chromium has proven file:// scratch access; other engines are unknown/unmeasured there.
 fn file_access_refusal(backend: &str) -> Option<ToolErr> {
     match backend {
         "chromium" => None,
@@ -922,31 +752,20 @@ fn file_access_refusal(backend: &str) -> Option<ToolErr> {
     }
 }
 
-/// The capability gate for EVERY compare path. It runs before any write,
-/// on the update path too: update:true must never overwrite a baseline
-/// the gate rejects. The gate ignores update by construction.
 fn visual_compare_refusal(backend: &str, _update: bool) -> Option<ToolErr> {
     file_access_refusal(backend)
 }
 
-/// scratchBackground is claimed only when a background scratch target was
-/// actually created and accepted by the engine on this path.
 fn scratch_background_claim(background_accepted: bool) -> bool {
     background_accepted
 }
 
-/// Test-only hook (never set in production): pretend the engine rejected
-/// `background:true`, so the refusal path can be exercised without an engine
-/// that actually rejects it. The target is NOT created in that case.
 fn test_reject_background() -> bool {
     std::env::var("GLADIUS_TEST_SCRATCH_REJECT_BACKGROUND")
         .map(|v| !v.trim().is_empty() && v.trim() != "0")
         .unwrap_or(false)
 }
 
-/// The harness page. Both images ride in as `data:` URLs, so decoding happens
-/// in the browser and no PNG bytes cross the CDP boundary. The AA rule is
-/// implemented here (see the module docs for the exact definition).
 fn harness_html(a: &str, b: &str, opts: &DiffOpts) -> String {
     let opt = json!({
         "threshold": opts.threshold,
@@ -1127,7 +946,6 @@ function load(src) {{
     )
 }
 
-/// Decode + diff two PNGs inside a scratch headless target, then close it.
 pub async fn png_diff(
     browser: &Browser,
     baseline: &[u8],
@@ -1163,7 +981,6 @@ pub async fn png_diff(
             )))
         }
     };
-    // createTarget accepted background:true above; the rejection paths returned early.
     let background_accepted = true;
     let tid = created
         .get("targetId")
@@ -1330,18 +1147,10 @@ pub async fn png_diff(
     })
 }
 
-/// Diff the current deterministic capture against the stored baseline, and
-/// check the recorded environment.
-/// True when the AA subtraction may still count as a pass. `allow_ignored_aa`
-/// is FALSE by default since 0.8.0, so strictness is the default and
-/// `allowIgnoredAA:true` is the explicit opt-in that re-admits the rule.
 fn aa_tolerated(ignored_pixels: i64, allow_ignored_aa: bool) -> bool {
     allow_ignored_aa || ignored_pixels == 0
 }
 
-/// Warning text whenever the AA rule subtracted pixels: a pass is never
-/// silently explained away, and the flag that decides whether those pixels
-/// count is named as it currently stands.
 fn aa_warning(ignored_pixels: i64, ignored_clusters: i64) -> Option<String> {
     if ignored_pixels <= 0 {
         return None;
@@ -1589,7 +1398,6 @@ pub async fn compare(browser: &Browser, name: &str, opts: &DiffOpts) -> Result<V
 mod tests {
     use super::*;
 
-    /// The civil-date conversion behind `createdAt` (no chrono dependency).
     #[test]
     fn civil_from_days_is_exact() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
@@ -1599,10 +1407,6 @@ mod tests {
         assert_eq!(civil_from_days(11_016), (2000, 2, 29));
     }
 
-    /// A 1-2 px anti-aliased component can hide a real edge change, so since
-    /// 0.8.0 the DEFAULT requires a zero-ignored diff and
-    /// `allowIgnoredAA:true` is the explicit opt-in; a warning always names
-    /// what was ignored.
     #[test]
     fn ignored_aa_can_be_made_a_pass_condition() {
         assert!(aa_tolerated(0, false), "zero ignored is a clean pass");
@@ -1617,10 +1421,6 @@ mod tests {
         assert!(w.contains("2 pixel(s)") && w.contains("allowIgnoredAA:false"));
     }
 
-    /// The scratch target is ALWAYS requested in the background: there is no
-    /// foreground variant, because an activating tab is exactly what the
-    /// owner forbids. A rejected parameter is recognised so the compare can
-    /// refuse with a typed error instead of falling back.
     #[test]
     fn create_target_only_ever_asks_for_a_background_tab() {
         assert_eq!(
@@ -1639,9 +1439,6 @@ mod tests {
         ));
     }
 
-    /// The AA rule's tuning is carried into the harness page; both directions
-    /// of the `antialias`/`includeAA` naming resolve to one flag at the tool
-    /// layer (`tools::tool_visual`), and the default here is "ignore AA".
     #[test]
     fn harness_receives_the_antialias_rule() {
         let opts = DiffOpts::default();

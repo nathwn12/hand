@@ -1,42 +1,3 @@
-//! Attribution for the two resources a read-only desktop call must not touch:
-//! the pointer and the foreground window.
-//!
-//! Both are process-global. `GetCursorPos` and `GetForegroundWindow` report
-//! whoever last changed them, so a raw before/after equality check cannot say
-//! *this process* did it. The first 100-attempt `desktop-capture` receipt
-//! rejected 37 attempts for a pointer delta that no pointer-writing call in
-//! this binary can produce: the owner's mouse moved during the measured window.
-//! `tests/no_steal.rs` already treats the pointer as telemetry for that reason;
-//! the benchmark gate demanded positional equality anyway.
-//!
-//! This module keeps the raw booleans (`cursorUnchanged`,
-//! `foregroundUnchanged`) and adds the evidence needed to attribute a change:
-//!
-//! * `bannedImports` is the executable's own import table, read at runtime,
-//!   MINUS the three opt-in writers. `optInImports` names those separately:
-//!   `SetCursorPos`, `SendInput` and `SetForegroundWindow` are linked for the
-//!   explicit `allow_cursor`/`allow_foreground` paths and the point guard.
-//!   Every OTHER pointer/focus writer is banned, and a capture still fails
-//!   closed if a banned one appears or the table is unreadable.
-//! * `inputTickBefore/After` come from `GetLastInputInfo`. A changed tick
-//!   proves input occurred somewhere in the session; another application's
-//!   `SendInput` also advances it. The 32-bit counter wraps about every 49.7
-//!   days; a backward sample is unreadable and is reported as `defect`.
-//! * `cursorAttribution` names the verdict from four facts: the position
-//!   delta, the session input tick, whether this call delivered input, and
-//!   whether another delivery of ours overlapped this window. `session-input`
-//!   and `foreign-move` name what is proven, not who moved the pointer.
-//!   `externalInput` stays a boolean meaning "not us". This block is
-//!   POINTER-ONLY; foreground changes are reported in `noSteal.foreground`.
-//! * `cursorUnchanged` means "this call did not move the pointer", not raw
-//!   position equality. The raw before/after positions stay in the pointer
-//!   block.
-//! * `stolen` is true only when the new foreground belongs to this process or
-//!   the locked target became foreground. A third party's window is an external
-//!   change, the same classification `tests/no_steal.rs` applies.
-//!
-//! Nothing here suppresses a measurement: the raw samples stay in the payload.
-
 use serde_json::{Map, Value};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,12 +5,6 @@ use std::sync::OnceLock;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-/// APIs that can move the pointer or take the foreground. The capture and
-/// element paths must link none of them; `banned_imports()` reads the running
-/// executable's import table and reports any that appear.
-/// The three writers reachable only behind a top-level opt-in flag. They are
-/// reported, not hidden: an empty `bannedImports` no longer means the process
-/// has no pointer writer, it means every writer it has is an opt-in one.
 const OPT_IN: &[&str] = &["SendInput", "SetCursorPos", "SetForegroundWindow"];
 
 pub const BANNED: &[&str] = &[
@@ -72,18 +27,14 @@ pub const BANNED: &[&str] = &[
 
 #[derive(Clone, Debug)]
 pub struct Audit {
-    /// True when the import table was read; a parse failure is reported, never
-    /// treated as a clean audit.
     pub ok: bool,
     pub banned: Vec<String>,
-    /// Pointer/focus writers that ARE linked, reachable only via opt-in.
     pub opt_in: Vec<String>,
     pub error: Option<String>,
 }
 
 static AUDIT: OnceLock<Audit> = OnceLock::new();
 
-/// The import-table audit for the running executable, computed once.
 pub fn banned_imports() -> &'static Audit {
     AUDIT.get_or_init(|| match std::env::current_exe() {
         Ok(path) => match std::fs::read(&path) {
@@ -141,8 +92,6 @@ fn cursor() -> Option<(i64, i64)> {
     unsafe { (GetCursorPos(&mut pt) != 0).then_some((pt.x as i64, pt.y as i64)) }
 }
 
-/// Session-wide input tick. Public so integration tests can sample the same
-/// counter the payload reports.
 pub fn input_tick() -> Option<u32> {
     let mut info = LASTINPUTINFO {
         cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
@@ -151,11 +100,6 @@ pub fn input_tick() -> Option<u32> {
     unsafe { (GetLastInputInfo(&mut info) != 0).then_some(info.dwTime) }
 }
 
-/// Whether the session input tick changed between two samples. `None` means
-/// unreadable or wrap-ambiguous: `GetLastInputInfo` is a 32-bit millisecond
-/// counter that wraps about every 49.7 days, so a lower later value can be a
-/// wrap with no input rather than a real tick change. Attribution must not be
-/// claimed from an ambiguous tick.
 pub fn input_tick_change(before: Option<u32>, after: Option<u32>) -> Option<bool> {
     match (before, after) {
         (Some(b), Some(a)) if a >= b => Some(a != b),
@@ -163,10 +107,6 @@ pub fn input_tick_change(before: Option<u32>, after: Option<u32>) -> Option<bool
     }
 }
 
-/// The six pointer verdicts. These names are published in
-/// `noSteal.pointer.cursorAttribution`; `externalInput` stays a boolean and
-/// never names an actor. `Ambiguous` is a normal concurrency outcome, not a
-/// contradiction: another delivery of ours overlapped this window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerAttribution {
     Unchanged,
@@ -190,26 +130,17 @@ impl PointerAttribution {
     }
 }
 
-/// Process-wide delivery epoch. The broader scope is deliberate: when a
-/// private-desktop delivery and a visible-cursor delivery disagree, a false
-/// `Ambiguous` costs availability while a missed overlap restores the bug.
 static DELIVERY_EPOCH: AtomicU64 = AtomicU64::new(0);
 thread_local! {
-    /// Deliveries stamped by this thread, so a call's own bump is not an overlap.
     static OWN_DELIVERIES: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Reading taken before a measured window opens.
 #[derive(Clone, Copy, Debug)]
 pub struct DeliveryMark {
     epoch: u64,
     own: u64,
 }
 
-/// Stamp one input delivery. The pointer I/O wrapper calls this BEFORE the
-/// Win32 call, so a delivery that finishes after another call's sample is
-/// still visible to that call. A restore move does not stamp: it returns the
-/// pointer to the position it already had.
 pub fn stamp_delivery() {
     DELIVERY_EPOCH.fetch_add(1, Ordering::SeqCst);
     OWN_DELIVERIES.with(|n| n.set(n.get() + 1));
@@ -227,7 +158,6 @@ pub fn delivery_mark() -> DeliveryMark {
 }
 
 impl PointerFacts {
-    /// One-line fact dump for test diagnostics; no attribution claim.
     pub fn describe(&self) -> String {
         format!(
             "delta={} tick_changed={:?} ours={} restored={} overlap={}",
@@ -237,34 +167,25 @@ impl PointerFacts {
 }
 
 impl DeliveryMark {
-    /// True when a delivery other than this thread's own changed the epoch.
     pub fn overlapped(self) -> bool {
         let now = delivery_mark();
         now.epoch.wrapping_sub(self.epoch) > now.own.wrapping_sub(self.own)
     }
 }
 
-/// Raw evidence for the one fact assembler. Fields are explicit so a test can
-/// inject fact combinations without a desktop, through the pure seam.
 #[derive(Clone, Copy, Debug)]
 pub struct PointerEvidence {
     pub cursor_before: Option<(i64, i64)>,
     pub cursor_after: Option<(i64, i64)>,
     pub tick_before: Option<u32>,
     pub tick_after: Option<u32>,
-    /// Authoritative `cursorMoved`, published by `do` only.
     pub cursor_moved: Option<bool>,
-    /// Authoritative `cursorRestored`, published by `do` only; null is None.
     pub cursor_restored: Option<bool>,
-    /// Fallback delivery counters, read only when `cursorMoved` is absent.
     pub delivered: bool,
-    /// Fact 3 = this call delivered, fact 4 = another of ours delivered, tick = the session saw input at all. That is three independent questions.
     pub overlap: bool,
 }
 
 impl PointerEvidence {
-    /// Read the authoritative fields when a tool publishes them. Read-only
-    /// tools publish neither, so their counters (always zero) are the fallback.
     pub fn from_payload(
         payload: &Map<String, Value>,
         cursor_before: Option<(i64, i64)>,
@@ -286,8 +207,6 @@ impl PointerEvidence {
     }
 }
 
-/// The only `PointerFacts` constructor. Fields are private, so a second fact
-/// assembler cannot be written outside this function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PointerFacts {
     delta: bool,
@@ -297,11 +216,6 @@ pub struct PointerFacts {
     overlap: bool,
 }
 
-/// Assemble facts from raw evidence. `cursorMoved` / `cursorRestored` win where
-/// they exist because they cover every pointer write, including absolute moves
-/// and failed restores that the counters never saw. Only when neither field is
-/// present do the counters stand in for `ours`, and position equality stands
-/// in for `cursor_restored`.
 pub fn assemble_pointer_facts(e: PointerEvidence) -> PointerFacts {
     let readable = e.cursor_before.is_some() && e.cursor_after.is_some();
     let positional_delta = readable && e.cursor_before != e.cursor_after;
@@ -319,10 +233,6 @@ pub fn assemble_pointer_facts(e: PointerEvidence) -> PointerFacts {
     }
 }
 
-/// Pure attribution. No desktop call, no global state, no dependency on the
-/// caller's threading: tests exercise every fact combination through this
-/// seam. `Ambiguous` is checked before every label, so no confident verdict
-/// can come from a default branch when another delivery overlapped.
 pub fn classify_pointer(facts: PointerFacts) -> PointerAttribution {
     if facts.overlap {
         return PointerAttribution::Ambiguous;
@@ -335,7 +245,6 @@ pub fn classify_pointer(facts: PointerFacts) -> PointerAttribution {
         };
     }
     if facts.tick_changed.is_none() {
-        // A backward tick may be a 32-bit wrap, so `tick_changed` is unknown.
         return PointerAttribution::Defect;
     }
     if facts.ours {
@@ -345,8 +254,6 @@ pub fn classify_pointer(facts: PointerFacts) -> PointerAttribution {
             PointerAttribution::Defect
         };
     }
-    // Both remaining branches are explicit; no confident label comes from a
-    // fallback branch.
     match facts.tick_changed {
         Some(true) => PointerAttribution::SessionInput,
         Some(false) => PointerAttribution::ForeignMove,
@@ -354,8 +261,6 @@ pub fn classify_pointer(facts: PointerFacts) -> PointerAttribution {
     }
 }
 
-/// `externalInput` means "not us". It stays boolean; `cursorAttribution`
-/// carries the explicit label. Ambiguous and Defect never claim external input.
 pub fn pointer_external_input(attribution: PointerAttribution) -> bool {
     matches!(
         attribution,
@@ -363,9 +268,6 @@ pub fn pointer_external_input(attribution: PointerAttribution) -> bool {
     )
 }
 
-/// POINTER-ONLY: true means "this call did not move the pointer". A foreign or
-/// session move is unchanged for us; the raw before/after positions stay in
-/// the pointer block. Ambiguous did not move it either; Defect is unproven.
 pub fn pointer_cursor_unchanged(facts: PointerFacts) -> bool {
     match classify_pointer(facts) {
         PointerAttribution::Defect => false,
@@ -377,8 +279,6 @@ pub fn pointer_cursor_unchanged(facts: PointerFacts) -> bool {
     }
 }
 
-/// Test policy: fail for an ambiguous overlap, our own unrestored move and an
-/// unproven combination. Skip only for an attributed non-ours move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerTestDecision {
     Proceed,
@@ -387,8 +287,6 @@ pub enum PointerTestDecision {
 }
 
 pub fn pointer_test_decision(facts: PointerFacts) -> PointerTestDecision {
-    // Keep the negative check reachable even though an unrestored own move is
-    // published as `defect`: our movement must never take a skip path.
     if facts.delta && facts.ours && !facts.cursor_restored {
         return PointerTestDecision::Fail(
             "ours: our input moved the pointer and it was not restored",
@@ -411,8 +309,6 @@ pub fn pointer_test_decision(facts: PointerFacts) -> PointerTestDecision {
     }
 }
 
-/// True when this call itself delivered input. The two counters are published
-/// by the burst path; read-only callers omit them and report `ours: false`.
 fn delivered_input(payload: &Map<String, Value>) -> bool {
     ["sendinput_calls", "events"].iter().any(|key| {
         payload
@@ -422,7 +318,6 @@ fn delivered_input(payload: &Map<String, Value>) -> bool {
     })
 }
 
-/// The state sampled before a read-only desktop call, finished after it.
 pub struct Evidence {
     foreground_before: i64,
     cursor_before: Option<(i64, i64)>,
@@ -431,8 +326,6 @@ pub struct Evidence {
 }
 
 impl Evidence {
-    /// `foreground_before` and `cursor_before` are supplied by the caller so
-    /// each call site keeps its own test seam; the input tick has no seam.
     pub fn begin(foreground_before: i64, cursor_before: Option<(i64, i64)>) -> Self {
         Self {
             foreground_before,
@@ -442,8 +335,6 @@ impl Evidence {
         }
     }
 
-    /// Sample the same way `begin` did, for callers that need a fresh reading
-    /// (the desktop capture names the cursor at return).
     pub fn cursor_now() -> Option<(i64, i64)> {
         cursor()
     }
@@ -456,8 +347,6 @@ impl Evidence {
         payload: &mut Map<String, Value>,
     ) {
         let input_after = input_tick();
-        // The raw inequality stays in the payload for compatibility. The
-        // classifier uses `input_tick_change`, which rejects a wrap.
         let input_during = matches!((self.input_before, input_after), (Some(a), Some(b)) if a != b);
 
         let readable = self.cursor_before.is_some() && cursor_after.is_some();
@@ -597,8 +486,6 @@ fn u64le(bytes: &[u8], at: usize) -> Result<u64, String> {
     ]))
 }
 
-/// Every function name in a PE file's import table. Names only: the imported
-/// module (USER32.dll, …) is not part of the answer.
 fn pe_import_names(bytes: &[u8]) -> Result<Vec<String>, String> {
     if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
         return Err("no MZ header".to_string());
@@ -697,9 +584,6 @@ fn pe_import_names(bytes: &[u8]) -> Result<Vec<String>, String> {
 mod tests {
     use super::*;
 
-    /// The running test binary imports user32 through the same library as
-    /// the product. Only the three opt-in writers may appear: everything
-    /// else that can move the pointer or steal focus must be absent.
     #[test]
     fn the_running_binary_links_only_the_opt_in_pointer_writers() {
         let audit = banned_imports();
@@ -736,18 +620,12 @@ mod tests {
         assert!(error.contains("MZ"), "{error}");
     }
 
-    /// `GetLastInputInfo` is the attribution source. If it stops working on a
-    /// real session the gate should fail closed, so the sample must be present
-    /// here rather than silently null on the owner's desktop.
     #[test]
     fn the_input_tick_is_readable_on_a_live_session() {
         let tick = input_tick();
         assert!(tick.is_some(), "GetLastInputInfo failed");
     }
 
-    /// All five verdicts come from synthetic facts only: no desktop required.
-    /// Build facts directly in tests only. Production has one assembler; the
-    /// `#[cfg(test)]` mask lets the guard test ignore this constructor.
     fn facts(
         delta: bool,
         tick: Option<bool>,
@@ -764,10 +642,6 @@ mod tests {
         }
     }
 
-    /// All 16 combinations of the four public facts. The restore fact is held
-    /// at true (a successful restore, or no restore needed); the unrestored
-    /// negative case has its own test. Unreachable rows are named in the
-    /// report and still have a deterministic label.
     #[test]
     fn classify_pointer_covers_sixteen_fact_combinations() {
         for delta in [false, true] {

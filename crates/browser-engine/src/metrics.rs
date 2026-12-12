@@ -1,19 +1,8 @@
-//! Read-only page performance metrics via Runtime.evaluate.
-//!
-//! Every number here is read from the page's own Performance APIs: navigation
-//! timing for TTFB/DCL/load, and buffered PerformanceObserver entries for
-//! paint, largest-contentful-paint, layout-shift and event. A metric with no
-//! backing entry is reported as null with a reason, never a fabricated 0.
-//! The tool dispatches through the same call table as every other browser
-//! tool and targets the active legacy page or one page of a named isolated
-//! context.
-
 use serde_json::{json, Value};
 
 use crate::browser::Browser;
 use crate::tools::{check_unknown, ok_text, optional_string_arg, ToolCode, ToolErr, ToolReason};
 
-/// Frozen tool contract for browser_metrics.
 pub fn schema() -> Value {
     json!({
         "name": "metrics",
@@ -49,10 +38,6 @@ pub fn schema() -> Value {
     })
 }
 
-/// One expression, evaluated through Runtime.evaluate with
-/// awaitPromise true (the same CDP command browser_evaluate uses). Buffered
-/// observers let entries recorded during navigation be read after load. No
-/// write, no synthetic entry, no clock we mint ourselves.
 const READ_METRICS_JS: &str = r#"(() => new Promise(resolve => {
   var nav = (performance.getEntriesByType('navigation') || [])[0] || {};
   var start = (typeof nav.startTime === 'number') ? nav.startTime : 0;
@@ -145,7 +130,6 @@ fn invalid(prose: String, reason: ToolReason, arg: &str) -> ToolErr {
     )
 }
 
-/// Dispatcher entry point, called from tools::call.
 pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown("metrics", args, &["context", "page"])?;
     let context = optional_string_arg("browser_metrics", args, "context")?;
@@ -184,14 +168,9 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     Ok(ok_text(body.to_string()))
 }
 
-/// Serialise the crate's real-browser tests: simultaneous Chromium launches
-/// under a loaded test runner can stall a CDP response, which is a harness
-/// flake, not an engine defect. Shared by this module and assert's tests.
 #[cfg(test)]
 pub(crate) static BROWSER_FIXTURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Launch an owned browser and navigate through the normal entry point,
-/// retrying a transient CDP navigation failure with a fresh engine.
 #[cfg(test)]
 pub(crate) async fn launch_and_navigate(url: &str) -> Browser {
     let mut last = Value::Null;
@@ -203,10 +182,6 @@ pub(crate) async fn launch_and_navigate(url: &str) -> Browser {
             return browser;
         }
         last = resp;
-        // Capture this attempt's network evidence BEFORE close() drops the
-        // connection and its rings. The final panic must name observed facts
-        // (requestId/blockedReason/canceled/lastNetworkEntry/targetId), not a
-        // guess from an error string with no network evidence in it.
         last_detail = browser.nav_diagnostics(url).await;
         let _ = browser.close().await;
         let backoff = 250u64 << attempt;
@@ -220,9 +195,6 @@ pub(crate) async fn launch_and_navigate(url: &str) -> Browser {
     panic!("navigate failed after retries: {last}; navigation detail: {last_detail}; fixture probe: {probe}");
 }
 
-/// Direct-from-the-test-process probe of the same fixture URL, used only to
-/// explain a navigate failure: does loopback answer at all? Short string,
-/// because it lands in a panic message.
 #[cfg(test)]
 async fn probe_fixture(url: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -277,9 +249,6 @@ mod tests {
 
     const METRICS_PAGE: &str = "<!doctype html><html><body><div id='anchor'>metrics fixture</div><script>requestAnimationFrame(function(){ setTimeout(function(){ var d = document.createElement('div'); d.style.height = '120px'; d.style.background = '#ccc'; document.body.insertBefore(d, document.getElementById('anchor')); }, 30); });</script></body></html>";
 
-    /// The same fixture HTML supplied straight to Chrome for tests that read
-    /// metric mechanics rather than a network response. Every non-unreserved
-    /// byte is percent-encoded so '#' in a colour can never truncate the URL.
     fn page_url(html: &str) -> String {
         const HEX: &[u8; 16] = b"0123456789ABCDEF";
         let mut url = String::from("data:text/html;charset=utf-8,");
@@ -295,8 +264,6 @@ mod tests {
         url
     }
 
-    /// Reuse the crate's local-server pattern (tokio::TcpListener::bind
-    /// loopback + tokio::spawn) to serve a real fixture page over HTTP.
     async fn serve_fixture() -> (String, tokio::task::JoinHandle<()>) {
         let ln = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -341,10 +308,6 @@ mod tests {
         (format!("http://127.0.0.1:{port}/fixture"), srv)
     }
 
-    /// A speculative/preconnect socket that sends no headers must not stall
-    /// the next navigation. Chrome opens such sockets; a serial accept loop
-    /// that reads until `\r\n\r\n` would block forever behind one, and the
-    /// real request surfaces as net::ERR_ABORTED.
     #[tokio::test]
     async fn fixture_server_survives_a_silent_preconnect() {
         let (url, srv) = serve_fixture().await;
@@ -458,8 +421,6 @@ mod tests {
     async fn metrics_null_lcp_start_time_is_null_with_reason() {
         let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
         let browser = Browser::new();
-        // Inject an LCP entry with no numeric startTime into the observer the
-        // metrics expression reads; Math.max(0, null) used to fabricate 0.
         let stub = "window.PerformanceObserver = function(cb) { \
             this.observe = function(o) { \
               if (o.type === 'largest-contentful-paint') { \

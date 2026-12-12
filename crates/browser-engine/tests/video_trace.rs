@@ -1,7 +1,3 @@
-//! `browser_trace {video:true}` against hand's own loopback fixture:
-//! a real CDP screencast must land as a playable MJPEG AVI next to the
-//! manifest, and cancel must remove exactly what the tool created.
-
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -71,7 +67,6 @@ impl Drop for Fixture {
 }
 
 fn serve(mut stream: TcpStream) -> std::io::Result<()> {
-    // Windows accepted sockets inherit nonblocking mode from the listener.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -273,8 +268,6 @@ async fn video_avi_is_listed_in_manifest_and_reply() {
         .iter()
         .map(|f| f["bytes"].as_u64().unwrap_or(0))
         .sum();
-    // The manifest lists the artifacts it describes, not itself; the reply's
-    // byte total also counts manifest.json.
     let manifest_len = std::fs::metadata(dir.path().join("manifest.json"))
         .expect("manifest exists")
         .len();

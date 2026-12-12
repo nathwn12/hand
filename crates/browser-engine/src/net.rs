@@ -1,26 +1,3 @@
-//! Network interception for row B3: `route`, `mock`, `abort`, `offline`,
-//! `restore`, scoped to one browser context.
-//!
-//! The CDP parameter names below were read from the PINNED binary's own domain
-//! definitions (`http://127.0.0.1:<port>/json/protocol` on Chrome for Testing
-//! 158.0.8127.36), not guessed:
-//! - `Fetch.enable({patterns:[{urlPattern,resourceType,requestStage}]})`
-//! - `Fetch.fulfillRequest({requestId,responseCode,responseHeaders,body})` where
-//!   `body` is a BASE64 binary and headers are `{name,value}` entries;
-//! - `Fetch.failRequest({requestId,errorReason})`, `Network.ErrorReason`
-//!   includes `Failed`;
-//! - `Fetch.continueRequest({requestId})`;
-//! - `Network.emulateNetworkConditions({offline,latency,downloadThroughput,
-//!   uploadThroughput})` (throughput `-1` means "no throttle" on restore);
-//! - `Network.setBlockedURLs({urlPatterns})` (`urls` is deprecated in 158).
-//!
-//! `Fetch.requestPaused` is captured by the reader in `crate::browser` with its
-//! whole envelope, so each reply goes back on the event's own `sessionId`. A
-//! paused request left unanswered freezes the page's `fetch()` for ever.
-//!
-//! State is keyed by `Browser::id()`, never by a pointer address: a fresh
-//! `Browser` reusing a dropped one's address must not inherit its routes.
-
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -34,8 +11,6 @@ use crate::tools::{check_unknown, ok_text, ToolCode, ToolErr, ToolReason};
 
 const TOOL: &str = "network";
 
-/// All arguments the interception contract accepts. The five actions route
-/// here before the legacy network ring's narrower arg check in `tools.rs`.
 const ALLOWED: &[&str] = &[
     "action",
     "pattern",
@@ -50,7 +25,6 @@ const ALLOWED: &[&str] = &[
 
 #[derive(Clone)]
 enum RuleKind {
-    /// A pass-through route: leave it paused only long enough to be counted.
     Continue,
     Mock {
         body: String,
@@ -60,7 +34,7 @@ enum RuleKind {
     Abort,
 }
 
-#[allow(dead_code)] // `id` is the stable route receipt; `session` is the CDP target.
+#[allow(dead_code)]
 #[derive(Clone)]
 struct Rule {
     id: String,
@@ -70,18 +44,12 @@ struct Rule {
     kind: RuleKind,
 }
 
-/// One context's intercept state. `armed`, `offline` and `blocked` are keyed by
-/// context key ("" = legacy default page): they name the CDP session each
-/// setting was applied to, so teardown can undo exactly that session's state.
 #[derive(Default)]
 struct NetState {
     rules: Vec<Rule>,
     armed: HashMap<String, String>,
     offline: HashMap<String, String>,
     blocked: HashMap<String, String>,
-    /// Context name -> browserContextId, published by `crate::contexts` when
-    /// the context is created. Lets a caller name a context and still have its
-    /// route removed when that context dies.
     names: HashMap<String, String>,
     seq: u64,
 }
@@ -128,16 +96,10 @@ fn engine_err(e: String) -> ToolErr {
     err(ToolCode::EngineDead, ToolReason::Transport, e)
 }
 
-/// Success must use the shared `{content, structuredContent}` envelope that
-/// every other tool returns; a raw `Value` would leave clients without the
-/// parsed body (and is what the first focused gate caught).
 fn ok(v: Value) -> Result<Value, ToolErr> {
     Ok(ok_text(v.to_string()))
 }
 
-/// Send a session-scoped command to the target and return the session used.
-/// The default page goes through the engine's active-session path; a named
-/// context needs its own attached session (the legacy path never selects it).
 async fn target_session(
     browser: &Browser,
     key: &str,
@@ -163,10 +125,6 @@ async fn target_session(
     Ok(session)
 }
 
-/// Resolve the caller's optional `context` to the key the state is stored
-/// under. A bound context name maps to its browserContextId, so teardown by id
-/// can find the route. An unbound name is kept verbatim (still scoped to that
-/// caller's own key, never mixed with the default).
 fn context_key(state: &NetState, context: &str) -> String {
     if context.is_empty() {
         String::new()
@@ -179,9 +137,6 @@ fn context_key(state: &NetState, context: &str) -> String {
     }
 }
 
-/// `*` matches zero or more characters, `?` exactly one. CDP's own URL
-/// patterns use the same wildcards; this matcher decides which rule answers a
-/// paused request, so `Fetch.continueRequest` is the fallback, never a guess.
 fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
@@ -210,8 +165,6 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     prev[t.len()]
 }
 
-/// A JSON object body is serialised (the manifest passes an object); a string
-/// body is used verbatim. Either way CDP gets text, then base64 below.
 fn body_text(body: Option<&Value>) -> String {
     match body {
         None | Some(Value::Null) => String::new(),
@@ -246,7 +199,6 @@ fn header_pairs(
     Ok(out)
 }
 
-/// Dispatcher entry point used by `tools.rs`'s `network` arm.
 pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown(TOOL, args, ALLOWED)?;
     let action = args
@@ -291,9 +243,6 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     }
 }
 
-/// Register a rule and enable `Fetch` on the target session if this is the
-/// first rule for that context. `allow_pattern` lets `route` name a `pattern`;
-/// `mock`/`abort` take `url` (falling back to `pattern` for symmetry).
 async fn arm(
     browser: &Browser,
     args: &Value,
@@ -356,8 +305,6 @@ async fn arm(
         };
         tokio::spawn(consume_paused(sender, state.clone()));
     }
-    // `session` is bound above so teardown knows where to send Fetch.disable;
-    // the rule keeps it too, but keep the local use explicit for the receipt.
     let _ = &session;
 
     apply_blocked_urls(browser, args, &key).await?;
@@ -372,9 +319,6 @@ async fn arm(
     }))
 }
 
-/// The one optional parameter from the reconciliation: a list of URL patterns
-/// to block at the network layer for this context. Chrome 158's preferred key
-/// is `urlPatterns`; the deprecated `urls` key is not used.
 async fn apply_blocked_urls(browser: &Browser, args: &Value, key: &str) -> Result<(), ToolErr> {
     let Some(value) = args.get("blockedUrls") else {
         return Ok(());
@@ -404,8 +348,6 @@ async fn apply_blocked_urls(browser: &Browser, args: &Value, key: &str) -> Resul
     Ok(())
 }
 
-/// Offline mode is a CDP emulation on the target page session, not a JS shim.
-/// `offline:false` is the same command turned off: no separate verb.
 async fn offline(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     let offline = args
         .get("offline")
@@ -438,9 +380,6 @@ async fn offline(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     }))
 }
 
-/// Restore disables `Fetch`, lifts offline emulation and clears blocked URLs on
-/// exactly the sessions this tool armed. A `context` restricts it to that
-/// context; without one it restores everything.
 async fn restore(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     let context = args.get("context").and_then(|v| v.as_str()).unwrap_or("");
     let state = net_state(browser);
@@ -514,9 +453,6 @@ async fn restore(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     }))
 }
 
-/// Bind a context name to its `browserContextId` so a route armed by name can
-/// be removed when the context is torn down. Called by `crate::contexts` at
-/// creation time; no engine contact.
 pub(crate) async fn bind_context(browser: &Browser, name: &str, context_id: &str) {
     net_state(browser)
         .lock()
@@ -525,11 +461,6 @@ pub(crate) async fn bind_context(browser: &Browser, name: &str, context_id: &str
         .insert(name.to_string(), context_id.to_string());
 }
 
-/// Called by every verified context teardown path. Removes that context's
-/// rules and undoes its CDP settings on the sessions it used, and leaves every
-/// other context's interception untouched. The registry is the authority: a
-/// caller whose future is dropped mid-teardown cannot lose a route, because
-/// only a verified removal changes the state.
 pub(crate) async fn on_context_gone(browser: &Browser, context_id: &str) -> usize {
     let state = net_state(browser);
     let (fetch, offline, blocked, removed) = {
@@ -593,10 +524,6 @@ pub(crate) async fn on_context_gone(browser: &Browser, context_id: &str) -> usiz
     removed
 }
 
-/// Background consumer. One per live interception epoch; it exits when
-/// `restore`/teardown empties `armed`, so no task outlives its routes. The
-/// 25 ms bounded wait also covers a lost `notify_waiters` when no waiter was
-/// registered yet.
 async fn consume_paused(sender: CdpSender, state: std::sync::Arc<AsyncMutex<NetState>>) {
     let notify = sender.fetch_notify();
     loop {
@@ -608,7 +535,6 @@ async fn consume_paused(sender: CdpSender, state: std::sync::Arc<AsyncMutex<NetS
         }
         let _ = tokio::time::timeout(Duration::from_millis(25), notify.notified()).await;
     }
-    // Drain any event that landed between the last check and the exit.
     for event in sender.take_fetch_events().await {
         respond_paused(&sender, &state, &event).await;
     }
@@ -632,8 +558,6 @@ async fn respond_paused(
         .and_then(|r| r.get("url"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    // Match the session too: two contexts may arm the same URL pattern, and a
-    // pause from one must never be answered by the other context's rule.
     let kind = {
         let st = state.lock().await;
         st.rules

@@ -1,5 +1,3 @@
-//! screenshot tool handlers (window + desktop paths).
-
 use crate::cap::{bitblt_grab, finalize, scale_notice, Img, SCALE_KIND_CLAMP};
 use crate::dxgi::{dxgi_grab, dxgi_outputs, pick_output};
 use crate::shot::{capture_window_with_frame_opts, elements_block, CaptureFrame, REUSE_WINDOW_MS};
@@ -14,12 +12,8 @@ use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-/// Grab-size bound: no single BitBlt/DXGI capture may exceed this edge.
-/// Regions and small monitors stay well under it; a virtual-desktop span
-/// across big monitors is refused instead of allocating gigabytes.
 const MAX_GRAB_EDGE: i64 = 8192;
 
-/// Virtual-desktop rectangle as (left, top, right, bottom) device pixels.
 type VirtualRect = (i32, i32, i32, i32);
 
 pub struct ShotArgs {
@@ -32,28 +26,13 @@ pub struct ShotArgs {
     pub grid: bool,
     pub allow_crop_fallback: bool,
     pub elements: bool,
-    /// Optional absolute path: the exact encoded bytes are also written to
-    /// this path (parent dirs created) and the payload gains
-    /// `out:{path,bytes,fmt,sha256}`. An existing target refuses unless the
-    /// overwrite entry points are used with overwrite=true. PNG when `out` is set and `fmt` is omitted
-    /// (a diff needs lossless pixels). The inline image still returns.
     pub out: Option<String>,
-    /// Structured target lock (object or selector string); wins over
-    /// `window` when present. Captured without activation or restore.
     pub target: Option<Value>,
-    /// Privacy masks drawn on the RGB pixels BEFORE encode, so the covered
-    /// bytes never reach the image. `{rect:[l,t,r,b]}` uses screen pixels;
-    /// `{window:<selector>}` resolves through the target machinery.
     pub privacy_masks: Vec<Value>,
-    /// Element ref or key from desktop_elements: crops to that exact screen rect.
     pub element: Option<String>,
-    /// Explicit opt-in to return a frame the blank detector rejected.
     pub allow_blank: bool,
 }
 
-/// Revalidate a resolved target immediately before acting on its handle.
-/// `Ok(())` when there is no lock (legacy `window=` selector) or when the
-/// identity still matches; the typed `target_gone` text otherwise.
 pub(crate) fn revalidate_locked(locked: &Option<crate::target::TargetLock>) -> Result<(), String> {
     match locked {
         Some(l) => l.revalidate().map_err(|e| e.text()),
@@ -61,18 +40,12 @@ pub(crate) fn revalidate_locked(locked: &Option<crate::target::TargetLock>) -> R
     }
 }
 
-/// Resolved window, or a typed error, or disambiguation candidates.
 type WindowResolve = (
     Option<windows_sys::Win32::Foundation::HWND>,
     Option<String>,
     Option<Vec<Map<String, Value>>>,
 );
 
-/// Screenshot domain error: the aggregated text block is unchanged for
-/// legacy clients; it is a real tool failure (`isError: true`).
-/// Finally-shaped restore witness for one capture call. It samples the three
-/// process-global resources on entry and again on the way out, on success and
-/// on every typed failure, so a timeout cannot drop the proof with the answer.
 struct RestoreWitness {
     fg: i64,
     cursor: Option<(i64, i64)>,
@@ -112,10 +85,6 @@ impl RestoreWitness {
     }
 }
 
-/// Tool failure that carries the finally-shaped restore proof. The legacy
-/// text block stays byte-identical; `structuredContent` also carries the
-/// foreground/cursor/clipboard verdict, so a timeout cannot drop the proof
-/// together with the answer.
 fn shot_err_restore(witness: &RestoreWitness, items: Vec<String>) -> String {
     let text = text_block(&serde_json::to_string(&items).unwrap());
     let mut proof = witness.proof(0);
@@ -130,21 +99,11 @@ fn shot_err_restore(witness: &RestoreWitness, items: Vec<String>) -> String {
     )
 }
 
-/// No-steal evidence check. The mechanism proof is the running executable's
-/// import table: a linked pointer/foreground writer, or an unreadable table,
-/// means the no-steal invariant cannot be asserted. A capture that reaches this
-/// state fails closed: no pixels are returned.
 fn no_steal_violated() -> bool {
     let audit = crate::no_steal::banned_imports();
     !audit.ok || !audit.banned.is_empty()
 }
 
-/// AMENDMENT-01 A2: a request the server altered announces itself, in one
-/// channel reserved for that ÔÇö `quality` outside 1..100 (`quality_clamped`,
-/// with the applied value) and `quality` sent with a format that cannot use
-/// it (`quality_ignored`, applied null). A call that requested nothing the
-/// server changed returns an empty vec, and the caller emits no key at all:
-/// an always-present empty array would train an agent to ignore the channel.
 fn warnings_of(quality: Option<i64>, applied: i64, fmt: &str) -> Vec<Value> {
     let Some(req) = quality else {
         return Vec::new();
@@ -169,28 +128,20 @@ fn warnings_of(quality: Option<i64>, applied: i64, fmt: &str) -> Vec<Value> {
     out
 }
 
-/// z index of a top-level window among visible windows, 0 = frontmost.
-/// EnumWindows walks front to back; this read never moves or activates a window.
 fn z_index_of(hwnd: HWND) -> Option<i64> {
     crate::enum_windows()
         .into_iter()
-        .filter(|h| {
-            unsafe {
-                if IsWindowVisible(*h) == 0 {
-                    return false;
-                }
-                // Mirror window_info's early exit so the listing and the
-                // capture reply count the same rows.
-                let mut rc = windows_sys::Win32::Foundation::RECT::default();
-                GetWindowRect(*h, &mut rc) != 0
+        .filter(|h| unsafe {
+            if IsWindowVisible(*h) == 0 {
+                return false;
             }
+            let mut rc = windows_sys::Win32::Foundation::RECT::default();
+            GetWindowRect(*h, &mut rc) != 0
         })
         .position(|h| h == hwnd)
         .map(|i| i as i64)
 }
 
-/// The explicit origin mapping for one window capture. A caller can turn an
-/// image pixel into a client coordinate without guessing which rect was used.
 fn origin_json(
     frame: CaptureFrame,
     frame_rect: &[i32; 4],
@@ -226,8 +177,6 @@ fn origin_json(
     m
 }
 
-/// One warning when max_px actually clamped: the reply says so by name, and
-/// capture.scaled/capture.scale_notice carry the factor beside it.
 fn clamp_warning(max_px: Option<i64>, native: (i64, i64), image: (i64, i64)) -> Option<Value> {
     if native == image {
         return None;
@@ -326,16 +275,12 @@ fn parse_region(region: &Option<Vec<Value>>) -> Result<Option<[i64; 4]>, String>
     }
 }
 
-/// One requested privacy mask, before it meets a capture rect.
 #[derive(Clone, Debug)]
 enum MaskSpec {
     Rect([i64; 4]),
     Window(Value),
 }
 
-/// One resolved mask: the screen-space rect blanked before encode, plus the
-/// identity the result names. `rect` is reported in final image pixels;
-/// `screenRect` keeps the native screen pixels it came from.
 #[derive(Clone, Debug)]
 struct ResolvedMask {
     screen: [i64; 4],
@@ -348,8 +293,6 @@ fn mask_int(v: &Value) -> Option<i64> {
         .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
 }
 
-/// Parse the `privacyMasks` array. Shape errors are typed `bad_mask`, never a
-/// silent skip: a mask the server cannot understand must fail the capture.
 fn parse_privacy_masks(v: &[Value]) -> Result<Vec<MaskSpec>, String> {
     let mut out = Vec::with_capacity(v.len());
     for item in v {
@@ -465,10 +408,6 @@ fn element_region(hwnd: HWND, selector: &str) -> Result<[i64; 4], String> {
     element_rect_of(&model.entries, selector)
 }
 
-/// Resolve each mask against the capture's screen rect. A window mask goes
-/// through the same `TargetSpec`/`TargetLock` machinery as `window=`, so a
-/// vanished or ambiguous selector is the same typed refusal; a window whose
-/// rect does not touch the capture is a typed `mask_no_match`.
 fn resolve_privacy_masks(specs: &[MaskSpec], rect: [i64; 4]) -> Result<Vec<ResolvedMask>, String> {
     let mut out = Vec::with_capacity(specs.len());
     for s in specs {
@@ -529,8 +468,6 @@ fn resolve_privacy_masks(specs: &[MaskSpec], rect: [i64; 4]) -> Result<Vec<Resol
     Ok(out)
 }
 
-/// Blank each resolved rect on the native RGB pixels. This runs before
-/// `finalize`, so resizing and encoding only ever see the masked bytes.
 fn apply_privacy_masks(img: &mut Img, origin: (i64, i64), masks: &[ResolvedMask]) {
     let (w, h) = (img.w as usize, img.h as usize);
     for m in masks {
@@ -549,8 +486,6 @@ fn apply_privacy_masks(img: &mut Img, origin: (i64, i64), masks: &[ResolvedMask]
     }
 }
 
-/// The `masks[]` result array. `rect` is in final image pixels; `screenRect`
-/// is the native screen rect it was mapped from, so a caller can audit both.
 fn masks_json(masks: &[ResolvedMask], origin: (i64, i64), scale: f64, iw: i64, ih: i64) -> Value {
     let arr: Vec<Value> = masks
         .iter()
@@ -626,19 +561,14 @@ fn cmaps_monitors(n: i64, v: VirtualRect, rects: &[[i32; 4]]) -> Map<String, Val
     m
 }
 
-/// The published screenshot entry point: the window frame is the default,
-/// so the same target samples the same rect twice in a row.
 pub fn screenshot_window(a: &ShotArgs) -> String {
     screenshot_window_with_frame(a, CaptureFrame::Window)
 }
 
-/// One capture of one explicit frame, through the same handler the tool uses.
-/// A client request never silently falls back to the window frame.
 pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String {
     screenshot_window_with_frame_overwrite(a, frame, false)
 }
 
-/// Window capture whose out write may clobber an existing file only when overwrite is true.
 pub fn screenshot_window_with_frame_overwrite(
     a: &ShotArgs,
     frame: CaptureFrame,
@@ -812,8 +742,6 @@ pub fn screenshot_window_with_frame_overwrite(
     } else {
         cap.img
     };
-    // Masks land on native pixels BEFORE resize + encode: the covered bytes
-    // never reach the encoder, whatever format or scale follows.
     apply_privacy_masks(&mut img, (cx0, cy0), &resolved_masks);
     let (src_w, src_h) = (cx1 - cx0, cy1 - cy0);
     let (data, iw, ih, scale, f, q) = match finalize(img, a.max_px, &a.fmt, a.quality, a.grid) {
@@ -952,8 +880,6 @@ pub fn screenshot_window_with_frame_overwrite(
             None => Value::Null,
         },
     );
-    // A lock is revalidated before this capture, never re-acquired: the same
-    // hwnd+pid+created identity is reported with relocked:false.
     capt.insert("relocked".to_string(), Value::from(false));
     capt.insert("rect_source".to_string(), Value::from(cap.rect_source));
     capt.insert(
@@ -990,9 +916,6 @@ pub fn screenshot_window_with_frame_overwrite(
         Value::from(py_round_n(cap.probe_ms, 3)),
     );
     capt.insert("reuse_window_ms".to_string(), Value::from(REUSE_WINDOW_MS));
-    // A confirmed-stale frame still returns its pixels: verify and diff need
-    // an unchanged frame to report `effect: unchanged` / `identical: true`.
-    // Emit the typed code on the capture block instead of refusing the frame.
     if cap.stale {
         capt.insert("code".to_string(), Value::from("stale_frame"));
     }
@@ -1067,8 +990,6 @@ pub fn screenshot_window_with_frame_overwrite(
     screenshot_ok(&blocks, &Value::Object(cmap))
 }
 
-/// 0-based monitor choice over the `EnumDisplayMonitors` list. Shared by the
-/// GDI rect leg and the DXGI output leg so both index the same monitor.
 pub fn monitor_rect(mons: &[[i32; 4]], display: i64) -> Result<[i32; 4], String> {
     if display < 0 || display >= mons.len() as i64 {
         return Err(format!(
@@ -1079,10 +1000,6 @@ pub fn monitor_rect(mons: &[[i32; 4]], display: i64) -> Result<[i32; 4], String>
     Ok(mons[display as usize])
 }
 
-/// Resolve a `display` index to a real DXGI (adapter, output) pair. Never
-/// assumes `display` == output: a same-size wrong monitor would pass
-/// `check_size` and poison the per-pair session cache, so anything but an
-/// identity match is Err (caller falls back to GDI).
 fn dxgi_match_output(display: i64, mons: &[[i32; 4]]) -> Result<(u32, u32), String> {
     let rect = monitor_rect(mons, display)?;
     let handles = display_monitor_handles();
@@ -1117,14 +1034,6 @@ fn script_foreground(values: &[i64]) {
     FG_SCRIPT.with(|s| *s.borrow_mut() = values.to_vec());
 }
 
-/// The window this call treats as foreground, sampled ONCE and carried.
-///
-/// A desktop/region capture's element block is the foreground window's, not
-/// the image's, so the payload has to name that window too. Taking the handle
-/// here and threading it through both the `elements_window` metadata and the
-/// element walk makes "the name is the window the block describes" true by
-/// construction: there is no second read for a foreground switch to land
-/// between (a CI runner with nothing held open switches freely).
 fn foreground_window() -> HWND {
     #[cfg(test)]
     if let Some(h) = next_scripted_fg() {
@@ -1137,7 +1046,6 @@ pub fn screenshot_desktop(a: &ShotArgs) -> String {
     screenshot_desktop_overwrite(a, false)
 }
 
-/// Desktop capture whose out write may clobber an existing file only when overwrite is true.
 pub fn screenshot_desktop_overwrite(a: &ShotArgs, overwrite: bool) -> String {
     let fg_at_entry = foreground_window();
     let witness = RestoreWitness::begin();
@@ -1356,11 +1264,6 @@ pub fn screenshot_desktop_overwrite(a: &ShotArgs, overwrite: bool) -> String {
             }
         }
     };
-    // DXGI desktop duplication can "succeed" with a fully blank (stale or
-    // headless/RDP) frame. A blank frame with ok:true is exactly the dishonest
-    // result the capture contract bans: re-grab the same full rect with GDI,
-    // and only a second blank is a typed blank_frame failure. GDI region grabs
-    // are never retried - a caller can legitimately ask for a dark region.
     if !a.allow_blank && backend == "dxgi" && crate::cap::max_channel_of(&img) < 8 {
         match bitblt_grab(gl as i32, gt as i32, gw as i32, gh as i32) {
             Ok(gdi) if crate::cap::max_channel_of(&gdi) >= 8 => {
@@ -1423,8 +1326,6 @@ pub fn screenshot_desktop_overwrite(a: &ShotArgs, overwrite: bool) -> String {
         };
     }
     let (sw, sh) = (img.w, img.h);
-    // Measure capture validity on the real pixels; blank the mask regions only
-    // after that, so a mask can never turn a valid frame into a blank verdict.
     let blank_check = crate::cap::blank_check_json(crate::cap::max_channel_of(&img));
     apply_privacy_masks(&mut img, (cx0, cy0), &resolved_masks);
     let (data, iw, ih, scale, f, q) = match finalize(img, a.max_px, &a.fmt, a.quality, a.grid) {
@@ -1484,11 +1385,7 @@ pub fn screenshot_desktop_overwrite(a: &ShotArgs, overwrite: bool) -> String {
     cur.insert("y".to_string(), Value::from(cury));
     cmap.insert("cursor".to_string(), Value::from(cur));
     let mut capt = Map::new();
-    // A monitor/region capture has no window frame; the label is still typed
-    // on every reply so a caller never has to infer it from the dimensions.
     capt.insert("frame".to_string(), Value::from("desktop"));
-    // A desktop/region capture has no target z order; null is the typed
-    // absence, so the field is present on every reply.
     capt.insert("z_index".to_string(), Value::Null);
     capt.insert("method".to_string(), Value::from(backend.clone()));
     capt.insert("backend".to_string(), Value::from(backend.clone()));
@@ -1758,9 +1655,6 @@ mod tests {
         assert!(!within_rect([10, 10, 101, 20], outer));
     }
 
-    /// TOCTOU guard, unit level: a lock whose window died is refused by the
-    /// exact helper the capture and elements paths call immediately before
-    /// acting, with the typed target_gone text.
     #[test]
     fn revalidate_locked_refuses_a_dead_lock() {
         let _g = crate::fixture::desktop();
@@ -1781,8 +1675,6 @@ mod tests {
         );
     }
 
-    /// The revalidate calls are ON the acting path: source-pinned so a future
-    /// refactor cannot drop the lock and act on the bare handle again.
     #[test]
     fn revalidate_runs_before_capture_and_before_the_element_walk() {
         let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/screen.rs"))
@@ -1805,9 +1697,6 @@ mod tests {
         );
     }
 
-    /// `window:` is parsed as a TargetSpec, so a dead handle is the typed
-    /// target_gone the `target:` path already produced ÔÇö never the old bare
-    /// IsWindow bad_window, and never a capture of whatever reused the handle.
     #[test]
     fn window_selector_uses_the_target_lock() {
         let _g = crate::fixture::desktop();
@@ -1840,8 +1729,6 @@ mod tests {
         );
     }
 
-    /// A target that is already gone is a typed screenshot error, not a bare
-    /// hwnd failure.
     #[test]
     fn screenshot_target_gone_is_typed() {
         let _g = crate::fixture::desktop();
@@ -1874,9 +1761,6 @@ mod tests {
         vec![[0, 0, 1920, 1080], [1920, 0, 3840, 1080]]
     }
 
-    /// `monitors` carries per-monitor rects in the same [l,t,r,b] shape
-    /// `cursor.screens` uses, so a caller can map a display index without a
-    /// second round-trip.
     #[test]
     fn monitor_block_carries_per_monitor_rects() {
         let rects = two_mons();
@@ -2124,11 +2008,6 @@ mod tests {
         );
     }
 
-    /// A desktop/region capture with elements:true names the FOREGROUND window
-    /// the element block describes, so it cannot be mistaken for the image's
-    /// window. The foreground is forced through the seam, never read ambient:
-    /// the assertion is about the handle the call carried, so it means the same
-    /// thing on a CI runner whose foreground moves under it.
     #[test]
     #[ignore = "desktop capture needs an owner-desktop framebuffer"]
     fn desktop_screenshot_names_the_elements_window() {
@@ -2177,12 +2056,6 @@ mod tests {
         }
     }
 
-    /// Regression, CI run 41311923165: the call sampled `GetForegroundWindow()`
-    /// for the element walk and again for the `elements_window` name, so a
-    /// runner whose foreground moved between the two reads described one
-    /// window and named another. The foreground is now sampled ONCE and
-    /// carried; the seam moves the ambient value after that first read, which
-    /// is exactly what a second read would pick up.
     #[test]
     #[ignore = "desktop capture needs an owner-desktop framebuffer"]
     fn elements_window_keeps_the_handle_sampled_at_call_start() {
@@ -2268,7 +2141,7 @@ mod tests {
 
     #[test]
     fn overflow_region_elem_rejected_with_shared_error() {
-        let v = serde_json::json!("9223372036854775808"); // i64::MAX + 1
+        let v = serde_json::json!("9223372036854775808");
         assert!(crate::is_int_overflow(&v));
         let region = Some(vec![
             Value::from(0),
@@ -2343,10 +2216,6 @@ mod tests {
         (img, sc)
     }
 
-    /// The mask is drawn on the RGB pixels BEFORE `finalize` resizes/encodes:
-    /// the covered bytes are zero in the returned PNG, the same pixels are
-    /// non-zero in an unmasked capture, and `masks[]` names the rect in final
-    /// image pixels plus the screen rect it came from.
     #[test]
     fn privacy_mask_blanks_pixels_before_encode_and_names_them() {
         let _g = crate::fixture::desktop();
@@ -2398,8 +2267,6 @@ mod tests {
         );
     }
 
-    /// A window mask resolves through the same target lock as `window=`,
-    /// reports the window identity, and blanks its rect.
     #[test]
     fn privacy_window_mask_names_the_window_and_blanks_it() {
         let _g = crate::fixture::desktop();
@@ -2423,8 +2290,6 @@ mod tests {
         );
     }
 
-    /// A window selector that resolves to no window is a typed refusal, never
-    /// a silently skipped mask.
     #[test]
     fn privacy_window_mask_that_cannot_resolve_is_typed() {
         let out = dispatch_screenshot(&shot_args(

@@ -1,21 +1,3 @@
-//! puppet-rs: native Rust MCP server, wire-parity with puppet.py (FastMCP 4.3.0).
-//!
-//! Tools: screenshot, list_windows, window, do, cursor, elements.
-//! HEADLESS: windows_subsystem windows (never a console); stdout carries
-//! protocol frames ONLY; diagnostics go to stderr.
-
-//! hand's desktop engine: the Puppet 8.0.0 engine (pinned source `0f790be`)
-//! as a library. The module tree below is the pinned engine source; the only
-//! additions are the `hand_*` entry points in `serve.rs` and the thin API at
-//! the end of this file. hand's MCP front end owns transport and catalog
-//! routing; this crate owns Win32/UIA discovery, background-safe input,
-//! capture and Puppet's production job wrapper (admission, target lock,
-//! cancellation token, panic containment).
-//!
-//! `serve::run()` (Puppet's own stdio pump) is deliberately not used: one
-//! executable owns one MCP connection, and that loop belongs to hand.
-
-/// Informational engine logs are opt-in: `HAND_DEBUG=1` or `HAND_VERBOSE=1`.
 pub fn verbose_logs() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
         ["HAND_DEBUG", "HAND_VERBOSE"]
@@ -78,8 +60,6 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-/// The DPI awareness level actually in force, as set by
-/// `enable_per_monitor_dpi_v2` or read back by `current_dpi_awareness`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DpiAwarenessLevel {
     PerMonitorV2,
@@ -99,12 +79,6 @@ impl DpiAwarenessLevel {
     }
 }
 
-/// Read the DPI awareness context in force on the calling thread.
-///
-/// `GetAwarenessFromDpiAwarenessContext` reports PMv1 and PMv2 both as
-/// `DPI_AWARENESS_PER_MONITOR_AWARE`, so the context is compared to the PMv2
-/// constant with `AreDpiAwarenessContextsEqual` to tell the two apart. Contexts
-/// are opaque handles on some Windows versions; raw `==` is not a valid test.
 pub fn current_dpi_awareness() -> DpiAwarenessLevel {
     unsafe {
         let ctx = GetThreadDpiAwarenessContext();
@@ -124,21 +98,11 @@ pub fn current_dpi_awareness() -> DpiAwarenessLevel {
     }
 }
 
-/// Put per-monitor v2 DPI awareness in force for this process, falling back to
-/// per-monitor v1 and then system awareness on older Windows.
-///
-/// Call once before any window or monitor query: without it Windows may
-/// virtualise the coordinates this crate reads on a scaled monitor (see
-/// `target.rs`). Windows refuses a second awareness call once a level is set,
-/// so when every setter fails the effective context is read back instead of
-/// reporting a bogus "none"; this keeps the result honest on a call that only
-/// re-asserts an already-set level.
 pub fn enable_per_monitor_dpi_v2() -> DpiAwarenessLevel {
     unsafe {
         if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0 {
             return DpiAwarenessLevel::PerMonitorV2;
         }
-        // SetProcessDpiAwareness returns an HRESULT; success is >= 0.
         if SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE) >= 0 {
             return DpiAwarenessLevel::PerMonitor;
         }
@@ -159,22 +123,15 @@ const ELEMENT_CAP: usize = 200;
 const UIA_DEPTH_LIMIT: i64 = 8;
 const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
 
-/// Dedupe map for stale-window reports: window handle -> (tag, rect, seen).
 type StaleMap = HashMap<i64, (String, (i32, i32, i32, i32), u64)>;
 
 static STALE: LazyLock<Mutex<StaleMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Drop the stale-detection entry for one window (test-only).
-///
-/// A readiness probe (`fixture::await_ready`) is not a capture the caller asked
-/// for. Without this, the probe's signature would make the first real capture
-/// of an unchanged frame report `stale:true`, which no caller earned.
 #[cfg(test)]
 pub fn forget_stale(hwnd: i64) {
     STALE.lock().unwrap().remove(&hwnd);
 }
 
-/// Python round() half-to-even to an integer value.
 fn py_round_half_even(x: f64) -> f64 {
     if !x.is_finite() || x.abs() > 9.0e15 {
         return x;
@@ -268,19 +225,10 @@ fn verr_text(tool: &str, errs: &[VErr]) -> String {
     s
 }
 
-/// Shared integer-overflow gate (F4): ONE policy for every int parser ÔÇö
-/// REJECT anything that does not fit in `i64` with one consistent message.
-/// Each call site (`coerce_int`, `burst::py_int`, `screen::py_int_elem` via
-/// `parse_region`) checks this first so the same out-of-range input is
-/// rejected identically instead of Err vs clamp vs None.
 pub(crate) fn int_overflow_err(v: &Value) -> String {
     format!("integer out of range: {v} does not fit in i64")
 }
 
-/// True when `v` parses as an integer but overflows `i64` (u64 > MAX,
-/// integral float outside the i64 range, or a digit string whose checked
-/// i64 accumulation overflows). Garbage (non-numeric, fractional floats,
-/// bad literals) returns false so each caller keeps its own message there.
 pub(crate) fn is_int_overflow(v: &Value) -> bool {
     match v {
         Value::Number(n) => {
@@ -292,8 +240,8 @@ pub(crate) fn is_int_overflow(v: &Value) -> bool {
                 if !f.is_finite() || f.fract() != 0.0 {
                     false
                 } else {
-                    const MAX_F: f64 = 9223372036854775808.0; // 2^63
-                    const MIN_F: f64 = -9223372036854775808.0; // -2^63
+                    const MAX_F: f64 = 9223372036854775808.0;
+                    const MIN_F: f64 = -9223372036854775808.0;
                     !(MIN_F..MAX_F).contains(&f)
                 }
             } else {
@@ -329,8 +277,6 @@ pub(crate) fn is_int_overflow(v: &Value) -> bool {
     }
 }
 
-/// Checked region rejection reason ÔÇö shared by the screenshot region
-/// path and the `wait_for` stable path so both fail identically.
 #[derive(Debug)]
 pub(crate) enum RegionReject {
     Order,
@@ -338,17 +284,6 @@ pub(crate) enum RegionReject {
     OverCap(i128, i128),
 }
 
-/// Checked `[left,top,right,bottom]` validator. Never subtracts in `i64`
-/// before validating, so `i64::MIN`/`MAX` inputs are typed errors in both
-/// debug and release (no panic, no wraparound bypass). Checks, in order:
-/// 1. `right>left` and `bottom>top` (inverted/empty rejected ÔÇö comparison
-///    only, no subtraction);
-/// 2. every coordinate fits in `i32` (the BitBlt/GDI path casts to `i32` ÔÇö
-///    anything outside would truncate, so extremes are rejected);
-/// 3. width/height computed in `i128`, rejected when over `max_edge`.
-///
-/// Returns `(w, h)` on success; the caller formats the cap message with
-/// its own prefix so screenshot vs stable keep their typed shapes.
 pub(crate) fn validate_region(
     l: i64,
     t: i64,
@@ -673,8 +608,6 @@ fn missing_arg(_tool: &str, args: &Map<String, Value>, field: &str) -> VErr {
     }
 }
 
-/// Float rendering matching Python repr() for the value ranges this server
-/// emits (bounded magnitudes; never exponent-form, never non-finite).
 fn py_float(f: f64) -> String {
     if f.is_nan() {
         return "NaN".to_string();
@@ -694,8 +627,6 @@ fn py_float(f: f64) -> String {
     }
 }
 
-/// json.dumps ensure_ascii string quoting (short escapes + \uXXXX, astral as
-/// surrogate pairs, 0x7F escaped like the json module's [^\ -~] class).
 fn py_json_str(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
     o.push('"');
@@ -760,17 +691,14 @@ fn py_dumps_sep(v: &Value, kv: &str, item: &str) -> String {
     }
 }
 
-/// json.dumps default separators (", ", ": ") - tool strings, coordinate maps.
 pub fn py_dumps(v: &Value) -> String {
     py_dumps_sep(v, ": ", ", ")
 }
 
-/// json.dumps compact separators (",", ":") - elements block only.
 pub fn py_dumps_compact(v: &Value) -> String {
     py_dumps_sep(v, ":", ",")
 }
 
-/// Python repr() for error input_value rendering (single quotes, True/None).
 pub fn py_repr_value(v: &Value) -> String {
     match v {
         Value::Null => "None".to_string(),
@@ -808,8 +736,6 @@ fn text_block(s: &str) -> String {
     format!("{{\"text\":{},\"type\":\"text\"}}", jstr(s))
 }
 
-/// Orderpending live probe of the python image block; current guess follows the
-/// text-block payload-first pattern. Documented as an open question.
 fn image_block(b64: &str, mime: &str) -> String {
     format!(
         "{{\"data\":{},\"mimeType\":{},\"type\":\"image\"}}",
@@ -818,15 +744,6 @@ fn image_block(b64: &str, mime: &str) -> String {
     )
 }
 
-/// `structuredContent` carries the real machine-readable value
-/// parsed from the tool's JSON text (never a double-encoded string), while
-/// the text block stays byte-identical for legacy clients. A top-level
-/// array (only `list_windows`) is namespaced as `{"windows": [...]}`; any
-/// other value passes through unchanged. `_meta.fastmcp` noise is gone.
-///
-/// No-fallback rule: only a JSON object or array payload yields a success
-/// envelope. Anything else (unparseable text, a JSON string/number/bool)
-/// is an internal error, never a `{"result": "<text>"}` string wrapper.
 fn structured_of_text(s: &str) -> Option<Value> {
     match serde_json::from_str::<Value>(s) {
         Ok(Value::Array(a)) => {
@@ -839,10 +756,6 @@ fn structured_of_text(s: &str) -> Option<Value> {
     }
 }
 
-/// A hidden launch that never happened (`do desktop:"hidden"`): the call had no
-/// target, so no per-action "success" is evidence about the work asked for. A
-/// `wait` needs no window and trivially succeeds, which must not turn a launch
-/// failure into a success (SPEC: a failure cannot masquerade as success).
 fn hidden_launch_failed(sc: &Value) -> bool {
     sc.get("hidden_desktop")
         .and_then(|h| h.get("desktop_created"))
@@ -850,11 +763,6 @@ fn hidden_launch_failed(sc: &Value) -> bool {
         == Some(false)
 }
 
-/// `isError` rule shared by every envelope: a payload is a tool error when
-/// its top-level `ok` is false, except a `do` burst, which is a tool error
-/// only when none of its per-action results succeeded (continue-always) - or
-/// when its hidden launch never created a target, in which case no action's
-/// success is evidence.
 pub(crate) fn payload_is_err(sc: &Value) -> bool {
     match sc.get("ok") {
         Some(Value::Bool(false)) => {
@@ -891,13 +799,6 @@ fn err_result_text(s: &str) -> String {
     format!("{{\"content\":[{}],\"isError\":true}}", text_block(s))
 }
 
-/// Hidden-desktop capture: the `do` text envelope plus the hidden
-/// PrintWindow PNG as a real MCP `image` content block alongside the JSON
-/// text (not only base64 inside it). `structuredContent` and `isError`
-/// follow the same rule as `wrapped_text` (a `do` burst is a tool error only
-/// when nothing succeeded). Only the hidden path with a
-/// successful capture uses this; every other `do` call keeps the exact
-/// Text-only envelope.
 pub(crate) fn wrapped_text_with_image(s: &str, png_b64: &str, mime: &str) -> String {
     let Some(sc) = structured_of_text(s) else {
         return tool_err_blocks(&[text_block(
@@ -914,9 +815,6 @@ pub(crate) fn wrapped_text_with_image(s: &str, png_b64: &str, mime: &str) -> Str
     )
 }
 
-/// Screenshot success: text/image blocks byte-identical, plus the
-/// coordinate-map object as `structuredContent` (no base64 duplication;
-/// the optional third elements block stays text-only).
 pub fn screenshot_ok(blocks: &[String], cmap: &Value) -> String {
     format!(
         "{{\"content\":[{}],\"isError\":false,\"structuredContent\":{}}}",
@@ -925,8 +823,6 @@ pub fn screenshot_ok(blocks: &[String], cmap: &Value) -> String {
     )
 }
 
-/// Tool-level failure with pre-rendered content blocks (screenshot
-/// domain errors): text blocks byte-identical, `isError: true`.
 pub fn tool_err_blocks(blocks: &[String]) -> String {
     format!("{{\"content\":[{}],\"isError\":true}}", blocks.join(","))
 }
@@ -1033,9 +929,6 @@ fn display_monitors() -> Vec<[i32; 4]> {
     v
 }
 
-/// Same enumeration as `display_monitors`, paired with each monitor's
-/// `HMONITOR` handle. The existing signature stays (callers index rects);
-/// DXGI output matching uses this sibling.
 fn display_monitor_handles() -> Vec<([i32; 4], HMONITOR)> {
     let mut v: Vec<([i32; 4], HMONITOR)> = Vec::new();
     unsafe {
@@ -1049,8 +942,6 @@ fn display_monitor_handles() -> Vec<([i32; 4], HMONITOR)> {
     v
 }
 
-/// `\\.\DISPLAYn` device name for a monitor handle, via `GetMonitorInfoW`.
-/// Empty when unreadable; callers treat that as "no device match".
 fn monitor_device(hmon: HMONITOR) -> String {
     unsafe {
         let mut info: MONITORINFOEXW = std::mem::zeroed();
@@ -1103,11 +994,6 @@ pub(crate) fn exe_of_pid(pid: u32) -> String {
     }
 }
 
-/// Process creation time (FILETIME as u64: 100 ns ticks since 1601) for a
-/// PID, or `None` when the process cannot be opened. PIDs are recycled by
-/// Windows, so this is what tells two processes with the same PID apart.
-/// `GetProcessTimes` is the documented source; the two FILETIME halves are
-/// joined into one comparable u64.
 pub(crate) fn process_created(pid: u32) -> Option<u64> {
     if pid == 0 {
         return None;
@@ -1130,13 +1016,6 @@ pub(crate) fn process_created(pid: u32) -> Option<u64> {
     }
 }
 
-/// Desktop name a window lives on, read from the desktop of the window's
-/// thread (`GetThreadDesktop` + `GetUserObjectInformationW(UOI_NAME)`).
-///
-/// Handle values are per-process, so a raw `HDESK` comparison across
-/// processes is meaningless; the NAME is the comparable identity. Used to
-/// decide whether a target really lives on the private desktop this call
-/// created (see `burst::private_desktop_earned`).
 pub(crate) fn window_desktop_name(hwnd: HWND) -> Option<String> {
     if hwnd.is_null() {
         return None;
@@ -1224,8 +1103,6 @@ fn win_dpi(hwnd: HWND) -> i64 {
     unsafe { GetDpiForWindow(hwnd) as i64 }
 }
 
-/// Elevation of one open token: Some(true) elevated, Some(false) not.
-/// The caller owns `tok` (opened via OpenProcessToken); it is not closed here.
 fn token_elevated(tok: HANDLE) -> Option<bool> {
     unsafe {
         let mut elev = TOKEN_ELEVATION { TokenIsElevated: 0 };
@@ -1245,10 +1122,6 @@ fn token_elevated(tok: HANDLE) -> Option<bool> {
     }
 }
 
-/// Elevation of a process id via its token (gap 2): Some(true/false) when
-/// readable, None when not (fail-open: unknown is never NAMED elevated).
-/// Openable with PROCESS_QUERY_LIMITED_INFORMATION, the same handle level
-/// `exe_of_pid` already uses.
 pub(crate) fn process_elevated(pid: u32) -> Option<bool> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -1268,8 +1141,6 @@ pub(crate) fn process_elevated(pid: u32) -> Option<bool> {
     }
 }
 
-/// Elevation of this server process (gap 2). Unknown reads as false so the
-/// predicate below fails closed (refuse) rather than injecting blind.
 pub(crate) fn self_elevated() -> bool {
     unsafe {
         let mut tok: HANDLE = std::ptr::null_mut();
@@ -1282,16 +1153,10 @@ pub(crate) fn self_elevated() -> bool {
     }
 }
 
-/// Pure UIPI predicate (gap 2): input from this process to the target is
-/// UIPI-doomed exactly when the target is determinably elevated and we are
-/// not. `SendInput` "neither GetLastError nor the return value will indicate
-/// the failure was caused by UIPI blocking", so this pre-check is the only
-/// signal that names the cause.
 pub(crate) fn uipi_blocked(target_elevated: Option<bool>, self_elev: bool) -> bool {
     matches!(target_elevated, Some(true)) && !self_elev
 }
 
-/// Elevation of the process owning a window (gap 2).
 pub(crate) fn window_elevated(hwnd: HWND) -> Option<bool> {
     let pid = pid_of(hwnd);
     if pid == 0 {
@@ -1402,7 +1267,6 @@ fn window_info(hwnd: HWND, include_app_ids: bool) -> Option<Map<String, Value>> 
                 Value::from(py_round_n(dpi as f64 / 96.0, 3)),
             );
         }
-        // 0-based monitor index, the same space `screenshot display=` uses.
         let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         if !hmon.is_null() {
             if let Some((idx, _)) = display_monitor_handles()
@@ -1413,7 +1277,6 @@ fn window_info(hwnd: HWND, include_app_ids: bool) -> Option<Map<String, Value>> 
                 m.insert("monitor".to_string(), Value::from(idx as i64));
             }
         }
-        // Visibility-region occlusion, not DWM cloaking. Omitted when unreadable.
         let occlusion = crate::cap::occlusion_of(hwnd, [dwm[0], dwm[1], dwm[2], dwm[3]]);
         if occlusion != crate::cap::Occlusion::Unknown {
             m.insert(
@@ -1424,8 +1287,6 @@ fn window_info(hwnd: HWND, include_app_ids: bool) -> Option<Map<String, Value>> 
                 )),
             );
         }
-        // The secure desktop is named "Winlogon". Omitted when the name is
-        // unreadable, never guessed from an unrelated handle comparison.
         if let Some(name) = window_desktop_name(hwnd) {
             m.insert(
                 "secureDesktop".to_string(),
@@ -1488,15 +1349,6 @@ fn cand_public(c: &Cand) -> Map<String, Value> {
     m
 }
 
-/// windows-core-compatible Win32/HRESULT error text.
-///
-/// Reading: `windows::core::Error`'s Display is `"{message} ({code:#010X})"`
-/// (windows-result 0.2.0 `error.rs:227`, `hresult.rs:65-112,145-147`): the
-/// message is FormatMessageW(FROM_SYSTEM|IGNORE_INSERTS) on the HRESULT value,
-/// wide-trimmed; BOOL-call failures map via HRESULT::from_win32. This helper
-/// makes the identical OS call with the identical input, so the text matches
-/// by construction. Only reachable on failing OS calls (never on the parity
-/// harness's live fixtures).
 pub(crate) fn hr_text(hr: i32) -> String {
     use windows_sys::Win32::System::Diagnostics::Debug::{
         FormatMessageW, FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS,
@@ -1594,31 +1446,18 @@ pub mod uia;
 pub mod vision;
 pub mod winop;
 
-/// Puppet's tool catalog (`{"tools":[...]}`), every tool body unchanged from
-/// the pinned release.
 pub fn tools_list() -> Value {
     serve::hand_tools_list()
 }
 
-/// Puppet's usage contract (the same text its `initialize` carried).
 pub fn instructions() -> String {
     claims::instructions()
 }
 
-/// Run one desktop tool call through Puppet's production job wrapper and
-/// return the full JSON-RPC frame the wrapper emitted. `None` means the call
-/// was cancelled: Puppet's contract is to stay silent, so hand must answer
-/// nothing.
-///
-/// `id_key` is the canonical request-id key (`serde_json::to_string(&id)`),
-/// the same key `notifications/cancelled` carries.
 pub fn call_tool(id: Value, id_key: &str, params: Value) -> Option<Value> {
     serve::hand_call(id, id_key, params)
 }
 
-/// Point-in-time locator counters. Values accumulate per process; callers subtract.
-/// `walk_count` counts `walk_page` calls only. `path_walk_count` counts the
-/// separate `resolve_path_el` child visits, which never enter `walk_page`.
 pub fn baseline_snapshot() -> Value {
     use std::sync::atomic::Ordering::Relaxed;
     serde_json::json!({
@@ -1631,24 +1470,17 @@ pub fn baseline_snapshot() -> Value {
     })
 }
 
-/// Publish the cancellation token for a call before it is handed to a worker
-/// thread. A cancel that arrives before execution is not lost: the worker
-/// reuses this token instead of registering a fresh one.
 pub fn register_call(id_key: &str) {
     cancel::ensure(id_key);
 }
 
-/// Flip the cancellation token for an in-flight call, if still registered.
-/// Unknown or completed ids are ignored, exactly as in Puppet's pump.
 pub fn cancel_call(id_key: &str) {
     cancel::cancel(id_key);
 }
 
-/// Upstream identity of the vendored desktop engine. Single source for pins and versions.
 pub const UPSTREAM_PIN: &str = "0f790be";
 pub const UPSTREAM_VERSION: &str = "8.0.0";
 
-/// Provenance hand publishes for this engine.
 pub fn provenance() -> Value {
     serde_json::json!({
         "engine": "puppet",
@@ -1664,7 +1496,6 @@ pub fn provenance() -> Value {
     })
 }
 
-/// The vendored engine's version, not this crate's packaging version.
 pub fn engine_version() -> &'static str {
     UPSTREAM_VERSION
 }
@@ -1674,10 +1505,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The enable call must put PMv2 in force. Read the real thread context
-    /// back instead of trusting the setter's return. On a host running at
-    /// 100% scaling this changes no visible coordinate, but the readback still
-    /// proves the process accepted the PMv2 context (not just a no-op path).
     #[test]
     fn dpi_v2_is_in_force_after_enable() {
         let achieved = enable_per_monitor_dpi_v2();
@@ -1743,7 +1570,7 @@ mod tests {
 
     #[test]
     fn overflow_string_rejected_with_shared_error() {
-        let v = json!("9223372036854775808"); // i64::MAX + 1
+        let v = json!("9223372036854775808");
         assert!(is_int_overflow(&v));
         let (msg, _) = coerce_int(&v).expect_err("MAX+1 must be rejected");
         assert_eq!(msg, int_overflow_err(&v));
@@ -1777,9 +1604,6 @@ mod tests {
         assert!(!is_int_overflow(&json!("-9223372036854775808")));
     }
 
-    /// No-fallback rule: a non-JSON payload yields no structured value, and
-    /// the wrapped path is an `isError: true` envelope ÔÇö never a success
-    /// envelope with a `{"result": "<text>"}` string payload.
     #[test]
     fn non_json_payload_is_error_never_string_result() {
         assert!(structured_of_text("not json").is_none());
@@ -1793,7 +1617,6 @@ mod tests {
         );
     }
 
-    /// The engine version is the upstream version, not this crate's version.
     #[test]
     fn engine_version_is_the_upstream_version() {
         assert_eq!(engine_version(), UPSTREAM_VERSION);

@@ -1,5 +1,3 @@
-//! Window capture chain (Mode A + Mode C; B deferred) + element model.
-
 use crate::cap::{
     bitblt_grab, blank_check_json, detector_json, detector_tag, detector_verdict, printwindow_grab,
     Img,
@@ -18,12 +16,8 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-/// Filtered list has matches, but this `offset` starts past its last entry.
 pub const ELEMENT_PAGE_PAST_END: &str = "page_past_end";
 
-/// The pixel frame one capture samples. Window is the DWM frame bounds
-/// (title bar + borders, what PrintWindow and DXGI already produce); Client
-/// is the client area only. A capture picks exactly one and names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureFrame {
     Window,
@@ -38,7 +32,6 @@ impl CaptureFrame {
         }
     }
 
-    /// One typed cause and one next_action for an unknown frame request.
     pub fn parse(value: &str) -> Result<Self, String> {
         match value.to_ascii_lowercase().as_str() {
             "window" => Ok(CaptureFrame::Window),
@@ -50,8 +43,6 @@ impl CaptureFrame {
     }
 }
 
-/// The screen-pixel rect for one frame: window is the DWM frame, client is the
-/// client rect in screen pixels. Both reads are non-mutating.
 fn frame_rect_of(hwnd: HWND, frame: CaptureFrame, dwm: &[i32; 4]) -> Result<[i32; 4], String> {
     match frame {
         CaptureFrame::Window => Ok(*dwm),
@@ -74,11 +65,8 @@ fn frame_rect_of(hwnd: HWND, frame: CaptureFrame, dwm: &[i32; 4]) -> Result<[i32
 }
 
 pub struct CapOk {
-    /// The frame this capture actually sampled, never inferred from the size.
     pub frame: CaptureFrame,
-    /// The exact screen-pixel rect sampled for frame.
     pub frame_rect: [i32; 4],
-    /// Client rect in screen pixels at capture time, for the origin mapping.
     pub client_rect: [i32; 4],
     pub img: Img,
     pub backend: String,
@@ -87,19 +75,10 @@ pub struct CapOk {
     pub rect_source: String,
     pub rect_delta: [i32; 4],
     pub detector: Map<String, Value>,
-    /// W3.4: the blank-frame measurement the capture made, reported on every
-    /// success so a partial-black frame is visibly measured, never assumed.
     pub blank_check: Map<String, Value>,
     pub stale: bool,
-    /// True when this capture reused the previous frame of the same hwnd at
-    /// the same rect, verified by the cheap scanline probe. Never set on a
-    /// frame that went through the full stale retry.
     pub reused: bool,
-    /// Wall time of the cheap change probe itself, in milliseconds.
     pub probe_ms: f64,
-    /// True when the DWM frame rect changed between the pre-capture read and
-    /// the final read: `dwm` is then the POST-capture rect, so the mapping
-    /// always names a current origin. A pure translation is recaptured once.
     pub moved_during_capture: bool,
     pub dwm: [i32; 4],
     pub hwnd: i64,
@@ -107,7 +86,6 @@ pub struct CapOk {
     pub exe: String,
     pub title: String,
     pub cloaked: i64,
-    /// Visibility-region occlusion measured on this call, not DWM cloaking.
     pub occluded: crate::cap::Occlusion,
     pub note: Option<String>,
 }
@@ -122,11 +100,6 @@ fn frame_sig(img: &Img, title: &str, dwm: &[i32; 4]) -> (String, (i32, i32, i32,
     )
 }
 
-/// A probe-verified frame may be reused for this long. Two seconds covers a
-/// burst of consecutive captures (the measured target is the SECOND one) and
-/// is short enough that any content drift inside it is caught by the sparse
-/// probe plus the full-pixel signature. Later than this, the full retry is
-/// mandatory: no freshness claim is made on an old frame.
 pub const REUSE_WINDOW_MS: u64 = 2000;
 const PROBE_ROWS: usize = 8;
 const PROBE_COLS: usize = 24;
@@ -138,15 +111,9 @@ struct ReuseMemo {
     at: Instant,
 }
 
-/// Per-hwnd probe memo. Kept separate from STALE (which lib.rs owns) so the
-/// existing stale retry and its test-only reset stay byte-for-byte unchanged.
 static REUSE: LazyLock<Mutex<HashMap<i64, ReuseMemo>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Cheap change probe: 8 evenly spaced scanlines times 24 evenly spaced
-/// pixels, 192 samples instead of w*h. It is a doubt check, not a replacement
-/// for the full signature: reuse also requires the full-pixel signature and
-/// the sampled rect to match the previous capture of this hwnd.
 fn probe_of(img: &Img) -> u64 {
     let mut h = DefaultHasher::new();
     let w = img.w.max(1) as usize;
@@ -166,14 +133,10 @@ fn probe_of(img: &Img) -> u64 {
     h.finish()
 }
 
-/// How a post-render DWM rect read relates to the pre-render rect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RectChange {
     Unchanged,
-    /// Same size, different origin: one recapture is safe and cheap.
     Translated,
-    /// Size changed: the frame no longer describes the current rect; report
-    /// the post rect and flag the capture instead of recapturing.
     Resized,
 }
 
@@ -189,8 +152,6 @@ pub(crate) fn classify_rect_change(before: [i32; 4], after: [i32; 4]) -> RectCha
     }
 }
 
-/// The origin a capture reports: the post-capture rect whenever the window
-/// moved, so a stale pre-capture origin is never presented as current.
 pub(crate) fn reported_rect(before: [i32; 4], after: [i32; 4]) -> [i32; 4] {
     if after == before {
         before
@@ -199,11 +160,6 @@ pub(crate) fn reported_rect(before: [i32; 4], after: [i32; 4]) -> [i32; 4] {
     }
 }
 
-/// What a post-render TRANSLATION reports. The pixels are at `post` only when
-/// the recapture that re-rendered them succeeded; when it failed the image
-/// still comes from `before`, so `before` is the rect the caller is told and
-/// the failure is named instead of silently pairing a new origin with old
-/// pixels (`rect_source` would otherwise describe a rect the image predates).
 pub(crate) fn translation_rect(
     before: [i32; 4],
     post: [i32; 4],
@@ -224,8 +180,6 @@ pub(crate) fn translation_rect(
     )
 }
 
-/// One PrintWindow frame at `ww`x`wh`, trying PW_RENDERFULLCONTENT then the
-/// plain flag. The caller keeps the last error for the fallback/refusal text.
 unsafe fn render_frame(hwnd: HWND, ww: i32, wh: i32) -> Result<(Img, u32), String> {
     let mut last_err = String::from("PrintWindow refused");
     for flags in [2u32, 0u32] {
@@ -237,10 +191,6 @@ unsafe fn render_frame(hwnd: HWND, ww: i32, wh: i32) -> Result<(Img, u32), Strin
     Err(last_err)
 }
 
-/// The typed code for a capture that produced no pixels. `occluded_unavailable`
-/// is reserved for a window whose content is genuinely unreachable — fully
-/// covered on the visible desktop — and is never emitted for a capture that
-/// worked or for a refusal with another cause.
 pub(crate) fn capture_failure_code(occlusion: crate::cap::Occlusion) -> &'static str {
     match occlusion {
         crate::cap::Occlusion::Full => "occluded_unavailable",
@@ -288,8 +238,6 @@ pub unsafe fn capture_window_with_frame_opts(
     )?
 }
 
-/// # Safety
-/// `hwnd` must be a live window handle; it is passed to the Win32 window APIs as a raw pointer.
 unsafe fn capture_window_inner(
     hwnd: HWND,
     allow_crop_fallback: bool,
@@ -374,8 +322,6 @@ unsafe fn capture_window_inner(
         }
         let mut stale = false;
         let mut sig = frame_sig(&im, &title, &dwm);
-        // Cheap probe FIRST: 192 samples, timed. Only a matching full-pixel
-        // signature, matching rect and a fresh memo allow the fast path.
         let t_probe = Instant::now();
         let first_probe = probe_of(&im);
         let probe_ms = t_probe.elapsed().as_secs_f64() * 1000.0;
@@ -390,9 +336,6 @@ unsafe fn capture_window_inner(
         if let Some(p) = prev {
             if p == sig {
                 if memo_ok {
-                    // The probe verified this render is identical to the
-                    // previous capture of this hwnd at this rect. No 100 ms
-                    // sleep, no second render, and no stale claim.
                     reused = true;
                 } else {
                     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -628,9 +571,6 @@ fn role_of_class(cls: &str) -> &str {
     }
 }
 
-/// One page of the element walk: entries plus the legacy truncated flag
-/// plus the next-page offset (Some only when more accepted entries remain
-/// past the returned page).
 type ElementPage = (Vec<Map<String, Value>>, bool, Option<usize>);
 
 fn win32_element_walk(hwnd: HWND, offset: usize, cap: usize) -> Result<ElementPage, String> {
@@ -714,13 +654,6 @@ pub struct ElementModel {
     pub next_offset: Option<usize>,
 }
 
-/// Per-element fingerprint: FNV-1a 64 over role/name/auto_id/invokable,
-/// the entry rect, and the window-geometry generation, rendered as 16
-/// lowercase hex digits. Deliberately NOT DefaultHasher (random seed per
-/// process). A resize or move changes rects and bumps the geometry
-/// generation, so a pre-resize fp refuses stale_ref after resize while a
-/// same-geometry fp still validates. Text and control state never
-/// participate. The path is the enumeration address, never identity.
 pub static WINDOW_GEOMETRY_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 pub fn bump_window_geometry_generation() -> u64 {
@@ -782,8 +715,6 @@ pub fn rect4_of(entry: &Map<String, Value>) -> [i64; 4] {
 
 pub const ELEMENT_TEXT_CAP: usize = 4000;
 
-/// Cap element text at `ELEMENT_TEXT_CAP` chars, reporting truncation.
-/// Char-based (matches the documented "4000 chars" contract).
 pub fn cap_text(s: &str) -> (String, bool) {
     if s.chars().count() <= ELEMENT_TEXT_CAP {
         (s.to_string(), false)
@@ -792,9 +723,6 @@ pub fn cap_text(s: &str) -> (String, bool) {
     }
 }
 
-/// FNV-1a 64 over the walked entry shape (role/name/auto_id/rect/invokable/
-/// offscreen), 16 lowercase hex digits. Advisory freshness signal over data
-/// already walked: no new UIA walk, and expect_fp semantics are unchanged.
 pub fn tree_hash(entries: &[Map<String, Value>]) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     let mut feed = |s: &str| {
@@ -829,17 +757,12 @@ pub fn tree_hash(entries: &[Map<String, Value>]) -> String {
     format!("{h:016x}")
 }
 
-/// Monotonic element-tree generation. Incremented on every fresh stamped
-/// walk and on retire_snapshots (this process's tree mutation). A memo hit
-/// keeps the generation of the walk that stored it.
 pub static ELEMENT_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 pub fn next_element_generation() -> u64 {
     ELEMENT_GENERATION.fetch_add(1, Ordering::Relaxed) + 1
 }
 
-/// Stamp a freshly walked model with its generation and tree hash. Both
-/// also ride in detail so elements_object surfaces them with no serve change.
 pub fn stamp_model(mut model: ElementModel) -> ElementModel {
     let generation = next_element_generation();
     let hash = tree_hash(&model.entries);
@@ -856,8 +779,6 @@ fn entry_text<'a>(entry: &'a Map<String, Value>, field: &str) -> &'a str {
     entry.get(field).and_then(Value::as_str).unwrap_or("")
 }
 
-/// Ordinals count only earlier entries with the same fp in the same walk, so
-/// identical controls get distinct keys without changing fp itself.
 pub fn element_keys(entries: &[Map<String, Value>]) -> Vec<String> {
     let mut seen: HashMap<String, usize> = HashMap::new();
     entries
@@ -879,8 +800,6 @@ pub fn attach_element_keys(entries: &mut [Map<String, Value>]) {
     }
 }
 
-/// One filter predicate shared by the walk-time filter and its vector form.
-/// An omitted or empty string is no filter: callers pass "" for "unset".
 pub fn entry_matches(entry: &Map<String, Value>, query: Option<&str>, role: Option<&str>) -> bool {
     let query = query.filter(|s| !s.is_empty()).map(str::to_lowercase);
     let role = role.filter(|s| !s.is_empty()).map(str::to_lowercase);
@@ -1002,9 +921,6 @@ fn element_model_walk(hwnd: HWND, max_depth: i64, offset: usize) -> ElementModel
     }
 }
 
-/// One uncapped UIA walk, then the Win32 fallback when it yields nothing.
-/// Filtered discovery pages this result in memory: re-calling `element_model`
-/// per 200-entry page would revisit every tree node for each page.
 fn all_elements_model(hwnd: HWND, max_depth: i64) -> ElementModel {
     stamp_model(all_elements_model_walk(hwnd, max_depth))
 }
@@ -1086,8 +1002,6 @@ fn all_elements_model_walk(hwnd: HWND, max_depth: i64) -> ElementModel {
     }
 }
 
-/// Page an in-memory entry list. `next_offset` is the first entry of the
-/// following page, or None when no entry remains past this one.
 pub fn page_entries(
     entries: Vec<Map<String, Value>>,
     offset: usize,
@@ -1098,10 +1012,6 @@ pub fn page_entries(
     (page, next)
 }
 
-/// Filter after one walk and before the 200-entry page. A match on a later
-/// raw page stays discoverable; no match is `no_matching_elements` and an
-/// offset past the filtered end is `page_past_end`, neither of which means
-/// "the window has no controls".
 pub fn element_model_matching(
     hwnd: HWND,
     max_depth: i64,
@@ -1142,20 +1052,13 @@ pub fn element_model_matching(
     }
     model
 }
-/// Process-wide mutation generation. A completed `do` increments it, which
-/// retires every read snapshot issued under the previous generation.
 pub static MUTATION_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Process-wide monotonic snapshot ids. Ids are never reused in one process.
 static SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Bound on simultaneous stored read snapshots; the oldest is evicted first.
 const MEMO_CAP: usize = 4;
-/// Eviction-only TTL default. An unexpired entry says nothing about tree currency.
 const MEMO_EVICT_AFTER_MS_DEFAULT: u64 = 30000;
 
-/// MEMO_EVICT_AFTER_MS override, deadline.rs pattern: trim, parse u64, fall back
-/// to the 30000ms default on absent/invalid/zero. Read per lookup/store.
 fn parse_memo_evict_ms(raw: Option<&str>) -> Duration {
     match raw.map(str::trim).and_then(|s| s.parse::<u64>().ok()) {
         Some(ms) if ms > 0 => Duration::from_millis(ms),
@@ -1173,8 +1076,6 @@ struct MemoEntry {
     max_depth: i64,
     generation: u64,
     stored: Instant,
-    /// The whole uncapped walk, shared with read leases. Filters and paging
-    /// are applied per read without deep-cloning the memo on a hit.
     model: Arc<ElementModel>,
 }
 
@@ -1185,19 +1086,11 @@ fn memo_lock() -> std::sync::MutexGuard<'static, VecDeque<MemoEntry>> {
     READ_MEMO.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Shared read gate held from snapshot resolution until the reply is built.
-/// `retire_snapshots` takes it exclusively, so a `do` cannot advance the
-/// generation or clear the memo under a served reply. Reads share the gate.
 static REPLY_GATE: RwLock<()> = RwLock::new(());
 
-/// Lease returned by `read_model`. The caller keeps it alive until the reply
-/// body exists; dropping it releases the shared gate for a pending retire.
 pub struct ReadLease(#[allow(dead_code)] RwLockReadGuard<'static, ()>);
 
-/// Retire every stored snapshot. Called after a `do` has run; a timed-out
-/// walk never stores an entry, so it has nothing to retire.
 pub fn retire_snapshots() {
-    // Exclusive gate: wait for every in-flight read reply before retiring.
     let _gate = REPLY_GATE.write().unwrap_or_else(|e| e.into_inner());
     MUTATION_GENERATION.fetch_add(1, Ordering::Relaxed);
     ELEMENT_GENERATION.fetch_add(1, Ordering::Relaxed);
@@ -1277,13 +1170,10 @@ pub fn refresh_model(hwnd: HWND, max_depth: i64) -> Arc<ElementModel> {
 
 fn memo_lookup(id: u64, hwnd: i64, max_depth: i64, generation: u64) -> Option<Arc<ElementModel>> {
     let mut memo = memo_lock();
-    // Expiry only removes memory. It is never a freshness condition.
     memo.retain(|s| s.stored.elapsed() < memo_evict_after());
     let pos = memo.iter().position(|s| {
         s.id == id && s.hwnd == hwnd && s.max_depth == max_depth && s.generation == generation
     })?;
-    // A hit refreshes recency: TTL runs from last use, and the entry moves
-    // to the back so a hot id is not evicted by insertion order.
     memo[pos].stored = Instant::now();
     let hit = memo.remove(pos).expect("position came from iter");
     let model = Arc::clone(&hit.model);
@@ -1309,10 +1199,6 @@ fn memo_store(hwnd: i64, max_depth: i64, generation: u64, model: Arc<ElementMode
     id
 }
 
-/// A walk error is never stored as a snapshot. UIA errors (including
-/// `uia_timeout`) set `uia_error`; a failed Win32 fallback leaves that null
-/// but sets `empty_reason` to the `win32 fallback failed` prefix. Both mean
-/// the model build failed, so neither may back a reusable id.
 fn has_walk_error(model: &ElementModel) -> bool {
     model.detail.get("uia_error").is_some_and(|v| !v.is_null())
         || model
@@ -1322,10 +1208,6 @@ fn has_walk_error(model: &ElementModel) -> bool {
             .is_some_and(|s| s.starts_with("win32 fallback failed"))
 }
 
-/// Store a successful model and issue its reusable id. A failed build
-/// issues 0 and leaves the memo untouched; the next successful build is
-/// free to store. This is the single store decision, so it is testable
-/// without forcing an OS-level UIA or Win32 failure.
 fn store_snapshot(hwnd: i64, max_depth: i64, generation: u64, model: Arc<ElementModel>) -> u64 {
     if has_walk_error(&model) {
         return 0;
@@ -1333,9 +1215,6 @@ fn store_snapshot(hwnd: i64, max_depth: i64, generation: u64, model: Arc<Element
     memo_store(hwnd, max_depth, generation, model)
 }
 
-/// Apply the per-call view to one whole-tree model. Filter, page and key
-/// attachment stay in the same order as the unpinned paths, so `fp#ordinal`
-/// is byte-for-byte identical to a fresh walk of the same tree.
 fn view_model(
     whole: &ElementModel,
     offset: usize,
@@ -1357,10 +1236,6 @@ fn view_model(
         detail: whole.detail.clone(),
         next_offset,
     };
-    // Unfiltered reads must match `element_model` byte-for-byte: its pager
-    // sets `truncated` when a full 200-entry page is collected, while
-    // `next_offset` needs an accepted entry past that page. A whole-tree
-    // walk has no page cap, so reproduce both flags here.
     model.truncated = if filtering {
         model.truncated || next_offset.is_some()
     } else {
@@ -1388,8 +1263,6 @@ fn view_model(
                 Value::from(ELEMENT_PAGE_PAST_END),
             );
         } else if !filtering && total > 0 && model.entries.is_empty() {
-            // Match `element_model`: a failed UIA walk adds its error suffix
-            // to the reason the Win32 fallback then reported.
             let suffix = whole
                 .detail
                 .get("uia_error")
@@ -1407,16 +1280,6 @@ fn view_model(
     model
 }
 
-/// Read-path locator with an explicitly pinned snapshot. Omit `snapshot_id`
-/// and the call always walks fresh; callers needing live text must omit it.
-/// A hit accepts two conditions: the caller named an id issued for this hwnd
-/// and depth, and this process's mutation generation still matches. The shared
-/// read lease is held from resolution until the caller builds the reply, so a
-/// `do` cannot retire the generation beneath a served hit. Acceptance is not
-/// proof of tree currency: external edits, typing, animation, background
-/// updates and another process's `do` are invisible. `query`, `role` and
-/// `offset` are view parameters, never key fields. A failed build issues id
-/// 0; a hit echoes the accepted id.
 pub fn read_model(
     hwnd: HWND,
     max_depth: i64,
@@ -1425,9 +1288,6 @@ pub fn read_model(
     role: Option<&str>,
     snapshot_id: Option<u64>,
 ) -> (ElementModel, u64, ReadLease) {
-    // One shared read gate for the whole resolution-to-reply window. A retire
-    // takes the write gate, so generation cannot advance while this lease is
-    // alive. Reads share the gate and never queue behind one another.
     let lease = ReadLease(REPLY_GATE.read().unwrap_or_else(|e| e.into_inner()));
     let generation = MUTATION_GENERATION.load(Ordering::Relaxed);
     if let Some(id) = snapshot_id {
@@ -1440,9 +1300,6 @@ pub fn read_model(
     let id = store_snapshot(hwnd as i64, max_depth, generation, whole);
     (model, id, lease)
 }
-/// Compact default per-entry shape for the standalone `elements` tool:
-/// everything except the raw `win` (and `hwnd` on the Win32 fallback)
-/// identifiers, which `detail=true` retains.
 pub const COMPACT_ELEMENT_KEYS: [&str; 10] = [
     "ref",
     "role",
@@ -1456,7 +1313,6 @@ pub const COMPACT_ELEMENT_KEYS: [&str; 10] = [
     "key",
 ];
 
-/// Project one full walk entry to the compact default shape.
 pub fn compact_entry(e: &Map<String, Value>) -> Map<String, Value> {
     let mut m = Map::new();
     for k in COMPACT_ELEMENT_KEYS {
@@ -1467,12 +1323,6 @@ pub fn compact_entry(e: &Map<String, Value>) -> Map<String, Value> {
     m
 }
 
-/// Assemble the top-level elements object. `elements_block` (screenshot
-/// path) and the standalone `elements` tool both build through here, so
-/// the two stay the same top-level object by construction; only the
-/// entries slice differs (full walk entries vs compact projections).
-/// `next_offset` is the paging continuation (integer) or null when no
-/// more controls remain past the returned page.
 pub fn elements_object(
     backend: &str,
     truncated: bool,
@@ -1569,9 +1419,6 @@ mod tests {
             "the override entry point must be published"
         );
     }
-    /// The typed code is earned by a fully covered window only. A partial
-    /// cover, a clear window and an unreadable signal keep the generic code;
-    /// a capture that worked never reaches this decision at all.
     #[test]
     fn occluded_unavailable_is_only_for_unreachable_content() {
         use crate::cap::Occlusion;
@@ -1593,9 +1440,6 @@ mod tests {
         );
     }
 
-    /// A full Win32-fallback-style entry, keyed exactly as
-    /// `win32_element_list` builds one (`win` + `hwnd` identifiers plus
-    /// the shared `ref`/role/name/auto_id/rect/invokable/path fields).
     fn full_win32_entry() -> Map<String, Value> {
         let mut e = Map::new();
         e.insert("win".to_string(), Value::from(199210));
@@ -1967,11 +1811,6 @@ mod tests {
         );
     }
 
-    /// Honesty rule: a translation is only adopted when the recapture that
-    /// re-rendered the pixels succeeded. When it failed the image still comes
-    /// from the pre-capture rect, so that rect is what must be reported (with
-    /// a note) - reporting the post rect would pair new coordinates with old
-    /// pixels and make `rect_source` describe a frame the image predates.
     #[test]
     fn translation_rect_keeps_the_pre_capture_origin_when_the_recapture_failed() {
         let pre = [100, 200, 900, 800];
@@ -2346,8 +2185,6 @@ mod tests {
 
     #[test]
     fn failed_win32_fallback_stores_nothing_and_the_next_build_stores() {
-        // The failed branch leaves uia_error null and sets empty_reason to
-        // the win32 prefix. It must be classified as a failed build.
         let mut failed = ElementModel {
             entries: vec![],
             truncated: false,
@@ -2425,7 +2262,6 @@ mod tests {
             "an unfiltered past-end page must keep the legacy reason"
         );
 
-        // On a UIA-error path the legacy reason carries the error suffix.
         let mut errored = ElementModel {
             entries: vec![synthetic_entry("Button", "OK", "", "0")],
             truncated: false,

@@ -1,18 +1,3 @@
-//! Page-clipboard read and write through the page's own navigator.clipboard.
-//!
-//! This is a hand addition to the pinned Gladius engine (like contexts,
-//! trace, metrics): the tool table and the CDP call sequence are ours.
-//! Read and write go through the page's navigator.clipboard via
-//! Runtime.evaluate. In Chromium navigator.clipboard IS the Windows system
-//! clipboard, so a write REPLACES the owner's current clipboard text: the old
-//! text is not snapshotted and is not restored. No Windows clipboard API is
-//! called by hand and no desktop input is synthesised. Because a write is
-//! destructive it is opt-in with allow_clipboard:true; a read needs no flag.
-//! Permission is granted with Browser.grantPermissions scoped to the page's
-//! browser context and real origin, once per (context, origin, tier):
-//! reads grant only clipboardReadWrite, writes grant clipboardReadWrite
-//! plus clipboardSanitizedWrite and only after the write policy gate.
-
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -24,33 +9,19 @@ use base64::Engine as _;
 use crate::browser::Browser;
 use crate::tools::{check_unknown, ok_text, optional_string_arg, ToolCode, ToolErr, ToolReason};
 
-/// One mebibyte, in UTF-8 bytes. Applies to a write text and to the text
-/// returned by a read (which is cut at a character boundary, never mid-char).
 pub(crate) const CLIPBOARD_CAP_BYTES: usize = 1024 * 1024;
 
-/// Byte cap for a clipboard PNG, in raw PNG bytes. Replies and oversize errors state it as `capBytes`/`cap`.
 pub(crate) const CLIPBOARD_IMAGE_CAP_BYTES: usize = 8 * 1024 * 1024;
 
 const PNG_MIME: &str = "image/png";
 const UNSUPPORTED_CLIPBOARD_TYPE: &str = "unsupported_clipboard_type";
 
-/// Grants already made, keyed by (browser instance id, engine generation,
-/// browserContextId or "" for the legacy default context, origin, tier).
-/// Instance+generation (Browser::id/generation, bumped per launch in
-/// install) stop a fresh engine after close/relaunch hitting a stale
-/// legacy entry. Named-context entries are pruned at grant time once
-/// their context id leaves the excluded-context registry.
 type GrantKey = (u64, u64, String, String, &'static str);
 static GRANTED_PERMISSIONS: LazyLock<Mutex<HashSet<GrantKey>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
-/// The wire code the desktop engine uses for its ungated clipboard_set
-/// (desktop-engine/src/gate.rs NO_CLIPBOARD_POLICY). A page-side
-/// navigator.clipboard.write is the same destructive act, so it refuses with
-/// the same code.
 const NO_CLIPBOARD_POLICY: &str = "no_clipboard_policy";
 
-/// Frozen tool contract for browser_clipboard.
 pub fn schema() -> Value {
     json!({
         "name": "clipboard",
@@ -97,10 +68,6 @@ fn invalid(prose: String, reason: ToolReason, arg: &str) -> ToolErr {
     )
 }
 
-/// The CDP permission is scoped to an origin, not a full URL. Real
-/// http(s) origins and the file:// origin qualify: about:blank and data:
-/// (and any other opaque scheme) have no origin to grant and are refused
-/// at the call site.
 fn origin_of(url: &str) -> Option<String> {
     let trimmed = url.trim();
     let (scheme, rest) = trimmed.split_once("://")?;
@@ -120,10 +87,6 @@ fn origin_of(url: &str) -> Option<String> {
     Some(format!("{}://{}", scheme.to_ascii_lowercase(), host))
 }
 
-/// Minimum CDP permissions per tier. CDP has no read-only clipboard
-/// permission type, so reads grant exactly clipboardReadWrite (the
-/// read-capable grant) and never clipboardSanitizedWrite; writes, gated
-/// by allow_clipboard:true at the call site, grant both.
 fn permission_tier(is_write: bool) -> (&'static str, &'static [&'static str]) {
     if is_write {
         ("write", &["clipboardReadWrite", "clipboardSanitizedWrite"])
@@ -148,12 +111,6 @@ fn grant_key(
     )
 }
 
-/// Grant clipboard permission once per (context, origin, tier). The mutex
-/// is held across the CDP send so two concurrent calls on one key cannot
-/// both grant; a second call returns without sending another command.
-/// `context_id` is the page's browserContextId (None = legacy default
-/// context, granted without the parameter). Stale named-context entries
-/// whose id left the excluded-context registry are pruned first.
 async fn ensure_permission(
     browser: &Browser,
     origin: &str,
@@ -204,12 +161,6 @@ async fn ensure_permission(
     Ok(())
 }
 
-/// One Runtime.evaluate on the selected realm: the active page session for
-/// the legacy page, the context page's own session when context= was used
-/// (the same session eval_in_session reads). userGesture is added here
-/// because the shared eval helpers do not pass it and writeText needs it.
-/// exceptionDetails is always a typed clipboard_unavailable naming the
-/// page's own message, never a silent empty string.
 async fn evaluate_clipboard(
     browser: &Browser,
     session: Option<&str>,
@@ -247,7 +198,6 @@ async fn evaluate_clipboard(
     Ok(reply.get("result").cloned().unwrap_or(Value::Null))
 }
 
-/// Cap returned read text at 1 MiB without cutting a UTF-8 character.
 fn cap_text(text: &str) -> (String, bool) {
     if text.len() <= CLIPBOARD_CAP_BYTES {
         return (text.to_string(), false);
@@ -259,7 +209,6 @@ fn cap_text(text: &str) -> (String, bool) {
     (text[..end].to_string(), true)
 }
 
-/// PNG dimensions from the IHDR chunk (signature 8 + length 4 + type 4 puts width/height at bytes 16..24).
 fn png_dimensions(bytes: &[u8]) -> Option<(i64, i64)> {
     const SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     if bytes.len() < 24 || bytes[..8] != SIG || &bytes[12..16] != b"IHDR" {
@@ -281,9 +230,6 @@ fn unsupported_image(arg: &str, detail: String) -> ToolErr {
     )
 }
 
-/// Longest standard-base64 encoding of a cap-sized payload: 4*ceil(cap/3).
-/// Any longer encoding decodes to more than cap bytes, so rejecting it
-/// pre-decode can never false-reject a payload at exactly cap.
 fn max_encoded_image_len() -> usize {
     CLIPBOARD_IMAGE_CAP_BYTES.div_ceil(3) * 4
 }
@@ -330,10 +276,6 @@ fn image_too_large(arg: &str, bytes: usize) -> ToolErr {
     )
 }
 
-/// Read a user-named PNG file without loading it whole first: the metadata
-/// length refuses an oversize file before any read, and the read itself is
-/// capped at cap+1 bytes (Read::take; no capped-file helper exists in this
-/// crate), so a racing or lying length still refuses typed too_large.
 fn read_image_file_capped(src: &str) -> Result<Vec<u8>, ToolErr> {
     let mut file = std::fs::File::open(src).map_err(|e| {
         ToolErr::typed(
@@ -399,7 +341,6 @@ fn write_image_file(path: &str, bytes: &[u8]) -> Result<(), ToolErr> {
     }
 }
 
-/// SHA-256 round constants.
 const SHA_K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -411,8 +352,6 @@ const SHA_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-/// SHA-256 over the delivered bytes, lowercase hex. Self-contained so this
-/// row adds no dependency and no install step.
 pub(crate) fn sha256(data: &[u8]) -> String {
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
@@ -476,7 +415,6 @@ pub(crate) fn sha256(data: &[u8]) -> String {
     }
     h.iter().map(|word| format!("{word:08x}")).collect()
 }
-/// Dispatcher entry point, called from tools::call.
 pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown(
         "clipboard",
@@ -626,8 +564,6 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             "text",
         ));
     }
-    // Size gate before any page or permission call: an oversized write is
-    // refused even on an unlaunched engine.
     if let Some(t) = &text {
         if t.len() > CLIPBOARD_CAP_BYTES {
             return Err(ToolErr::typed(
@@ -668,10 +604,6 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         image_bytes = Some(bytes);
         image_dims = Some(dims);
     }
-    // Clipboard policy: a navigator.clipboard.write is a Windows system
-    // clipboard write, so it is opt-in. Refuse before any context lookup,
-    // URL evaluation, permission grant or clipboard evaluation. The size gate
-    // above still wins so an oversized unflagged write stays typed too_large.
     if matches!(action, "write" | "write_image")
         && !args
             .get("allow_clipboard")
@@ -827,8 +759,6 @@ mod tests {
     use std::collections::HashSet as TestSet;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// The crate's loopback fixture pattern: a bound local listener serving a
-    /// real page so navigator.clipboard runs in a secure (trustworthy) origin.
     async fn serve_fixture() -> (String, tokio::task::JoinHandle<()>) {
         let ln = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -946,8 +876,6 @@ mod tests {
 
     #[tokio::test]
     async fn clipboard_write_over_cap_is_too_large_before_touching_page() {
-        // An unlaunched engine: any page or permission call would fail here,
-        // so a typed too_large proves the cap gate runs first.
         let browser = Browser::new();
         let big = "x".repeat(CLIPBOARD_CAP_BYTES + 1);
         let reply = call(
@@ -1006,8 +934,6 @@ mod tests {
 
     #[tokio::test]
     async fn write_without_allow_clipboard_is_refused_before_the_page() {
-        // Cold engine: any page, origin or permission call would fail here, so
-        // a typed policy refusal proves the gate runs before the page.
         let cold = Browser::new();
         let refused = call(
             "clipboard",
@@ -1024,8 +950,6 @@ mod tests {
         assert!(prose.contains("replace the owner"), "{prose}");
         assert!(prose.contains("system clipboard"), "{prose}");
 
-        // With a real page, seed the clipboard, then prove an unflagged write
-        // leaves the page's (Windows) clipboard text untouched.
         let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
         let (url, srv) = serve_fixture().await;
         let browser = crate::metrics::launch_and_navigate(&url).await;
@@ -1102,7 +1026,6 @@ mod tests {
         )
         .await;
         assert!(seeded.get("isError").is_none(), "seed errored: {seeded}");
-        // No allow_clipboard on the read: a read is non-destructive.
         let read = call("clipboard", &json!({"action": "read"}), &browser).await;
         srv.abort();
         let _ = browser.close().await;

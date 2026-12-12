@@ -1,115 +1,3 @@
-//! Named isolated browser contexts: explicit create / select / teardown over
-//! the one CDP connection, with separate cookies and storage.
-//!
-//! One context is one CDP **browser context** (`Target.createBrowserContext`):
-//! Chromium's own storage partition. Cookies, `localStorage`, `sessionStorage`,
-//! IndexedDB and the HTTP cache of one context are not visible to another
-//! (verified live for cookies, `localStorage` and `sessionStorage`; see
-//! `tests/browser_contexts.rs`). This is partitioning, not process isolation:
-//! every context lives in the same browser process, so it is not a crash
-//! boundary.
-//!
-//! Deliberate separation from the legacy surface:
-//! - the legacy tab/page space is the engine's DEFAULT context only. Targets
-//!   in a registered context are filtered out of the legacy `tabs` /
-//!   `targets select` / `evaluate target=` path
-//!   (`browser::page_targets`, `browser::select_target`,
-//!   `browser::eval_in_target`), so a legacy call can never attach to - or run
-//!   in - a context's page and two selection models can never share one active
-//!   session. The raw `cdp` tool stays the advanced escape hatch: it can name
-//!   any session the caller supplies, and that is documented, not hidden;
-//! - `select` sets the default for THIS tool's actions only. Legacy
-//!   `browser_*` tools keep acting on the legacy default page, and every
-//!   result that could be misread says so (`selectedAffects`). The one
-//!   exception is EXPLICIT addressing, never implicit routing:
-//!   `browser_snapshot`/`browser_assert` take `context: "<name>"` (plus
-//!   `page: "<targetId>"` when the context holds several pages) and then read
-//!   that context page's own AX tree or realm through the page's own session
-//!   (`Browser::context_page`). Nothing about that call moves the legacy
-//!   selection, the legacy ref table or this tool's registry default.
-//!
-//! Resource ownership (the part that has to survive cancellation):
-//! - a context is registered as `phase: creating` BEFORE the first CDP call,
-//!   with its own acquisition TOKEN, and its ids are recorded as they arrive.
-//!   Every later mutation matches that token, never the name, so destroying and
-//!   re-creating a name can never let a stale acquisition write into - or roll
-//!   back - its successor;
-//! - the acquisition sequence runs in its own task, so dropping the CALLER's
-//!   future (per-call budget, `notifications/cancelled`, a dropped await) does
-//!   not abandon a half-created context: the sequence completes and commits,
-//!   and the client's unanswered call is the spec's "outcome unknown", not a
-//!   silent leak. `open` commits the same way;
-//! - a page created by `open` is tracked the instant `Target.createTarget`
-//!   returns, so a cancellation leaves it visible (and `destroy` disposes it),
-//!   never invisible;
-//! - a failed create/open rolls back what it made (close the page, dispose the
-//!   context) and says in the error what rollback achieved; when rollback
-//!   itself cannot be proven, the resource stays tracked as `phase: creating`
-//!   and is reported, never dropped. An id-less creation can always be
-//!   destroyed (nothing can be named), and the stale task disposes whatever it
-//!   later creates;
-//! - resurrection is never a side effect: every operation except `create`
-//!   sends CDP only over a connection that is already live
-//!   (`Browser::cdp_if_live`), and a failed operation never reconnects.
-//!
-//! Losing the connection means different things, and the registry says which
-//! (`Browser::ownership()`):
-//! - OWNED: hand launched the process, so a browser context - engine-scoped by
-//!   definition - is no longer reachable once that connection ends, and hand
-//!   reports it as gone with the engine. That is a statement about reachability
-//!   and about what was proved, never the claim that the process exited (the
-//!   socket can drop while it runs) and never "disposed by hand". The receipt
-//!   key stays `goneWithEngine`.
-//! - ATTACHED (`GLADIUS_CDP_URL`): hand only lost its link. The external browser
-//!   may still hold the context, so entries stay tracked as UNVERIFIED, their
-//!   legacy exclusion is retained, no disposal is claimed, and `list`/`show`
-//!   re-establish the explicitly configured connection and probe each id to
-//!   reconcile. Mutating actions do not reconnect as a side effect of failing.
-//!
-//! Teardown is explicit and verified, never assumed: `destroy` disposes the
-//! browser context and then proves it is gone (no page target carries its
-//! `browserContextId` and `Storage.getCookies` refuses the id), reporting
-//! `disposedBy: "hand"` or `"already-gone"`. Measured on the pinned
-//! chrome-headless-shell 158: disposing a context runs no teardown handler
-//! on its pages (no `pagehide`, `beforeunload` or `unload`; full Chrome 158
-//! fires `pagehide` there), so disposal is abrupt by browser behaviour, not
-//! a hand action (a plain `closeTarget` does run `pagehide` +
-//! `unload`), and `disposeOnDetach: true` disposes a hand-created context when
-//! the CDP connection closes cleanly. With two independent CDP connections to
-//! one external engine, disposing or detaching one client's contexts left the
-//! other client's context, cookie and page untouched (`tests/browser_contexts.rs`,
-//! attached case).
-//!
-//! RESIDUAL - a hard kill is not a cleanup path. `TerminateProcess`, a crash or
-//! a lost machine never runs `browser::teardown`, so no WebSocket close frame is
-//! sent. Measured on the pinned build, an abrupt socket drop closed that
-//! connection's pages but left the browser-context object answering
-//! `Storage.getCookies`; in an attached engine such a context can therefore
-//! outlive hand until that engine exits. Only the explicit
-//! `destroy`/`destroy_all`/`shutdown` path and `Browser::close()`'s clean close
-//! are cleanup hand can prove, and no result here claims otherwise. Hand never
-//! reports a hard kill as a disposal.
-//!
-//! Cookie verification is identity-aware: a set is reported verified only when
-//! the jar holds a cookie with the requested NAME, DOMAIN and PATH and the
-//! requested value and attributes (`secure`, `httpOnly`, `sameSite`); a
-//! same-name cookie at another identity is named in the refusal, and an
-//! identical cookie that was already there is reported `preexisting: true`
-//! rather than as work hand did. Expiry is echoed but not asserted.
-//!
-//! Known limits (also carried in `capability_info().limits`):
-//! - a JS dialog opened by a context page is NOT auto-handled: `Page` events
-//!   are not enabled on context sessions, so the page's JS thread can block
-//!   until the context is disposed. Legacy dialog policy is untouched;
-//! - page `url` and target membership come from CDP target info. The title of
-//!   a created or opened page is a live `document.title` read when one answered
-//!   (`source: "targetInfo+liveRead"`); otherwise it is the engine's cached
-//!   value (`source: "targetInfo"`, with `titleNote` naming a failed read).
-//!   `eval` stays the route for any other live DOM evidence;
-//! - pages are discovered from `Target.getTargets`, so a page opened by the
-//!   site appears after the next `list`/`show`; frame-scoped refs are a
-//!   legacy-surface concept and do not exist for context pages.
-
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -123,19 +11,12 @@ use crate::browser::{
 };
 use crate::tools::{check_unknown, ok_text, typed_marker, ToolCode, ToolErr, ToolReason};
 
-/// Legacy tool name. hand's catalog prefixes it, so a client sees
-/// `browser_context`.
 pub const TOOL: &str = "context";
 
-/// Longest accepted context name.
 pub const MAX_NAME_LEN: usize = 64;
 
-/// Bounded settle for a page created with an explicit URL. Never an unbounded
-/// wait: a slow page reports `settled: false` with its last observed
-/// `readyState`.
 const SETTLE_CAP: Duration = Duration::from_secs(10);
 
-/// Bounded wait for a closed target to disappear from the engine's list.
 const CLOSE_CAP: Duration = Duration::from_secs(5);
 
 fn now_ms() -> u64 {
@@ -145,8 +26,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Typed tool error minted at this module's sites (same envelope shape the
-/// legacy tools use).
 fn err(code: ToolCode, reason: ToolReason, prose: impl Into<String>) -> ToolErr {
     ToolErr::typed(
         prose.into(),
@@ -158,9 +37,6 @@ fn invalid(prose: impl Into<String>) -> ToolErr {
     err(ToolCode::InvalidArgs, ToolReason::BadValue, prose)
 }
 
-/// The registry has begun tearing down: an acquisition that has not opened a
-/// connection refuses rather than launching or re-attaching. Typed as transport
-/// death because no usable engine will be produced by this call.
 fn shutting_down(what: &str) -> ToolErr {
     err(
         ToolCode::EngineDead,
@@ -172,7 +48,6 @@ fn shutting_down(what: &str) -> ToolErr {
     )
 }
 
-/// Transport death: context state is engine-scoped, so everything is gone.
 fn engine_dead(prose: impl Into<String>) -> String {
     typed_marker(ToolCode::EngineDead, ToolReason::Transport, &prose.into())
 }
@@ -181,17 +56,10 @@ fn is_engine_dead(e: &str) -> bool {
     e.contains("typed:engine_dead:")
 }
 
-/// Chromium says "Failed to find context with id ..." for a missing browser
-/// context on `Target.disposeBrowserContext` and "Failed to find browser
-/// context for id ..." on the storage commands. Both mean the same thing.
 fn is_unknown_context(e: &str) -> bool {
     e.contains("Failed to find context") || e.contains("Failed to find browser context")
 }
 
-/// Prove a freshly created target actually lives in the requested browser
-/// context. info is that target entry from Target.getTargets when the
-/// engine listed it at all. Anything short of an exact browserContextId
-/// match refuses: unproven membership must never be reported as isolation.
 fn verify_target_in_context(
     backend: &str,
     info: Option<&Value>,
@@ -228,8 +96,6 @@ fn verify_target_in_context(
     }
 }
 
-/// Fail-closed disposal gate for backends whose context disposal is not
-/// proven. Some(refusal) means: never claim the context was disposed.
 fn disposal_refusal(backend: &str) -> Option<String> {
     if backend == "obscura" {
         Some(typed_marker(
@@ -245,7 +111,6 @@ fn disposal_refusal(backend: &str) -> Option<String> {
     }
 }
 
-/// The engine's own error text without the `typed:code:reason:` scaffolding.
 fn plain(e: &str) -> String {
     if let Some(rest) = e.strip_prefix("typed:") {
         if let Some((_code, rest)) = rest.split_once(':') {
@@ -268,7 +133,6 @@ fn hook_ms(name: &str) -> Option<u64> {
         .filter(|ms| *ms > 0)
 }
 
-/// Name-scoped disposal failure for `destroy_all` tests (empty = none).
 fn hook_dispose_failure_for(name: &str) -> bool {
     std::env::var("HAND_CONTEXT_TEST_FAIL_DISPOSE_NAME")
         .map(|v| v == name)
@@ -292,9 +156,6 @@ async fn hook_slow(phase: &str) {
     }
 }
 
-/// Lifecycle of a tracked context. `Creating` is visible on purpose: a caller
-/// must be able to see work in flight (and a shutdown must be able to report
-/// it) instead of tracking it nowhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Creating,
@@ -310,15 +171,9 @@ impl Phase {
     }
 }
 
-/// How a page's `title` was obtained. A live `document.title` read and the
-/// engine's cached target info are different evidence, and the tool must not
-/// present one as the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TitleOrigin {
-    /// Read from the document itself over an attached session.
     LiveRead,
-    /// The engine's cached `Target.getTargets` title, which can lag the load
-    /// (it is empty until the document has a title to report).
     TargetInfo,
 }
 
@@ -331,51 +186,28 @@ impl TitleOrigin {
     }
 }
 
-/// One page (CDP target) inside a context. `session` is attached lazily and
-/// dropped on session death, never reused after a failed send.
 #[derive(Clone, Debug)]
 struct Page {
     target_id: String,
     session: Option<String>,
     url: String,
     title: String,
-    /// Where `title` came from, reported as the page record's `source`.
     title_origin: TitleOrigin,
-    /// Why a live title read did not supply the value (only when it failed).
     title_note: Option<String>,
-    /// `performance.timeOrigin` of the document the live title came from, when
-    /// one was read. A document keeps its timeOrigin across fragment and
-    /// `history.pushState` navigation, so this separates "same document, new
-    /// URL" from "new document" - which a URL string cannot.
     document_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]
 struct Entry {
-    /// Identity of the acquisition that created this entry. An entry is matched
-    /// by token, never by name: a destroyed-and-recreated name must never let a
-    /// stale acquisition write into - or roll back - its successor.
     token: u64,
     name: String,
     phase: Phase,
-    /// CDP `browserContextId`, once the engine has answered with one.
     context_id: Option<String>,
     created_ms: u64,
-    /// `Browser::generation()` when the id was recorded. A browser context does
-    /// not survive its engine, so a mismatch means this entry is gone.
     generation: u64,
     pages: Vec<Page>,
-    /// True while the acquisition task that owns this entry is still running.
-    /// A tracked-but-unstarted launch is owned by that task, so a concurrent
-    /// `list` must not mistake "engine not live yet" for "context is dead".
     acquiring: bool,
-    /// Why a `creating` entry has not committed (rollback failure, aborted
-    /// task). `None` for a healthy entry.
     last_error: Option<String>,
-    /// Why this entry's fate is UNKNOWN: set when hand's connection to an
-    /// ATTACHED engine is gone (the external browser may still hold the
-    /// context). An unverified entry is kept tracked, its legacy exclusion is
-    /// kept, and no operation claims it is gone or disposed.
     unverified: Option<String>,
 }
 
@@ -388,9 +220,7 @@ impl Entry {
 #[derive(Default)]
 struct State {
     entries: Vec<Entry>,
-    /// Registry-scoped default (`select`). Affects this tool's actions only.
     selected: Option<String>,
-    /// Monotonic acquisition tokens (`0` is never used).
     next_token: u64,
 }
 
@@ -409,17 +239,9 @@ impl State {
     }
 }
 
-/// The named-context registry. It owns the `Browser` handle so the acquisition
-/// sequence can run in a task that outlives the caller's future (cancellation
-/// safety) and so teardown paths can prove whether a live connection exists
-/// before sending anything.
 pub struct ContextRegistry {
     browser: Arc<Browser>,
     state: Mutex<State>,
-    /// Set once teardown has begun. An acquisition that has not yet opened a
-    /// connection refuses instead of launching or re-attaching; one already
-    /// holding a connection finishes or rolls back (its own token still
-    /// resolves). Never cleared: a registry is torn down once.
     closed: AtomicBool,
 }
 
@@ -432,13 +254,10 @@ impl ContextRegistry {
         }
     }
 
-    /// True once `shutdown` has begun (see `closed`).
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
 
-    /// Tracked context names in creation order (including one still
-    /// `creating`; `list` reports its phase).
     pub async fn names(&self) -> Vec<String> {
         self.state
             .lock()
@@ -449,18 +268,14 @@ impl ContextRegistry {
             .collect()
     }
 
-    /// The registry default set by `select`.
     pub async fn selected(&self) -> Option<String> {
         self.state.lock().await.selected.clone()
     }
 
-    /// True when nothing is tracked. No engine contact.
     pub async fn is_empty(&self) -> bool {
         self.state.lock().await.entries.is_empty()
     }
 
-    /// Tool dispatch: the full `{content, structuredContent[, isError]}`
-    /// envelope for the `context` tool.
     pub async fn call(self: &Arc<Self>, args: &Value) -> Value {
         match self.dispatch_args(args).await {
             Ok(v) => ok_text(v.to_string()),
@@ -468,20 +283,6 @@ impl ContextRegistry {
         }
     }
 
-    /// Explicit teardown of every tracked context, best effort, never launching
-    /// an engine. Called by the server at shutdown (before `Browser::close`).
-    ///
-    /// The receipt separates what hand PROVED from what it could not:
-    /// `disposed` (hand performed and verified), `goneWithEngine` (the OWNED
-    /// engine's contexts are no longer reachable: engine-scoped, and hand's
-    /// connection to the process it launched is not open), `unverified` (an
-    /// ATTACHED connection is gone; the external browser may still hold the
-    /// context - outcome unknown, kept tracked) and `failed` (neither could be
-    /// shown).
-    ///
-    /// Drop safety: no entry leaves the registry before its disposal is proven,
-    /// so a caller whose future is dropped mid-loop (a server grace timeout, an
-    /// aborted worker) leaves every unprocessed context tracked and excluded.
     pub async fn shutdown(&self) -> Value {
         self.closed.store(true, Ordering::SeqCst);
         let mut st = self.state.lock().await;
@@ -706,10 +507,6 @@ impl ContextRegistry {
         }
     }
 
-    /// Create a context and its first page. The entry is tracked before the
-    /// first CDP call - with its own acquisition token - and the acquisition
-    /// runs in its own task, so a cancelled caller cannot orphan a context and a
-    /// stale acquisition can never write into a later entry of the same name.
     async fn create(self: &Arc<Self>, name: &str, url: Option<&str>) -> Result<Value, ToolErr> {
         if self.is_closed() {
             return Err(shutting_down("create"));
@@ -770,9 +567,6 @@ impl ContextRegistry {
         }
     }
 
-    /// The acquisition sequence. Runs detached from the caller, and matches its
-    /// own entry by TOKEN: if the name was destroyed and re-created meanwhile,
-    /// this sequence only ever touches the entry it owns.
     async fn create_sequence(
         self: &Arc<Self>,
         token: u64,
@@ -802,8 +596,6 @@ impl ContextRegistry {
             }
         };
         self.browser.exclude_browser_context(&context_id, name);
-        // Row B3: bind the name so a route armed against it is removed when
-        // this context is torn down. No engine contact, no claim about state.
         crate::net::bind_context(&self.browser, name, &context_id).await;
         {
             let mut st = self.state.lock().await;
@@ -965,10 +757,6 @@ impl ContextRegistry {
         Ok(out)
     }
 
-    /// Roll back a failed acquisition: close the page that was made (when any),
-    /// dispose the context, and only then stop tracking THIS acquisition (by
-    /// token). Anything that cannot be proven gone stays tracked as `creating`
-    /// with the reason. A successor entry of the same name is never touched.
     async fn rollback_create(
         &self,
         token: u64,
@@ -1033,11 +821,6 @@ impl ContextRegistry {
         )
     }
 
-    /// Every tracked context, refreshed from `Target.getTargets` so a page
-    /// opened by the site or closed elsewhere is reported truthfully. Never
-    /// launches an engine. Ownership decides what a lost connection means: an
-    /// owned connection that is not open drops its contexts, an attached connection
-    /// that is gone keeps them as UNVERIFIED.
     async fn list(&self) -> Result<Value, ToolErr> {
         let mut st = self.state.lock().await;
         let mut rec = reconcile(&self.browser, &mut st, true).await;
@@ -1078,9 +861,6 @@ impl ContextRegistry {
         }))
     }
 
-    /// One context. An UNVERIFIED entry is reported as such (inspection must not
-    /// pretend), and a lost OWNED engine drops it (an engine-scoped context is
-    /// no longer reachable; the receipt does not claim the process exited).
     async fn show(&self, want_name: Option<&str>) -> Result<Value, ToolErr> {
         let mut st = self.state.lock().await;
         let rec = reconcile(&self.browser, &mut st, true).await;
@@ -1124,9 +904,6 @@ impl ContextRegistry {
         Ok(view)
     }
 
-    /// Set the registry default. Deliberately does NOT touch legacy selection:
-    /// the result says so, because claiming otherwise would be false. An
-    /// UNVERIFIED context cannot be selected: that would be a claim about it.
     async fn select(&self, raw_name: &str) -> Result<Value, ToolErr> {
         let name = normalise_name(raw_name)?;
         let mut st = self.state.lock().await;
@@ -1151,10 +928,6 @@ impl ContextRegistry {
         }))
     }
 
-    /// Add a page. The acquisition runs in its own task (like `create`), so a
-    /// dropped caller can never leave a page the registry never saw: the page is
-    /// recorded as soon as `Target.createTarget` returns, and the task commits
-    /// or rolls it back.
     async fn open(
         self: &Arc<Self>,
         want_name: Option<&str>,
@@ -1198,7 +971,6 @@ impl ContextRegistry {
         }
     }
 
-    /// The page-acquisition sequence, committed by token.
     async fn open_sequence(self: &Arc<Self>, token: u64, url: &str) -> Result<Value, ToolErr> {
         let (name, context_id) = {
             let st = self.state.lock().await;
@@ -1352,9 +1124,6 @@ impl ContextRegistry {
         }))
     }
 
-    /// Close the page an `open` just made when a later step failed. If the
-    /// close cannot be proven, the page stays tracked (it was recorded before
-    /// the failing step) and the error says so.
     async fn rollback_page(
         &self,
         token: u64,
@@ -1464,15 +1233,6 @@ impl ContextRegistry {
         }))
     }
 
-    /// Dispose one context and PROVE it is gone.
-    ///
-    /// - OWNED engine loss: hand's connection to the process it launched ended, so the
-    ///   is gone; it is dropped and reported as such (never "disposed by hand").
-    /// - ATTACHED connection loss: outcome UNKNOWN; the entry and its legacy
-    ///   exclusion are KEPT, and no disposal is claimed.
-    /// - A failed disposal with a live connection keeps entry + exclusion.
-    /// - An id-less `creating` entry can always be removed from tracking (its
-    ///   acquisition task disposes whatever it created once it learns the id).
     async fn destroy(&self, raw_name: &str) -> Result<Value, ToolErr> {
         let name = normalise_name(raw_name)?;
         let mut st = self.state.lock().await;
@@ -1565,9 +1325,6 @@ impl ContextRegistry {
         }
     }
 
-    /// Destroy every tracked context. Drop-safe like `shutdown`: no entry
-    /// leaves the registry before its disposal is proven, so a dropped caller
-    /// leaves the rest tracked (and reported as `remaining`).
     async fn destroy_all(&self) -> Result<Value, ToolErr> {
         let mut st = self.state.lock().await;
         let rec = reconcile(&self.browser, &mut st, false).await;
@@ -1739,9 +1496,6 @@ impl ContextRegistry {
         }))
     }
 
-    /// Context-scoped cookies: read the context's own jar, or set cookies in it
-    /// and verify each by identity (name + domain + path) and the attributes
-    /// the caller asked for.
     async fn cookies(
         &self,
         want_name: Option<&str>,
@@ -1878,10 +1632,6 @@ impl ContextRegistry {
         }))
     }
 
-    /// The page an emulation acts on. No `name` is the LEGACY default page -
-    /// the same page `browser_navigate` and `browser_evaluate` use - so the
-    /// manifest can set a clock or locale and read it back through the legacy
-    /// tools. A name resolves to that context's tracked page.
     async fn emulation_target(
         &self,
         st: &mut State,
@@ -1917,10 +1667,6 @@ impl ContextRegistry {
         Ok((Some(session), Some(context_id), name))
     }
 
-    /// Fixed clock. A preload script overrides `Date` BEFORE the page reloads,
-    /// so the page's own script computes the frozen instant; the tool then
-    /// removes the script so later documents keep the real clock. The value
-    /// returned is read back from the page, not echoed from the request.
     async fn clock(
         &self,
         want_name: Option<&str>,
@@ -2036,9 +1782,6 @@ impl ContextRegistry {
         }))
     }
 
-    /// Locale and timezone overrides, read back from the page's own
-    /// `Intl.DateTimeFormat().resolvedOptions()`. CDP applies them to the page,
-    /// so a later `browser_evaluate` sees the same values.
     async fn locale(
         &self,
         want_name: Option<&str>,
@@ -2097,9 +1840,6 @@ impl ContextRegistry {
         }))
     }
 
-    /// Programmatic permission grants only. A prompt - anything that would ask
-    /// a human through a UI - is a REJECT-class call: it is refused before any
-    /// CDP command is sent, with code invalid_args / reason rejected.
     async fn permissions(
         &self,
         want_name: Option<&str>,
@@ -2168,9 +1908,6 @@ impl ContextRegistry {
         }))
     }
 
-    /// Test-data reset: clear cookies through CDP with the context's
-    /// browserContextId, clear local/session storage and IndexedDB on the
-    /// context's own page, then read the emptied state back from the document.
     async fn reset(&self, want_name: Option<&str>) -> Result<Value, ToolErr> {
         let mut st = self.state.lock().await;
         let (session, context_id, label) = self.emulation_target(&mut st, want_name).await?;
@@ -2231,9 +1968,6 @@ impl ContextRegistry {
         }))
     }
 
-    /// Write one context's cookie jar and localStorage as one JSON artifact at
-    /// a caller-supplied ABSOLUTE path. Programmatic CDP and page reads only:
-    /// no UI, no clipboard, no implicit destination.
     async fn export_state(&self, want_name: Option<&str>, path: &str) -> Result<Value, ToolErr> {
         let target = PathBuf::from(path);
         if !target.is_absolute() {
@@ -2308,10 +2042,6 @@ impl ContextRegistry {
         }))
     }
 
-    /// Import a previously exported artifact into a FRESH named context: the
-    /// jar must still be empty before import. Cookies are set with CDP under
-    /// that context's browserContextId and localStorage on its own page. Every
-    /// imported item is then read back from the target before success.
     async fn import_state(&self, want_name: Option<&str>, path: &str) -> Result<Value, ToolErr> {
         let target = PathBuf::from(path);
         if !target.is_absolute() {
@@ -2471,10 +2201,6 @@ impl ContextRegistry {
         }))
     }
 
-    /// The engine itself said this context does not exist. Retire THE acquisition
-    /// that saw it (by token, never by name: a destroy + re-create of the same
-    /// name must keep its successor and its successor's exclusion), release that
-    /// entry's exclusion, and report the cause - never as an engine death.
     async fn context_vanished(&self, token: u64, name: &str, cause: &str) -> ToolErr {
         if let Some(ms) = hook_ms("HAND_CONTEXT_TEST_SLOW_BEFORE_VANISH_MS") {
             tokio::time::sleep(Duration::from_millis(ms)).await;
@@ -2518,8 +2244,6 @@ impl ContextRegistry {
         if let Some(entry) = st.entries.iter().find(|e| e.token == token) {
             if let Some(id) = entry.id() {
                 let id = id.to_string();
-                // Row B3: a route lives on this context and dies with it. The
-                // removal is verified state work, not a claim about the engine.
                 crate::net::on_context_gone(&self.browser, &id).await;
                 self.browser.include_browser_context(&id);
             }
@@ -2540,8 +2264,6 @@ impl ContextRegistry {
         }
     }
 
-    /// Keep the entry, record the cause. Never clears `acquiring` (a task may
-    /// still own the entry); used by teardown paths that failed to dispose.
     async fn record_error(&self, token: u64, why: &str) {
         let mut st = self.state.lock().await;
         if let Some(e) = st.entry_by_token_mut(token) {
@@ -2549,7 +2271,6 @@ impl ContextRegistry {
         }
     }
 
-    /// Keep the entry and say its fate is UNKNOWN (attached connection loss).
     async fn mark_unverified(&self, token: u64, note: &str) {
         let mut st = self.state.lock().await;
         if let Some(e) = st.entry_by_token_mut(token) {
@@ -2557,8 +2278,6 @@ impl ContextRegistry {
         }
     }
 
-    /// An engine-death error means the connection is gone: reconcile (ownership
-    /// decides whether the contexts are gone or merely unverified).
     async fn reconcile_if_dead(&self, e: &str) {
         if !is_engine_dead(e) {
             return;
@@ -2595,8 +2314,6 @@ const LIMITS: [&str; 14] = [
     "state export/import are programmatic CDP plus page reads to one caller-supplied absolute JSON file; import requires a fresh context and verifies every cookie and localStorage item by reading it back, with no UI or clipboard",
 ];
 
-/// The `context` tool entry in the exact shape `tools::list()` uses. hand's
-/// catalog prefixes the name, so a client sees `browser_context`.
 pub fn tool_schema() -> Value {
     json!({
         "name": TOOL,
@@ -2720,14 +2437,10 @@ pub fn tool_schema() -> Value {
     })
 }
 
-/// True for the legacy name this module dispatches. hand prefixes it, so the
-/// server's browser domain compares the unprefixed name.
 pub fn is_context_tool(name: &str) -> bool {
     name == TOOL
 }
 
-/// Server integration point: `Some(envelope)` for the context tool, `None` for
-/// every other name so the caller falls through to `browser_engine::call`.
 pub async fn dispatch(name: &str, args: &Value, registry: &Arc<ContextRegistry>) -> Option<Value> {
     if !is_context_tool(name) {
         return None;
@@ -2735,8 +2448,6 @@ pub async fn dispatch(name: &str, args: &Value, registry: &Arc<ContextRegistry>)
     Some(registry.call(args).await)
 }
 
-/// Initialization/discovery block for this capability. Additive: `server_info`
-/// can merge it under `engines.browser` without touching any legacy field.
 pub fn capability_info() -> Value {
     json!({
         "isolatedContexts": {
@@ -2775,8 +2486,6 @@ struct PageInfo {
     title: String,
 }
 
-/// A cookie the caller asked to set, normalised once so identity and attribute
-/// verification use exactly what was sent.
 #[derive(Clone, Debug)]
 struct ParsedCookie {
     spec: Value,
@@ -2809,8 +2518,6 @@ impl ParsedCookie {
         }
     }
 
-    /// Verify against the jar. `Ok` is the verified record; `Err` is the
-    /// machine-readable refusal naming what the jar actually holds.
     fn verify(&self, before: &[Value], after: &[Value]) -> Result<Value, Value> {
         let domain = self.expected_domain();
         let path = self.expected_path();
@@ -2897,8 +2604,6 @@ fn url_host(url: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// `(name, domain, path)` with the domain normalised (lowercase, no leading
-/// dot) exactly as the jar echoes it.
 fn cookie_identity(c: &Value) -> (String, Option<String>, Option<String>) {
     (
         c["name"].as_str().unwrap_or("").to_string(),
@@ -3037,9 +2742,6 @@ fn normalise_url(url: Option<&str>) -> Result<String, ToolErr> {
     }
 }
 
-/// The registry default: the explicitly selected name, else the only tracked
-/// context. Two or more contexts with no selection is genuinely ambiguous, so
-/// it is refused with the candidates named rather than guessed.
 fn resolve_name(st: &State, want: Option<&str>) -> Result<String, ToolErr> {
     if let Some(raw) = want {
         let name = normalise_name(raw)?;
@@ -3086,29 +2788,18 @@ fn entry_index(st: &State, name: &str) -> Result<usize, ToolErr> {
         })
 }
 
-/// What one reconciliation pass observed.
 #[derive(Default)]
 struct Reconciled {
-    /// Entries that cannot belong to the current engine and are no longer
-    /// tracked: owned-engine death, an owned relaunch, an external disappearance
-    /// proven by a probe, or an abandoned id-less acquisition.
     dropped: Vec<String>,
-    /// Entries whose fate is UNKNOWN, still tracked: hand's connection to an
-    /// ATTACHED engine is gone, or a probe could not answer. Never reported as
-    /// gone and never released from the legacy exclusion.
     unverified: Vec<String>,
 }
 
-/// How a tracked context id answers on the current connection.
 enum Probe {
     Alive,
     Gone,
     Unknown(String),
 }
 
-/// Probe one context id through a live connection. `Storage.getCookies` is the
-/// cheapest call that distinguishes "the context exists" from "the engine says
-/// there is no such context".
 async fn probe_context(browser: &Browser, context_id: &str) -> Probe {
     match live_cdp(
         browser,
@@ -3125,17 +2816,11 @@ async fn probe_context(browser: &Browser, context_id: &str) -> Probe {
     }
 }
 
-/// Fate of one tracked entry in a reconciliation pass. Pure, so the whole
-/// ownership matrix is unit-testable without a live engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EntryFate {
-    /// Belongs to the current connection: keep as is.
     Live,
-    /// Attached engine, live again after a re-attach: probe to decide.
     ProbeOnNewConnection,
-    /// Cannot belong to the current engine: drop and release the exclusion.
     Gone,
-    /// Fate unknown (attached connection lost): keep tracked and excluded.
     Unverified,
 }
 
@@ -3149,17 +2834,10 @@ fn entry_fate(ownership: EngineOwnership, live: bool, same_generation: bool) -> 
     }
 }
 
-/// Whether the engine-generation question applies to an entry at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PreFate {
-    /// A running acquisition owns its entry: its task may be launching the
-    /// engine right now, and dropping it here would hide the resource from the
-    /// task mid-flight.
     Acquiring,
-    /// An abandoned `creating` entry with no id can never be resolved: nothing
-    /// can be named or probed, so it leaves tracking.
     Abandoned,
-    /// The ownership/generation policy decides (`entry_fate`).
     ApplyPolicy,
 }
 
@@ -3173,20 +2851,6 @@ fn pre_fate(entry: &Entry) -> PreFate {
     }
 }
 
-/// Reconcile tracked entries with the engine, ownership-aware. This is the ONLY
-/// place contexts leave the registry without an explicit destroy.
-///
-/// - OWNED engine, not live: hand launched it and closed/killed it, so its
-///   contexts are gone. Dropped, exclusions released.
-/// - OWNED engine, live but a different generation: the owned browser was
-///   relaunched, a new process, so the old contexts are gone. Dropped.
-/// - ATTACHED engine, not live: hand's connection ended; the external browser
-///   may still be running and may still hold the context. Kept as UNVERIFIED,
-///   exclusion retained, no claim made.
-/// - ATTACHED engine, live after a re-attach (new generation): probe each id.
-///   Alive -> adopt onto the new generation; gone -> dropped (the engine said
-///   so); no answer -> unverified.
-/// - An acquisition task still running owns its own entry.
 async fn reconcile(browser: &Browser, st: &mut State, allow_reconnect: bool) -> Reconciled {
     let ownership = browser.ownership();
     let mut live = browser.is_live().await;
@@ -3283,7 +2947,6 @@ fn attached_lost_note() -> String {
         .to_string()
 }
 
-/// The typed "still being created" failure.
 fn still_creating(name: &str) -> ToolErr {
     err(
         ToolCode::TargetChanged,
@@ -3292,9 +2955,6 @@ fn still_creating(name: &str) -> ToolErr {
     )
 }
 
-/// Turn a name-resolution failure into an ownership-aware explanation when the
-/// same pass dropped entries (an owned connection ended) instead of pretending
-/// the name never existed.
 fn reconcile_reason(browser: &Browser, rec: &Reconciled, e: ToolErr) -> ToolErr {
     if rec.dropped.is_empty() {
         return e;
@@ -3320,11 +2980,6 @@ fn reconcile_reason(browser: &Browser, rec: &Reconciled, e: ToolErr) -> ToolErr 
     }
 }
 
-/// No live connection for an operation that needs one. Ownership decides the
-/// claim: an owned connection that is not open leaves its contexts unreachable; an attached
-/// that is not open proves nothing about the external browser.
-/// An engine-death error means the connection is gone: reconcile (ownership
-/// decides whether the contexts are gone or merely unverified).
 fn no_live_engine(browser: &Browser, what: &str) -> ToolErr {
     match browser.ownership() {
         EngineOwnership::Owned => err(
@@ -3345,7 +3000,6 @@ fn no_live_engine(browser: &Browser, what: &str) -> ToolErr {
         ),
     }
 }
-/// The typed failure for an action on an entry whose fate is UNKNOWN.
 fn attached_unknown(name: &str) -> ToolErr {
     err(
         ToolCode::EngineDead,
@@ -3358,8 +3012,6 @@ fn attached_unknown(name: &str) -> ToolErr {
     )
 }
 
-/// Identity for the entries in `list` (no pages' live state beyond target info
-/// already refreshed by the caller).
 fn entry_summary(e: &Entry, selected: Option<&str>) -> Value {
     let mut v = json!({
         "name": e.name,
@@ -3461,8 +3113,6 @@ async fn create_browser_context(browser: &Browser) -> Result<String, String> {
         })
 }
 
-/// Live-only CDP: `Ok(Some(v))` on a reply, `Ok(None)` when no engine is live
-/// (nothing sent), `Err` on the CDP failure.
 async fn live_cdp(
     browser: &Browser,
     method: &str,
@@ -3549,8 +3199,6 @@ fn test_hook_skip_cookie_set() -> bool {
     hook_flag("HAND_CONTEXT_TEST_SKIP_COOKIE_SET")
 }
 
-/// Send a CDP command to an emulation target: the engine's tracked active page
-/// when no context name was given, or an explicit context page session.
 async fn emulation_send(
     browser: &Browser,
     session: Option<&str>,
@@ -3563,7 +3211,6 @@ async fn emulation_send(
     }
 }
 
-/// Read a value back from the same page the emulation was applied to.
 async fn emulation_eval(
     browser: &Browser,
     session: Option<&str>,
@@ -3592,8 +3239,6 @@ fn string_array(value: Option<&Value>) -> Result<Vec<String>, ToolErr> {
         .collect()
 }
 
-/// Evaluate in one named page session. `Runtime.evaluate` needs no domain
-/// enable, so a context session is created with zero page-side mutations.
 async fn eval_in(browser: &Browser, session: &str, expression: &str) -> Result<Value, String> {
     let r = live_cdp(
         browser,
@@ -3653,9 +3298,6 @@ async fn targets_in_context(browser: &Browser, context_id: &str) -> Result<Vec<V
         .collect())
 }
 
-/// Re-read a context's page list from the engine: new pages (site-opened
-/// windows) are adopted, vanished pages dropped, cached url/title refreshed.
-/// Never attaches: sessions are created on first use.
 async fn refresh_pages(browser: &Browser, entry: &mut Entry) -> Result<(), String> {
     if entry.phase != Phase::Ready {
         return Ok(());
@@ -3744,9 +3386,6 @@ async fn page_info(browser: &Browser, target_id: &str) -> Result<PageInfo, Strin
     })
 }
 
-/// What a create/open reports as the page title: the live document title when
-/// the read produced one, otherwise the engine's cached target-info value with
-/// the reason the live read did not answer. Never invents a title.
 fn reported_title(
     cached: &str,
     live: Result<Option<String>, String>,
@@ -3765,9 +3404,6 @@ fn reported_title(
     }
 }
 
-/// Read the document's own title over an attached session. One re-attach is
-/// attempted when the navigation replaced the execution context, mirroring
-/// `settle_page`. A read that still fails is returned, never papered over.
 async fn live_title(
     browser: &Browser,
     target_id: &str,
@@ -3786,16 +3422,6 @@ async fn live_title(
     }
 }
 
-/// A `complete` document is only the caller's page once it is no longer the
-/// initial empty document of a freshly created target. Measured on the pinned
-/// build: a target created with a real URL answers `document.URL ==
-/// "about:blank"` with `readyState == "complete"` for as long as the navigation
-/// takes (a 500 ms hang was observed), so treating that as settled would report
-/// a page that has not loaded yet - with an empty title and no url of its own.
-///
-/// `document` is `None` when the live read failed; that is not evidence the
-/// requested page committed, so it counts as pending. The scheme comparison is
-/// case-insensitive because URL schemes are.
 fn commit_pending(requested: Option<&str>, document: Option<&str>) -> bool {
     let Some(want) = requested.map(str::trim).filter(|w| !w.is_empty()) else {
         return false;
@@ -3812,9 +3438,6 @@ fn commit_pending(requested: Option<&str>, document: Option<&str>) -> bool {
     }
 }
 
-/// The identity to record for a page after a settle: only a live-read title has
-/// a document behind it to name. A failed identity read leaves `None`, which
-/// `refresh_pages` treats as "no live value to protect" (target info wins).
 async fn document_identity(
     browser: &Browser,
     session: &str,
@@ -3826,10 +3449,6 @@ async fn document_identity(
     }
 }
 
-/// Identity of the document currently loaded in a page: `performance.timeOrigin`
-/// is per-document and stable across fragment/`pushState` navigation. Measured
-/// on the pinned build: a cached page session survives a real navigation (no
-/// session death), and the value changes with the new document.
 async fn live_document_id(browser: &Browser, session: &str) -> Result<String, String> {
     match eval_in(browser, session, "String(performance.timeOrigin)").await {
         Ok(v) => v
@@ -3841,14 +3460,6 @@ async fn live_document_id(browser: &Browser, session: &str) -> Result<String, St
     }
 }
 
-/// Bounded readiness wait: `(settled, last readyState observed)`. The
-/// observation is always made - there is no default "complete". A navigation
-/// can replace the execution context under a live session, so a
-/// session-death-class error re-attaches to the SAME target and keeps polling;
-/// if the target itself is gone the attach error is propagated. An engine death
-/// is propagated too. `requested` is the URL the caller asked for: the initial
-/// `about:blank` document of this target is complete long before that URL
-/// commits, so it never counts as settled (see `commit_pending`).
 async fn settle_page(
     browser: &Browser,
     target_id: &str,
@@ -3922,7 +3533,6 @@ async fn live_jar(browser: &Browser, context_id: &str) -> Option<Result<Vec<Valu
     }
 }
 
-/// Close one target and wait (bounded) until the engine stops listing it.
 async fn close_target_verified(
     browser: &Browser,
     context_id: &str,
@@ -3976,10 +3586,6 @@ impl DisposedBy {
     }
 }
 
-/// Dispose a context and prove it is gone: no page target carries its id AND
-/// `Storage.getCookies` refuses the id. Never launches an engine. The test hook
-/// `HAND_CONTEXT_TEST_FAIL_DISPOSE=1` simulates a failed disposal by skipping
-/// the dispose command (so verification sees the context still present).
 async fn dispose_verified(
     browser: &Browser,
     context_id: &str,
@@ -4055,7 +3661,6 @@ fn test_hook_dispose_failure() -> bool {
     hook_flag("HAND_CONTEXT_TEST_FAIL_DISPOSE")
 }
 
-/// Re-derive the "not proven gone" failure for the dispose-failure hook.
 async fn verified_not_gone(browser: &Browser, context_id: &str) -> String {
     let pages_left = match live_cdp(browser, "Target.getTargets", json!({}), None).await {
         Ok(Some(r)) => r
@@ -4124,10 +3729,6 @@ mod tests {
         assert!(normalise_url(Some("  ")).is_err());
     }
 
-    /// The user-visible `engine` field must follow the same backend truth as
-    /// `browser.rs::backend_name`. Regression: `engine_label` had only
-    /// external-cdp/chromium branches, so selecting owned Obscura reported the
-    /// false label `chromium (owned)`.
     #[test]
     fn engine_label_tracks_backend_name_including_owned_obscura() {
         struct EnvGuard(Vec<(&'static str, Option<String>)>);
@@ -4185,10 +3786,6 @@ mod tests {
         );
     }
 
-    /// The published text must state the pinned shell truth: destroy runs
-    /// no teardown handler. Full Chrome 158 fires `pagehide` on
-    /// `Target.disposeBrowserContext`; chrome-headless-shell 158 fires none
-    /// of `pagehide`, `beforeunload` or `unload`.
     #[test]
     fn published_text_states_the_measured_destroy_teardown() {
         let schema = tool_schema();
@@ -4244,7 +3841,7 @@ mod tests {
     fn an_owned_engine_that_is_not_running_drops_its_contexts() {
         let browser = Browser::new();
         let mut st = state_with(&["a", "b"]);
-        st.entries[1].generation = 0; // current generation of a never-launched engine
+        st.entries[1].generation = 0;
         st.selected = Some("a".into());
         let rec = futures_lite_block(reconcile(&browser, &mut st, false));
         assert_eq!(rec.dropped, vec!["a".to_string(), "b".to_string()]);
@@ -4695,7 +4292,6 @@ mod tests {
 
     static FAIL_DISPOSE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    // Offline seam: acquiring=true bypasses reconcile's drop of a never-launched engine; FAIL_DISPOSE hooks short-circuit disposal, no engine contacted.
     #[test]
     fn forced_dispose_failure_destroy_stays_tracked_not_success() {
         let _guard = FAIL_DISPOSE_ENV_LOCK

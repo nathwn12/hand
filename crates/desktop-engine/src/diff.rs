@@ -1,17 +1,3 @@
-//! Pixel-diff tool: turn "looks right" into "only the intended pixels
-//! changed" by comparing two captures pixel by pixel.
-//!
-//! Each side is either a PNG file (`{path:"<png>"}`) or a live capture
-//! target (`{target|window, display, region}` with the same selector
-//! grammar as `screenshot`, captured side-effect-free at native pixels).
-//! Both sides must land on the SAME pixel dimensions: a mismatch is a
-//! typed `size_mismatch` naming both sizes, never a silent scale. The
-//! per-pixel rule is the port of
-//! the pinned gladius source at `src/visual.rs` (`png_diff`/`DiffOpts`)
-//! in `crate::cap` (per-channel delta above `threshold` counts, union
-//! bbox, ratio); the returned image marks changed pixels solid red over a
-//! dimmed greyscale copy of `base`. Read-only: no activation, no input.
-
 use crate::cap::{decode_png, diff_image, finalize, Img};
 use crate::screen::{dispatch_screenshot, ShotArgs};
 use base64::Engine as _;
@@ -24,13 +10,9 @@ pub struct DiffArgs {
     pub max_px: Option<i64>,
     pub out: Option<String>,
     pub bbox: bool,
-    /// `[[left,top,right,bottom],ÔÇª]` in native operand pixels.
     pub mask: Option<Value>,
 }
 
-/// Parse the `mask` input into native-pixel rects. Shape errors are typed
-/// `bad_region`, the same code the frame check uses, so a caller has one
-/// failure to handle for the whole input.
 fn parse_mask(v: &Value) -> Result<Vec<[i64; 4]>, String> {
     let arr = v.as_array().ok_or_else(|| {
         format!("error: bad_region: mask must be [[left,top,right,bottom],...] (got {v})")
@@ -57,13 +39,6 @@ fn parse_mask(v: &Value) -> Result<Vec<[i64; 4]>, String> {
     Ok(out)
 }
 
-/// Decode one `diff` operand to RGB pixels and its origin. `{path}` reads a
-/// PNG file and has no origin (`null`); anything else is captured through
-/// the screenshot path at native pixels (lossless PNG, no grid, no
-/// elements) and decoded back, so the window lock, region crop and display
-/// routing stay exactly the ones `screenshot` proves, and the capture's own
-/// `source{x,y,w,h,kind}` comes back with the pixels instead of being
-/// discarded.
 fn resolve_operand(side: &str, v: &Value) -> Result<(Img, Value), String> {
     if let Value::Object(o) = v {
         if let Some(p) = o.get("path") {
@@ -211,9 +186,6 @@ fn err_payload(items: Vec<(&str, Value)>) -> String {
     crate::wrapped_text(&crate::py_dumps(&Value::Object(m)))
 }
 
-/// The `image{w,h,format,quality}` block for the bytes a diff returns, with
-/// the same shape `screenshot` uses (`quality` is null unless the format
-/// carries a quality at all).
 fn image_object(iw: i64, ih: i64, fmt: &str, quality: i64) -> Value {
     let mut m = Map::new();
     m.insert("w".to_string(), Value::from(iw));
@@ -258,7 +230,6 @@ fn changed_pixels(base: &Img, next: &Img, thr: u8, mask_rects: &[[i64; 4]]) -> V
     changed
 }
 
-/// regions: 4-connected components of changed pixels (row-major scan, largest first by changed desc then rect y,x), rect=[x,y,w,h] native pixels, capped at REGION_CAP with region_count/regions_truncated stating the full count.
 fn compute_regions(changed: &[bool], w: i32, h: i32) -> (Vec<Value>, i64, bool) {
     let wu = w.max(0) as usize;
     let mut visited = vec![false; changed.len()];
@@ -342,7 +313,6 @@ pub fn dispatch_diff(a: &DiffArgs) -> String {
     dispatch_diff_overwrite(a, false)
 }
 
-/// Checked-write entry: caller-facing `out` refuses an existing file unless overwrite; internal test/baseline writes bypass dispatch and stay direct.
 pub fn dispatch_diff_overwrite(a: &DiffArgs, overwrite: bool) -> String {
     if !(0..=255).contains(&a.threshold) {
         return err_payload(vec![(
@@ -659,9 +629,6 @@ mod tests {
             .expect("structuredContent present")
     }
 
-    /// The identical-case response (`bbox: null`, `diff_out: null`) and the
-    /// differing-case response (real bbox) must both validate against the
-    /// tool's own declared `outputSchema`.
     #[test]
     fn diff_payload_matches_declared_output_schema() {
         let dir = std::env::temp_dir().join(format!("puppet-diff-schema-{}", std::process::id()));

@@ -3,8 +3,6 @@ use serde_json::{json, Value};
 use crate::browser::Browser;
 use crate::fetch::fetch_text;
 
-/// Browser tools a `run` batch may dispatch. `run` cannot spawn another batch
-/// and `close` cannot tear down the engine the batch is using.
 pub(crate) const RUN_TOOLS: &[&str] = &[
     "navigate",
     "snapshot",
@@ -536,10 +534,6 @@ pub fn list() -> Value {
         if let Some(props) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
             props.insert("selector".to_string(), json!({"type": "string"}));
         }
-        // Screenshot's element target is optional (no element/clip captures the
-        // whole page). The five action tools keep both target properties
-        // optional: the provider rejects a root combinator, and the handler
-        // enforces one target at call time.
     }
     listed["tools"].as_array_mut().expect("tools").push(json!({
         "name": "form", "title": "Form",
@@ -564,25 +558,11 @@ pub fn list() -> Value {
     listed
 }
 
-/// Success envelope (G2b): the text block stays byte-identical JSON while
-/// `structuredContent` carries the parsed Value for machine readers. Shared
-/// with `crate::contexts` so a new tool cannot mint a second envelope shape.
 pub(crate) fn ok_text(s: String) -> Value {
     let v: Value = serde_json::from_str(&s).unwrap_or(Value::Null);
     json!({"content": [{"type": "text", "text": s}], "structuredContent": v})
 }
 
-/// Typed tool error: the unchanged prose string plus the machine-readable
-/// code/reason/context minted at the error SITE (where the failure is
-/// known), never derived by re-reading the prose. The prose is partly
-/// caller-controlled (selectors, paths, option names), so classifying from
-/// it is unsound; each site passes its own code/reason and the real
-/// argument value through instead.
-///
-/// Envelope contract (G1): the prose in `content[0].text` is byte-for-byte
-/// what it always was - clients that pattern-match English keep working -
-/// and `isError` is unchanged. `structuredContent` rides alongside; a
-/// client that ignores the new field sees the old envelope exactly.
 #[derive(Debug)]
 pub(crate) struct ToolErr {
     prose: String,
@@ -590,16 +570,10 @@ pub(crate) struct ToolErr {
 }
 
 impl ToolErr {
-    /// A failure the site types explicitly: stable code/reason plus the
-    /// real offending value (`ref` for an AX ref, `element` for a selector,
-    /// `path` for a local file, `want` for a wanted option, `name` for an
-    /// unknown tool).
     pub(crate) fn typed(prose: String, sc: Value) -> Self {
         Self { prose, sc }
     }
 
-    /// Anything that genuinely knows nothing (CDP/js-engine failures and
-    /// other untyped strings): code only, never an invented reason.
     pub(crate) fn fallback(prose: String) -> Self {
         Self {
             prose,
@@ -607,9 +581,6 @@ impl ToolErr {
         }
     }
 
-    /// Re-mint a failure that WRAPS another one (a rollback reporting its
-    /// cause): the cause's `{code, reason}` survive when it carries a marker,
-    /// and its `typed:code:reason:` scaffolding never reaches the prose.
     pub(crate) fn wrapping(cause: &str, prose: impl Into<String>) -> Self {
         let mut e = Self::from(cause.to_string());
         e.prose = prose.into();
@@ -620,10 +591,6 @@ impl ToolErr {
         json!({"content": [{"type": "text", "text": self.prose}], "isError": true, "structuredContent": self.sc})
     }
 
-    /// Attach a named fact to an existing typed failure without changing its
-    /// code, reason or prose. Used when a rollback itself fails: the primary
-    /// failure stays the one the caller must fix, and the rollback problem is
-    /// named alongside it.
     pub(crate) fn with_extra(mut self, key: &str, value: Value) -> Self {
         if let Some(obj) = self.sc.as_object_mut() {
             obj.insert(key.to_string(), value);
@@ -631,30 +598,19 @@ impl ToolErr {
         self
     }
 
-    /// Append to the human-readable half of a typed failure so a detail that
-    /// only reached `structuredContent` is visible to prose readers too.
     pub(crate) fn with_prose_note(mut self, note: &str) -> Self {
         self.prose.push_str(note);
         self
     }
 
-    /// The human-readable half (used by tests and by multi-step receipts that
-    /// must name a failed step in prose).
     #[cfg(test)]
     pub(crate) fn prose(&self) -> &str {
         &self.prose
     }
 }
 
-/// Marker for a typed error minted deep inside the browser/visual layers,
-/// which return `Result<_, String>`: `typed:<code>:<reason>: <prose>`.
-/// `ToolErr`'s `From<String>` reads it and mints the same
-/// `{code, reason}` a tool-site `ToolErr::typed` would, so the type is
-/// decided where the failure is known and never re-derived from prose.
 pub(crate) const TYPED_MARKER: &str = "typed:";
 
-/// Mint a marker string for [`TYPED_MARKER`]. The code and reason are enum
-/// variants, so the marker a deep site mints is always one this build knows.
 pub(crate) fn typed_marker(code: ToolCode, reason: ToolReason, prose: &str) -> String {
     format!(
         "{TYPED_MARKER}{}:{}: {prose}",
@@ -663,14 +619,6 @@ pub(crate) fn typed_marker(code: ToolCode, reason: ToolReason, prose: &str) -> S
     )
 }
 
-/// `?` on engine calls (`browser.command` / `browser.eval` / serde): those
-/// failures carry no site-known type, so they keep the generic fallback ÔÇö
-/// except two shapes that DO carry one: the `stale session: ` prefix minted
-/// by `send_session` (the typed invalid-target the caller retries
-/// explicitly, because the session was dropped without proof of
-/// non-execution, so no silent resend happened), and the `typed:` marker
-/// minted at a deep site (`engine_dead`, `js_error`, the baseline cap). A
-/// marker outside the closed set falls back instead of smuggling a string out.
 impl From<String> for ToolErr {
     fn from(prose: String) -> Self {
         if prose.starts_with("stale session: ") {
@@ -697,62 +645,29 @@ impl From<String> for ToolErr {
     }
 }
 
-/// Closed machine-readable code set for tool errors (SPEC.md ┬º4.1), minted at
-/// the error SITE where the failure is known.
-///
-/// This is a type, not a convention: a code that is not a variant cannot be
-/// written, so a typo is a compile error rather than an untyped envelope that
-/// only a per-case assertion would catch (L5 ┬º3). `Error` is the residue and
-/// is minted by [`ToolErr::fallback`] alone.
-///
-/// The wire string of each variant is the `code` a client branches on; the
-/// reason set is [`ToolReason`], and the pairing each code accepts is in
-/// `tests/envelope.rs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ToolCode {
-    /// An AX ref (`@eN`) that no longer resolves.
     StaleRef,
-    /// The element exists but cannot be acted on.
     NotActionable,
-    /// The target (selector, ref, tab, frame, file) does not resolve.
     InvalidTarget,
-    /// A `select` option that does not match.
     OptionNotFound,
-    /// The engine cannot do this under the active backend caps.
     CapabilityGated,
-    /// The page moved between resolution and the action.
     TargetChanged,
-    /// The owned engine died and the single automatic relaunch did not recover.
     EngineDead,
-    /// The target lives in a CLOSED shadow root.
     ShadowClosed,
-    /// The call was cancelled or ran past its total budget.
     Cancelled,
-    /// The call's own wait expired inside its budget.
     Timeout,
-    /// The caller's arguments cannot be honoured.
     InvalidArgs,
-    /// The page's JavaScript threw, or returned no value where one was needed.
     JsError,
-    /// A local file named by the call is missing.
     FileNotFound,
-    /// The engine refused a cookie the caller asked to set.
     CookieRejected,
-    /// A saved storage file belongs to another origin.
     OriginMismatch,
-    /// The engine cannot host the diff tab in the background.
     ScratchBackgroundUnsupported,
-    /// A baseline sidecar carries no usable environment record.
     BaselineEnvironmentUnknown,
-    /// A baseline was captured before it settled.
     BaselineEnvironmentUnsettled,
-    /// A requested http(s) page never loaded: the document stayed blank.
     BlankLoad,
-    /// Caller text is past the declared 1 MiB clipboard cap.
     TooLarge,
-    /// The page's own clipboard API rejected the call or gave no text.
     ClipboardUnavailable,
-    /// The residue: a failure that genuinely knows nothing.
     Error,
 }
 
@@ -784,13 +699,10 @@ impl ToolCode {
         }
     }
 
-    /// The `typed:` marker prefix this code mints, for the
-    /// `Result<_, String>` boundary.
     pub(crate) fn marker(self) -> String {
         format!("{TYPED_MARKER}{}:", self.as_str())
     }
 
-    /// Every variant, so a round-trip test can prove none is unreachable.
     pub(crate) const ALL: &'static [ToolCode] = &[
         Self::StaleRef,
         Self::NotActionable,
@@ -816,17 +728,11 @@ impl ToolCode {
         Self::Error,
     ];
 
-    /// The variant whose wire string is `s`, or `None` when the marker names
-    /// something this build does not know.
     pub(crate) fn from_wire(s: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|c| c.as_str() == s)
     }
 }
 
-/// Closed machine-readable reason set, paired with a [`ToolCode`] at the
-/// minting site. One enum rather than one per code: the wire strings are
-/// unique across the set, and a shared type is what lets
-/// [`ToolCode::marker`]'s inverse stay total.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ToolReason {
     Unknown,
@@ -848,12 +754,9 @@ pub(crate) enum ToolReason {
     Unreachable,
     ClientCancelled,
     BudgetExceeded,
-    /// A `run` wrapper clipped a step before the step's own deadline fired.
     StepBudgetExceeded,
-    /// A cleanup/rollback could not remove a file this tool had written.
     CleanupFailed,
     MissingArg,
-    /// `element` and its `selector` alias were both passed for one action.
     AmbiguousTarget,
     BadValue,
     BadIndex,
@@ -879,9 +782,6 @@ pub(crate) enum ToolReason {
     Missing,
     Malformed,
     Unreadable,
-    /// An AX selector form matched more than one element: uniqueness is
-    /// mandatory for `role=`/`name=`/`text=`/`label=`, so the call lists the
-    /// candidates instead of acting on the first one.
     Ambiguous,
 }
 
@@ -995,22 +895,6 @@ impl ToolReason {
     }
 }
 
-/// Fail loud: every tool rejects arguments outside its own schema with
-/// `invalid_args`/`unknown_arg` (never silent acceptance) via
-/// `check_unknown` at the top of each dispatch arm.
-///
-/// `_budgetMs` is the one argument every tool accepts without declaring it:
-/// the dispatcher strips and validates it before any tool's `check_unknown`
-/// runs, so it is a framework argument rather than a schema key.
-///
-/// Dispatch a tool call. Always returns the MCP result object
-/// (`{"content": [...]}` with optional `isError`); tool failures are NOT
-/// protocol errors.
-/// Fail-loud argument gate: any key outside the tool's own schema is a
-/// typed `invalid_args`/`unknown_arg` error, never a silent ignore. (A
-/// silently ignored `target`/`frame`/`contextId` once routed evaluations to
-/// the wrong realm with no error; that shape must never recur.) Shared with
-/// `crate::contexts` so the new tool rejects unknown keys identically.
 pub(crate) fn check_unknown(tool: &str, args: &Value, allowed: &[&str]) -> Result<(), ToolErr> {
     if let Some(obj) = args.as_object() {
         for k in obj.keys() {
@@ -1028,8 +912,6 @@ pub(crate) fn check_unknown(tool: &str, args: &Value, allowed: &[&str]) -> Resul
     Ok(())
 }
 
-/// Attach the sorted keys the caller actually sent to an argument-error
-/// envelope. A client that prunes unknown keys needs to see what survived.
 fn with_received(mut sc: Value, args: &Value) -> Value {
     let mut received: Vec<String> = args
         .as_object()
@@ -1042,8 +924,6 @@ fn with_received(mut sc: Value, args: &Value) -> Value {
     sc
 }
 
-/// `selector` is a published alias for `element`. Both is a typed refusal,
-/// never a silent first match; neither is left to the caller's own error prose.
 fn alias_target(tool: &str, args: &Value) -> Result<Option<String>, ToolErr> {
     let element = args.get("element").and_then(|v| v.as_str());
     let selector = args.get("selector").and_then(|v| v.as_str());
@@ -1069,11 +949,6 @@ fn missing_target(tool: &str, args: &Value, prose: &str) -> ToolErr {
     )
 }
 
-/// A PRESENT optional string argument. Absent stays `None`; present as any
-/// non-string (`5`, `null`, `false`, an object) is a typed refusal, never a
-/// silent absence: a caller that names a context or a page must have it read
-/// or refused, not quietly answered from another page. An empty string is
-/// refused too, because it names nothing.
 pub(crate) fn optional_string_arg(
     tool: &str,
     args: &Value,
@@ -1093,11 +968,6 @@ pub(crate) fn optional_string_arg(
     }
 }
 
-/// Click's dispatcher, lifted out of the giant `call` match so a nested
-/// caller (form's submit step) does not put a second full dispatcher poll
-/// frame on the same debug stack. `#[inline(never)]` keeps that boundary at
-/// every optimisation level. Behaviour is identical to the old `"click"`
-/// arm: errors return as `Err` and `call` turns them into the same envelope.
 #[inline(never)]
 async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown(
@@ -1219,9 +1089,6 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     }
                 },
             };
-            // A present-but-wrong-typed target is refused BEFORE any browser
-            // read: `and_then(as_str)` would silently turn it into "absent"
-            // and answer from another page.
             let context = match optional_string_arg("snapshot", args, "context") {
                 Ok(v) => v,
                 Err(e) => return e.envelope(),
@@ -1926,8 +1793,6 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 .get("action")
                 .and_then(|v| v.as_str())
                 .unwrap_or("get");
-            // B3 interception actions belong to the private net module. Route
-            // them before the ring's arg check so their own args pass through.
             if matches!(action, "route" | "mock" | "abort" | "offline" | "restore") {
                 crate::net::handle(browser, args).await
             } else {
@@ -1990,8 +1855,6 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
     }
 }
 
-/// Add locally collected network evidence to a navigation failure WITHOUT
-/// touching its prose or its existing `code`/`reason`/`url` fields.
 fn attach_navigation_detail(err: &mut ToolErr, mut detail: Value, error_text: Option<&str>) {
     if let Some(nav) = detail.as_object_mut() {
         if let Some(t) = error_text {
@@ -2003,9 +1866,6 @@ fn attach_navigation_detail(err: &mut ToolErr, mut detail: Value, error_text: Op
     }
 }
 
-/// A requested http(s) page that never loaded is a typed failure, never an
-/// `ok:true` with a warning an agent can ignore. Explicit `about:blank`,
-/// `data:` and `file:` targets are not requested pages and keep working.
 async fn blank_load_err(
     browser: &Browser,
     url: &str,
@@ -2026,23 +1886,9 @@ async fn tool_navigate(browser: &Browser, url: &str) -> Result<Value, ToolErr> {
     let requested_page = lower.starts_with("http://") || lower.starts_with("https://");
     browser.command("Page.enable", json!({}), true).await?;
     let _ = browser.ensure_network().await;
-    // CI evidence: when Chrome's sandbox cannot read the binary the network
-    // service crashes and restarts, and a first navigation in that window is
-    // cancelled before a socket exists. A cookie read is served by that
-    // service, so wait (bounded, best-effort) until it answers. This is a
-    // readiness probe, not a navigation retry.
     browser
         .wait_for_network_service(std::time::Duration::from_secs(2))
         .await;
-    // A fresh target starts on about:blank. Navigating before that initial
-    // document has committed crosses a renderer-process boundary; Chrome
-    // cancels the swap and Page.navigate answers net::ERR_ABORTED even though
-    // the destination is up. Settle the current document first: a successful
-    // readyState=="complete" eval proves a committed document, which is the
-    // swap precondition, and an already-complete page returns at once. The
-    // 2s cap is the trade - a peer that never answers inside it navigates
-    // WITHOUT that proof rather than hanging the call. Do not raise it to
-    // chase a green run.
     browser
         .wait_for_load(std::time::Duration::from_secs(2))
         .await;
@@ -2125,8 +1971,6 @@ async fn tool_navigate(browser: &Browser, url: &str) -> Result<Value, ToolErr> {
     Ok(ok_text(reply.to_string()))
 }
 
-/// Parse an AX ref arg (`@e3`) to its table id (`e3`). Selectors pass through
-/// as None so existing selector/text targeting keeps working.
 fn parse_ref(s: &str) -> Option<String> {
     let t = s.trim();
     let rest = t.strip_prefix('@')?;
@@ -2139,21 +1983,12 @@ fn parse_ref(s: &str) -> Option<String> {
     }
 }
 
-/// The four additive selector forms, plus `role` with an exact name. Every
-/// one of them is uniqueness-mandatory: the resolver never falls back to the
-/// first match. Parsed from the same `element` string as CSS and `@eN`, so no
-/// tool gains a new argument.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AxKind {
-    /// `role=<role>`
     Role,
-    /// `role=<role>[name="<accessible name>"]`
     RoleName,
-    /// `name="<accessible name>"`
     Name,
-    /// `text="<text>"` - exact visible text within one element.
     Text,
-    /// `label="<label text>"` - form control by its associated label.
     Label,
 }
 
@@ -2163,42 +1998,22 @@ struct AxSel {
     want: String,
 }
 
-/// Every accepted spelling, for the error a malformed selector earns.
 const AX_FORMS: &str = "role=<role>, role=<role>[name=\"<accessible name>\"], \
                         name=\"<accessible name>\", text=\"<text>\" or label=\"<label text>\"; \
                         values are double-quoted and an inner double quote is escaped as \\\"";
 
-/// Collapse whitespace runs to one space and trim: the normalisation both the
-/// snapshot's names and these selectors use, so a name that renders on one
-/// line matches whether the DOM broke it across ten.
 fn ax_norm(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Name/text comparison: whitespace-normalised, case-insensitive. Uniqueness
-/// is enforced before anything acts, so a looser comparison can only turn a
-/// silent wrong pick into a loud `ambiguous` candidate list - never the
-/// other way round.
 fn ax_eq(a: &str, b: &str) -> bool {
     ax_norm(a).to_lowercase() == ax_norm(b).to_lowercase()
 }
 
-/// The snapshot's 80-character cap, applied to a normalized name.
 fn ax_cap(s: &str) -> String {
     ax_norm(s).chars().take(80).collect()
 }
 
-/// The name a snapshot PRINTS for one node, shared by the renderer and the
-/// resolver so a name an agent copies out of a snapshot is a name the resolver
-/// accepts.
-///
-/// That name is the accessible name, whitespace-collapsed and capped at 80
-/// characters; when that is empty on a form control it is the fallback chain
-/// the legacy heuristic has always used - selected option text, placeholder,
-/// full value unless sensitive, id, name attribute, type. `info` is the live
-/// enrichment (`enrich_objects`) for the node: without it only the accessible
-/// half is knowable, which is exactly the difference between the printed name
-/// and the raw AX name.
 fn snapshot_name(ax_name: &str, tag: &str, sens: bool, info: Option<&Value>) -> String {
     let printed = ax_cap(ax_name);
     let Some(info) = info else {
@@ -2244,8 +2059,6 @@ fn snapshot_name(ax_name: &str, tag: &str, sens: bool, info: Option<&Value>) -> 
     ax_cap(&fb)
 }
 
-/// A double-quoted selector value, with `\"` and `\\` escapes. Anything else
-/// is None, so `name=Save` (unquoted) can never quietly become a CSS parse.
 fn ax_unquote(s: &str) -> Option<String> {
     let inner = s.strip_prefix('"')?.strip_suffix('"')?;
     let mut out = String::with_capacity(inner.len());
@@ -2267,12 +2080,6 @@ fn ax_unquote(s: &str) -> Option<String> {
     Some(out)
 }
 
-/// Parse the additive AX selector forms. `Ok(None)` means a legacy string
-/// (CSS selector or `@eN`) and is returned for every string that does not
-/// start with one of the form keywords, so legacy behaviour is untouched: a
-/// `<label>` element selector or `[name="x"]` never reaches this branch, and
-/// every keyword form (`role=...`) is already invalid CSS, so classifying it
-/// here cannot change what used to work.
 fn ax_sel_parse(tool: &str, raw: &str) -> Result<Option<AxSel>, ToolErr> {
     let t = raw.trim();
     let bad = |why: &str| -> ToolErr {
@@ -2358,50 +2165,33 @@ fn ax_sel_parse(tool: &str, raw: &str) -> Result<Option<AxSel>, ToolErr> {
     Ok(Some(AxSel { kind, role, want }))
 }
 
-/// One AX node, reduced to what the selector forms read.
 struct AxNode {
     parent: String,
     role: String,
     name: String,
     backend: Option<i64>,
     ignored: bool,
-    /// The accessible name came from a `<label>` association (`labelfor` /
-    /// `labelwrapped`), not from aria-label, contents or placeholder.
     from_label: bool,
 }
 
-/// One resolved element: the exact AX node, its role/name, and the `@eN` the
-/// current snapshot minted for it when there is one.
 struct AxHit {
     backend: i64,
     role: String,
     name: String,
     at: Option<String>,
-    /// The child session that owns `backend` when the frame is a mapped OOPIF;
-    /// every object read and call for this hit must run there.
     session: Option<String>,
 }
 
 impl AxHit {
-    /// Error context for a resolved (or resolved-then-failed) selector.
     fn ctx(&self, tool: &str, element: &str) -> Value {
         json!({"tool": tool, "element": element, "ref": self.at, "role": self.role, "name": self.name})
     }
 
-    /// The `resolved` field every AX-selector reply carries, so the caller
-    /// can see exactly which element was chosen.
     fn resolved(&self, element: &str) -> Value {
         json!({"selector": element, "ref": self.at, "role": self.role, "name": self.name})
     }
 }
 
-/// Did the accessible name come from a `<label>` association? Provenance is a
-/// non-superseded name source of `labelfor` (a `for=` label) or `labelwrapped`
-/// (a wrapping label). The source's own value is NOT compared to the name:
-/// measured, that value is the label's text, which differs from the computed
-/// name whenever the label carries inline markup or hidden fragments - and a
-/// source the engine lists as superseded (aria-label winning, say) never
-/// supplied the name at all.
 fn ax_name_from_label(node: &Value) -> bool {
     let Some(sources) = node.pointer("/name/sources").and_then(|s| s.as_array()) else {
         return false;
@@ -2415,19 +2205,6 @@ fn ax_name_from_label(node: &Value) -> bool {
     })
 }
 
-/// The accessibility tree for `frame`, and the child session that owns it when
-/// the frame is a mapped OOPIF.
-///
-/// Policy, in order:
-/// 1. The page session answers (`ax_tree`): a same-process frame or the page
-///    itself. No session.
-/// 2. The page session refuses and the frame has a mapped OOPIF session: the
-///    tree is read from THAT session, and every backend id in it is resolved
-///    there too (a backend id belongs to the renderer that issued it).
-/// 3. The page session refuses and no session owns the frame: typed
-///    `invalid_target`/`not_found` for an unknown frame, typed
-///    `invalid_target`/`unreachable` for a detached or unmapped out-of-process
-///    frame. The page's own tree is NEVER substituted for the frame's.
 async fn frame_ax_tree(
     browser: &Browser,
     tool: &str,
@@ -2463,15 +2240,6 @@ async fn frame_ax_tree(
     }
 }
 
-/// Resolve one AX selector form against the accessibility tree the snapshot
-/// renders (`Accessibility.getFullAXTree`), scoped to `frame` when the caller
-/// named one. Zero matches and more than one match are both typed refusals:
-/// the caller gets the selector back, and for ambiguity every candidate as
-/// `@eN` + role + name, so it can pick one deliberately or narrow the form.
-///
-/// The resolved element is acted on by its backend node id, the same identity
-/// a snapshot ref records, so a successful selector is the element the
-/// accessibility tree reports - never a DOM guess.
 async fn ax_resolve(
     browser: &Browser,
     tool: &str,
@@ -2643,12 +2411,6 @@ async fn ax_resolve(
     Ok(cands.remove(0))
 }
 
-/// The names a snapshot PRINTS that the AX tree does not carry: an unlabeled
-/// form control falls back to its placeholder, value, id, name attribute or
-/// type, and an agent copying that name must be able to use it. Runs only
-/// after the accessible-name pass missed, resolves only the controls with an
-/// empty AX name, and judges them with the same [`snapshot_name`] the renderer
-/// uses, so the two cannot drift.
 async fn ax_synthesized_name_hits(
     browser: &Browser,
     nodes: &[AxNode],
@@ -2717,9 +2479,6 @@ async fn ax_synthesized_name_hits(
         .collect()
 }
 
-/// Resolve an AX node's backend id to a live JS object. The same identity a
-/// snapshot ref records travels here, so a node the DOM no longer holds is a
-/// typed miss, never a wrong-element action.
 async fn ax_object(
     browser: &Browser,
     tool: &str,
@@ -2765,10 +2524,6 @@ async fn ax_object(
     }
 }
 
-/// Map a preflight marker from an AX-resolved element to the same typed
-/// failure the CSS and ref paths mint, so one condition reads the same
-/// whichever way the element was named. `None` means "not a status this
-/// helper knows": the caller keeps its own default arm.
 fn ax_status_err(tool: &str, element: &str, hit: &AxHit, status: Option<&str>) -> Option<ToolErr> {
     let ctx = hit.ctx(tool, element);
     let typed = |code: ToolCode, reason: ToolReason, what: &str| {
@@ -2813,9 +2568,6 @@ fn ax_status_err(tool: &str, element: &str, hit: &AxHit, status: Option<&str>) -
     }
 }
 
-/// Add the `resolved` identity to an existing reply without losing or
-/// reordering any field: the text block is re-rendered from the same object,
-/// so prose and structuredContent still agree.
 fn with_resolved(reply: Value, element: &str, hit: &AxHit) -> Value {
     let mut sc = reply
         .get("structuredContent")
@@ -2828,11 +2580,6 @@ fn with_resolved(reply: Value, element: &str, hit: &AxHit) -> Value {
     json!({"content": [{"type": "text", "text": text}], "structuredContent": sc})
 }
 
-/// Guard a ref-targeted action: unknown refs and post-navigation refs fail
-/// with a TYPED stale-ref error naming the reason - never a silent
-/// wrong-element click. Returns the ref id (`eN`) when it may proceed.
-/// Shared by the action tools and the geometry tools so a ref means the same
-/// thing everywhere.
 pub(crate) async fn guard_ref(
     browser: &Browser,
     tool: &str,
@@ -2871,12 +2618,6 @@ pub(crate) fn stale_gone(tool: &str, element: &str, id: &str) -> ToolErr {
     )
 }
 
-/// Resolve a ref's recorded backend node id to a live JS object.
-/// `Ok(None)` means the ref came from the explicit legacy path (no backend
-/// id recorded), so the caller keeps its selector resolver. A backend id the
-/// DOM no longer knows is a typed node-gone, never a wrong-element action.
-/// Shared by every ref consumer - the action tools and the geometry tools -
-/// so one resolver decides what a ref means.
 pub(crate) async fn resolve_ref_object(
     browser: &Browser,
     tool: &str,
@@ -2917,8 +2658,6 @@ pub(crate) async fn resolve_ref_object(
     }
 }
 
-/// Call `func` ON the resolved element (`this` is the element) and return the
-/// by-value result. The same function body runs for light DOM and shadow DOM.
 pub(crate) async fn call_on_object(
     browser: &Browser,
     object_id: &str,
@@ -2928,9 +2667,6 @@ pub(crate) async fn call_on_object(
     call_on_object_in(browser, None, object_id, func, args).await
 }
 
-/// `call_on_object` with an explicit child session: object ids are
-/// session-scoped in CDP, so a node resolved out of an OOPIF must be called on
-/// that session and never on the page one.
 pub(crate) async fn call_on_object_in(
     browser: &Browser,
     session: Option<&str>,
@@ -2961,8 +2697,6 @@ pub(crate) async fn call_on_object_in(
     }
 }
 
-/// Action-time read of an editable field's length ONLY (never its value):
-/// the truthful `type` reply needs to know whether the field kept all of it.
 const VALUE_LEN_FN: &str = r#"function() {
   const el = this;
   let n = null;
@@ -2970,9 +2704,6 @@ const VALUE_LEN_FN: &str = r#"function() {
   return n;
 }"#;
 
-/// Build the `type` reply. `valueLength` is reported only when the field was
-/// readable; a differing length adds a note (never a failure - some fields
-/// legitimately transform their input).
 fn type_reply(typed: &str, value_length: Option<u64>) -> Value {
     let typed_len = typed.encode_utf16().count() as u64;
     let mut out = json!({"ok": true});
@@ -2987,12 +2718,6 @@ fn type_reply(typed: &str, value_length: Option<u64>) -> Value {
     ok_text(out.to_string())
 }
 
-/// G4b frame policy: AX refs (`@eN`) are stamped against the MAIN document
-/// resolver, so a ref scoped to a frame realm cannot resolve safely. Reject it
-/// with a typed `invalid_args` (never a silent main-frame click); frame
-/// actions take CSS selectors. Snapshot refs stay main-frame: a frame-scoped
-/// snapshot stamps its own table, but acting through the main-document
-/// resolver is unsupported, so the typed rejection stands either way.
 fn ref_in_frame(tool: &str, element: &str, frame: &str) -> ToolErr {
     ToolErr::typed(
         format!("{tool}: ref '{element}' was minted by a snapshot of a different frame than '{frame}'; a ref is actionable only in the frame whose own snapshot minted it - take a snapshot with frame='{frame}' for its refs, or use a CSS or AX selector"),
@@ -3000,8 +2725,6 @@ fn ref_in_frame(tool: &str, element: &str, frame: &str) -> ToolErr {
     )
 }
 
-/// G4b: normalize the optional `frame` arg. Empty/blank is a typed
-/// `invalid_args` (never the main frame by accident).
 fn frame_id_ok(tool: &str, frame: Option<&str>) -> Result<Option<String>, ToolErr> {
     match frame {
         None => Ok(None),
@@ -3013,11 +2736,6 @@ fn frame_id_ok(tool: &str, frame: Option<&str>) -> Result<Option<String>, ToolEr
     }
 }
 
-/// G4b: map a frame-realm engine failure to the site-known type. Unknown
-/// frame ids (isolated-world creation refuses them) are typed
-/// `invalid_target`/`not_found` with the frame; OOPIF/detached shapes keep
-/// their own typed prose from the site; everything else is the generic
-/// fallback.
 fn frame_lookup_err(tool: &str, fid: &str, e: String) -> ToolErr {
     let l = e.to_lowercase();
     if l.contains("no frame with id") || l.contains("no such frame") || l.contains("cannot find") {
@@ -3030,14 +2748,6 @@ fn frame_lookup_err(tool: &str, fid: &str, e: String) -> ToolErr {
     }
 }
 
-/// G4b verifier: leaf-realm evaluation with OOPIF routing. When the frame
-/// has a mapped OOPIF target session, the leaf JS (preflight, focus,
-/// selection, rect reads) runs THERE (`eval_in_session`); otherwise it runs
-/// in the frame's isolated world on the page session (`eval_in_frame`,
-/// same-process). The owner chain, parent-side hit-test and dispatch always
-/// stay on the page session, whose visual surface owns the coordinates.
-/// Unknown frames are typed `invalid_target`/`not_found` - never a
-/// main-frame evaluation.
 pub(crate) async fn frame_realm_eval(
     browser: &Browser,
     tool: &str,
@@ -3056,24 +2766,6 @@ pub(crate) async fn frame_realm_eval(
         .map_err(|e| frame_lookup_err(tool, fid, e))
 }
 
-/// G4b verifier: parent-side hit-test against the TRUE frame owners (not
-/// just "any iframe"). Stamps every owner node in the chain with a temporary
-/// attribute, then checks `document.elementFromPoint(x, y)` in the MAIN
-/// realm: the hit itself or one of its ancestors must carry the stamp. A
-/// covering parent overlay or a DIFFERENT iframe has no stamp and is typed
-/// `not_actionable`/`occluded` - no dispatch happens. The stamp is removed
-/// before returning on every path (snapshot refs already stamp nodes the
-/// same way; a `data-*` attribute is page-inert).
-/// G4b verifier: per-level parent-side hit-test against the TRUE owners.
-/// A main-document-only check passes a stamped outer iframe even when an
-/// overlay INSIDE it covers the requested inner iframe, so every ancestor
-/// level is checked in its own realm: the point is mapped into that
-/// parent's viewport (`frame_chain_points`), `elementFromPoint` runs there,
-/// and the hit (or one of its ancestors) must carry the owner stamp for
-/// that level. Each parent document holds exactly one stamped node (the
-/// on-path child), so a covering overlay or a DIFFERENT iframe at ANY level
-/// is typed `not_actionable`/`occluded` and nothing dispatches. Returns the
-/// main-viewport point for dispatch once every level passes.
 async fn frame_owner_hit_ok(
     browser: &Browser,
     tool: &str,
@@ -3158,12 +2850,6 @@ async fn frame_owner_hit_ok(
     verdict.map(|()| (mx, my))
 }
 
-/// Structured `snapshot` payload (G2): the node table the text block was
-/// built from (`items`), trimmed to exactly the nodes whose lines survived
-/// the 8000-char cap, so `nodes` matches the text block's refs one-for-one
-/// (including on a truncated page). Zero new page evaluation - `items` is
-/// what the snapshot already computed.
-/// One structured snapshot node from a rendered item.
 fn node_json(it: &Value) -> Value {
     let mut node = json!({
         "ref": it.get("ref").and_then(|x| x.as_str()).unwrap_or(""),
@@ -3184,13 +2870,7 @@ fn node_json(it: &Value) -> Value {
     node
 }
 
-/// Render one page of a snapshot at the unchanged 8000-char cap.
-///
-/// `offset` is a line index into the cached render (`0` is the header line);
-/// `nextOffset` is the next page's first line, `null` on the last page.
-/// Paging NEVER re-renders: it slices the cache stored by the `offset:0`
-/// call, so every page keeps the original render's ref namespace.
-#[allow(clippy::too_many_arguments)] // one render = one call; a param struct would add no check
+#[allow(clippy::too_many_arguments)]
 async fn emit_paged_snapshot(
     browser: &Browser,
     mode: &str,
@@ -3398,19 +3078,12 @@ async fn emit_paged_snapshot(
     Ok(ok_snapshot(full, structured))
 }
 
-/// AX snapshot result: the human text block stays FIRST and byte-identical
-/// (cap, footer, and truncation behavior unchanged); the machine node table
-/// rides as the second block plus `structuredContent`. `snapshot
-/// {"mode":"text"}` never gains one.
 fn ok_snapshot(text: String, structured: Value) -> Value {
     json!({"content": [{"type": "text", "text": text},
                        {"type": "text", "text": structured.to_string()}],
            "structuredContent": structured})
 }
 
-/// Add the live viewport to a snapshot's machine channel. The text block is
-/// the AX one-line tree, not JSON, so it is left byte-for-byte as the snapshot
-/// renderer wrote it.
 fn echo_viewport(mut envelope: Value, viewport: &Value) -> Value {
     if let Some(sc) = envelope
         .get_mut("structuredContent")
@@ -3423,9 +3096,6 @@ fn echo_viewport(mut envelope: Value, viewport: &Value) -> Value {
     envelope
 }
 
-/// Which realm a snapshot read. The empty scope is the legacy page; a context
-/// read is labelled `context:<name>#<targetId>` so paging can never slice
-/// another realm's render.
 #[derive(Clone, Default)]
 struct SnapScope {
     label: String,
@@ -3575,8 +3245,6 @@ async fn tool_snapshot(
     };
     let result = result?;
     if page_ctx.is_some() {
-        // The context page's viewport is not the legacy one, so the legacy
-        // read-back would be a claim about the wrong page. Omit it.
         return Ok(result);
     }
     if let Ok((w, h, _)) = browser.viewport_readback().await {
@@ -3747,9 +3415,6 @@ async fn tool_snapshot_legacy(
     .await
 }
 
-/// One `Runtime.callFunctionOn` body enriching up to 100 resolved objects in
-/// the receiver's world. Kept at module scope: `enrich_objects` splits a
-/// rejected chunk and re-runs this exact function on each sub-chunk.
 const BOX_FN: &str = "function(){const els=[this,...arguments];return els.map(el=>{const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height];});}";
 
 const ENRICH_FN: &str = r#"function(...rest) {
@@ -3797,26 +3462,17 @@ const ENRICH_FN: &str = r#"function(...rest) {
   });
 }"#;
 
-/// Enrich resolved objects in chunks of 100, splitting a chunk the engine
-/// rejects. `Runtime.callFunctionOn` requires every argument to share the
-/// receiver's JavaScript world, so a chunk that mixes worlds (nodes of two
-/// frames/realms in one tree) fails as a whole; the split keeps that failure
-/// to the object that genuinely cannot be read instead of nulling its
-/// neighbours. Values keep the input order; a singleton that still fails is
-/// `Null` and takes the masked fallback.
 async fn enrich_objects(browser: &Browser, ids: &[String]) -> Vec<Value> {
     enrich_objects_in(browser, None, ids).await
 }
 
-/// `enrich_objects` on an explicit child session, for object ids that session
-/// issued (an OOPIF's own nodes). Object ids do not cross sessions.
 async fn enrich_objects_in(browser: &Browser, session: Option<&str>, ids: &[String]) -> Vec<Value> {
     let mut vals: Vec<Value> = vec![Value::Null; ids.len()];
     let mut pending: Vec<(usize, usize)> = (0..ids.len())
         .step_by(100)
         .map(|s| (s, (ids.len() - s).min(100)))
         .collect();
-    pending.reverse(); // pop() runs the chunks left to right
+    pending.reverse();
     while let Some((start, len)) = pending.pop() {
         let chunk = &ids[start..start + len];
         let Some((receiver, rest)) = chunk.split_first() else {
@@ -3905,11 +3561,6 @@ fn box_of(v: &Value) -> Option<(f64, f64, f64, f64)> {
     Some((x, y, w, h))
 }
 
-/// Value reported when a node's live element could not be read at all. The
-/// AX tree may already carry a value, but a text-entry control never falls
-/// back to it raw: the element is gone, sensitivity cannot be re-checked
-/// (`sens` lives on the element), and the credential mask wins over
-/// legibility on this rare path.
 fn unreadable_value(role: &str, ax_value: &str) -> String {
     if ax_value.is_empty() {
         return String::new();
@@ -3926,9 +3577,6 @@ mod tests {
 
     use super::{list, unreadable_value};
 
-    /// Unit-level `browser_run` harness: canned tool replies go through the
-    /// same stop decision and accounting fold a live batch uses, so these
-    /// checks need no browser.
     fn assert_step(verdict: serde_json::Value) -> super::RunStep {
         let evidence = json!({"kind": "text", "expected": {"contains": "X"},
                               "observed": "actual", "verdict": verdict,
@@ -3941,7 +3589,6 @@ mod tests {
         }
     }
 
-    /// Schema and runtime must name the same ceiling.
     #[test]
     fn run_schema_publishes_the_step_budget_maximum() {
         let listed = list();
@@ -3953,8 +3600,6 @@ mod tests {
         );
     }
 
-    /// 120000 is accepted and the step is dispatched; 120001 is rejected by
-    /// validation with the exact maximum and no step is dispatched at all.
     #[tokio::test]
     async fn run_budget_boundary_and_no_dispatch_on_rejection() {
         let browser = crate::Browser::new();
@@ -3981,8 +3626,6 @@ mod tests {
         );
     }
 
-    /// A step must never get a smaller wrapper budget than the tool it
-    /// dispatches accepts on its own.
     #[test]
     fn step_budget_never_clips_a_tools_own_contract() {
         assert_eq!(
@@ -4003,8 +3646,6 @@ mod tests {
         );
     }
 
-    /// The wrapper's timeout is not the tool's own timeout: distinct reason,
-    /// and no second field duplicating the step's existing `ms`.
     #[test]
     fn run_timeout_step_has_its_own_reason_without_duplicated_ms() {
         let timed_out = super::RunStep {
@@ -4069,7 +3710,6 @@ mod tests {
             json!({"passed": 0, "failed": 1}),
             "{reply}"
         );
-        // The ax pass string is the mirror case: a successful assertion.
         let passed = super::run_account(
             &super::collect_steps(&[assert_step(json!("pass"))], false),
             1,
@@ -4113,7 +3753,6 @@ mod tests {
             "{reply}"
         );
 
-        // The same input without continueOnError stops before the next step.
         let stopped = super::collect_steps(&canned, false);
         assert_eq!(stopped.len(), 1, "default stops at the failed assertion");
         let stopped_reply = super::run_account(&stopped, canned.len(), 0);
@@ -4126,10 +3765,6 @@ mod tests {
         );
     }
 
-    /// The `selector` alias makes element one of two alternatives, so neither
-    /// target may sit in `required`: the provider rejects a root combinator and
-    /// the handler enforces one target at call time. Screenshot's element target
-    /// was always optional.
     #[test]
     fn selector_alias_tools_do_not_require_element() {
         let tools = list();
@@ -4332,10 +3967,6 @@ mod tests {
         assert_eq!(err.sc["arg"], "fullPage", "{}", err.sc);
     }
 
-    /// The unreadable fallback is the ONE branch where the value comes from
-    /// the AX tree instead of the live element, so it cannot consult the
-    /// element's `sens` flag; a text-entry node must mask, everything else
-    /// keeps the AX value it already had.
     #[test]
     fn unreadable_fallback_never_emits_a_credential() {
         assert_eq!(unreadable_value("textbox", "PW_SECRET_123"), "ÔÇóÔÇóÔÇóÔÇó");
@@ -4696,10 +4327,6 @@ mod tests {
         }
     }
 
-    /// The five interception actions must reach the implemented net module,
-    /// not fall through to `network: unknown action`. With no live engine the
-    /// four arming actions refuse at the engine boundary; `restore` is a typed
-    /// success because nothing was armed. The retired B3 stub must be gone.
     #[tokio::test]
     async fn network_interception_actions_reach_the_net_module() {
         use serde_json::json;
@@ -4744,18 +4371,8 @@ mod tests {
         assert_eq!(unknown["structuredContent"]["reason"], "unknown_action");
     }
 
-    /// Regression for the debug-build stack overflow in the submit step of
-    /// form. This drives the real dispatcher on a real page: if the nested
-    /// submit click is polled inline again, the test binary dies with
-    /// STATUS_STACK_OVERFLOW before these assertions can ever run.
     #[test]
     fn form_submit_click_survives_debug_stack() {
-        // A bounded worker stack makes the debug-build overflow deterministic
-        // in-process. Use tokio's real 2 MB default: the old nested dispatcher
-        // poll died at that size in the shipped debug binary, while the
-        // extracted one fits. A tighter 1.85 MB threshold failed the
-        // workspace-wide build (which adds workspace-unified codegen frames)
-        // even though production has the full 2 MB.
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .thread_stack_size(2 * 1024 * 1024)
@@ -4784,31 +4401,6 @@ mod tests {
     }
 }
 
-/// Real Accessibility-tree snapshot (the DEFAULT when `mode` is absent or
-/// null; explicit `mode:"ax"` is identical; optional `frame=`).
-/// Nodes come from `Accessibility.getFullAXTree`: non-ignored AX nodes with
-/// a `backendDOMNodeId`. Nothing is stamped into the page: the backend id IS
-/// the ref's identity (`DOM.resolveNode` -> `Runtime.callFunctionOn`), the
-/// same resolver `click`/`type`/`hover`/`select`/`upload` and the geometry
-/// tools use, and `DOM.resolveNode` pierces open shadow roots - so a shadow
-/// ref is actionable exactly like a light-DOM ref. Role/name come from the
-/// AX node; tag, disabled and the live value refine from the resolved element
-/// (a node whose element cannot be read keeps the AX field and the mask).
-/// Unlabeled form controls (empty AX name on input/textarea/select) fall back
-/// the same way the legacy heuristic names them (placeholder, live value
-/// unless sensitive, selected option, id, name) so an unlabeled control keeps
-/// a stable human name on both paths. Sensitive inputs keep the G0 mask, on
-/// the enriched path and on the unreadable fallback. AX-ignored subtrees
-/// (display:none, aria-hidden, and other ignored nodes) never appear in the
-/// lines: an old ref to such a node resolves through the guard to the typed
-/// `stale_ref` (unknown/node-gone), never a silent main-frame click.
-/// `mode:"legacy"` is the exception: it is the DOM-heuristic path, which
-/// still stamps `data-gladius-ref` in one page eval and resolves refs by that
-/// attribute (no backend ids, no ML shadow support).
-/// Text format, block2 shape, cap, and footer match the legacy path.
-/// Same-process iframes are covered when their frame is read directly
-/// (snapshot frame=, or an OOPIF session); an engine that refuses a frame
-/// surfaces the error instead of faked content.
 async fn tool_snapshot_ax(
     browser: &Browser,
     boxes: bool,
@@ -4820,8 +4412,6 @@ async fn tool_snapshot_ax(
     let _snap_guard = browser.lock_snapshot().await;
     let start = browser.ref_start();
     let (tree, frame_session) = match page {
-        // A context page owns its own session: its AX tree and every backend
-        // id in it are read there, never on the legacy page session.
         Some(cp) => (
             browser
                 .ax_tree_in_session(&cp.session, None)
@@ -5033,8 +4623,6 @@ async fn tool_snapshot_ax(
                 .eval_in_session(&cp.session, "[window.location.href, document.title]")
                 .await
                 .ok();
-            // A live read is the evidence; the target record is the stated
-            // fallback (and the reply never invents an empty title).
             let u = pair
                 .as_ref()
                 .and_then(|v| v.get(0))
@@ -5208,13 +4796,6 @@ async fn tool_snapshot_text_frame(
               "structuredContent": structured}))
 }
 
-/// Write an already-decoded screenshot PNG to `path`. There is no
-/// allowlisted screenshot root in this crate, so only an ABSOLUTE path is
-/// accepted (a relative path is a typed `invalid_args`/`bad_value` refusal,
-/// never resolved against a working directory). Missing parent directories
-/// are created; any I/O failure is a typed error, never a silent success.
-/// Split out from `tool_screenshot` so the file path is unit-testable
-/// without a browser.
 fn write_screenshot_file(path: &str, png: &[u8]) -> Result<(), ToolErr> {
     let dest = std::path::Path::new(path);
     if !dest.is_absolute() {
@@ -5235,10 +4816,6 @@ fn write_screenshot_file(path: &str, png: &[u8]) -> Result<(), ToolErr> {
     Ok(())
 }
 
-/// Live page scroll offset `(x, y)` in CSS px. Fails closed: every caller
-/// turns a viewport-relative box into a page-space screenshot clip by adding
-/// this offset, so a read that cannot answer must be a typed refusal - a
-/// guessed `[0, 0]` origin is a wrong region, not a default.
 async fn page_scroll(browser: &Browser, tool: &str) -> Result<(f64, f64), ToolErr> {
     let v = browser
         .eval("[window.scrollX, window.scrollY]")
@@ -5256,14 +4833,6 @@ async fn page_scroll(browser: &Browser, tool: &str) -> Result<(f64, f64), ToolEr
     Ok((coord(0, "x")?, coord(1, "y")?))
 }
 
-/// Resolve an element target (`@eN` ref, AX selector form, or CSS selector) to
-/// its border box in PAGE coordinates, for a clipped capture. Chrome's
-/// `DOM.getBoxModel` border quad is viewport-relative (it moves with the page
-/// when scrolled), so the live scroll offset is added - and a failed read is a
-/// typed refusal, never `[0, 0]`. The box is the same engine measurement
-/// `browser_layout` reports, so a capture of `element` is exactly the box
-/// layout names, and a node with no layout box is a typed refusal instead of
-/// an empty image.
 async fn screenshot_element_box(
     browser: &Browser,
     tool: &str,
@@ -5358,8 +4927,6 @@ async fn screenshot_element_box(
     })
 }
 
-/// Frontend node id for a backend node id, or a typed stale-node refusal. The
-/// bridge the snapshot path uses (`DOM.pushNodesByBackendIdsToFrontend`).
 async fn push_backend_node(
     browser: &Browser,
     tool: &str,
@@ -5392,14 +4959,8 @@ async fn push_backend_node(
     Ok(nid)
 }
 
-/// How many frame pairs a live capture may compare before it stops claiming
-/// a frozen image. Bounded: a permanently animating page is reported
-/// `unfrozen`, never retried forever.
 const CAPTURE_STABILITY_ATTEMPTS: u64 = 3;
 
-/// Poll checksums until two consecutive frames agree or `ms` elapses. A page
-/// that never settles is a typed failure unless `force` asks for the last frame
-/// with an `unfrozen` verdict.
 async fn capture_until_stable(
     browser: &Browser,
     opts: &crate::capture::Options,
@@ -5435,10 +4996,6 @@ async fn capture_until_stable(
     }
 }
 
-/// Double-capture a live page and compare the decoded bytes. An equal pair is
-/// `frozen`; a page that keeps changing is `unfrozen` with the differing
-/// checksums named. Deterministic captures are frozen by construction and pay
-/// no extra capture. Both outcomes return real pixels - only the claim changes.
 async fn capture_stable(
     browser: &Browser,
     opts: &crate::capture::Options,
@@ -5506,17 +5063,10 @@ pub(crate) async fn tool_screenshot(
         Ok(crate::browser::BackendCaps::Render) => {}
         Err(e) => return Err(ToolErr::fallback(format!("screenshot: {e}"))),
     }
-    // Resolve the target BEFORE freezing. Element resolution returns typed
-    // errors (unknown ref, not found, hidden); applying freeze first left the
-    // injected style and paused media behind on every one of those exits.
     let clip = match element {
         Some(el) => Some(screenshot_element_box(browser, "screenshot", el).await?),
         None => clip,
     };
-    // `freeze` pauses the page's own motion sources before any framing work;
-    // `motion` is the residual after freezing ([] when the pause took effect).
-    // A deterministic capture already pins its own freeze and reports no new
-    // sources here.
     let freeze_active = freeze && !deterministic;
     let (motion, paused) = if freeze_active {
         let acted_on = crate::capture::apply_shot_freeze(browser).await;
@@ -5639,8 +5189,6 @@ pub(crate) async fn tool_screenshot(
     meta.insert("stability".to_string(), stability);
     meta.insert("motion".to_string(), json!(motion));
     meta.insert("paused".to_string(), json!(paused));
-    // A deterministic capture already carries the pinned viewport; a plain
-    // capture must echo the live one so both report the same fact.
     if !meta.contains_key("viewport") {
         if let Ok((w, h, _)) = browser.viewport_readback().await {
             meta.insert("viewport".to_string(), json!({"width": w, "height": h}));
@@ -5682,9 +5230,6 @@ pub(crate) async fn tool_screenshot(
     )
 }
 
-/// Parse the `ref` / `selector` targeting of the geometry tools (string or
-/// array of strings; refs must be `@eN` and known to the last snapshot; an
-/// empty target set is refused rather than silently measuring nothing).
 async fn layout_specs(
     browser: &Browser,
     tool: &str,
@@ -5754,7 +5299,6 @@ fn not_found_baseline(name: &str) -> ToolErr {
     )
 }
 
-/// `assert_layout` body (kept out of the dispatch match: see the boxed arms).
 async fn tool_assert_layout(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown(
         "assert_layout",
@@ -5799,7 +5343,6 @@ async fn tool_assert_layout(browser: &Browser, args: &Value) -> Result<Value, To
     .map(|v| ok_text(v.to_string()))
 }
 
-/// `layout` body.
 async fn tool_layout(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown(
         "layout",
@@ -6047,9 +5590,6 @@ async fn visual_resolve_clip(
     }
 }
 
-/// Page-space clip of a frame's viewport, for frame-scoped visual captures.
-/// The leaf box is read in the frame realm, mapped to main-viewport CSS px
-/// through the owner chain, then offset by the live page scroll.
 async fn visual_frame_clip(
     browser: &Browser,
     fid: &str,
@@ -6081,7 +5621,6 @@ fn stamp_frame(v: &mut Value, fid: Option<&str>, clip: Value, element: Option<&s
     }
 }
 
-/// `visual` body: save / compare / list / delete.
 async fn tool_visual(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown(
         "visual",
@@ -6274,16 +5813,6 @@ async fn tool_visual(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
     }
 }
 
-/// Does `selector` resolve inside a CLOSED shadow root?
-///
-/// Ground truth from the DOM domain, never a guess: `DOM.getDocument
-/// {pierce:true}` exposes closed shadow roots (the page realm cannot see
-/// them, so `document.querySelector` can never match), and `DOM.querySelector`
-/// accepts a shadow-root nodeId. Read-only, and only run on a MISS, so a real
-/// page pays nothing.
-///
-/// `true` means the element EXISTS and the page realm cannot reach it - a
-/// different answer from "not found", which is the lie S2.5 removes.
 pub(crate) async fn closed_shadow_hit(browser: &Browser, selector: &str) -> bool {
     let doc = match browser
         .command(
@@ -6294,7 +5823,7 @@ pub(crate) async fn closed_shadow_hit(browser: &Browser, selector: &str) -> bool
         .await
     {
         Ok(d) => d,
-        Err(_) => return false, // any doubt keeps the old answer
+        Err(_) => return false,
     };
     let mut roots: Vec<i64> = Vec::new();
     collect_closed_roots(doc.get("root"), &mut roots);
@@ -6317,8 +5846,6 @@ pub(crate) async fn closed_shadow_hit(browser: &Browser, selector: &str) -> bool
     false
 }
 
-/// Collect the nodeId of every `shadowRootType:"closed"` shadow root in a
-/// `DOM.getDocument {pierce:true}` tree (nested closed roots included).
 fn collect_closed_roots(node: Option<&Value>, out: &mut Vec<i64>) {
     let Some(n) = node else {
         return;
@@ -6340,10 +5867,6 @@ fn collect_closed_roots(node: Option<&Value>, out: &mut Vec<i64>) {
     }
 }
 
-/// `shadow_closed`/`unreachable` (S2.5): the element exists inside a closed
-/// shadow root, which no selector can pierce. The prose names the one lever
-/// that works - the AX `@eN` ref from `snapshot` - instead of pretending the
-/// element is absent.
 pub(crate) fn shadow_closed(tool: &str, selector: &str) -> ToolErr {
     ToolErr::typed(
         format!(
@@ -6355,48 +5878,19 @@ pub(crate) fn shadow_closed(tool: &str, selector: &str) -> ToolErr {
     )
 }
 
-/// Main-frame click preflight (shared by the ref and selector paths): resolve,
-/// visibility/disabled checks (as before), `scrollIntoView`, rect center, then
-/// a `document.elementFromPoint(cx, cy)` hit-test. The hit element must be the
-/// target itself or a descendant of it; anything else (an opaque overlay, a
-/// covering sibling) is a typed `not_actionable`/`occluded` and no click is
-/// dispatched.
-///
-/// `<option>` fallback (documented, the ONLY synthetic-click path): an
-/// `<option>` has no layout box, so a pointer sequence cannot hit-test or land
-/// on it. That single case keeps the old in-page `el.click()`; every rendered
-/// element goes through the trusted CDP pointer sequence in `click_dispatch`.
-/// Fixed pre-action bound and cadence. No inputSchema change: every CSS/ref
-/// action pays this same bounded wait and reports the state it actually saw.
 const ACTIONABILITY_BOUND_MS: u64 = 1500;
 const ACTIONABILITY_POLL_MS: u64 = 50;
 
-/// Probe one CSS target in the page. The returned object is raw observable
-/// state; the Rust loop decides when it is settled. A selector that does not
-/// even parse (`querySelector` throws) reports `syntax:true` so the loop can
-/// refuse it on the first poll instead of burning the caller's bound.
 fn actionability_probe_js(sel: &str) -> String {
     format!(
         "(() => {{ let el; try {{ el = document.querySelector({sel}); }} catch (e) {{ return JSON.stringify({{found:false, syntax:true}}); }} if (!el) return JSON.stringify({{found:false}}); const cs = getComputedStyle(el); const r = el.getBoundingClientRect(); return JSON.stringify({{found:true, visible: cs.display !== 'none' && cs.visibility !== 'hidden' && cs.visibility !== 'collapse' && Number(cs.opacity) > 0 && r.width > 0 && r.height > 0, enabled: !el.disabled && el.getAttribute('aria-disabled') !== 'true', rect: {{x: r.left, y: r.top, w: r.width, h: r.height}}}}); }})()"
     )
 }
 
-/// Verdict+delta for an action target: poll until it is visible, enabled and
-/// its box is unchanged across two consecutive samples, under a hard bound.
-/// AX selectors and frame-scoped targets resolve in their own realm at action
-/// time, so they are reported `skipped` rather than probed against the wrong
-/// document - an honest delta, never a false "settled". A selector that does
-/// not even parse is `refused` on the first poll, so the action's resolver
-/// answers with the typed syntax error instead of a timeout the caller never
-/// deserved.
 async fn actionability_wait(browser: &Browser, element: &str, frame: Option<&str>) -> Value {
     let ax = ["role=", "name=", "text=", "label="]
         .iter()
         .any(|p| element.starts_with(p));
-    // Refs resolve through the snapshot's recorded object (including shadow
-    // roots and stale-ref detection); probing them by attribute would find a
-    // different element or hide the typed stale-ref. AX selectors and frames
-    // resolve in their own realm too. Report `skipped`, never a false wait.
     if frame.is_some() || ax || parse_ref(element).is_some() {
         return json!({"verdict":"settled","mode":"skipped","waitedMs":0,"polls":0,
                       "boundMs":ACTIONABILITY_BOUND_MS,"visible":true,"enabled":true,
@@ -6449,8 +5943,6 @@ async fn actionability_wait(browser: &Browser, element: &str, frame: Option<&str
     }
 }
 
-/// Attach the actionability delta to a success reply's structuredContent.
-/// The text block is left byte-identical (envelope contract G1/G2b).
 fn with_actionability(mut reply: Value, a: &Value) -> Value {
     if let Some(obj) = reply
         .get_mut("structuredContent")
@@ -6475,11 +5967,6 @@ fn click_preflight_sel(sel: &str) -> String {
     )
 }
 
-/// Ref-path preflights run as `Runtime.callFunctionOn` bodies with the
-/// resolved element as `this`, so shadow-DOM refs act exactly like light-DOM
-/// refs (no `document.querySelector` involved). The hit-test uses the
-/// element's OWN root: `document.elementFromPoint` returns the shadow HOST
-/// for a shadow child, which would read as occluded.
 fn click_preflight_fn() -> &'static str {
     r#"function() { const el = this; if (!el || !el.isConnected) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const tag = (el.tagName || '').toUpperCase(); if (tag === 'OPTION') { const h0 = location.href; try { el.scrollIntoView({block: 'center'}); } catch (e) {} try { el.click(); } catch (e) { return 'GLADIUS_HIDDEN'; } try { return 'GLADIUS_FALLBACK:' + JSON.stringify({h0: h0, h1: location.href, rs: document.readyState}); } catch (e) { return 'GLADIUS_FALLBACK'; } } try { el.scrollIntoView({block: 'center'}); } catch (e) {} const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; let hit = null; try { const root = el.getRootNode ? el.getRootNode() : document; hit = (root.elementFromPoint || document.elementFromPoint).call(root, cx, cy); } catch (e) { return 'GLADIUS_OCCLUDED'; } if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; const tn = String(el.tagName || '').toUpperCase(); const tt = String(el.type || '').toLowerCase(); let nav = !!(el.closest && el.closest('a[href],area[href]')) || (tn === 'INPUT' && (tt === 'submit' || tt === 'image')) || (el.hasAttribute && el.hasAttribute('formaction')) || (tn === 'BUTTON' && !!el.form && (tt === '' || tt === 'submit')); for (let n = el; n && n.nodeType === 1; n = n.parentElement) { if (n.onclick) { nav = true; break; } } return 'GLADIUS_POINT:' + JSON.stringify({x: cx, y: cy, h0: location.href, nav: nav}); }"#
 }
@@ -6497,11 +5984,6 @@ fn select_preflight_fn(val_lit: &str, txt_lit: &str) -> String {
     js.replace("__VAL__", val_lit).replace("__TXT__", txt_lit)
 }
 
-/// Dispatch a trusted main-frame pointer click at `(x, y)` (viewport CSS px)
-/// via `Browser::mouse_click`, then build the `{h0, h1, rs}` settle state the
-/// same shape the old in-page click reported (h0 from preflight, h1/rs read
-/// live after dispatch). A CDP dispatch failure is a typed error at the call
-/// site (never a silent no-op); the settle/dialog/`click_ok` path is unchanged.
 #[expect(
     clippy::too_many_arguments,
     reason = "click dispatch fields are the validated wire arguments; a params struct would hide that contract"
@@ -6715,11 +6197,6 @@ async fn tool_click(
     }
 }
 
-/// Click an AX-selector target: the same visibility/occlusion preflight the
-/// ref path runs, on the node the selector resolved (not a DOM lookup). The
-/// leaf point is the element's own viewport centre; with a frame named it
-/// maps through the owner rect chain exactly like the CSS frame path, and the
-/// pointer always dispatches at main-viewport coordinates.
 async fn ax_click(
     browser: &Browser,
     element: &str,
@@ -6800,8 +6277,6 @@ async fn ax_click(
     Ok(with_resolved(click_ok(browser).await, element, hit))
 }
 
-/// Hover an AX-selector target: preflight on the resolved node, then ONE
-/// trusted mouseMoved at the (frame-mapped) centre.
 async fn ax_hover(
     browser: &Browser,
     element: &str,
@@ -6845,9 +6320,6 @@ async fn ax_hover(
     ))
 }
 
-/// Type into an AX-selector target: focus/select-all runs on the resolved
-/// node (so a control inside a frame focuses in its own realm) and the text
-/// goes through the same `Input.insertText` as every other path.
 async fn ax_type(
     browser: &Browser,
     element: &str,
@@ -6890,9 +6362,6 @@ async fn ax_type(
     Ok(with_resolved(type_reply(text, value_length), element, hit))
 }
 
-/// Upload to an AX-selector target: the same file-input probe, then
-/// `DOM.setFileInputFiles` by backend node id (the identity a ref records),
-/// so a file input inside a shadow root or a frame resolves the same way.
 async fn ax_upload(
     browser: &Browser,
     element: &str,
@@ -6926,8 +6395,6 @@ async fn ax_upload(
     ))
 }
 
-/// Select an option on an AX-selector target: the same option matcher the
-/// ref path runs, on the resolved node.
 async fn ax_select(
     browser: &Browser,
     element: &str,
@@ -6976,15 +6443,6 @@ async fn ax_select(
     }
 }
 
-/// G4b frame-scoped click: the selector preflight (resolve, visibility,
-/// disabled, scrollIntoView, `<option>` fallback, elementFromPoint hit-test)
-/// runs in the FRAME realm via `eval_in_frame` (same trusted logic as the
-/// main frame, but inside the iframe). The leaf center (frame-viewport CSS px)
-/// is mapped to main-frame viewport CSS px through the owner rect chain
-/// (`frame_chain_points`: owner left/top + padding + border per ancestor, JS rect
-/// chain, never getContentQuads), a parent-side overlay guard hit-tests the
-/// final point, and the trusted CDP pointer sequence dispatches on the page
-/// session at main-frame viewport px. OOPIF/unmapped frames are typed errors.
 async fn tool_click_frame(
     browser: &Browser,
     element: &str,
@@ -7072,26 +6530,16 @@ async fn tool_click_frame(
     }
 }
 
-/// Preflight for a DRAG endpoint: the same liveness, visibility, disabled,
-/// box and occlusion checks a click runs, but it NEVER scrolls. A drag has two
-/// endpoints in one viewport, and scrolling one into view moves the other, so
-/// an endpoint that is off screen is a typed refusal that says to bring it on
-/// screen first - never a silent scroll that makes the pair disagree.
 fn drag_preflight_fn() -> &'static str {
     r#"function() { const el = this; if (!el || !el.isConnected) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return 'GLADIUS_OFFSCREEN'; let hit = null; try { const root = el.getRootNode ? el.getRootNode() : document; hit = (root.elementFromPoint || document.elementFromPoint).call(root, cx, cy); } catch (e) { return 'GLADIUS_OCCLUDED'; } if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; return 'GLADIUS_POINT:' + JSON.stringify({x: cx, y: cy}); }"#
 }
 
-/// The same drag preflight, by CSS selector, for the main realm and a frame
-/// realm (the element is looked up in the realm the expression runs in).
 fn drag_preflight_sel(sel: &str) -> String {
     format!(
         "(() => {{ const el = document.querySelector({sel}); if (!el) return 'GLADIUS_NOTFOUND'; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return 'GLADIUS_HIDDEN'; if (el.disabled) return 'GLADIUS_DISABLED'; const r = el.getBoundingClientRect(); if (!r || r.width === 0 || r.height === 0) return 'GLADIUS_HIDDEN'; const cx = r.left + r.width / 2, cy = r.top + r.height / 2; if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return 'GLADIUS_OFFSCREEN'; let hit = null; try {{ hit = document.elementFromPoint(cx, cy); }} catch (e) {{ return 'GLADIUS_OCCLUDED'; }} if (!hit || (hit !== el && !el.contains(hit))) return 'GLADIUS_OCCLUDED'; return 'GLADIUS_POINT:' + JSON.stringify({{x: cx, y: cy}}); }})()"
     )
 }
 
-/// Turn a click-preflight result into a viewport point, or the same typed
-/// refusal `click` would give. `<option>` has no pointer box, so it cannot be
-/// an endpoint of a drag: that is a typed refusal, never a guess.
 fn preflight_point(v: &Value, tool: &str, element: &str) -> Result<(f64, f64), ToolErr> {
     match v.as_str() {
         Some(s) if s.starts_with("GLADIUS_POINT:") => {
@@ -7129,12 +6577,6 @@ fn preflight_point(v: &Value, tool: &str, element: &str) -> Result<(f64, f64), T
     }
 }
 
-/// Resolve one drag endpoint to a MAIN-VIEWPORT point, running the same
-/// visibility/occlusion preflight `click` runs: an endpoint a click could not
-/// land on is a typed refusal here too, and nothing is dispatched. Ref, AX
-/// selector and CSS selector are all accepted; with `fid` the endpoint is
-/// resolved inside that frame's realm and its point mapped through the owner
-/// chain exactly like a frame click.
 async fn drag_point(
     browser: &Browser,
     tool: &str,
@@ -7193,8 +6635,6 @@ async fn drag_point(
     preflight_point(&v, tool, element)
 }
 
-/// Refuse an explicit pointer point outside the live viewport: an event there
-/// lands on nothing, so accepting it would report a success that did nothing.
 async fn point_in_viewport(
     browser: &Browser,
     tool: &str,
@@ -7213,7 +6653,6 @@ async fn point_in_viewport(
     ))
 }
 
-/// Read the document scroll offsets (the effect a wheel is supposed to have).
 async fn scroll_offsets(browser: &Browser) -> Option<(f64, f64)> {
     let v = browser
         .eval("[window.scrollX, window.scrollY]")
@@ -7225,9 +6664,6 @@ async fn scroll_offsets(browser: &Browser) -> Option<(f64, f64)> {
     ))
 }
 
-/// Wheel: one trusted `mouseWheel` at the point (viewport centre by default),
-/// then read the offsets back until they settle. `moved` is measured, not
-/// claimed: a wheel over a non-scrolling surface reports the same offsets.
 async fn tool_wheel(
     browser: &Browser,
     dx: f64,
@@ -7282,15 +6718,8 @@ async fn tool_wheel(
     ))
 }
 
-/// Ordered form batch. Each field becomes one call to the same trusted
-/// type/select/click tool a human agent would use; a failed or timed-out step
-/// is recorded with an error and the batch continues. The top-level verdict is
-/// pass only when every step is ok and a requested submit also succeeded.
 static EVIDENCE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Write one evidence file and report its real path and byte count. A write
-/// failure is typed in the entry rather than turning a failing step into a
-/// failing batch.
 fn write_evidence(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Value {
     let path = dir.join(name);
     match std::fs::write(&path, bytes) {
@@ -7299,9 +6728,6 @@ fn write_evidence(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Value {
     }
 }
 
-/// The three pieces of evidence at a failing step: a screenshot of the page
-/// as it stood, the console log and the network log. Each is a real file with
-/// its path and byte count, never a promise to capture one later.
 async fn step_evidence(browser: &Browser, field: &str) -> Value {
     let dir = std::env::temp_dir().join("hand-evidence");
     let _ = std::fs::create_dir_all(&dir);
@@ -7333,13 +6759,6 @@ async fn step_evidence(browser: &Browser, field: &str) -> Value {
     })
 }
 
-/// Ordered browser batch with per-step evidence. Each step dispatches through
-/// the same `call` a standalone tool uses, so gating, envelopes and typed
-/// errors are shared rather than reimplemented here. The boxed future breaks
-/// the `call -> tool_run -> call` async recursion.
-/// One dispatched step, kept as data so the batch accounting is testable
-/// with canned replies and no live browser. `reply` is the full tool envelope,
-/// or Null when the step timed out.
 #[derive(Clone)]
 struct RunStep {
     tool: String,
@@ -7348,9 +6767,6 @@ struct RunStep {
     timed_out: bool,
 }
 
-/// The assertion signal a successful step can carry. Only the `assert` tool
-/// emits one: dom/text/url/network answer a boolean verdict, ax answers the
-/// string "pass"/"fail". A false verdict or "fail" is a failed assertion.
 #[derive(Debug, PartialEq, Eq)]
 enum StepAssertion {
     NotAssertion,
@@ -7371,9 +6787,6 @@ fn assertion_outcome(tool: &str, evidence: &Value) -> StepAssertion {
     }
 }
 
-/// A step that fails the batch: a transport timeout, a typed tool error, or a
-/// failed assertion. Shared by the live dispatcher and the test-only step
-/// runner so the `continueOnError` stop rule cannot drift between them.
 fn step_failed(reply: &Value, timed_out: bool, tool: &str) -> bool {
     if timed_out {
         return true;
@@ -7391,9 +6804,6 @@ fn step_failed(reply: &Value, timed_out: bool, tool: &str) -> bool {
     }
 }
 
-/// Fold dispatched steps into the `run` reply. This is the whole accounting
-/// rule: hard errors and failed assertions count in `failed` and make `ok`
-/// false; only steps carrying an assertion verdict count in `assertions`.
 fn run_account(ran: &[RunStep], requested: usize, total_ms: i64) -> Value {
     let mut results = Vec::with_capacity(ran.len());
     let mut failed = 0usize;
@@ -7445,8 +6855,6 @@ fn run_account(ran: &[RunStep], requested: usize, total_ms: i64) -> Value {
            "ms": total_ms})
 }
 
-/// Unit-level harness for the step runner: replay canned step replies with the
-/// same stop decision `tool_run` applies, and report the steps that ran.
 #[cfg(test)]
 fn collect_steps(canned: &[RunStep], continue_on_error: bool) -> Vec<RunStep> {
     let mut ran = Vec::with_capacity(canned.len());
@@ -7460,10 +6868,6 @@ fn collect_steps(canned: &[RunStep], continue_on_error: bool) -> Vec<RunStep> {
     ran
 }
 
-/// Wait budgets a dispatched tool can name in its own step args. Chosen
-/// over maintaining a per-tool table: any tool that grows a new budget key
-/// is covered by adding it here, and a step can never be clipped below what
-/// the tool it dispatches accepts.
 const STEP_BUDGET_KEYS: &[&str] = &["timeoutMs", "waitForStable", "ms"];
 
 fn effective_step_budget_ms(requested: u64, _tool: &str, args: &Value) -> u64 {
@@ -7524,8 +6928,6 @@ async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         .get("continueOnError")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    // A caller-supplied u64 budget is effectively unbounded: one stalled
-    // step would hold the call and burn the caller's budget. Hard-bound it.
     const MAX_STEP_TIMEOUT_MS: u64 = 120_000;
     let timeout_ms = match args.get("timeoutMs") {
         None => 30_000u64,
@@ -7562,8 +6964,6 @@ async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
                 ))
             }
         };
-        // A per-step timeout drops the future, so a freeze applied inside a
-        // batch could never be restored; refuse it before the step starts.
         if tool == "screenshot"
             && step_args
                 .get("freeze")
@@ -7749,8 +7149,6 @@ async fn tool_form(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
 
     let mut submitted = false;
     if let Some(sel) = args.get("submit").and_then(|v| v.as_str()) {
-        // Never re-enter the giant dispatcher here: in a debug build
-        // its poll frame nested under tool_form overflows the worker stack.
         let resp = Box::pin(dispatch_click(browser, &json!({"element": sel})))
             .await
             .unwrap_or_else(|e| e.envelope());
@@ -7766,11 +7164,6 @@ async fn tool_form(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     ))
 }
 
-/// Drag: resolve both endpoints (with the click preflight's occlusion guard),
-/// then dispatch the trusted press/move/release sequence. Without a payload
-/// every event is `Input.dispatchMouseEvent` and no `DataTransfer` is touched.
-/// With one, CDP drag interception carries the mime items into a trusted
-/// `drop`; interception is restored on success, error and cancellation.
 #[expect(
     clippy::too_many_arguments,
     reason = "drag fields are the validated wire arguments; a params struct would hide that contract"
@@ -7859,12 +7252,6 @@ async fn tool_drag(
     Ok(ok_text(out.to_string()))
 }
 
-/// Click a ref that a frame-scoped snapshot minted, inside that frame. The
-/// node is resolved through its recorded session (an OOPIF's own session, or
-/// the page session for a same-process frame), the preflight runs on that
-/// node, and the point is mapped through the owner chain to main-viewport
-/// coordinates before dispatch - exactly the frame CSS path, on a node
-/// identity instead of a selector.
 async fn ref_click_frame(
     browser: &Browser,
     element: &str,
@@ -7964,27 +7351,6 @@ async fn ref_click_frame(
     Ok(click_ok(browser).await)
 }
 
-/// Settle a click that navigates (measured H2H form-02: submit click
-/// returned before the GET committed, evaluate read the OLD page while both
-/// refs settled on the navigation). `state` is the JSON tail of the click
-/// eval (`{h0, h1, rs}` observed synchronously in-page right after dispatch;
-/// "" when the eval predates this reporting).
-///
-/// Cost: zero extra round-trips when the click already shows flight
-/// (h1 != h0 or not complete -> straight to the event-driven load wait);
-/// otherwise a SHORT bounded quiet watch at 10 ms cadence for a late
-/// commit (measured: the selenium GET commits ~100 ms after dispatch).
-/// The full 120 ms watch runs when the click can reach a potential
-/// navigator: navigable by default action (anchor, submit control,
-/// `formaction`; preflight `nav`), an inline `onclick` on the element
-/// or an ancestor (also preflight `nav`), or a click listener found
-/// via CDP on the resolved node (ref/AX paths). Onset inside the watch
-/// (href or readyState change) goes straight to the load wait. Other
-/// elements get 30 ms: no handler can run, so a synchronous default
-/// navigation already shows in the post-dispatch eval above, and plain
-/// buttons (tab-01's new-tab, dlg-01's alert) return on the old page,
-/// unchanged. The bound is the contract: async navigation starting
-/// after the watch expires is eventual, not settled by this click.
 async fn click_settle(browser: &Browser, state: &str) {
     let st: Value = serde_json::from_str(state).unwrap_or(Value::Null);
     let h0 = st.get("h0").and_then(|v| v.as_str()).unwrap_or("");
@@ -8029,10 +7395,6 @@ async fn click_settle(browser: &Browser, state: &str) {
     }
 }
 
-/// Success envelope for a click. When the click opened a JS dialog, the
-/// reader auto-accepted it (the page is unblocked) and the outcome carries
-/// a typed dialog report with the dialog's own message text - never a
-/// silent ok, never a hang.
 async fn click_ok(browser: &Browser) -> Value {
     match browser.last_dialog().await {
         Some(d) => {
@@ -8047,18 +7409,6 @@ async fn click_ok(browser: &Browser) -> Value {
     }
 }
 
-/// Main-frame `type` preflight: resolve, visibility/disabled/readOnly checks,
-/// editable-kind gate, then focus plus select-all so `Input.insertText`
-/// REPLACES. Text inputs use `el.focus()` plus `el.select()`; contenteditable
-/// uses `el.focus()` plus select-all of the element's OWN contents
-/// (`Range.selectNodeContents`), so insertText replaces text WITHIN the
-/// editable element while siblings outside it stay untouched.
-///
-/// Non-editable targets (file inputs, date/time-like and other non-text input
-/// types, non-editable elements) return `GLADIUS_NOTEDIT:<kind>` and the tool
-/// reports typed `not_actionable`/`not_editable` (never a silent no-op).
-/// There is NO synthetic value-setter path: if `Input.insertText` fails, the
-/// tool returns a typed error and does not fall back.
 fn type_preflight_ref(id: &str) -> String {
     let rid = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".to_string());
     format!(
@@ -8318,20 +7668,12 @@ async fn submit_enter(browser: &Browser) -> Result<(), String> {
     Ok(())
 }
 
-/// The public evaluate boundary: a valueless CDP result is a void success,
-/// not an error. Internal callers keep the strict eval helpers; only this
-/// boundary reads the `undefined_result` marker and mints the `void` flag.
 async fn eval_public(
     browser: &Browser,
     target: Option<&str>,
     frame: Option<&str>,
     expression: &str,
 ) -> Result<(Value, bool), ToolErr> {
-    // Only a same-process frame eval is a frame lookup. An OOPIF session runs
-    // JS in that frame's own realm and its error already carries a site-known
-    // type (e.g. typed:js_error); route it through ToolErr::from unchanged,
-    // exactly as frame_realm_eval does. Wrapping it in frame_lookup_err loses
-    // that type and leaks the typed marker into prose.
     let (raw, same_process_frame): (Result<Value, String>, bool) = match (target, frame) {
         (Some(tid), None) => (browser.eval_in_target(tid, expression).await, false),
         (None, Some(fid)) => match browser.oop_session_for_frame(fid).await {
@@ -8789,8 +8131,6 @@ async fn tool_wait_for(
     Ok(ok_text(json!({"ok": true}).to_string()))
 }
 
-/// Budget-exhaustion failure for `wait_for`: the site knows the budget ran
-/// out, so it mints the typed timeout (never a generic error).
 fn wait_timeout() -> ToolErr {
     ToolErr::typed(
         "wait_for: timeout".to_string(),
@@ -8798,13 +8138,6 @@ fn wait_timeout() -> ToolErr {
     )
 }
 
-/// Session-death fast path for polling waits: an engine error minted by
-/// `send_session` (`stale session: ...` ÔÇö the session-death class, surfaced
-/// either from a failed send or from a failed re-attach inside it) means
-/// the page is gone. Return the typed `invalid_target`/`stale_session` at
-/// once instead of polling the corpse until the budget burns. Anything
-/// else keeps the existing handling (a false condition keeps polling; a
-/// throwing expression is its own real error).
 fn stale_session_err(e: &str) -> Option<ToolErr> {
     e.strip_prefix("stale session: ")
         .map(|_| ToolErr::from(e.to_string()))
@@ -9060,9 +8393,6 @@ async fn tool_select(
     }
 }
 
-/// Map a human key name to (key, code, vk, text-for-keyDown). Unknown
-/// multi-char names are None: the caller fails loud instead of dispatching
-/// a silent no-op.
 fn key_map(key: &str) -> Option<(String, String, u32, Option<String>)> {
     let lower = key.to_lowercase();
     Some(match lower.as_str() {
@@ -9164,22 +8494,6 @@ async fn tool_key(browser: &Browser, key: &str) -> Result<Value, ToolErr> {
     Ok(ok_text(json!({"ok": true}).to_string()))
 }
 
-/// G4b key-combo dispatch: `Ctrl+A`, `Shift+Tab`, `Alt+...`, `Meta+...`.
-///
-/// Parse: split on '+', trim; every token but the last must be a modifier
-/// (case-insensitive: ctrl/control, shift, alt, meta/cmd/command); the last
-/// token is the base key through the existing `key_map` (so `F5`, `Delete`,
-/// single chars all keep working as combo bases). Empty tokens (a bare `+`
-/// base excepted: a trailing '+' means the base key IS '+') and unknown
-/// names are typed `invalid_args`/`bad_value`, never a silent no-op.
-///
-/// Modifier mask: Alt=1, Ctrl=2, Meta=4, Shift=8. Every event carries the full
-/// mask. Order: modifier keyDowns in written order, base keyDown + keyUp,
-/// modifier keyUps in reverse. When Ctrl/Meta/Alt is held the base dispatches
-/// as `type:"rawKeyDown"` with NO `text` (Ctrl+A must select-all, never insert
-/// "a"); Shift-only combos keep the normal `keyDown` with text. Shift+Tab is
-/// `{key:"Tab",code:"Tab",vk:9,modifiers:8}` with no text per the same rule
-/// (Tab has no text in the map).
 async fn tool_key_combo(browser: &Browser, key: &str) -> Result<Value, ToolErr> {
     fn unknown(k: &str) -> ToolErr {
         ToolErr::typed(
@@ -9241,7 +8555,7 @@ async fn tool_key_combo(browser: &Browser, key: &str) -> Result<Value, ToolErr> 
     let Some((bk, bcode, bvk, btext)) = key_map(&base_str) else {
         return Err(unknown(key));
     };
-    let raw_base = mask & 0x7 != 0; // Ctrl/Meta/Alt held: rawKeyDown, no text.
+    let raw_base = mask & 0x7 != 0;
     let mut seq: Vec<Value> = Vec::new();
     for (k, code, vk) in &mods {
         let mut p = serde_json::Map::new();
@@ -9316,9 +8630,6 @@ async fn tool_key_combo(browser: &Browser, key: &str) -> Result<Value, ToolErr> 
     Ok(ok_text(json!({"ok": true}).to_string()))
 }
 
-/// Single-key dispatch helper shared by the bare-`+` combo normalization.
-/// Params are byte-identical to the historical single-key path (no
-/// `modifiers` field).
 async fn tool_key_single(
     browser: &Browser,
     mapped: (String, String, u32, Option<String>),
@@ -9356,33 +8667,6 @@ async fn tool_key_single(
     Ok(ok_text(json!({"ok": true}).to_string()))
 }
 
-/// `storage`: cookies + Web Storage (localStorage/sessionStorage) in one
-/// call, plus a versioned file save/load.
-///
-/// Cookie reads are page-scoped (`Network.getCookies` with the active url);
-/// `allSites:true` widens the read to every site (`Storage.getCookies`,
-/// browser level). Cookie writes go per-cookie through `Network.setCookie`
-/// and are verified by a read-back diff against the page jar: anything the
-/// engine drops (`success:false` or a read-back miss) is a typed
-/// `cookie_rejected` naming the cookie and domain - never a silent partial
-/// write. Cookie clear is page-scoped (`Network.deleteCookies`); `allSites`
-/// wipes the whole profile (`Storage.clearCookies`, owned engine only - on
-/// an attached engine that is a browser-wide wipe of somebody else's
-/// profile, so it needs explicit `confirm:true`).
-///
-/// Web Storage scopes run in the page realm as JSON round-trips. Opaque
-/// origins (no origin to scope storage to) throw SecurityError in-page, so
-/// every storage leg probes first and fails typed (`opaque_origin`) instead
-/// of surfacing a thrown exception.
-///
-/// `save` writes `{gladiusStorage:1,savedAt,url,origin,cookies,
-/// localStorage,sessionStorage}`: the parent directory must exist, an
-/// existing file is never clobbered without `overwrite:true`, and the reply
-/// carries counts/bytes/origin only - never values. `load` validates the
-/// file (JSON shape + version) and enforces an origin match unless
-/// `force:true`, then reports per-item applied/failed. `redact:true` masks
-/// get values with the G0 mask and sets `redacted:true`. Values are never
-/// logged (no stderr carries caller data anywhere on this path).
 async fn tool_storage(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("get");
     if !["get", "set", "clear", "save", "load"].contains(&action) {
@@ -9433,8 +8717,6 @@ async fn tool_storage(browser: &Browser, args: &Value) -> Result<Value, ToolErr>
     }
 }
 
-/// One page-scoped storage request: the shared legs (realm, scope, page
-/// identity) bundled so the action fns stay under the argument limit.
 struct StorageReq<'a> {
     browser: &'a Browser,
     scope: &'a str,
@@ -9449,9 +8731,6 @@ fn flag(args: &Value, key: &str) -> bool {
     args.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
 }
 
-/// Typed opaque-origin refusal: Web Storage has no origin to scope to here,
-/// so every storage read/write is refused instead of surfacing a thrown
-/// SecurityError (or, worse, an empty success).
 fn opaque_err() -> ToolErr {
     ToolErr::typed(
         "storage: web storage is blocked on this page (opaque origin: no origin to scope it to)"
@@ -9460,8 +8739,6 @@ fn opaque_err() -> ToolErr {
     )
 }
 
-/// Probe that the requested Web Storage scopes are usable in the page realm
-/// (a thrown SecurityError means an opaque origin).
 async fn storage_realm_ok(
     browser: &Browser,
     want_local: bool,
@@ -9478,8 +8755,6 @@ async fn storage_realm_ok(
     }
 }
 
-/// Read both Web Storage maps in one round-trip (opaque origins fail typed
-/// via the `GLADIUS_OPAQUE` marker, never as a thrown exception).
 async fn read_storage_maps(
     browser: &Browser,
 ) -> Result<
@@ -9509,7 +8784,6 @@ async fn read_storage_maps(
     Ok((conv("local"), conv("session")))
 }
 
-/// Shape one CDP cookie for the reply (Õø║Õ«ÜþÜä key set; `redact` masks).
 fn shape_cookie(c: &Value, redact: bool) -> Value {
     json!({
         "name": c.get("name").cloned().unwrap_or(Value::Null),
@@ -9523,8 +8797,6 @@ fn shape_cookie(c: &Value, redact: bool) -> Value {
     })
 }
 
-/// Lifetime note attached whenever sessionStorage is in scope: tab-scoped
-/// storage clears with the tab while localStorage persists across reloads.
 fn lifetime_note(want_session: bool) -> Value {
     if want_session {
         json!("sessionStorage is tab-scoped and clears with the tab; localStorage persists across reloads")
@@ -9617,8 +8889,6 @@ async fn storage_get(r: &StorageReq<'_>, all_sites: bool, redact: bool) -> Resul
     Ok(ok_text(Value::Object(out).to_string()))
 }
 
-/// A validated `Network.setCookie` row. Validation runs fully before
-/// anything applies, so a bad entry changes nothing.
 struct SetCookie {
     name: String,
     value: String,
@@ -9731,11 +9001,6 @@ fn cookie_matches(stored: &Value, name: &str, value: &str, domain: &str, path: &
     true
 }
 
-/// Apply validated cookies: per-cookie `Network.setCookie`, then a
-/// read-back diff against the page jar. Returns (applied, failed); a
-/// `success:false` reply and a read-back miss both land in `failed` - the
-/// caller decides between the typed `cookie_rejected` (set) and the
-/// applied/failed report (load).
 async fn apply_cookies(
     browser: &Browser,
     default_url: &str,
@@ -9832,9 +9097,6 @@ fn cookie_rejected(first: &Value, failed: &[Value]) -> ToolErr {
     )
 }
 
-/// Parse `items` (key->string map). `None` means absent (empty map); a
-/// non-object or non-string value is a typed `bad_value` before anything
-/// applies.
 fn parse_items(v: Option<&Value>) -> Result<std::collections::BTreeMap<String, String>, ToolErr> {
     let Some(obj) = v else {
         return Ok(Default::default());
@@ -9862,8 +9124,6 @@ fn parse_items(v: Option<&Value>) -> Result<std::collections::BTreeMap<String, S
     Ok(out)
 }
 
-/// Write validated items into one Web Storage scope. Returns
-/// (applied, failed-keys); quota/opaque write failures land in `failed`.
 async fn apply_items(
     browser: &Browser,
     local: bool,
@@ -10074,7 +9334,6 @@ async fn storage_clear(
     Ok(ok_text(Value::Object(out).to_string()))
 }
 
-/// Current time as unix millis for `savedAt` (no new dependency).
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -10300,12 +9559,6 @@ async fn storage_load(r: &StorageReq<'_>, args: &Value) -> Result<Value, ToolErr
     ))
 }
 
-/// `viewport`: set (or clear) the CDP device-metrics override on the active
-/// `viewport`: set (or clear) the CDP device-metrics override on the active
-/// page. The reply always carries the LIVE read-back of
-/// `window.innerWidth` / `window.innerHeight` / `window.devicePixelRatio`
-/// next to what was requested, so an override the engine accepted but
-/// ignored shows up as `"matched": false` instead of a false success.
 async fn tool_viewport(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown(
         "viewport",
@@ -10433,10 +9686,6 @@ async fn tool_tabs(
     Ok(ok_text(inner.to_string()))
 }
 
-/// Engine-originated `tabs: no tab at index N` (raised in browser.rs, where
-/// the tab index space lives and this file must not reach): the suffix is a
-/// plain integer, never caller prose, so re-attaching the site-known type
-/// here is exact. Anything else keeps the generic fallback.
 fn tabs_err(e: String) -> ToolErr {
     if e.starts_with("tabs: no tab at index ") {
         ToolErr::typed(
@@ -10448,8 +9697,6 @@ fn tabs_err(e: String) -> ToolErr {
     }
 }
 
-/// `targets`: list every CDP target with its stable id plus the active
-/// page's frame tree, or make a page target current by id.
 async fn tool_targets(
     browser: &Browser,
     action: &str,
@@ -10490,11 +9737,6 @@ async fn tool_targets(
     }
 }
 
-/// Engine-originated `targets:` failures (raised in browser.rs, where the
-/// target/session space lives): the prefix before the first detail is
-/// caller-free prose, so re-type exact known shapes here. Select of a
-/// non-page target and unknown ids carry `invalid_target`; attach/frame
-/// failures keep the generic fallback (CDP/js-engine territory).
 fn targets_err(e: String) -> ToolErr {
     if e.starts_with("targets: no target with id ") {
         ToolErr::typed(
@@ -10511,8 +9753,6 @@ fn targets_err(e: String) -> ToolErr {
     }
 }
 
-/// `dialog`: report the last auto-handled dialog plus the live policy
-/// (`get`), or set the default policy for the next dialog (`policy`).
 async fn tool_dialog(
     browser: &Browser,
     action: &str,
@@ -10557,7 +9797,6 @@ async fn tool_dialog(
     }
 }
 
-/// `history`: back / forward / reload on the active page.
 async fn tool_history(browser: &Browser, action: &str) -> Result<Value, ToolErr> {
     match browser.history(action).await {
         Ok(v) => Ok(ok_text(v.to_string())),
@@ -10565,8 +9804,6 @@ async fn tool_history(browser: &Browser, action: &str) -> Result<Value, ToolErr>
     }
 }
 
-/// Engine-originated `history:` failures: unknown actions and boundary
-/// steps are site-known types; CDP failures keep the fallback.
 fn history_err(e: String) -> ToolErr {
     if e.starts_with("history: unknown action ") {
         ToolErr::typed(
@@ -10583,8 +9820,6 @@ fn history_err(e: String) -> ToolErr {
     }
 }
 
-/// `network`: get / drain / clear the captured request/response ring, with
-/// an optional plain-substring url filter and a return cap.
 async fn tool_network(
     browser: &Browser,
     action: &str,
@@ -10610,10 +9845,6 @@ async fn tool_network(
     }
 }
 
-/// `cdp`: raw protocol escape hatch. `params` defaults to `{}`; `session`
-/// names one attached session (browser-level when absent). The raw CDP
-/// `result` rides back verbatim; a CDP error reply is the tool's `isError`,
-/// never a protocol error.
 async fn tool_cdp(
     browser: &Browser,
     method: &str,
@@ -10636,9 +9867,6 @@ async fn tool_cdp(
 mod error_taxonomy_tests {
     use super::{ToolCode, ToolReason};
 
-    /// The closed sets are total: every variant survives a wire round trip, so
-    /// a `typed:` marker minted here is always readable back by
-    /// `ToolErr::from(String)`.
     #[test]
     fn every_variant_round_trips_through_its_wire_string() {
         for code in ToolCode::ALL {
@@ -10659,8 +9887,6 @@ mod error_taxonomy_tests {
         }
     }
 
-    /// Two variants sharing a wire string would make `from_wire` ambiguous and
-    /// the marker lossy.
     #[test]
     fn wire_strings_are_unique() {
         let mut seen: Vec<&str> = ToolCode::ALL.iter().map(|c| c.as_str()).collect();
@@ -10676,8 +9902,6 @@ mod error_taxonomy_tests {
         assert_eq!(seen.len(), before, "duplicate reason wire string");
     }
 
-    /// The marker is the inverse of the parse: what a deep site mints is what
-    /// `From<String>` reads.
     #[test]
     fn marker_prefix_matches_the_minted_marker() {
         let minted = super::typed_marker(ToolCode::JsError, ToolReason::Thrown, "boom");
@@ -10688,8 +9912,6 @@ mod error_taxonomy_tests {
         assert_eq!(sc.get("reason").and_then(|v| v.as_str()), Some("thrown"));
     }
 
-    /// A marker naming a code this build does not know is not smuggled out:
-    /// it falls back to the residue.
     #[test]
     fn an_unknown_marker_falls_back() {
         let err: super::ToolErr = super::typed_marker(ToolCode::JsError, ToolReason::Thrown, "x")
@@ -10743,11 +9965,6 @@ mod screenshot_file_tests {
     }
 }
 
-/// hand integration shim: mint the engine's own typed error envelope for a
-/// failure decided outside the tool table (per-call budget, client
-/// cancellation, unknown routed tool). The code/reason strings come from the
-/// same closed enums the tools use, so the envelope is byte-compatible with a
-/// tool-site failure.
 pub fn typed_envelope(prose: &str, structured: Value) -> Value {
     ToolErr::typed(prose.to_string(), structured).envelope()
 }

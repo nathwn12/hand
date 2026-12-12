@@ -1,31 +1,3 @@
-//! UIA element backend (puppet.py:1097-1201, 1391-1439).
-//!
-//! RawViewWalker walk mirroring `uiautomation` (which binds
-//! `ViewWalker = IUIAutomation.RawViewWalker`), plus Invoke/SelectionItem/
-//! Toggle activation. Enumeration is read-only (no focus/input) and is the
-//! parity surface. Activation paths are implemented for live use and marked
-//! `unconfirmed: activation needs owner permission` - never exercised by the
-//! headless parity harness, which uses `dry_run` resolution only.
-//!
-//! Raw COM notes (windows-sys has no UIA interface definitions, only GUID and
-//! pattern-ID constants): every call below dispatches through an explicit
-//! vtable slot. Slot indices are taken verbatim from the `windows` 0.58
-//! generated `_Vtbl` structs (the crate this file migrates from):
-//! IUnknown = QueryInterface(0), AddRef(1), Release(2);
-//! IUIAutomation: ElementFromHandle(6), RawViewWalker(16);
-//! IUIAutomationTreeWalker: GetParentElement(3), GetFirstChildElement(4),
-//! GetNextSiblingElement(6); IUIAutomationElement: GetCurrentPattern(16),
-//! CurrentControlType(21), CurrentName(23), CurrentAutomationId(29),
-//! CurrentBoundingRectangle(43); Invoke/Select/Toggle patterns: method(3).
-//! ExpandCollapse: Expand(3), Collapse(4), CurrentExpandCollapseState(5).
-//! RangeValue: SetValue(f64)(3), CurrentValue(4), CurrentIsReadOnly(5),
-//! CurrentMaximum(6), CurrentMinimum(7). TextPattern: DocumentRange(7);
-//! TextRange.GetText(maxLen, out BSTR)(12). Slot indices taken verbatim
-//! from the `windows` 0.61 generated `_Vtbl` structs.
-//! IIDs are the `define_interface!` GUIDs from the same source.
-//! Error text uses `crate::hr_text`, which replicates `windows::core::Error`'s
-//! Display (`"{message} (0x{HR:08X})"`) via the identical FormatMessage call.
-
 use crate::ELEMENT_CAP;
 use serde_json::{Map, Value};
 use std::ffi::c_void;
@@ -46,14 +18,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO,
 };
 
-/// Process-wide and never reset. Counts `walk_page` calls only; callers read deltas.
 pub static WALK_COUNT: AtomicU64 = AtomicU64::new(0);
-/// Process-wide and never reset. Counts `resolve_path_el` child visits only.
-/// These COM walks do not enter `walk_page` and are invisible to `WALK_COUNT`.
 pub static PATH_WALK_COUNT: AtomicU64 = AtomicU64::new(0);
 pub static WALK_NS: AtomicU64 = AtomicU64::new(0);
-/// Test seam: force the raw source so served-level golden output can be
-/// captured before and after the cached source is used.
 pub static FORCE_RAW_WALK: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -84,83 +51,50 @@ const IDX_PATTERN_FIRE: usize = 3;
 const IDX_VALUE_SET: usize = 3;
 const IDX_VALUE_CURRENT: usize = 4;
 const IDX_VALUE_IS_READONLY: usize = 5;
-/// TogglePattern: Toggle(3), CurrentToggleState(4), CachedToggleState(5).
 const IDX_TOGGLE_CURRENT_STATE: usize = 4;
-/// SelectionItemPattern: Select(3), AddToSelection(4), RemoveFromSelection(5),
-/// CurrentIsSelected(6), CurrentSelectionContainer(7). Slot 6, not 4.
 const IDX_SELECTION_IS_SELECTED: usize = 6;
-/// ExpandCollapse vtbl (see IID note): Expand(3), Collapse(4),
-/// CurrentExpandCollapseState(5).
 const IDX_EXPAND: usize = 3;
 const IDX_COLLAPSE: usize = 4;
 const IDX_CURRENT_EXPANDCOLLAPSE_STATE: usize = 5;
-/// RangeValue vtbl: SetValue(f64)(3), CurrentValue(4),
-/// CurrentIsReadOnly(5), CurrentMaximum(6), CurrentMinimum(7).
 const IDX_RANGE_SET_VALUE: usize = 3;
 const IDX_RANGE_VALUE: usize = 4;
 const IDX_RANGE_IS_READONLY: usize = 5;
 const IDX_RANGE_MAXIMUM: usize = 6;
 const IDX_RANGE_MINIMUM: usize = 7;
-/// TextPattern.DocumentRange is slot 7, NOT 3. TextRange.GetText is slot 12
-/// (_Vtbl: base + Clone(3), Compare(4), CompareEndpoints(5),
-/// ExpandToEnclosingUnit(6), FindAttribute(7), FindText(8),
-/// GetAttributeValue(9), GetBoundingRectangles(10), GetEnclosingElement(11),
-/// GetText(12)). Verified against windows 0.61 generated source.
 const IDX_TEXT_DOCUMENT_RANGE: usize = 7;
 const IDX_TEXTRANGE_GET_TEXT: usize = 12;
-/// ScrollPattern vtbl: Scroll(horizontalAmount, verticalAmount)(3),
-/// SetScrollPercent(4). Amounts are the i32 ScrollAmount enum.
 const IDX_SCROLL_SCROLL: usize = 3;
-/// ScrollAmount enum values (windows 0.61 generated source).
 const SCROLL_NO_AMOUNT: i32 = 2;
 const SCROLL_SMALL_DECREMENT: i32 = 1;
 const SCROLL_SMALL_INCREMENT: i32 = 4;
-/// IUIAutomationElement::CurrentIsEnabled dedicated getter (slot 28 in the
-/// windows 0.58 `IUIAutomationElement_Vtbl` above: base IUnknown(0,1,2) then
-/// SetFocus(3) through GetCurrentPattern(16), the cached variants, and the
-/// per-property getters up to CurrentIsEnabled(28)).
 const IDX_CURRENT_IS_ENABLED: usize = 28;
-/// IUIAutomation: CreateTreeWalker(13), CreateCacheRequest(20), CreateTrueCondition(21).
 const IDX_CREATE_TREE_WALKER: usize = 13;
 const IDX_CREATE_TRUE_CONDITION: usize = 21;
 const IDX_CREATE_CACHE_REQUEST: usize = 20;
 const IDX_GET_AUTO_SET_FOCUS: usize = 58;
 const IDX_SET_AUTO_SET_FOCUS: usize = 59;
-/// IUIAutomationCacheRequest: AddProperty(3), AddPattern(4), put_AutomationElementMode(11).
 const IDX_ADD_PROPERTY: usize = 3;
 const IDX_ADD_PATTERN: usize = 4;
 const IDX_SET_AUTOMATION_ELEMENT_MODE: usize = 11;
-/// IUIAutomationTreeWalker BuildCache variants: FirstChild(10), NextSibling(12).
 const IDX_FIRST_CHILD_BUILD_CACHE: usize = 10;
 const IDX_NEXT_SIBLING_BUILD_CACHE: usize = 12;
-/// IUIAutomationElement cached getters and GetCachedPattern(17).
 const IDX_GET_CACHED_PATTERN: usize = 17;
 const IDX_CACHED_CONTROL_TYPE: usize = 53;
 const IDX_CACHED_NAME: usize = 55;
 const IDX_CACHED_AUTOMATION_ID: usize = 61;
 const IDX_CACHED_BOUNDING_RECT: usize = 75;
-/// Current/CachedIsOffscreen slots (windows 0.58/0.62 generated vtbls,
-/// calibrated +2 over the base-collapsed field index like the slots above).
 const IDX_CURRENT_IS_OFFSCREEN: usize = 38;
 const IDX_CACHED_IS_OFFSCREEN: usize = 70;
-/// UIAutomation property IDs (windows 0.58 generated constants).
 const UIA_BOUNDING_RECTANGLE_PROPERTY_ID: i32 = 30001;
 const UIA_CONTROL_TYPE_PROPERTY_ID: i32 = 30003;
 const UIA_NAME_PROPERTY_ID: i32 = 30005;
 const UIA_IS_ENABLED_PROPERTY_ID: i32 = 30010;
 const UIA_AUTOMATION_ID_PROPERTY_ID: i32 = 30011;
 const UIA_IS_OFFSCREEN_PROPERTY_ID: i32 = 30022;
-/// AutomationElementMode_Full: cache full elements, not IDs only.
 const AUTOMATION_ELEMENT_MODE_FULL: i32 = 1;
 
-/// Owning COM interface pointer: AddRef on clone, Release on drop.
-/// Mirrors `windows::core::Interface` ownership exactly (every successful
-/// out-param carries one ref; every clone AddRefs).
 struct Iface(*mut c_void);
 
-/// Adopt one owned ref; a null out-param is a failure even when the
-/// HRESULT says otherwise (the `windows` build mapped null through
-/// `Type::from_abi` to Err the same way).
 fn adopt_out(out: *mut c_void, hr: HRESULT) -> Result<Iface, HRESULT> {
     if hr == 0 && !out.is_null() {
         Ok(Iface(out))
@@ -170,7 +104,6 @@ fn adopt_out(out: *mut c_void, hr: HRESULT) -> Result<Iface, HRESULT> {
 }
 
 impl Iface {
-    /// Adopt one owned ref; null if the call failed.
     unsafe fn adopt(p: *mut c_void) -> Option<Self> {
         if p.is_null() {
             None
@@ -216,11 +149,6 @@ impl Drop for Iface {
     }
 }
 
-/// Initialise this thread's COM apartment `COINIT_MULTITHREADED`. UIA objects
-/// are free-threaded (CUIAutomation is `ThreadingModel=Both`), so every entry
-/// point below may create, use and release them on any MTA thread, including
-/// the bounded helper thread `crate::deadline` runs on. No interface is cached
-/// across calls, so nothing is ever shared between threads.
 pub(crate) fn ensure_com() {
     unsafe {
         CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32);
@@ -287,7 +215,6 @@ fn disable_auto_set_focus(auto: &Iface) -> Result<(), String> {
     Ok(())
 }
 
-/// Import-check analogue of puppet.py `_uia_available` (no window touched).
 pub fn uia_available() -> bool {
     automation().is_ok()
 }
@@ -412,11 +339,6 @@ fn fire_pattern(pat: &Iface) -> HRESULT {
     }
 }
 
-/// Two-argument vtable call mirroring `fire_pattern`: ValuePattern.SetValue
-/// lives at the same slot 3 but takes a BSTR (IUIAutomationValuePattern_Vtbl:
-/// base IUnknown + SetValue(3), CurrentValue(4), CurrentIsReadOnly(5) per the
-/// windows 0.58 generated vtbl). Allocates with SysAllocStringLen so empty
-/// clears via a null BSTR; frees with SysFreeString like BSTR.
 fn value_set(pat: &Iface, text: &str) -> HRESULT {
     unsafe {
         type SetV = unsafe extern "system" fn(*mut c_void, *const u16) -> HRESULT;
@@ -428,7 +350,7 @@ fn value_set(pat: &Iface, text: &str) -> HRESULT {
             SysAllocStringLen(wide.as_ptr(), wide.len() as u32)
         };
         if !wide.is_empty() && bstr.is_null() {
-            return -2147024882; // E_OUTOFMEMORY
+            return -2147024882;
         }
         let hr = f(pat.0, bstr);
         if !bstr.is_null() {
@@ -451,9 +373,6 @@ fn value_is_readonly(pat: &Iface) -> Option<bool> {
     }
 }
 
-/// ValuePattern.CurrentValue(4) as a String. The out BSTR is length-prefixed
-/// (u32 byte count before the pointer); read that prefix instead of importing
-/// SysStringLen. Always SysFreeString'd, including the empty string.
 fn value_current(pat: &Iface) -> Result<String, HRESULT> {
     unsafe {
         type Gcv = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
@@ -474,8 +393,6 @@ fn value_current(pat: &Iface) -> Result<String, HRESULT> {
     }
 }
 
-/// TogglePattern.CurrentToggleState(4) as the raw i32 (windows 0.61 enum:
-/// Indeterminate=0, On=1, Off=2).
 fn toggle_state_raw(pat: &Iface) -> Result<i32, HRESULT> {
     unsafe {
         type Gts = unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT;
@@ -490,7 +407,6 @@ fn toggle_state_raw(pat: &Iface) -> Result<i32, HRESULT> {
     }
 }
 
-/// SelectionItemPattern.CurrentIsSelected(6) as a bool.
 fn selection_is_selected(pat: &Iface) -> Result<bool, HRESULT> {
     unsafe {
         type Gis = unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT;
@@ -505,8 +421,6 @@ fn selection_is_selected(pat: &Iface) -> Result<bool, HRESULT> {
     }
 }
 
-/// ExpandCollapse actuation: Expand(3) or Collapse(4). Mirrors
-/// `fire_pattern`.
 fn expand_fire(pat: &Iface, expand: bool) -> HRESULT {
     unsafe {
         type Fire = unsafe extern "system" fn(*mut c_void) -> HRESULT;
@@ -515,8 +429,6 @@ fn expand_fire(pat: &Iface, expand: bool) -> HRESULT {
     }
 }
 
-/// CurrentExpandCollapseState(5) as the raw i32. windows 0.61 enum:
-/// Collapsed=0, Expanded=1, PartiallyExpanded=2, LeafNode=3.
 fn expand_state_raw(pat: &Iface) -> Result<i32, HRESULT> {
     unsafe {
         type Ges = unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT;
@@ -531,9 +443,6 @@ fn expand_state_raw(pat: &Iface) -> Result<i32, HRESULT> {
     }
 }
 
-/// Pure ScrollPattern direction: amount sign selects a small increment or
-/// decrement on the requested axis, NoAmount on the other. Only the sign
-/// matters (a scroll step, not a distance); axis must be v|h.
 pub fn scroll_pattern_args(axis: &str, amt: i64) -> Result<(i32, i32), String> {
     let step = match amt.cmp(&0) {
         std::cmp::Ordering::Greater => SCROLL_SMALL_INCREMENT,
@@ -555,7 +464,6 @@ fn scroll_fire(pat: &Iface, h: i32, v: i32) -> HRESULT {
     }
 }
 
-/// Human name for an ExpandCollapseState value (windows 0.61 numbering).
 pub fn expand_state_name(state: i32) -> &'static str {
     match state {
         0 => "Collapsed",
@@ -566,7 +474,6 @@ pub fn expand_state_name(state: i32) -> &'static str {
     }
 }
 
-/// RangeValue.SetValue(f64) at slot 3.
 fn range_set(pat: &Iface, value: f64) -> HRESULT {
     unsafe {
         type SetV = unsafe extern "system" fn(*mut c_void, f64) -> HRESULT;
@@ -575,8 +482,6 @@ fn range_set(pat: &Iface, value: f64) -> HRESULT {
     }
 }
 
-/// RangeValue scalar getter (CurrentValue(4), CurrentMaximum(6),
-/// CurrentMinimum(7)) or read-only flag (CurrentIsReadOnly(5)).
 fn range_f64(pat: &Iface, index: usize) -> Result<f64, HRESULT> {
     unsafe {
         type G = unsafe extern "system" fn(*mut c_void, *mut f64) -> HRESULT;
@@ -604,8 +509,6 @@ fn range_is_readonly(pat: &Iface) -> Option<bool> {
     }
 }
 
-/// Pure RangeValue argument check: numeric, finite, within [min, max].
-/// Typed errors name the bound, mirroring the scroll clamp style.
 pub fn parse_range_value(text: &str, min: f64, max: f64) -> Result<f64, String> {
     let t = text.trim();
     let v: f64 = t.parse().map_err(|_| {
@@ -629,7 +532,6 @@ pub fn parse_range_value(text: &str, min: f64, max: f64) -> Result<f64, String> 
     Ok(v)
 }
 
-/// TextPattern.DocumentRange(7): the whole-document text range.
 fn text_document_range(pat: &Iface) -> Result<Iface, HRESULT> {
     unsafe {
         type Dr = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
@@ -640,9 +542,6 @@ fn text_document_range(pat: &Iface) -> Result<Iface, HRESULT> {
     }
 }
 
-/// TextRange.GetText(-1): the full range text. The out BSTR is length-
-/// prefixed (u32 byte count before the pointer); read the prefix instead
-/// of SysStringLen so no extra import is needed. Always SysFreeString'd.
 fn text_range_get_text(range: &Iface) -> Result<String, HRESULT> {
     unsafe {
         type Gt = unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> HRESULT;
@@ -710,9 +609,6 @@ fn control_type_name(ct: i32) -> Option<&'static str> {
     })
 }
 
-/// Raw-view children in walker order (puppet.py `Control.GetChildren`:
-/// `GetFirstChildControl` + `GetNextSiblingControl` loop). Any COM failure
-/// ends the level, mirroring the walk's `try/except: return`.
 fn raw_children(walker: &Iface, el: &Iface) -> Vec<Iface> {
     let mut out = Vec::new();
     let first = match walker_child(walker, IDX_FIRST_CHILD, el) {
@@ -890,9 +786,6 @@ fn source_is_offscreen(source: &Source, el: &Iface) -> Option<bool> {
     }
 }
 
-/// Walk offscreen flag: the UIA IsOffscreen property when readable
-/// (scrolled-out, virtualized and cloaked controls with a positive rect
-/// still report true), else the rect-area fallback.
 pub(crate) fn offscreen_flag(prop: Option<bool>, rect: [i64; 4]) -> bool {
     prop.unwrap_or(rect[2] <= 0 || rect[3] <= 0)
 }
@@ -941,18 +834,9 @@ struct Walk<'a> {
     win: i64,
     source: Source<'a>,
     max_depth: i64,
-    /// Raw child nodes actually visited, including ones with no accepted
-    /// control. Reported with an empty result so "no controls" carries the
-    /// depth and count the walk really tried instead of a bare empty list.
     visited: usize,
 }
 
-/// Page policy for the element walk: skip the first `offset` accepted
-/// entries, collect at most `cap`, and report whether more accepted entries
-/// remain past the returned page (`next_offset`). Pure query policy over an
-/// accepted/not-accepted stream ÔÇö no COM, unit-tested without a window.
-/// Shared by the UIA walk and the Win32 fallback so pagination means the
-/// same on both backends.
 pub(crate) struct Pager {
     pub(crate) offset: usize,
     pub(crate) cap: usize,
@@ -981,9 +865,6 @@ impl Pager {
         }
     }
 
-    /// One accepted/non-accepted visit in walk order. `Collect` means build
-    /// and store the entry; `Skip` means keep walking (children still count,
-    /// pre-order); `Stop` means more remain ÔÇö unwind everything.
     pub(crate) fn observe(&mut self, accepted: bool) -> PageAction {
         if !accepted || self.finished {
             return PageAction::Skip;
@@ -1004,9 +885,6 @@ impl Pager {
         PageAction::Stop
     }
 
-    /// Offset of the next page when more accepted entries remain past the
-    /// returned one, else null. Only `Some` once the walk observed an
-    /// accepted entry past the full page.
     pub(crate) fn next_offset(&self) -> Option<usize> {
         if self.finished {
             Some(self.offset + self.collected)
@@ -1102,21 +980,10 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// One page of the UIA walk: entries, legacy truncated flag, depth-capped
-/// flag, and the next-page offset (Some only when more accepted entries
-/// remain past the returned page).
 type UiaPage = (Vec<Map<String, Value>>, bool, bool, Option<usize>);
 
-/// Full walk result including the raw nodes visited (for empty-result proof).
 type WalkPage = (Vec<Map<String, Value>>, usize, bool, bool, Option<usize>);
 
-/// Depth-first UIA walk of hwnd's subtree (puppet.py:1097-1201).
-/// Returns (entries, truncated, depth_capped, next_offset); raises (Err)
-/// when UIA is unusable, with the `UIA ControlFromHandle failed:` prefix.
-/// `max_depth` bounds recursion (the applied depth limit, reported back as
-/// `depth_limit`); `offset` skips that many accepted entries for paging.
-/// `next_offset` is Some(offset + returned) only when more accepted entries
-/// remain past the returned 200-entry page.
 pub fn uia_element_list(hwnd: HWND, max_depth: i64, offset: usize) -> Result<UiaPage, String> {
     let h = hwnd as i64;
     crate::deadline::bound(
@@ -1130,12 +997,8 @@ pub fn uia_element_list(hwnd: HWND, max_depth: i64, offset: usize) -> Result<Uia
     )?
 }
 
-/// One uncapped walk: accepted entries, truncated flag, depth-capped flag.
 pub type ElementWalk = (Vec<Map<String, Value>>, bool, bool);
 
-/// Whole tree in one pass, uncapped: accepted entries, truncated and
-/// depth-capped flags. Filtered discovery pages this result in memory rather
-/// than re-walking the tree for every 200-entry page.
 pub fn uia_element_walk_all(hwnd: HWND, max_depth: i64) -> Result<ElementWalk, String> {
     let h = hwnd as i64;
     crate::deadline::bound(
@@ -1149,10 +1012,6 @@ pub fn uia_element_walk_all(hwnd: HWND, max_depth: i64) -> Result<ElementWalk, S
     )?
 }
 
-/// Bounded structural probe: the number of raw child nodes actually visited
-/// and the depth limit applied, with no accepted-control filter. Used to
-/// report depth/count behind an empty UIA result honestly instead of guessing.
-/// Same COM, same depth bound and same deadline family as the element walk.
 pub fn uia_walk_probe(hwnd: HWND, max_depth: i64) -> Result<(usize, i64), String> {
     let h = hwnd as i64;
     crate::deadline::bound(crate::deadline::Family::Uia, "uia_walk_probe", move || {
@@ -1244,12 +1103,6 @@ fn walk_page(hwnd: HWND, max_depth: i64, offset: usize, cap: usize) -> Result<Wa
     Ok(page)
 }
 
-/// UIA CurrentIsEnabled for the control at `path` (slot 28, same vtbl
-/// provenance as above). Read-only: never activates or focuses. Err on any
-/// COM failure; the caller treats that as transient and keeps polling.
-/// Bounded like every other UIA entry point: a provider that never answers
-/// its `IsEnabled` read returns the typed `uia_timeout` instead of wedging
-/// the worker (the poll loop calls this many times).
 pub fn uia_is_enabled(hwnd: HWND, path: &str) -> Result<bool, String> {
     let (h, p) = (hwnd as i64, path.to_string());
     crate::deadline::bound(crate::deadline::Family::Uia, "uia_is_enabled", move || {
@@ -1276,10 +1129,6 @@ fn uia_is_enabled_inner(hwnd: HWND, path: &str) -> Result<bool, String> {
     }
 }
 
-/// Parsed checks for assert_layout (the desktop mirror of the browser
-/// geometry vocabulary). `exists` defaults to true and is always emitted;
-/// every other check is emitted only when the caller names it. Pure input
-/// policy over JSON: no COM, unit-tested without a window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutBox {
     pub x: Option<f64>,
@@ -1312,10 +1161,6 @@ impl Default for LayoutChecks {
     }
 }
 
-/// One assert_layout target: an element selector in the desktop_do
-/// grammar (name:/auto_id:/path:/ref:/key:, bare = name:), an optional
-/// index for an ambiguous selector, and an optional expect_fp
-/// fingerprint from a prior elements snapshot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutTarget {
     pub selector: String,
@@ -1327,8 +1172,6 @@ fn layout_bad(arg: &str, msg: String) -> (String, String) {
     (arg.to_string(), msg)
 }
 
-/// Parse the checks object. Err is (arg, message) for the typed
-/// invalid_args reply; unknown keys refuse by name.
 pub fn parse_layout_checks(v: Option<&Value>) -> Result<LayoutChecks, (String, String)> {
     let mut c = LayoutChecks::default();
     let Some(v) = v.filter(|v| !v.is_null()) else {
@@ -1423,8 +1266,6 @@ pub fn parse_layout_checks(v: Option<&Value>) -> Result<LayoutChecks, (String, S
     Ok(c)
 }
 
-/// Parse the targets array: strings, or objects
-/// {selector|element, expect_fp?, index?}. Err is (arg, message).
 pub fn parse_layout_targets(v: &Value) -> Result<Vec<LayoutTarget>, (String, String)> {
     let Some(arr) = v.as_array() else {
         return Err(layout_bad(
@@ -1542,9 +1383,6 @@ fn layout_candidate(e: &Map<String, Value>) -> Map<String, Value> {
     m
 }
 
-/// The snapshot-local collision rule from desktop_do, as refusal text:
-/// when the chosen entry's fingerprint repeats in this walk, a positional
-/// selector cannot name one control.
 fn layout_collision(
     entries: &[Map<String, Value>],
     selector: &str,
@@ -1566,7 +1404,6 @@ fn layout_collision(
     ))
 }
 
-/// Outcome of resolving one selector against one walk.
 #[derive(Clone, Debug)]
 pub enum LayoutResolve {
     Found(usize),
@@ -1575,8 +1412,6 @@ pub enum LayoutResolve {
     Refused(String),
 }
 
-/// Resolve one selector over entries with the desktop_do grammar and
-/// precedence. Pure: the same walk the verdict reads.
 pub fn resolve_layout_entry(
     entries: &[Map<String, Value>],
     selector: &str,
@@ -1715,9 +1550,6 @@ pub fn resolve_layout_entry(
     LayoutResolve::Found(chosen)
 }
 
-/// Verdict outcome: either the boolean verdict with per-check detail, or the
-/// first typed refusal (stale_ref / ambiguous / refused selector), which
-/// the caller returns as a tool error instead of a verdict.
 #[derive(Clone, Debug)]
 pub enum LayoutOutcome {
     Verdict {
@@ -1766,10 +1598,6 @@ fn rects_overlap(a: [i64; 4], b: [i64; 4]) -> bool {
         && b[1] < a[1].saturating_add(a[3])
 }
 
-/// Evaluate every check over one fresh walk. window_rect is the locked
-/// window as [x,y,w,h] screen pixels; an entry's enabled field (bool or
-/// null, absent = unreadable) is read as-is, never guessed. Pure geometry:
-/// no COM beyond the caller's walk.
 pub fn evaluate_layout(
     entries: &[Map<String, Value>],
     targets: &[LayoutTarget],
@@ -1977,9 +1805,6 @@ pub fn evaluate_layout(
     }
 }
 
-/// The fresh whole-tree walk assert_layout reads: the uncapped UIA walk,
-/// or the Win32 fallback element_model serves when UIA yields nothing.
-/// Returns entries, backend, truncated and depth-capped as reported.
 pub fn layout_walk(hwnd: HWND, max_depth: i64) -> (Vec<Map<String, Value>>, String, bool, bool) {
     let m = crate::shot::cached_model(hwnd, max_depth);
     let dcapped = m
@@ -1990,10 +1815,6 @@ pub fn layout_walk(hwnd: HWND, max_depth: i64) -> (Vec<Map<String, Value>>, Stri
     (m.entries.clone(), m.backend.clone(), m.truncated, dcapped)
 }
 
-/// Shared path-walk resolver: follow `path` (`"0.1.2"`) from `el` through
-/// the raw-view walker, transferring the chosen child's ref at each level.
-/// Err carries the already-formatted resolve message (`UIA resolve failed:`
-/// or the `went stale` form) so both activation and set_value stay closed.
 fn resolve_path_el(walker: &Iface, mut el: Iface, path: &str) -> Result<Iface, String> {
     if !path.is_empty() {
         for seg in path.split('.') {
@@ -2017,10 +1838,6 @@ fn resolve_path_el(walker: &Iface, mut el: Iface, path: &str) -> Result<Iface, S
     Ok(el)
 }
 
-/// Fire Invoke/SelectionItem/Toggle on the UIA element at path
-/// (puppet.py:1391-1439). No mouse, no focus change.
-/// `unconfirmed: activation needs owner permission` - implemented but never
-/// exercised by the headless parity harness.
 pub fn uia_activate(hwnd: i64, path: &str) -> (bool, String, Option<String>) {
     let p = path.to_string();
     match crate::deadline::bound(crate::deadline::Family::Uia, "uia_activate", move || {
@@ -2165,12 +1982,6 @@ fn uia_activate_inner(hwnd: i64, path: &str) -> (bool, String, Option<String>) {
     )
 }
 
-/// Expand or collapse the UIA element at `path` via ExpandCollapse.
-/// Only that pattern is tried: a SplitButton supports both Invoke and
-/// ExpandCollapse, and a state request must never blindly fire Invoke
-/// (which could open a menu instead of collapsing it). `unconfirmed:
-/// activation needs owner permission` ÔÇö implemented but never exercised
-/// by the headless parity harness.
 pub fn uia_expand_collapse(hwnd: i64, path: &str, expand: bool) -> (bool, String, Option<String>) {
     let p = path.to_string();
     match crate::deadline::bound(
@@ -2262,8 +2073,6 @@ fn uia_expand_collapse_inner(
     }
 }
 
-/// Read CurrentExpandCollapseState for the UIA element at `path`.
-/// Read-only (no focus/input); Err on any COM failure.
 pub fn uia_expand_state(hwnd: i64, path: &str) -> Result<i32, String> {
     let p = path.to_string();
     crate::deadline::bound(
@@ -2288,9 +2097,6 @@ fn uia_expand_state_inner(hwnd: i64, path: &str) -> Result<i32, String> {
         .map_err(|hr| format!("uia-expand state read failed: {}", crate::hr_text(hr)))
 }
 
-/// Read ValuePattern.CurrentValue for the UIA element at `path`.
-/// Read-only (no focus/input); Err on any COM failure or missing pattern.
-/// D3: this is the honest readback after a set_value/type act.
 pub fn uia_value(hwnd: i64, path: &str) -> Result<String, String> {
     let p = path.to_string();
     crate::deadline::bound(crate::deadline::Family::Uia, "uia_value", move || {
@@ -2312,8 +2118,6 @@ fn uia_value_inner(hwnd: i64, path: &str) -> Result<String, String> {
     value_current(&pat).map_err(|hr| format!("uia-value read failed: {}", crate::hr_text(hr)))
 }
 
-/// Read TogglePattern.CurrentToggleState for the UIA element at `path`.
-/// Read-only; Err when the control exposes no TogglePattern.
 pub fn uia_toggle_state(hwnd: i64, path: &str) -> Result<i32, String> {
     let p = path.to_string();
     crate::deadline::bound(
@@ -2338,8 +2142,6 @@ fn uia_toggle_state_inner(hwnd: i64, path: &str) -> Result<i32, String> {
         .map_err(|hr| format!("uia-toggle state read failed: {}", crate::hr_text(hr)))
 }
 
-/// Read SelectionItemPattern.CurrentIsSelected for the UIA element at `path`.
-/// Read-only; Err when the control exposes no SelectionItemPattern.
 pub fn uia_is_selected(hwnd: i64, path: &str) -> Result<bool, String> {
     let p = path.to_string();
     crate::deadline::bound(crate::deadline::Family::Uia, "uia_is_selected", move || {
@@ -2362,8 +2164,6 @@ fn uia_is_selected_inner(hwnd: i64, path: &str) -> Result<bool, String> {
         .map_err(|hr| format!("uia-select state read failed: {}", crate::hr_text(hr)))
 }
 
-/// Read RangeValue.CurrentValue for the UIA element at `path`.
-/// Read-only (no focus/input); Err on any COM failure or missing pattern.
 pub fn uia_range_value(hwnd: i64, path: &str) -> Result<f64, String> {
     let p = path.to_string();
     crate::deadline::bound(crate::deadline::Family::Uia, "uia_range_value", move || {
@@ -2386,10 +2186,6 @@ fn uia_range_value_inner(hwnd: i64, path: &str) -> Result<f64, String> {
         .map_err(|hr| format!("uia-set-value value read failed: {}", crate::hr_text(hr)))
 }
 
-/// Scroll a UIA element via ScrollPattern.Scroll(horizontal, vertical).
-/// Read-only in the input sense (no mouse, no focus change). `unconfirmed:
-/// activation needs owner permission` ÔÇö implemented for live use, never
-/// exercised by the headless parity harness.
 pub fn uia_scroll(hwnd: i64, path: &str, h: i32, v: i32) -> (bool, String, Option<String>) {
     let p = path.to_string();
     match crate::deadline::bound(crate::deadline::Family::Uia, "uia_scroll", move || {
@@ -2474,9 +2270,6 @@ fn uia_scroll_inner(hwnd: i64, path: &str, h: i32, v: i32) -> (bool, String, Opt
     }
 }
 
-/// Read the full TextPattern document text for the UIA element at `path`.
-/// Read-only (no focus/input); Err when the pattern is missing or the
-/// read fails. Callers cap the length (see `shot::cap_text`).
 pub fn uia_element_text(hwnd: i64, path: &str) -> Result<String, String> {
     let p = path.to_string();
     crate::deadline::bound(
@@ -2502,11 +2295,6 @@ fn uia_element_text_inner(hwnd: i64, path: &str) -> Result<String, String> {
     text_range_get_text(&range)
         .map_err(|hr| format!("uia text read failed: {}", crate::hr_text(hr)))
 }
-/// Identity captured from a burst walk entry, re-verified on the single
-/// element instance the write resolves: role/name/auto_id/invokable (the fp
-/// inputs), bounding rect and path. A sibling inserted between the walk and
-/// the write shifts the path index; the re-verification names the mismatch
-/// typed instead of writing the wrong control.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExpectedElement {
     pub role: String,
@@ -2625,10 +2413,6 @@ fn in_tree(top: i64, h: i64) -> bool {
     unsafe { IsWindow(top as HWND) != 0 && IsChild(top as HWND, h as HWND) != 0 }
 }
 
-/// A write-window-attributable focus move: the foreground entered the target
-/// tree, or keyboard focus inside the target tree changed while the target
-/// tree held the foreground (the owner's caret lives there). An inactive
-/// target thread's internal focus is not the owner's keyboard focus.
 fn focus_moved(before: &FocusSnap, after: &FocusSnap, target: i64) -> bool {
     let fg_stole = after.foreground != before.foreground && in_tree(target, after.foreground);
     let fg_held = in_tree(target, before.foreground) || in_tree(target, after.foreground);
@@ -2691,10 +2475,6 @@ fn post_write_gate_text(
     }
 }
 
-/// RangeValue fallback for `uia_set_value`: numeric controls (sliders)
-/// expose RangeValue instead of ValuePattern. Parses `text` as f64,
-/// honors read-only and [min, max]; every failure is a typed error.
-/// Via stays `uia-set-value` like the Value path.
 fn classify_no_setter(has_text_pattern: bool) -> crate::gate::SetterPattern {
     if has_text_pattern {
         crate::gate::SetterPattern::TextOnly
@@ -3024,8 +2804,6 @@ fn uia_set_value_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// Drive a pager through an accepted-run with holes (unaccepted visits
-    /// interleaved, as anonymous layout nodes appear in a real walk).
     fn run(pager: &mut Pager, pattern: &[bool]) -> Vec<PageAction> {
         pattern.iter().map(|&a| pager.observe(a)).collect()
     }

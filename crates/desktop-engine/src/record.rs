@@ -1,22 +1,3 @@
-//! `desktop_record`: bounded, background-safe MJPEG AVI recording of ONE
-//! targeted window.
-//!
-//! Every frame rides the screenshot window path (`capture_window` +
-//! `finalize` with `fmt:"jpeg"`): no activation, no pointer write, no
-//! clipboard access. The container is the shared `mjpeg_avi` writer used by
-//! `browser_trace`, so both tools emit the same RIFF/`hdrl`/`movi`/`idx1`
-//! bytes.
-//!
-//! Slots are paced from a monotonic clock. A capture that runs past its slot
-//! makes later slots late; each late slot is dropped and, once a frame
-//! exists, the previous JPEG is written again so the constant-rate AVI keeps
-//! the requested duration. `droppedFrames` counts dropped slots,
-//! `capturedFrames` counts fresh captures and `frames` counts every chunk
-//! written, repeats included. If the very first slot overruns there is no
-//! frame to repeat: it is counted without padding. A partial recording is
-//! never silent: the AVI holds the frames that landed and the typed result
-//! names that count.
-
 use crate::shot::capture_window;
 use mjpeg_avi::jpeg_dimensions;
 use serde_json::{json, Map, Value};
@@ -37,13 +18,8 @@ const DEFAULT_MAX_PX: i64 = 960;
 const MIN_MAX_PX: i64 = 160;
 const MAX_MAX_PX: i64 = 1280;
 const DEFAULT_QUALITY: i64 = 75;
-/// A timer wake a few ms late still belongs to the slot it was scheduled for;
-/// later arrivals are genuinely missed slots.
 const LATE_TOLERANCE: Duration = Duration::from_millis(2);
 
-/// Parsed and bounded arguments. Out-of-range numerics are clamped and
-/// reported in `warnings`; `out` failures are typed `invalid_args` before any
-/// window is touched.
 #[derive(Debug)]
 pub(crate) struct Args {
     pub target: Value,
@@ -97,8 +73,6 @@ fn clamp_arg(
     Ok(applied)
 }
 
-/// Validate everything before a capture starts. An `out` that exists, is
-/// relative, has the wrong extension or has no parent is refused here.
 pub(crate) fn parse(args: &Map<String, Value>) -> Result<Args, Value> {
     let mut extra = Vec::new();
     crate::check_no_extra(
@@ -220,9 +194,6 @@ pub(crate) fn parse(args: &Map<String, Value>) -> Result<Args, Value> {
     })
 }
 
-/// The same three process-global invariants the screenshot tool measures:
-/// foreground, pointer position and clipboard sequence number, sampled on
-/// entry and again on the way out (success or typed failure).
 struct Witness {
     fg: i64,
     cursor: Option<(i64, i64)>,
@@ -297,9 +268,6 @@ fn code_of(text: &str) -> &str {
     }
 }
 
-/// Clock seam for the pacing logic. The production clock sleeps for real;
-/// the test clock advances virtual time, so an overrunning capture can be
-/// replayed exactly without waiting on wall time.
 trait Clock {
     fn now(&self) -> Instant;
     fn sleep(&self, d: Duration);
@@ -316,15 +284,12 @@ impl Clock for SystemClock {
     }
 }
 
-/// What one scheduled slot did. A captured slot carries its JPEG so the
-/// pacing loop owns both fresh frames and repeats in write order.
 enum Capture {
     Captured(Vec<u8>),
     Gone(String),
     Unavailable(String),
 }
 
-/// How the bounded loop stopped.
 #[derive(Debug, PartialEq, Eq)]
 enum End {
     Duration,
@@ -340,14 +305,6 @@ struct Pacing {
     end: End,
 }
 
-/// Pace one slot per `interval` until `duration` elapses. A slot already in
-/// the past when it comes up is dropped (that is the overrun case); a slot
-/// only a couple of ms late is still captured. Once a frame exists a dropped
-/// slot writes the previous JPEG again, so the constant-rate file keeps its
-/// real-time length; before the first frame there is nothing honest to
-/// repeat, so the slot is only counted. `frames` receives fresh captures and
-/// repeats in write order; `capture` gets the frame's monotonic timestamp in
-/// ms relative to the recording start.
 fn run_pacing<C: Clock, F>(
     clock: &C,
     duration: Duration,
@@ -366,8 +323,6 @@ where
     let mut first_ts_ms = 0u64;
     let mut last_ts_ms = 0u64;
     loop {
-        // Find the next due slot. Every slot whose target time has passed by
-        // more than the timer tolerance is a missed slot, not a late capture.
         loop {
             let now = clock.now();
             if now >= deadline {
@@ -445,8 +400,6 @@ where
     }
 }
 
-/// Result fields shared by a complete recording and a partial one. A partial
-/// file is reported with the same facts plus `ok:false`, `code` and `error`.
 #[allow(clippy::too_many_arguments)]
 fn record_fields(
     path: &Path,
@@ -495,20 +448,11 @@ fn record_fields(
     m
 }
 
-/// Reply builders. Each returns the exact structured payload that becomes
-/// `structuredContent` - the value a strict client validates against the
-/// closed TOOL_RECORD.outputSchema. Keeping assembly here, rather than inline
-/// in the dispatch loop, lets the schema-containment test build every real
-/// path with the same code production uses.
-/// A complete recording: base fields and measured invariants, no error
-/// fields at all.
 fn success_reply(mut payload: Map<String, Value>, witness: Witness, target: i64) -> Value {
     witness.finish(target, &mut payload);
     Value::Object(payload)
 }
 
-/// A typed failure that still carries the base fields and `framesWritten`:
-/// a partial recording with frames already on disk, or a failed AVI write.
 fn typed_reply(
     mut payload: Map<String, Value>,
     witness: Witness,
@@ -525,8 +469,6 @@ fn typed_reply(
     error_payload(payload, code, error)
 }
 
-/// No frame was captured, so no AVI exists. Drop `path` instead of naming a
-/// file that was never written, and report `framesWritten: 0`.
 fn no_frame_reply(
     mut payload: Map<String, Value>,
     witness: Witness,
@@ -539,9 +481,6 @@ fn no_frame_reply(
     error_payload(payload, "capture_unavailable", error)
 }
 
-/// A target selector or lock refusal: the typed target payload plus the
-/// measured invariants. `candidates` rides along when the target was
-/// ambiguous.
 fn target_reply(
     mut payload: Map<String, Value>,
     witness: Witness,
@@ -552,8 +491,6 @@ fn target_reply(
     Value::Object(payload)
 }
 
-/// Dispatch from `serve::tools_call`. The response is the same MCP envelope
-/// the other desktop tools emit; `structuredContent` carries the typed result.
 pub(crate) fn dispatch_record(args: &Map<String, Value>) -> String {
     let cfg = match parse(args) {
         Ok(c) => c,
@@ -696,9 +633,6 @@ mod tests {
         }
     }
 
-    /// A clock whose first read is the recording start and whose later reads
-    /// are one slot late. It replays an overrun that happens before the first
-    /// frame exists, without waiting on wall time.
     struct LateFirstClock {
         now: RefCell<Instant>,
         reads: Cell<u32>,
@@ -779,9 +713,6 @@ mod tests {
     #[test]
     fn pacing_skips_overrun_slots_and_counts_dropped_frames() {
         let clock = TestClock::new();
-        // Each capture takes 600 ms with a 250 ms interval: after the first
-        // frame the 250 and 500 ms slots have already passed. They must be
-        // counted as drops, not replaced by a "10 fps" lie.
         let mut stamps = Vec::new();
         let mut frames = Vec::new();
         let p = run_pacing(
@@ -822,8 +753,6 @@ mod tests {
             |ts| {
                 stamps.push(ts);
                 if stamps.len() == 2 {
-                    // This capture overruns its 150 ms slot by 10 ms: the next
-                    // slot's target (300 ms) is already in the past.
                     clock.sleep(Duration::from_millis(160));
                 }
                 Capture::Captured(vec![0xFF, 0xD8, stamps.len() as u8])
@@ -962,7 +891,6 @@ mod tests {
         assert!(required.iter().any(|v| v == "target"));
         assert!(required.iter().any(|v| v == "out"));
         let desc = tool["description"].as_str().expect("description");
-        // Caps, no-steal invariants and partial-file reporting stay load-bearing.
         for phrase in [
             "window",
             "250",
@@ -978,7 +906,6 @@ mod tests {
             "quality",
             "droppedFrames",
             "frames already written",
-            // Real overrun mechanism, not a hidden-fps claim.
             "previous JPEG is written again",
             "constant-rate",
             "capturedFrames",
@@ -986,8 +913,6 @@ mod tests {
         ] {
             assert!(desc.contains(phrase), "description must name {phrase}");
         }
-        // The retired claim said overruns were "never hidden" by the requested
-        // fps; it must not creep back into the published contract.
         assert!(
             !desc.contains("never hidden"),
             "description must not claim overruns are never hidden"
@@ -1051,11 +976,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).expect("scratch cleanup");
     }
 
-    /// A strict client validates `structuredContent` against the closed
-    /// outputSchema. Build each reply path with the very builders dispatch
-    /// uses, then assert set containment both ways: every emitted key is
-    /// declared, and every required key is emitted. No hand-maintained key
-    /// list to drift when a builder starts emitting something new.
     #[test]
     fn every_reply_path_emits_only_schema_declared_keys() {
         let tool: Value =
@@ -1142,7 +1062,6 @@ mod tests {
             common.expect("at least one reply path"),
             "required must be exactly the keys every path emits"
         );
-        // The no-frame path must not advertise a file that was never written.
         let no_frame = &replies[2].1;
         assert!(!no_frame.as_object().expect("object").contains_key("path"));
         assert_eq!(no_frame["framesWritten"], 0);

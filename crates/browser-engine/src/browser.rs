@@ -25,42 +25,22 @@ type WsStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 type WsSink = futures_util::stream::SplitSink<WsStream, Message>;
 type WsReader = futures_util::stream::SplitStream<WsStream>;
 
-/// Ceiling for ONE incoming CDP frame/message. CDP replies are not chat
-/// messages: `Accessibility.getFullAXTree` answers a large page in a single
-/// frame (measured on chrome-headless-shell 155: 33,622,919 bytes for 20 000
-/// list items, ~67 MB for 40 000), and a full-page screenshot's base64 rides
-/// the same socket. tungstenite's defaults (16 MiB frame, 64 MiB message)
-/// reject such a reply with `Capacity(MessageTooLong)`, tokio-tungstenite
-/// fuses the stream on ANY error, and the reader's exit then reports a live
-/// engine as dead - so the recovery path reaps a healthy browser because a
-/// legitimately large response arrived. The value below is a memory backstop
-/// for a process this crate spawned itself, not a protocol rule.
 const CDP_MAX_PAYLOAD: usize = 512 << 20;
 
-/// The one WebSocket configuration every CDP connection uses (owned engine
-/// and `GLADIUS_CDP_URL` attach alike): the defaults are too small for CDP.
 fn cdp_ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
     tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(CDP_MAX_PAYLOAD))
         .max_frame_size(Some(CDP_MAX_PAYLOAD))
 }
 
-/// A JS dialog the page opened (`alert` / `confirm` / `prompt` /
-/// `beforeunload`), recorded when the reader auto-handles it.
 #[derive(Clone, Debug)]
 pub struct DialogRecord {
     pub dtype: String,
     pub message: String,
     pub url: String,
-    /// Policy the record ran under: true when the reader accepted the
-    /// dialog, false when it dismissed it. The tool notes report this
-    /// verbatim (accepted only when accepted, dismissed when dismissed).
     pub accepted: bool,
 }
 
-/// A buffered console message (`console.*` call or uncaught exception),
-/// shaped `{type, text, url, line, ts}` for the `console` tool. Kept in a
-/// bounded ring (`CONSOLE_CAP`); the reader pushes, tools drain.
 #[derive(Clone, Debug)]
 pub struct ConsoleMsg {
     pub mtype: String,
@@ -77,8 +57,6 @@ impl ConsoleMsg {
     }
 }
 
-/// Ring cap for buffered console messages (stated in the `console` tool
-/// description so agents can reason about depth).
 pub const CONSOLE_CAP: usize = 200;
 
 fn now_ms() -> u64 {
@@ -88,13 +66,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// A captured CDP network event, shaped `{requestId,method,url,type,status,
-/// mime,finished,failed,errorText,blockedReason,canceled,ts}` for the
-/// `network` tool. Kept in a bounded ring (`NET_CAP`); the reader pushes,
-/// the tool drains. Empty (and free) until the Network domain is enabled
-/// (lazily, on first network use). `blockedReason` and `canceled` are the
-/// verbatim `Network.loadingFailed` fields, null when CDP omitted them;
-/// folding them into `failed` would lose which one actually fired.
 #[derive(Clone, Debug)]
 pub struct NetEntry {
     pub request_id: String,
@@ -123,11 +94,6 @@ impl NetEntry {
     }
 }
 
-/// One `Page.screencastFrame` captured by the reader. `data` is the base64
-/// JPEG bytes CDP sent; `metadata_ts` is the frame's monotonic timestamp in
-/// seconds (None when CDP omitted it, so the consumer can fall back to a
-/// fixed frame rate). The reader ACKs every frame on the event's own session:
-/// a screencast left unacknowledged stalls after one frame.
 #[derive(Clone, Debug)]
 pub(crate) struct ScreencastFrame {
     pub data: String,
@@ -136,14 +102,8 @@ pub(crate) struct ScreencastFrame {
     pub received_ms: u64,
 }
 
-/// Ring cap for screencast frames. A 15 s recording at 60 fps is ~900 frames;
-/// the cap is a memory backstop, not a frame-rate rule.
 pub(crate) const SCREENCAST_CAP: usize = 1200;
 
-/// One navigation's worth of CDP observations, filled by the reader while a
-/// `Page.navigate` is in flight. `status`/redirect chain are real network
-/// facts; a client-side or non-HTTP navigation produces no Document response
-/// and leaves `status` as None (reported as null, never invented).
 #[derive(Clone, Debug, Default)]
 struct NavObs {
     armed: bool,
@@ -153,9 +113,6 @@ struct NavObs {
     response_ts: Option<f64>,
     finish_ts: Option<f64>,
     redirects: Vec<Value>,
-    /// The `Network.loadingFailed` payload for this navigation, kept whole
-    /// so a failure can name requestId/blockedReason/canceled even when the
-    /// ring has no row for the request (domain enabled mid-flight).
     failure: Option<Value>,
 }
 
@@ -177,13 +134,8 @@ impl NavObs {
     }
 }
 
-/// Ring cap for captured network entries (stated in the `network` tool
-/// description so agents can reason about depth).
 pub const NET_CAP: usize = 500;
 
-/// Default dialog policy: how the reader auto-handles a page JS dialog.
-/// `accept` answers confirm/beforeunload (and accepts alert); `prompt_text`
-/// is the reply for prompt dialogs when accepting. The page can never wedge:
 #[derive(Clone, Debug)]
 pub struct DialogPolicy {
     pub accept: bool,
@@ -205,126 +157,33 @@ struct Shared {
     next_id: AtomicU64,
     session: AsyncMutex<Option<String>>,
     target: AsyncMutex<Option<String>>,
-    /// Reader-liveness flag: set when the WS reader loop exits (the engine
-    /// connection is gone). `ensure_session` fails fast on it instead of
-    /// sending into a dead socket; the cached session/target are cleared at
-    /// the same time so nothing reuses them. `Browser::shared` reads it to
-    /// relaunch an owned engine once (S2.1).
     dead: AtomicBool,
-    /// Does this connection own its engine? True only for an owned launch
-    /// (Chromium or Obscura); an engine attached with `GLADIUS_CDP_URL` is never
-    /// gladius's to restart, so a transport death there says so instead of
-    /// relaunching (S2.1).
     owned: AtomicBool,
-    /// Latest auto-handled dialog (drained by each acting tool before it
-    /// runs, so a record found afterwards belongs to that action).
     dialog: AsyncMutex<Option<DialogRecord>>,
-    /// Load-event plumbing for event-driven waits: bumped + notified on
-    /// every `Page.loadEventFired` the reader sees (any session). Waiters
-    /// use it as the wake signal with a fine-cadence `readyState` poll as
-    /// fallback, so a wait never depends on event delivery alone.
     load_notify: tokio::sync::Notify,
-    /// Stable tab index space: targetIds in first-seen (creation) order.
-    /// CDP's getTargets order flaps under load (measured: a fresh tab sorted
-    /// first on one call, second on the next), so indices must NOT follow
-    /// raw CDP order - the opener stays 0, new tabs append.
     tab_order: AsyncMutex<Vec<String>>,
-    /// Buffered console messages (bounded ring, `CONSOLE_CAP`). Pushed by
-    /// the reader on `Runtime.consoleAPICalled` / `Runtime.exceptionThrown`
-    /// / `Log.entryAdded`; drained by the `console` tool. Empty (and free)
-    /// when the page is quiet.
     console: AsyncMutex<VecDeque<ConsoleMsg>>,
-    /// In-flight CDP network request ids for the `networkIdle` wait. Fed by
-    /// the reader on `Network.requestWillBeSent` / `loadingFinished` /
-    /// `loadingFailed`; empty (and free) when nothing loads. The Network
-    /// domain is enabled LAZILY on the first network-idle wait, so pages
-    /// that never ask pay nothing.
     net_inflight: AsyncMutex<HashSet<String>>,
     net_notify: tokio::sync::Notify,
-    /// Sessions where the CDP Network domain has been enabled. `Network`
-    /// is session-scoped like the viewport override: a later attach (new
-    /// tab, re-attach) gets a FRESH session id that has never seen
-    /// `Network.enable`, so a connection-wide boolean would leave the new
-    /// tab unobserved while `wait_network_idle` still reported idle (a
-    /// FALSE idle). Tracking per session lets `ensure_network` enable on
-    /// the then-current session and lets `attach_to` replay onto the new
-    /// one; the in-flight set is cleared on attach so stale ids from the
-    /// old session neither block nor fake the new session's idle.
     net_enabled: AsyncMutex<HashSet<String>>,
-    /// Active device-metrics override (`Emulation.setDeviceMetricsOverride`
-    /// params), or None when the engine default applies. The override is a
-    /// property of the CDP SESSION, not of the connection, so it is
-    /// replayed by `attach_to` on every new session (new tab, re-attach):
-    /// without the replay a fresh tab would silently revert to the engine
-    /// default while the caller still believed the viewport was set.
     viewport: AsyncMutex<Option<Value>>,
-    /// Captured network entries (bounded ring, `NET_CAP`). Pushed by the
-    /// reader on `Network.requestWillBeSent` / `responseReceived` /
-    /// `loadingFinished` / `loadingFailed` once the Network domain is
-    /// enabled; drained by the `network` tool. Empty (and free) until then.
     net_log: AsyncMutex<VecDeque<NetEntry>>,
-    /// Screencast frames pushed by the reader on `Page.screencastFrame` and
-    /// drained by `Browser::screencast_drain` for one bounded recording. The
-    /// reader ACKs each frame immediately, so the ring never back-pressures CDP.
     screencast_frames: AsyncMutex<VecDeque<ScreencastFrame>>,
-    /// Armed around one `Page.navigate`; the reader stamps the main Document
-    /// response, redirect chain and timings here for the `observed` result.
     nav_obs: AsyncMutex<NavObs>,
-    /// Download events captured by the reader while
-    /// `Browser.setDownloadBehavior({eventsEnabled:true})` is armed. Keyed by
-    /// the CDP `guid`; the `browser_download` tool clears this before arming
-    /// and waits on `download_notify`, so one call never sees an older
-    /// download's events.
     downloads: AsyncMutex<HashMap<String, Value>>,
     download_notify: Arc<tokio::sync::Notify>,
-    /// `Fetch.requestPaused` events captured by the reader for row B3's
-    /// interception consumer. The full CDP envelope is kept (not just params):
-    /// the reply MUST go back on the event's own `sessionId`, and dropping that
-    /// field would pause a request for ever. Drained by `CdpSender`.
     fetch_events: AsyncMutex<VecDeque<Value>>,
     fetch_notify: Arc<tokio::sync::Notify>,
-    /// Dialog policy applied by the reader when a JS dialog opens
-    /// (auto-accept is the default, matching the pre-policy behavior).
     dialog_policy: AsyncMutex<DialogPolicy>,
-    /// Sessions opened for non-active targets (worker/page realms reached
-    /// via target-scoped `evaluate`). `targetId -> sessionId`, reused across
-    /// calls so one target costs one attach. Never the active session: the
-    /// tracked page session is untouched by realm-scoped evaluation.
     extra_sessions: AsyncMutex<HashMap<String, String>>,
-    /// Capture serialization. A deterministic capture mutates page-visible
-    /// state for its duration (device metrics override, emulated media, an
-    /// injected freeze stylesheet) and then restores it. Two of them running
-    /// at once would interleave those mutations and leave a stale override
-    /// or stylesheet behind, and a capture that overlaps a navigation would
-    /// restore onto the wrong document. Held for the WHOLE capture, plain or
-    /// deterministic, so a plain shot can never observe a half-applied
-    /// override either. `Arc<Mutex>` so the guard can be owned (no borrow of
-    /// a local Arc).
     capture: Arc<AsyncMutex<()>>,
-    /// Isolated browser contexts registered by `crate::contexts`
-    /// (`browserContextId -> context name`). A page target in one of these
-    /// contexts is NEVER a candidate for the legacy page/tab space: the
-    /// legacy `tabs`/`select`/`ensure_session` path must not attach to a
-    /// context's page, or two selection models would silently share one
-    /// active session. Empty unless a context was created. Shared with
-    /// `Browser` so registration never needs a live engine (and survives a
-    /// relaunch, which builds a fresh `Shared`).
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
 }
 
-/// Empty context-exclusion map (the legacy path's default: nothing excluded).
 fn no_excluded_contexts() -> Arc<Mutex<HashMap<String, String>>> {
     Arc::new(Mutex::new(HashMap::new()))
 }
 
-/// Ownership of the engine behind a connection.
-///
-/// - `Owned`: hand launched the browser (`chrome-headless-shell`) itself, so its
-///   death (or our `close`) means the process and everything it hosted is gone.
-/// - `Attached`: hand connected to an engine it did not start (`GLADIUS_CDP_URL`).
-///   Losing that connection says nothing about the browser: it may still be
-///   running and still hold hand-created contexts. Callers must report that as
-///   UNKNOWN, never as "gone".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineOwnership {
     Owned,
@@ -340,37 +199,15 @@ impl EngineOwnership {
     }
 }
 
-/// Ownership of the engine behind an `Inner` connection.
-///
-/// - `Owned`: gladius launched the owned Chromium (`chrome-headless-shell`,
-///   pinned build resolved by `find_chromium`) itself: child handle, job
-///   cover, and one fresh private profile dir created before launch and
-///   swept after the tree is reaped. `close()` reaps the whole tree.
-/// - `Attached`: gladius connected to an externally started engine via
-///   `GLADIUS_CDP_URL` (the external-CDP seam: any compatible engine plugs in
-///   here). The engine is NOT ours: `close()` only detaches
-///   the CDP session we opened and never kills, never sweeps a profile.
 enum Engine {
     Owned {
         child: Box<tokio::process::Child>,
         pid: u32,
         #[cfg(windows)]
         _job: Option<std::os::windows::io::OwnedHandle>,
-        /// Owned-launch record (`%TEMP%/gladius-<gladius pid>.json`), written
-        /// before readiness and removed when this engine is dropped. It is the
-        /// fallback authority for the launch path where job assignment failed:
-        /// a hard kill never runs `Drop`, so the file survives for the next
-        /// launch to kill-then-sweep from (S2.2).
         _record: Option<PidRecord>,
-        /// Private profile dir for this instance (created fresh before
-        /// launch; swept deterministically in `close()` after the tree is
-        /// reaped, with a bounded retry in `Drop` as fallback). Declared
-        /// LAST so Rust drops it LAST: the profile must outlive the child
-        /// handle and the job cover, or grandchildren still holding files
-        /// would make the sweep fail.
         _profile: ProfileDir,
     },
-    /// Owned Obscura: hand reaps only this child; no profile exists to sweep.
     OwnedObscura {
         child: Box<tokio::process::Child>,
         pid: u32,
@@ -388,20 +225,12 @@ struct Inner {
     reader: tokio::task::JoinHandle<()>,
 }
 
-/// Declared backend capability (`GLADIUS_BACKEND_CAPS`).
-///
-/// - `Render` (default): a real rendering pipeline exists; `screenshot`
-///   returns pixels.
-/// - `DomOnly`: no rendering pipeline (DOM/CDP only). Pixel tools must refuse,
-///   never fake an image.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BackendCaps {
     Render,
     DomOnly,
 }
 
-/// Parse one `GLADIUS_BACKEND_CAPS` value. Only `render` and `dom-only`
-/// (case-insensitive, surrounding whitespace ignored) are accepted.
 pub fn parse_backend_caps(s: &str) -> Result<BackendCaps, String> {
     match s.trim().to_ascii_lowercase().as_str() {
         "render" => Ok(BackendCaps::Render),
@@ -412,8 +241,6 @@ pub fn parse_backend_caps(s: &str) -> Result<BackendCaps, String> {
     }
 }
 
-/// Effective backend capability. Unset/blank means `render` (the current
-/// default path is unchanged).
 pub fn backend_caps() -> Result<BackendCaps, String> {
     match std::env::var("GLADIUS_BACKEND_CAPS") {
         Ok(v) if !v.trim().is_empty() => parse_backend_caps(&v),
@@ -421,7 +248,6 @@ pub fn backend_caps() -> Result<BackendCaps, String> {
     }
 }
 
-/// Raw `GLADIUS_CDP_URL` override (trimmed, empty means unset).
 pub fn cdp_url_override() -> Option<String> {
     std::env::var("GLADIUS_CDP_URL")
         .ok()
@@ -429,8 +255,6 @@ pub fn cdp_url_override() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Engine name for the initialize response: attach beats the owned Obscura
-/// opt-in, which beats the owned `chromium` default.
 pub fn backend_name() -> String {
     if cdp_url_override().is_some() {
         "external-cdp".to_string()
@@ -441,9 +265,6 @@ pub fn backend_name() -> String {
     }
 }
 
-/// `(backend, caps)` labels for the initialize response. Never connects:
-/// safe on the cold handshake path. An invalid caps value reports
-/// `invalid` here; the tool path surfaces the typed error.
 pub fn backend_info() -> Value {
     let caps = match backend_caps() {
         Ok(BackendCaps::DomOnly) => "dom-only",
@@ -456,10 +277,6 @@ pub fn backend_info() -> Value {
     }
 }
 
-/// Build the WS `Shared` half from a connected sink. One constructor for
-/// both the owned launch path and the attach path, so the session/target
-/// flow after the connect (`ensure_session` / `attach_to` / tools) is the
-/// SAME code, never a fork.
 fn new_shared(sink: WsSink, excluded_contexts: Arc<Mutex<HashMap<String, String>>>) -> Arc<Shared> {
     Arc::new(Shared {
         sink: AsyncMutex::new(sink),
@@ -491,12 +308,6 @@ fn new_shared(sink: WsSink, excluded_contexts: Arc<Mutex<HashMap<String, String>
     })
 }
 
-/// Resolve a `GLADIUS_CDP_URL` value to a ws:// endpoint.
-///
-/// - `ws://` / `wss://` connect directly.
-/// - `http://` / `https://` resolve via the documented readiness endpoint
-///   `GET <base>/json/version` (`webSocketDebuggerUrl`), so the http path
-///   never depends on engine stderr wording.
 async fn resolve_ws_url(raw: &str) -> Result<String, String> {
     let s = raw.trim();
     if s.starts_with("ws://") || s.starts_with("wss://") {
@@ -542,9 +353,6 @@ async fn resolve_ws_url(raw: &str) -> Result<String, String> {
     Err("GLADIUS_CDP_URL must be a ws://, wss://, http:// or https:// endpoint".to_string())
 }
 
-/// Attach to an externally started engine.
-/// Connects to the resolved ws endpoint, then reuses the EXISTING
-/// session/target flow. Creates no profile, sweeps nothing, owns no pid.
 async fn attach(
     raw: &str,
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
@@ -565,34 +373,19 @@ async fn attach(
     })
 }
 
-/// One issued AX ref: the human label plus the CDP backend node id it was
-/// rendered from. The backend id is the identity used at action time
-/// (`DOM.resolveNode` + `Runtime.callFunctionOn`), so refs no longer depend
-/// on a `data-gladius-ref` attribute and shadow nodes resolve like light DOM.
 #[derive(Clone)]
 pub struct RefEntry {
     pub label: String,
     pub backend: Option<i64>,
-    /// The CDP frameId whose snapshot minted this ref, when it was a
-    /// frame-scoped snapshot. `None` means the main frame, which is where every
-    /// pre-existing ref lives.
     pub frame: Option<String>,
-    /// The child session that owns `backend` (a mapped OOPIF). Backend node ids
-    /// are renderer-scoped, so a ref minted in an out-of-process frame must be
-    /// resolved there, never on the page session.
     pub session: Option<String>,
 }
 
-/// The last rendered snapshot, kept so `snapshot {offset}` can page through
-/// the SAME render (identical refs) instead of re-rendering into fresh refs.
 #[derive(Clone)]
 pub struct SnapshotCache {
     pub id: String,
     pub mode: String,
     pub frame: String,
-    /// Which realm the render read: empty for the legacy page, otherwise the
-    /// context scope (`context:<name>#<targetId>`). Paging validates it, so a
-    /// context render never pages a legacy snapshot or another page's render.
     pub scope: String,
     pub lines: Vec<String>,
     pub text: String,
@@ -602,9 +395,6 @@ pub struct SnapshotCache {
     pub start: usize,
 }
 
-/// One page of a named isolated browser context, resolved for an explicit
-/// context-scoped tool call. `session` is the child session that reads and
-/// evaluates on that page; the legacy page session is untouched.
 pub struct ContextPage {
     pub browser_context_id: String,
     pub context: String,
@@ -614,9 +404,6 @@ pub struct ContextPage {
     pub title: String,
 }
 
-/// Restores CDP drag interception whenever it goes out of scope. `disable`
-/// arms the normal path; a dropped guard (error or cancelled tool call) sends
-/// the restore on a detached task so it cannot be skipped by unwinding.
 pub(crate) struct DragInterceptGuard {
     shared: Arc<Shared>,
     done: bool,
@@ -653,18 +440,10 @@ impl Drop for DragInterceptGuard {
 }
 
 pub struct Browser {
-    /// Stable identity for this `Browser`. Network interception state lives in
-    /// `crate::net`'s registry keyed by this id, so a fresh `Browser` can never
-    /// inherit a route from a dropped one whose memory address was reused.
     id: u64,
     state: AsyncMutex<Option<Inner>>,
     pid: Mutex<Option<u32>>,
-    /// Serialises launches and recoveries: exactly one task may build an
-    /// engine, so two calls racing a dead engine cannot launch two browsers.
     launch_lock: AsyncMutex<()>,
-    /// One automatic relaunch per death (S2.1). Set when a dead owned engine
-    /// is about to be relaunched, cleared only by a successful launch, so a
-    /// browser that dies again immediately cannot be relaunched in a loop.
     respawn_used: AtomicBool,
     refs: AsyncMutex<HashMap<String, RefEntry>>,
     snap_url: AsyncMutex<String>,
@@ -672,19 +451,10 @@ pub struct Browser {
     snap_seq: std::sync::atomic::AtomicUsize,
     snap_cache: AsyncMutex<Option<SnapshotCache>>,
     snapshot_lock: AsyncMutex<()>,
-    /// Isolated browser contexts excluded from the legacy page/tab space
-    /// (see `Shared::excluded_contexts`). Held here too so registration is
-    /// possible before any engine exists and so each new connection inherits
-    /// the same set.
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
-    /// Engine generation: bumped once per successful launch (cold start and
-    /// each relaunch). Browser contexts are engine-scoped, so `crate::contexts`
-    /// uses it to prove a tracked context belongs to the CURRENT engine instead
-    /// of reporting a context from a dead one as alive.
     generation: AtomicU64,
 }
 
-/// A cloneable, live-only CDP sender for row B3's background consumer.
 #[derive(Clone)]
 pub(crate) struct CdpSender {
     shared: Arc<Shared>,
@@ -703,7 +473,6 @@ impl CdpSender {
         send_raw(&self.shared, method, params, session).await
     }
 
-    /// Drain the paused requests the reader has queued since the last call.
     pub(crate) async fn take_fetch_events(&self) -> Vec<Value> {
         let mut q = self.shared.fetch_events.lock().await;
         q.drain(..).collect()
@@ -734,22 +503,14 @@ impl Browser {
         }
     }
 
-    /// Stable identity for network-interception state (`crate::net`).
     pub fn id(&self) -> u64 {
         self.id
     }
 
-    /// Engine generation: bumped once per successful launch. Browser contexts
-    /// are engine-scoped, so `crate::contexts` compares this to prove a tracked
-    /// context still belongs to the live engine.
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
 
-    /// Register an isolated browser context (`crate::contexts`) so its page
-    /// targets are never chosen by the legacy tab/selection path. Never
-    /// launches or touches the engine: the set lives beside the connection and
-    /// is inherited by every relaunch.
     pub fn exclude_browser_context(&self, context_id: &str, name: &str) {
         self.excluded_contexts
             .lock()
@@ -757,22 +518,14 @@ impl Browser {
             .insert(context_id.to_string(), name.to_string());
     }
 
-    /// Forget an excluded context (after its teardown was verified). A context
-    /// id is engine-scoped, so unregistering is bookkeeping, never a live
-    /// action.
     pub fn include_browser_context(&self, context_id: &str) {
         self.excluded_contexts.lock().unwrap().remove(context_id);
     }
 
-    /// The isolated contexts currently excluded from the legacy space
-    /// (`browserContextId -> name`), for diagnostics and tests.
     pub fn excluded_browser_contexts(&self) -> HashMap<String, String> {
         self.excluded_contexts.lock().unwrap().clone()
     }
 
-    /// Is a live engine connection present right now? Never launches: a dead,
-    /// closed or never-started engine answers false. Used by callers that must
-    /// not turn a shutdown or a dead-engine query into a browser launch.
     pub async fn is_live(&self) -> bool {
         let guard = self.state.lock().await;
         guard
@@ -780,9 +533,6 @@ impl Browser {
             .is_some_and(|inner| !inner.shared.dead.load(Ordering::SeqCst))
     }
 
-    /// Who owns the engine this `Browser` talks to. Decided by the same env
-    /// switch `launch()` uses (`GLADIUS_CDP_URL`), so it is answerable without a
-    /// live connection — which is exactly when the distinction matters.
     pub fn ownership(&self) -> EngineOwnership {
         if cdp_url_override().is_some() {
             EngineOwnership::Attached
@@ -791,11 +541,6 @@ impl Browser {
         }
     }
 
-    /// Best-effort reconnect to an ATTACHED engine. Never launches an owned
-    /// browser (returns false for one): reconnecting to an explicitly configured
-    /// endpoint is a read-side recovery, relaunching a process is not. Two
-    /// attempts because the first one reaps the stale connection and the second
-    /// opens the new one. Returns whether a live connection now exists.
     pub async fn reconnect_attached(&self) -> bool {
         if self.is_live().await {
             return true;
@@ -812,12 +557,6 @@ impl Browser {
         false
     }
 
-    /// Send one CDP command ONLY when a live connection already exists.
-    ///
-    /// `None` = no live engine (nothing was sent, nothing launched);
-    /// `Some(Ok)` = the reply; `Some(Err)` = the CDP/transport failure. This is
-    /// the non-launching sibling of `command`, for teardown, diagnostics and
-    /// other paths that must never resurrect an engine as a side effect.
     pub async fn cdp_if_live(
         &self,
         method: &str,
@@ -834,10 +573,6 @@ impl Browser {
         Some(send_raw(&shared, method, params, session).await)
     }
 
-    /// A cloneable, live-only CDP sender for row B3's background consumer. It
-    /// holds the connection's `Shared` half, not the `Browser`, so the task can
-    /// outlive the call that armed interception without keeping the whole
-    /// engine handle alive.
     pub(crate) async fn cdp_sender(&self) -> Option<CdpSender> {
         let shared = {
             let guard = self.state.lock().await;
@@ -849,9 +584,6 @@ impl Browser {
         Some(CdpSender { shared })
     }
 
-    /// Send a CDP command on the ACTIVE page session and return the session
-    /// used. `Fetch` and `Network` emulation are page-session scoped: a
-    /// browser-level send would never pause the page's own `fetch()`.
     pub(crate) async fn cdp_session(
         &self,
         method: &str,
@@ -864,9 +596,6 @@ impl Browser {
         send_session(&shared, method, params).await
     }
 
-    /// Attach a session to a page of one named isolated browser context. The
-    /// legacy `ensure_session` never selects those pages, so context-scoped
-    /// interception must attach by `browserContextId` explicitly.
     pub(crate) async fn session_for_context(&self, context_id: &str) -> Result<String, String> {
         if !self.is_live().await {
             return Err("network: no live engine; nothing was intercepted".to_string());
@@ -893,8 +622,6 @@ impl Browser {
         ))
     }
 
-    /// Name of the isolated browser context (`crate::contexts`) that owns
-    /// `browser_context_id`, or `None` for the default/unknown contexts.
     pub fn isolated_context_name(&self, browser_context_id: &str) -> Option<String> {
         self.excluded_contexts
             .lock()
@@ -903,12 +630,6 @@ impl Browser {
             .cloned()
     }
 
-    /// One page of a named isolated browser context, resolved for an EXPLICIT
-    /// context-scoped tool call (`context:` on `snapshot`/`assert`).
-    ///
-    /// The legacy active page is never involved: a context page is addressed
-    /// only when the caller names its context, and nothing here changes the
-    /// legacy selection, the legacy ref table or a context's registry default.
     pub async fn context_page(
         &self,
         name: &str,
@@ -1089,30 +810,23 @@ impl Browser {
         })
     }
 
-    /// Store the ref table from the latest AX snapshot (`eN` -> entry).
     pub async fn store_refs(&self, url: String, refs: HashMap<String, RefEntry>) {
         *self.refs.lock().await = refs;
         *self.snap_url.lock().await = url;
     }
 
-    /// Label for a known ref id (`eN`), or None when the ref was never issued.
     pub async fn ref_label(&self, id: &str) -> Option<String> {
         self.refs.lock().await.get(id).map(|e| e.label.clone())
     }
 
-    /// Backend node id for a known ref, when the snapshot recorded one.
     pub async fn ref_backend(&self, id: &str) -> Option<i64> {
         self.refs.lock().await.get(id).and_then(|e| e.backend)
     }
 
-    /// The frame a ref was minted in: `None` for the main frame (every ref
-    /// before frame-scoped OOPIF snapshots), `Some(frameId)` otherwise.
     pub async fn ref_frame(&self, id: &str) -> Option<String> {
         self.refs.lock().await.get(id).and_then(|e| e.frame.clone())
     }
 
-    /// The child session that owns a ref's backend node id, when the ref came
-    /// from a mapped out-of-process frame.
     pub async fn ref_session(&self, id: &str) -> Option<String> {
         self.refs
             .lock()
@@ -1121,13 +835,6 @@ impl Browser {
             .and_then(|e| e.session.clone())
     }
 
-    /// The ref id (`eN`) minted from this backend node id, when the current
-    /// snapshot recorded one. AX selector resolution uses it to name the
-    /// element it resolved as the same `@eN` the caller already sees, so a
-    /// selector and a ref agree on identity instead of minting a second one.
-    /// Lowest id wins if a table ever holds the same backend twice: the ref
-    /// id is reported to a caller, so it must not depend on map iteration
-    /// order.
     pub async fn ref_for_backend(&self, backend: i64) -> Option<String> {
         let refs = self.refs.lock().await;
         refs.iter()
@@ -1140,28 +847,22 @@ impl Browser {
             .map(|(id, _)| id.clone())
     }
 
-    /// Cache the render that `snapshot` just produced, for `offset` paging.
     pub async fn store_snapshot(&self, cache: SnapshotCache) {
         *self.snap_cache.lock().await = Some(cache);
     }
 
-    /// The last rendered snapshot (None before the first render).
     pub async fn cached_snapshot(&self) -> Option<SnapshotCache> {
         self.snap_cache.lock().await.clone()
     }
 
-    /// Fresh, monotonically increasing snapshot id (`s1`, `s2`, ...).
     pub fn next_snapshot_id(&self) -> String {
         format!("s{}", self.snap_seq.fetch_add(1, Ordering::SeqCst))
     }
 
-    /// URL captured at the last AX snapshot (empty when none taken yet).
     pub async fn snap_url(&self) -> String {
         self.snap_url.lock().await.clone()
     }
 
-    /// `targetId` of the page the untargeted commands currently run against
-    /// (`None` only when no page is tracked). Read-only.
     pub async fn active_target_id(&self) -> Option<String> {
         match self.shared().await {
             Ok(shared) => shared.target.lock().await.clone(),
@@ -1169,24 +870,18 @@ impl Browser {
         }
     }
 
-    /// Serialize snapshots so ref ranges never overlap.
     pub async fn lock_snapshot(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.snapshot_lock.lock().await
     }
 
-    /// Base offset for the next snapshot's refs (`e{base+1}..`).
     pub fn ref_start(&self) -> usize {
         self.ref_seq.load(Ordering::SeqCst)
     }
 
-    /// Reserve `n` refs after a snapshot.
     pub fn ref_advance(&self, n: usize) {
         self.ref_seq.fetch_add(n, Ordering::SeqCst);
     }
 
-    /// Drain the latest auto-handled dialog record (if any). Acting tools
-    /// call this BEFORE running so a record found afterwards belongs to
-    /// their own action.
     pub async fn take_dialog(&self) -> Option<DialogRecord> {
         let guard = self.state.lock().await;
         let inner = match guard.as_ref() {
@@ -1199,7 +894,6 @@ impl Browser {
         v
     }
 
-    /// Peek at the latest auto-handled dialog record without draining it.
     pub async fn last_dialog(&self) -> Option<DialogRecord> {
         let guard = self.state.lock().await;
         let inner = match guard.as_ref() {
@@ -1212,20 +906,6 @@ impl Browser {
         v
     }
 
-    /// The live connection, launching or relaunching as needed.
-    ///
-    /// Recovery (S2.1): a transport-dead engine is not terminal. The OWNED
-    /// engine is relaunched once, lazily, inside the call that finds it dead ÔÇö
-    /// the same `launch()` path a cold start uses. A successful relaunch is
-    /// never a silent retry: the call that found the engine dead returns the
-    /// typed error for what it was doing and is NOT executed against the
-    /// replacement (a mutation is never replayed); the following call works on
-    /// the fresh engine. A failed relaunch is a typed
-    /// `engine_dead`/`respawn_failed` whose prose names `close`, and it spends
-    /// the death's single attempt: no later call may launch again until an
-    /// explicit `close` (the recovery the prose names) re-arms it. An ATTACHED
-    /// engine (`GLADIUS_CDP_URL`) is never relaunched: it is not gladius's to
-    /// restart, so the answer is `engine_dead`/`transport`.
     async fn shared(&self) -> Result<Arc<Shared>, String> {
         {
             let guard = self.state.lock().await;
@@ -1317,8 +997,6 @@ impl Browser {
         }
     }
 
-    /// Make `inner` the live connection (its pid for diagnostics, its shared
-    /// handle for the fast path). Returns the handle to hand out.
     async fn install(&self, inner: Inner) -> Arc<Shared> {
         self.generation.fetch_add(1, Ordering::SeqCst);
         let shared = inner.shared.clone();
@@ -1331,11 +1009,6 @@ impl Browser {
         shared
     }
 
-    /// Send a raw CDP command. If `attach` is true, ensure a page session exists
-    /// and send with the `sessionId` field. Session-scoped sends are
-    /// single-shot: a session-death error invalidates the cached
-    /// session/target and surfaces a typed stale_session; the next call
-    /// re-attaches and recovers. No automatic resend.
     pub async fn command(
         &self,
         method: &str,
@@ -1349,10 +1022,6 @@ impl Browser {
         send_raw(&shared, method, params, None).await
     }
 
-    /// Runtime.evaluate helper returning the value (or a JS error string).
-    ///
-    /// A CDP result with NO `value` key (e.g. JavaScript `undefined`) is an
-    /// error, keeping it distinguishable from an explicit `null` value.
     pub async fn eval(&self, expression: &str) -> Result<Value, String> {
         let r = self
             .command(
@@ -1368,7 +1037,7 @@ impl Browser {
             .get("result")
             .ok_or("evaluate: no result in response".to_string())?;
         match robj.get("value") {
-            Some(v) => Ok(v.clone()), // includes an explicit null
+            Some(v) => Ok(v.clone()),
             None => Err(js_no_value(robj)),
         }
     }
@@ -1378,11 +1047,6 @@ impl Browser {
         tabs_object(&shared).await
     }
 
-    /// Apply a device-metrics override to the ACTIVE page
-    /// (`Emulation.setDeviceMetricsOverride`) and remember it, so every
-    /// later session on this connection (new tab, re-attach) replays it.
-    /// Returns the raw CDP result (kept so a caller can see what the engine
-    /// acknowledged, though the tool reports the live read-back instead).
     pub async fn viewport_set(&self, params: Value) -> Result<Value, String> {
         let shared = self.shared().await?;
         let (_, r) = send_session(
@@ -1395,9 +1059,6 @@ impl Browser {
         Ok(r)
     }
 
-    /// Clear the override on the active page
-    /// (`Emulation.clearDeviceMetricsOverride`) and forget it, so a later
-    /// new tab also gets the engine default.
     pub async fn viewport_reset(&self) -> Result<Value, String> {
         let shared = self.shared().await?;
         let before = self.viewport_readback().await.ok();
@@ -1423,9 +1084,6 @@ impl Browser {
         r
     }
 
-    /// Live `(innerWidth, innerHeight, devicePixelRatio)` from the active
-    /// page. Every viewport call returns this read-back, so an override the
-    /// engine silently ignored can never read as success.
     pub async fn viewport_readback(&self) -> Result<(i64, i64, f64), String> {
         let v = self
             .eval("[window.innerWidth, window.innerHeight, window.devicePixelRatio]")
@@ -1440,9 +1098,6 @@ impl Browser {
         Ok((w as i64, h as i64, dpr))
     }
 
-    /// The device-metrics override currently recorded for this connection
-    /// (`None` when the engine default applies). Does NOT connect, so a
-    /// capture path can ask what it must restore without launching anything.
     pub async fn viewport_override(&self) -> Option<Value> {
         let guard = self.state.lock().await;
         match guard.as_ref() {
@@ -1451,18 +1106,11 @@ impl Browser {
         }
     }
 
-    /// Owned guard over the capture serialization lock. Held for the whole
-    /// capture (mutations AND restoration), so two captures can never
-    /// interleave their overrides. Returns an owned guard, so the caller does
-    /// not borrow the connection.
     pub async fn capture_lock(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
         let shared = self.shared().await?;
         Ok(shared.capture.clone().lock_owned().await)
     }
 
-    /// Trusted main-frame pointer move: `Input.dispatchMouseEvent mouseMoved`
-    /// at main-frame viewport CSS px (`x`, `y`). Main frame only (G4a); frame
-    /// routing is G4b follow-up work.
     pub async fn mouse_move(&self, x: f64, y: f64) -> Result<(), String> {
         self.command(
             "Input.dispatchMouseEvent",
@@ -1473,9 +1121,6 @@ impl Browser {
         .map(|_| ())
     }
 
-    /// Map a CDP `button` name to the `buttons` bitmask Chromium reports for
-    /// a held button. Left=1, right=2, middle=4. An unknown name is refused
-    /// by the caller, never defaulted here.
     fn button_mask(button: &str) -> Option<i64> {
         match button {
             "left" => Some(1),
@@ -1485,14 +1130,6 @@ impl Browser {
         }
     }
 
-    /// Click into a mapped out-of-process frame: a positioning move, a short
-    /// settle, then the same press/release pair. Measured on
-    /// chrome-headless-shell 155 with site isolation on: the browser routes
-    /// pointer input into a child renderer only after a move at that position
-    /// has landed, and a press issued in the same instant is dropped (the child
-    /// receives no event at all). The settle is routing, not animation: it is
-    /// 40 ms, it applies only to a cross-process frame click, and a main-frame
-    /// click never pays it.
     pub async fn mouse_click_cross_process(
         &self,
         x: f64,
@@ -1511,16 +1148,6 @@ impl Browser {
             .await
     }
 
-    /// Trusted main-frame click with an explicit button and click count:
-    /// `mousePressed` then `mouseReleased` at `(x, y)` with the button's own
-    /// bitmask and `clickCount`. `clickCount: 2` is a double click - the
-    /// engine synthesises `dblclick` from the second press, so no synthetic
-    /// DOM event is ever dispatched. `hover_first` behaves exactly as in
-    /// `mouse_click` (one positioning `mouseMoved` at the same point).
-    ///
-    /// Right and middle clicks carry their own `buttons`: a right press is
-    /// `buttons: 2`, and the engine raises `contextmenu` from the release -
-    /// the browser's own menu, never a page-authored stand-in.
     pub async fn mouse_click_button(
         &self,
         x: f64,
@@ -1559,14 +1186,6 @@ impl Browser {
         Ok(())
     }
 
-    /// Trusted main-frame wheel at main-frame viewport CSS px: ONE
-    /// `Input.dispatchMouseEvent` of type `mouseWheel` carrying the pixel
-    /// deltas. Chromium runs the page's own scroll machinery (compositor or
-    /// main thread, whatever the page uses) - no `window.scrollBy` and no
-    /// synthetic event, so a page that scrolls by its own wheel handler
-    /// responds exactly as it would to a person. The caller reads the effect
-    /// back (`scrollX`/`scrollY`); a wheel over an element that does not
-    /// scroll simply reports no movement.
     pub async fn mouse_wheel(&self, x: f64, y: f64, dx: f64, dy: f64) -> Result<(), String> {
         self.command(
             "Input.dispatchMouseEvent",
@@ -1579,14 +1198,6 @@ impl Browser {
         .map(|_| ())
     }
 
-    /// Trusted main-frame drag between two viewport CSS points, entirely in
-    /// `Input.dispatchMouseEvent`: press at `from`, `steps` interpolated
-    /// `mouseMoved` events with `buttons: 1` (the first one exactly at
-    /// `from`, which is what starts a drag in Chromium), then release at
-    /// `to`. Every event is real trusted input, so a page's pointer handlers
-    /// and the engine's own HTML5 drag-and-drop machinery both see it.
-    /// Returns the number of CDP events dispatched (2 + steps), so a receipt
-    /// can prove the sequence instead of assuming it.
     pub async fn mouse_drag(
         &self,
         from: (f64, f64),
@@ -1637,8 +1248,6 @@ impl Browser {
         Ok(sent + 1)
     }
 
-    /// Enable native drag interception and return a guard that restores it.
-    /// The guard covers the error and cancellation paths, not just success.
     pub(crate) async fn set_drag_intercept(
         &self,
         enabled: bool,
@@ -1656,11 +1265,6 @@ impl Browser {
         })
     }
 
-    /// Trusted drag carrying a caller-supplied `DragData`. The real press and
-    /// move path fires the page's own `dragstart` (trusted); with interception
-    /// on, the drop is delivered by CDP `Input.dispatchDragEvent` with `data`,
-    /// so the page's `drop` handler sees both a trusted event and the payload.
-    /// Returns `(pointer events, drag events)` dispatched.
     pub async fn mouse_drag_with_data(
         &self,
         from: (f64, f64),
@@ -1719,46 +1323,16 @@ impl Browser {
         Ok((sent + 1, drag))
     }
 
-    /// Trusted main-frame left click at main-frame viewport CSS px: by default
-    /// exactly TWO CDP events - `mousePressed` (left, buttons:1, clickCount:1)
-    /// then `mouseReleased` (left, buttons:0, clickCount:1) at the given
-    /// point. No `mouseMoved` is sent unless `hover_first` is true, and then
-    /// it is ONE positioning event at that same point (never a path, never
-    /// interpolation, never a stepped animation). Hover is an explicit
-    /// choice, not a side effect of clicking.
-    ///
-    /// The caller passes the exact float box centre: coordinates are not
-    /// rounded, stepped, or animated anywhere on this path. Coordinates are
-    /// main-frame viewport CSS px (CDP `Input.dispatchMouseEvent`
-    /// convention); modifiers default to 0 (no Alt/Ctrl/Meta/Shift - key
-    /// combos are G4b, never smuggled here). No OS input is involved: the
-    /// whole sequence rides CDP.
     pub async fn mouse_click(&self, x: f64, y: f64, hover_first: bool) -> Result<(), String> {
         self.mouse_click_button(x, y, "left", 1, hover_first).await
     }
 
-    /// Trusted text insertion into the focused editable: `Input.insertText`.
-    /// Dispatches to the main-frame focused node (input/textarea/contenteditable
-    /// focused by the `type` preflight). Generates real trusted `input` events
-    /// (`isTrusted:true`); never touches `.value`/synthetic events itself.
-    /// Main frame only (G4a); IME composition edge cases are residual (see
-    /// `tool_type`).
     pub async fn insert_text(&self, text: &str) -> Result<(), String> {
         self.command("Input.insertText", json!({"text": text}), true)
             .await
             .map(|_| ())
     }
 
-    /// G4b verifier: OOPIF session mapping - the `(targetId, sessionId)`
-    /// pair whose `DOM.getDocument` root `frameId` matches `frame_id`
-    /// (probed across cached extra sessions), or None when no session owns
-    /// the frame's document (same-process frames live in the page session;
-    /// unmapped/unknown frames never silently fall back to the main frame).
-    /// On the pinned chrome-headless-shell no tested origin (127.0.0.1 vs
-    /// localhost) produces a separate iframe target at all (verified live:
-    /// `Target.getTargets` lists only the page), so this returns None there
-    /// and every frame action takes the page-session path; where an engine
-    /// DOES map an OOPIF, callers route the leaf realm work into it.
     pub async fn oop_session_for_frame(&self, frame_id: &str) -> Option<(String, String)> {
         let Ok(shared) = self.shared().await else {
             return None;
@@ -1788,10 +1362,6 @@ impl Browser {
         None
     }
 
-    /// G4b: cached non-active target sessions (`targetId -> sessionId`) for the
-    /// OOPIF probe (frame actions never silently fall back to the main frame:
-    /// when the owner/document chain is unreachable on the page session, the
-    /// caller probes these sessions for the frame's document instead).
     async fn extra_pairs(&self) -> Vec<(String, String)> {
         let guard = self.state.lock().await;
         match guard.as_ref() {
@@ -1807,19 +1377,10 @@ impl Browser {
         }
     }
 
-    /// G4b verifier: OOPIF target mapping kept for error prose (the target
-    /// whose session owns the frame's document). See `oop_session_for_frame`
-    /// for the probe and the pinned-engine result.
     pub async fn oop_target_for_frame(&self, frame_id: &str) -> Option<String> {
         self.oop_session_for_frame(frame_id).await.map(|(t, _)| t)
     }
 
-    /// G4b verifier: evaluate `expression` on one NAMED session (a mapped
-    /// OOPIF target session), returning the value (or a JS error string).
-    /// The tracked active page is untouched. Used for leaf-realm work
-    /// (preflight, focus, selection, rect reads) when the frame is an OOPIF
-    /// with a mapped session; the owner chain, hit-test and dispatch stay on
-    /// the page session, whose visual surface owns the coordinates.
     pub async fn eval_in_session(&self, session: &str, expression: &str) -> Result<Value, String> {
         let r = self
             .cdp_raw(
@@ -1840,11 +1401,6 @@ impl Browser {
         }
     }
 
-    /// G4b verifier: `upload` through a mapped OOPIF session's own DOM
-    /// document (`DOM.enable` -> `getDocument` -> `querySelector` ->
-    /// `setFileInputFiles`, all on `session`). Same-process frames never
-    /// reach here (their nodes resolve on the page session); an unmapped
-    /// frame is the caller's typed error, never a main-frame upload.
     pub async fn upload_in_session(
         &self,
         session: &str,
@@ -1882,13 +1438,6 @@ impl Browser {
         Ok(paths.len())
     }
 
-    /// G4b verifier: frontend `nodeId`s of every iframe owner in the chain
-    /// from `frame_id` up to (not including) the main frame, on the page
-    /// session (`DOM.getFrameOwner` -> `pushNodesByBackendIdsToFrontend`
-    /// after a pierced `getDocument`, the snapshot path's own bridge: this
-    /// engine's `getFrameOwner` yields only a `backendNodeId`). Used to stamp
-    /// the true owners for the parent-side hit-test, so a covering overlay or
-    /// a DIFFERENT iframe can never pass as the requested frame.
     pub async fn frame_owner_nodes(&self, frame_id: &str) -> Result<Vec<i64>, String> {
         let parents = self
             .frame_parents()
@@ -1951,7 +1500,6 @@ impl Browser {
         Ok(out)
     }
 
-    /// G4b: `frameId -> parentId` map for the active page's frame tree.
     async fn frame_parents(&self) -> Result<HashMap<String, String>, String> {
         let tree = self.frame_tree().await?;
         let mut out = HashMap::new();
@@ -1967,9 +1515,6 @@ impl Browser {
         Ok(out)
     }
 
-    /// G4b: resolve a frame-owner node to a `Runtime.callFunctionOn` object id
-    /// on the page session (owner `nodeId` preferred, `backendNodeId` via
-    /// `DOM.requestNode` fallback).
     async fn owner_object_id(&self, owner: &Value, frame_id: &str) -> Result<String, String> {
         let nid = owner.get("nodeId").and_then(|v| v.as_i64()).unwrap_or(0);
         if nid != 0 {
@@ -2007,16 +1552,6 @@ impl Browser {
         Ok(oid)
     }
 
-    /// G4b verifier: per-level viewport points from `frame_id` up to the main
-    /// frame. Each entry is `(parent realm, x, y)`: the point in that
-    /// parent's viewport CSS px, from the immediate parent out to the main
-    /// frame (`None` = the main frame). Leaf rect is read in the target
-    /// realm; for each ancestor frame the parent contributes
-    /// `owner_rect.left/top + paddingLeft + borderLeftWidth` (JS rect chain:
-    /// `DOM.getFrameOwner` -> backendNodeId -> resolveNode ->
-    /// getBoundingClientRect; never getContentQuads for iframe nodes). Each
-    /// owner is scrolled into view in its parent before its rect is read, so
-    /// every level's point is on-screen in its own realm.
     pub async fn frame_chain_points(
         &self,
         frame_id: &str,
@@ -2083,19 +1618,6 @@ impl Browser {
         Ok(levels)
     }
 
-    /// G4b: the page-session `nodeId` of `document.querySelector(selector)`
-    /// evaluated in the FRAME's isolated world. The frame realm's own object
-    /// (`Runtime.evaluate` without `returnByValue` -> `objectId`) is exact -
-    /// never a main-frame query - but the page-session DOM agent hands out no
-    /// frontend id for it directly (`DOM.requestNode` returns 0 and
-    /// `describeNode` reports `nodeId` 0 with only a `backendNodeId`, verified
-    /// live on chrome-headless-shell; the pierced root `querySelector` and
-    /// the owner `contentDocument` chain are likewise empty on this engine).
-    /// The working bridge is the snapshot path's own:
-    /// `DOM.getDocument` (pierce) + `DOM.pushNodesByBackendIdsToFrontend`.
-    /// A miss (null result, unknown frame, detached/OOPIF object the page
-    /// session cannot resolve) is an error the caller types - never a
-    /// main-frame node.
     pub async fn frame_query_node(&self, frame_id: &str, selector: &str) -> Result<i64, String> {
         let lit =
             serde_json::to_string(selector).map_err(|e| format!("upload: bad selector: {e}"))?;
@@ -2316,10 +1838,6 @@ impl Browser {
         Ok(json!({"tabs": tabs, "ok": true}))
     }
 
-    /// Tear the current engine down (reap an owned tree, detach an attached
-    /// session) and leave no live connection behind. The one-relaunch-per-death
-    /// flag is NOT touched here: `shared()`'s recovery path reaps through this
-    /// too, and that path must keep its attempt spent.
     async fn teardown(&self) -> Result<(), String> {
         let inner = self.state.lock().await.take();
         if let Some(inner) = inner {
@@ -2421,22 +1939,12 @@ impl Browser {
         Ok(())
     }
 
-    /// Public close (the `close` tool, EOF, and any caller that gives up on the
-    /// engine). An explicit close ENDS the death episode: the recovery the
-    /// `respawn_failed` prose names - "call `close` and retry (the next call
-    /// launches a fresh engine)" - has to work, so this re-arms the
-    /// one-relaunch-per-death budget. Nothing automatic ever clears it.
     pub async fn close(&self) -> Result<(), String> {
         let r = self.teardown().await;
         self.respawn_used.store(false, Ordering::SeqCst);
         r
     }
 
-    /// Bounded wait for the active page to report `readyState == complete`,
-    /// woken by the reader on `Page.loadEventFired` with a 10 ms
-    /// `readyState` poll as fallback (same 10 s-class caps callers used
-    /// before). Returns immediately when the page is already complete or
-    /// no browser exists. Never fails: a timeout just returns.
     pub async fn wait_for_load(&self, cap: Duration) {
         let shared = {
             let guard = self.state.lock().await;
@@ -2466,9 +1974,6 @@ impl Browser {
         }
     }
 
-    /// Newest-first? No - oldest-first slice of the console ring: the last
-    /// `limit` messages in arrival order, plus `count`/`total`/`cap` so an
-    /// agent can tell a quiet page (`total: 0`) from a truncated one.
     pub async fn console_get(&self, limit: usize) -> Value {
         let msgs: Vec<ConsoleMsg> = {
             let guard = self.state.lock().await;
@@ -2484,7 +1989,6 @@ impl Browser {
                "count": take, "total": total, "cap": CONSOLE_CAP})
     }
 
-    /// Drain the console ring, returning the number of messages dropped.
     pub async fn console_clear(&self) -> usize {
         let guard = self.state.lock().await;
         match guard.as_ref() {
@@ -2493,12 +1997,6 @@ impl Browser {
         }
     }
 
-    /// Atomic take-and-return for `console drain`: the slice AND the clear
-    /// happen under ONE `console` lock acquisition. The old shape (clone
-    /// under one acquisition in `console_get`, drain under a second in
-    /// `console_clear`) let the reader push between the two awaits; those
-    /// arrivals were cleared but never returned. Same envelope as
-    /// get-then-clear (`messages/count/total/cap` plus `cleared`).
     pub async fn console_drain(&self, limit: usize) -> Value {
         let guard = self.state.lock().await;
         match guard.as_ref() {
@@ -2516,18 +2014,6 @@ impl Browser {
         }
     }
 
-    /// Enable the CDP Network domain on the CURRENT session (lazy: the first
-    /// network-idle wait pays one round-trip per session; every other op
-    /// pays nothing). `Network` is session-scoped, so enablement is tracked
-    /// PER SESSION: a later attach gets a fresh session that must be
-    /// enabled separately, or its requests would never surface as
-    /// `requestWillBeSent` events and `wait_network_idle` would report a
-    /// false idle. On Chromium `Network.enable` alone is sufficient to
-    /// observe request starts via `Network.requestWillBeSent`; no
-    /// `Fetch.enable` interception is used.
-    /// Arm a fresh navigation observer. Call immediately before `Page.navigate`;
-    /// the reader stamps the main Document's status, redirect chain and
-    /// timings until `nav_observed` takes it.
     pub async fn begin_nav_observe(&self) {
         let guard = self.state.lock().await;
         if let Some(inner) = guard.as_ref() {
@@ -2538,9 +2024,6 @@ impl Browser {
         }
     }
 
-    /// Take the armed navigation observation and disarm it. Returns the
-    /// `observed` object: real status/redirects/timings when the navigation
-    /// hit the network, `status:null` plus a note when it did not.
     pub async fn nav_observed(&self) -> Value {
         let guard = self.state.lock().await;
         match guard.as_ref() {
@@ -2552,12 +2035,6 @@ impl Browser {
         }
     }
 
-    /// Read-only evidence snapshot for a failed navigation: the nav
-    /// observer's requestId and `loadingFailed` facts, the newest ring entry
-    /// for this URL (or for the same request id), and the target id. All of
-    /// it is state the engine already holds - NO CDP round trip, no disarm,
-    /// no mutation - so it is safe on a failure path and costs nothing on a
-    /// successful one. Unknown facts stay null rather than being guessed.
     pub(crate) async fn nav_diagnostics(&self, url: &str) -> Value {
         let shared = {
             let guard = self.state.lock().await;
@@ -2617,8 +2094,6 @@ impl Browser {
                "targetId": target_id})
     }
 
-    /// Forget download events from earlier calls. Call immediately before
-    /// arming `Browser.setDownloadBehavior` for one `browser_download` call.
     pub async fn download_reset(&self) {
         let guard = self.state.lock().await;
         if let Some(inner) = guard.as_ref() {
@@ -2626,13 +2101,6 @@ impl Browser {
         }
     }
 
-    /// Wait up to `cap` for the armed download to reach a terminal state.
-    /// Returns the final event record (`state` is `completed`, `canceled`,
-    /// `interrupted`, `aborted` or `timeout`). When `max_bytes` is set, an
-    /// in-progress download that passes it is aborted with
-    /// `Browser.cancelDownload`. The record carries `guid`, `url`, `filename`,
-    /// `mimeType`, `contentDisposition`, `totalBytes`, `receivedBytes`,
-    /// `filePath` and `state`, so the caller can clean up partial files.
     pub async fn download_wait(
         &self,
         cap: Duration,
@@ -2726,10 +2194,6 @@ impl Browser {
         Ok(())
     }
 
-    /// Bounded readiness proof for the Network service: a cookie read is
-    /// served by that service, so a successful reply proves the crashed
-    /// network process is answering again. Best-effort and bounded; a failure
-    /// never retries or rewrites the caller's navigation.
     pub(crate) async fn wait_for_network_service(&self, cap: Duration) -> bool {
         let shared = {
             let guard = self.state.lock().await;
@@ -2770,14 +2234,6 @@ impl Browser {
         }
     }
 
-    /// Bounded wait for a quiet-network window: returns true once the
-    /// in-flight request set stays empty for `idle`, false on `budget`
-    /// expiry (the caller reports its typed timeout - this never hangs,
-    /// even when the page never goes idle). No browser yet is trivially
-    /// idle. The session pin is checked on every iteration before sleeping
-    /// and before accepting idle: a vanished/changed session ends the wait
-    /// at once with the stale-session message instead of burning the
-    /// budget on a corpse.
     pub async fn wait_network_idle(
         &self,
         idle: Duration,
@@ -2822,10 +2278,6 @@ impl Browser {
         }
     }
 
-    /// Raw CDP escape hatch: `method` with `params` on the browser-level
-    /// connection (`session` None) or on one named session. Returns the raw
-    /// `result` (events and errors follow the usual CDP shape; a CDP `error`
-    /// reply is the `Err` string, like every other engine call).
     pub async fn cdp_raw(
         &self,
         method: &str,
@@ -2840,10 +2292,6 @@ impl Browser {
         }
     }
 
-    /// Every CDP target the engine reports (pages, iframes are frames not
-    /// targets, workers of all kinds, background, devtools filtered out),
-    /// in raw CDP order with the tracked active target first when known.
-    /// Stable ids: `targetId` is the engine's own stable handle.
     pub async fn targets_all(&self) -> Result<Value, String> {
         let shared = self.shared().await?;
         let active = shared.target.lock().await.clone();
@@ -2884,16 +2332,6 @@ impl Browser {
         Ok(json!({"targets": out}))
     }
 
-    /// Frame tree of the ACTIVE page: every frame (main + nested iframes)
-    /// with its CDP `frameId`, parent, url, and name. Flattened from
-    /// `Page.getFrameTree`, document order.
-    ///
-    /// An out-of-process iframe is NOT in the page session's frame tree, so
-    /// each mapped child session contributes its own `Page.getFrameTree` (the
-    /// root of that tree carries the parent frame id). Without this a caller
-    /// had no way to learn an OOPIF's frameId, and every frame-scoped tool
-    /// needed one. `oopif` and `target` name the owning target; a same-process
-    /// frame has neither.
     pub async fn frame_tree(&self) -> Result<Value, String> {
         let shared = self.shared().await?;
         let (_, r) = send_session(&shared, "Page.getFrameTree", json!({})).await?;
@@ -2937,12 +2375,6 @@ impl Browser {
         Ok(json!({"frames": frames}))
     }
 
-    /// Full Accessibility tree of the active page (optionally scoped to one
-    /// frame via its CDP `frameId`). Callers enable the domain first; the
-    /// returned shape is the raw `Accessibility.getFullAXTree` result
-    /// (`{nodes: [...]}`). Same-process iframes are covered by the engine;
-    /// OOPIF subtrees may need a separate session and are a documented
-    /// follow-up (the caller surfaces the engine error instead of faking).
     pub async fn ax_tree(&self, frame_id: Option<&str>) -> Result<Value, String> {
         let shared = self.shared().await?;
         let (session, _) = send_session(&shared, "Accessibility.enable", json!({})).await?;
@@ -2959,11 +2391,6 @@ impl Browser {
         .await
     }
 
-    /// Full Accessibility tree of the document owned by one CHILD session -
-    /// a mapped OOPIF target. The page session cannot read it: an
-    /// out-of-process frame's tree lives in its own renderer, so Accessibility
-    /// is enabled on that session and asked there. `frame_id` is omitted
-    /// because the session already owns exactly one document.
     pub async fn ax_tree_in_session(
         &self,
         session: &str,
@@ -2985,10 +2412,6 @@ impl Browser {
         send_raw(&shared, "Accessibility.getFullAXTree", params, Some(sid)).await
     }
 
-    /// `DOM.resolveNode` on one child session (an OOPIF's own document), for a
-    /// backend node id the snapshot read from THAT session's AX tree. A backend
-    /// id is only meaningful in the renderer that issued it, so resolving an
-    /// out-of-process node on the page session is never attempted.
     pub async fn resolve_node_in_session(
         &self,
         session: &str,
@@ -3006,11 +2429,6 @@ impl Browser {
         .await
     }
 
-    /// True when the resolved element (or an ancestor, per CDP depth) carries
-    /// a click listener. Click settle uses this as the potential-navigator
-    /// signal: a handler can navigate async after dispatch, so its presence
-    /// keeps the full settle watch. Any CDP error reads as false; the
-    /// preflight default-action signal still applies on its own.
     pub async fn has_click_listener(&self, session: Option<&str>, oid: &str) -> bool {
         let params = json!({"objectId": oid, "depth": -1});
         let got = match session {
@@ -3052,11 +2470,6 @@ impl Browser {
         }
     }
 
-    /// `Runtime.callFunctionOn` with explicit session routing. `Some(sid)` is a
-    /// child session (an OOPIF target) whose object ids are session-scoped in
-    /// CDP, so they must be called on exactly that session. `None` means the
-    /// object came from the page session, so the command goes there via
-    /// `command(.., true)`; a browser-level send has no Runtime domain.
     pub async fn call_function_on_in_session(
         &self,
         session: Option<&str>,
@@ -3075,10 +2488,6 @@ impl Browser {
         .await
     }
 
-    /// Make a PAGE target current by its `targetId`: activate + attach, then
-    /// settle like `tabs select`. Non-page targets are NOT selectable as the
-    /// current page (typed error): reach worker realms via target-scoped
-    /// `evaluate` instead.
     pub async fn select_target(&self, target_id: &str) -> Result<Value, String> {
         let shared = self.shared().await?;
         let infos = send_raw(&shared, "Target.getTargets", json!({}), None)
@@ -3132,17 +2541,6 @@ impl Browser {
         tabs_object(&shared).await
     }
 
-    /// Evaluate `expression` in the realm of an arbitrary CDP TARGET
-    /// (page, dedicated/shared worker, service worker) and return the value
-    /// (or a JS error string), like `eval`. The tracked active page is
-    /// untouched. Routing is type-aware:
-    /// - dedicated/shared workers answer ONLY on their auto-attach
-    ///   event-provided session (recorded by the reader; a direct
-    ///   `Target.attachToTarget` returns a session whose commands hang, so
-    ///   it is never attempted for these types - a miss is a fast typed
-    ///   error, never a 30 s hang);
-    /// - pages, service workers, and everything else attach directly
-    ///   (cached per target).
     pub async fn eval_in_target(&self, target_id: &str, expression: &str) -> Result<Value, String> {
         let shared = self.shared().await?;
         let info = send_raw(
@@ -3220,10 +2618,6 @@ impl Browser {
         eval_on_session(&shared, &sid, expression).await
     }
 
-    /// Evaluate `expression` in one IFRAME realm: an isolated world is
-    /// created on the named frame (works cross-origin) and the expression
-    /// runs there with `returnByValue` + `awaitPromise`. The tracked active
-    /// page is untouched.
     pub async fn eval_in_frame(&self, frame_id: &str, expression: &str) -> Result<Value, String> {
         let shared = self.shared().await?;
         let (_, world) = send_session(
@@ -3256,9 +2650,6 @@ impl Browser {
         }
     }
 
-    /// Currently cached active session id, if any (None before the first
-    /// attach or after the session was invalidated). Read-only; used by
-    /// polling waits to pin the wait to its page.
     pub async fn active_session(&self) -> Option<String> {
         let guard = self.state.lock().await;
         match guard.as_ref() {
@@ -3267,14 +2658,6 @@ impl Browser {
         }
     }
 
-    /// Session-continuity pin for polling waits: a wait belongs to the
-    /// page it started on. `pinned` starts empty and latches the first
-    /// live session seen (the check runs only after a successful send, so
-    /// an empty latch plus an empty cache means the session died in
-    /// flight). When the cached session later vanishes or changes (target
-    /// closed/crashed, re-attach elsewhere), the wait must stop at once
-    /// instead of migrating onto a fresh page and burning its budget
-    /// there. Returns the stale-session message on a break.
     pub async fn check_session_pin(&self, pinned: &mut Option<String>) -> Option<String> {
         let cur = self.active_session().await;
         match (pinned.clone(), cur) {
@@ -3292,11 +2675,6 @@ impl Browser {
         }
     }
 
-    /// Poll `expression` on the active page until it returns truthy, with a
-    /// backoff cadence inside the shared `budget`. Returns Ok(true) once the
-    /// condition holds, Ok(false) on budget expiry (the caller mints the
-    /// typed timeout - this never hangs). A JS exception fails the poll
-    /// immediately (a throwing condition is not "not yet true").
     pub async fn wait_for_expression(
         &self,
         expression: &str,
@@ -3332,11 +2710,6 @@ impl Browser {
         }
     }
 
-    /// Navigation history on the active page: `back` / `forward` step one
-    /// entry via `Page.navigateToHistoryEntry`, `reload` replays the current
-    /// one via `Page.reload`. Returns the live `(url, title)` after the
-    /// event-driven load settle. A missing entry is the caller's typed
-    /// error (never a silent no-op).
     pub async fn history(&self, action: &str) -> Result<Value, String> {
         let shared = self.shared().await?;
         if action == "reload" {
@@ -3377,11 +2750,6 @@ impl Browser {
         live_url_title(self).await
     }
 
-    /// Newest-first? No - oldest-first slice of the network ring: the last
-    /// `limit` entries in arrival order, plus `count`/`total`/`cap` so an
-    /// agent can tell a quiet page (`total: 0`) from a truncated one. The
-    /// Network domain is enabled lazily here (first use pays one round-trip
-    /// per session); `filter` is a plain substring matched against the url.
     pub async fn network_get(&self, filter: Option<&str>, limit: usize) -> Value {
         if self.ensure_network().await.is_err() {
             return json!({"entries": [], "count": 0, "total": 0, "cap": NET_CAP});
@@ -3404,9 +2772,6 @@ impl Browser {
                "count": take, "total": total, "cap": NET_CAP})
     }
 
-    /// Arm a CDP screencast on the active page. The frame ring is cleared
-    /// first so a recording never includes frames from an earlier session;
-    /// the reader ACKs every frame it receives on that frame's session.
     pub(crate) async fn screencast_start(&self) -> Result<(), String> {
         let shared = self.shared().await?;
         shared.screencast_frames.lock().await.clear();
@@ -3420,17 +2785,12 @@ impl Browser {
         Ok(())
     }
 
-    /// Stop the screencast. Always attempted at the end of a bounded
-    /// recording, even if frame decoding or encoding later fails.
     pub(crate) async fn screencast_stop(&self) -> Result<(), String> {
         self.command("Page.stopScreencast", json!({}), true)
             .await
             .map(|_| ())
     }
 
-    /// Take all frames accumulated since `screencast_start`, in arrival
-    /// order. Atomic take-and-return: a frame arriving during the drain is
-    /// either returned or kept for the next drain, never lost.
     pub(crate) async fn screencast_drain(&self) -> Vec<ScreencastFrame> {
         let guard = self.state.lock().await;
         match guard.as_ref() {
@@ -3445,11 +2805,6 @@ impl Browser {
         }
     }
 
-    /// Atomic take-and-return for `network drain`: the slice AND the removal
-    /// happen under ONE lock acquisition, so arrivals during a drain are
-    /// either returned or kept, never lost. Only the RETURNED entries (the
-    /// last `limit` matching `filter`) are removed; the rest of the ring is
-    /// kept, so a filtered drain never discards unrelated traffic.
     pub async fn network_drain(&self, filter: Option<&str>, limit: usize) -> Value {
         if self.ensure_network().await.is_err() {
             return json!({"entries": [], "count": 0, "total": 0, "cap": NET_CAP, "cleared": 0});
@@ -3493,9 +2848,6 @@ impl Browser {
         }
     }
 
-    /// Drain the network ring, returning the number of entries dropped.
-    /// Like every other `network` action, arming the capture first (lazy
-    /// `Network.enable`) so traffic from that point on is observed.
     pub async fn network_clear(&self) -> usize {
         let _ = self.ensure_network().await;
         let guard = self.state.lock().await;
@@ -3505,7 +2857,6 @@ impl Browser {
         }
     }
 
-    /// Current dialog policy (`{accept, promptText}`).
     pub async fn dialog_policy_get(&self) -> DialogPolicy {
         let guard = self.state.lock().await;
         match guard.as_ref() {
@@ -3514,9 +2865,6 @@ impl Browser {
         }
     }
 
-    /// Set the dialog policy. Applies to the NEXT dialog the reader
-    /// auto-handles (an already-recorded dialog keeps the policy it ran
-    /// under); returns the applied policy.
     pub async fn dialog_policy_set(
         &self,
         accept: bool,
@@ -3546,8 +2894,6 @@ impl Drop for Browser {
     }
 }
 
-/// `Runtime.evaluate` on one named session, returning the value (or a JS
-/// error string). Shared by realm-scoped evaluation paths.
 async fn eval_on_session(
     shared: &Arc<Shared>,
     session: &str,
@@ -3572,8 +2918,6 @@ async fn eval_on_session(
     }
 }
 
-/// Flatten a `Page.getFrameTree` node (with `childFrames`) into document
-/// order: `{frameId, parentId, url, name}` per frame.
 fn flatten_frames(node: &Value, out: &mut Vec<Value>) {
     if let Some(f) = node.get("frame") {
         out.push(json!({
@@ -3590,8 +2934,6 @@ fn flatten_frames(node: &Value, out: &mut Vec<Value>) {
     }
 }
 
-/// Truthiness of an evaluated JS value, by the language's own rules: false,
-/// null, undefined-as-error (never reaches here), 0/NaN/""/0n are falsy;
 fn is_truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
@@ -3602,9 +2944,6 @@ fn is_truthy(v: &Value) -> bool {
     }
 }
 
-/// Best-effort live `(url, title)` from the active page after a history step.
-/// Falls back to target-list info when the page will not answer (a committed
-/// history step always answers; the fallback is for a wedged peer).
 async fn live_url_title(browser: &Browser) -> Result<Value, String> {
     let url = browser
         .eval("window.location.href")
@@ -3621,12 +2960,6 @@ async fn live_url_title(browser: &Browser) -> Result<Value, String> {
     Ok(json!({"ok": true, "url": url, "title": title}))
 }
 
-/// Owns one pending-map slot for the lifetime of the call that inserted it.
-/// A dropped call future (a caller's `tokio::time::timeout` clipping it, a
-/// cancelled task, an aborted wait) removes its own entry here, so a `tx`
-/// can never outlive the call that created it: `send_raw_with_timeout`'s
-/// timeout path is NOT the only exit. A late response finds no entry - the
-/// reader removed it first and a second removal is a no-op.
 struct PendingGuard {
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
     id: u64,
@@ -3647,13 +2980,6 @@ async fn send_raw(
     send_raw_with_timeout(shared, method, params, session, Duration::from_secs(30)).await
 }
 
-/// Transport death, typed at the error site: `engine_dead` with reason
-/// `transport` (SPEC ┬º4.1). The prose names the recovery and differs by
-/// ownership: the next call relaunches an owned engine, while an engine
-/// attached with `GLADIUS_CDP_URL` is the caller's to restart. Marked with
-/// `tools::typed_marker` because this crosses the `Result<_, String>`
-/// boundary; `ToolErr` turns it into `code:"engine_dead"` without re-reading
-/// the prose.
 fn engine_dead_transport(shared: &Arc<Shared>, what: &str) -> String {
     let next = if shared.owned.load(Ordering::SeqCst) {
         "the next call relaunches the owned engine once (and answers \
@@ -3669,9 +2995,6 @@ fn engine_dead_transport(shared: &Arc<Shared>, what: &str) -> String {
     )
 }
 
-/// The page's JavaScript threw, typed at the error site (SPEC ┬º4.1, S3.3):
-/// `js_error`/`thrown`, never the untyped `code:"error"` residue. The prose is
-/// the same string the 0.7.x envelope carried.
 pub(crate) fn js_thrown(ex: &Value) -> String {
     typed_marker(
         ToolCode::JsError,
@@ -3680,9 +3003,6 @@ pub(crate) fn js_thrown(ex: &Value) -> String {
     )
 }
 
-/// A `Runtime.evaluate` reply that carried no value - JavaScript `undefined`
-/// or another valueless type, which stays distinguishable from an explicit
-/// `null`: `js_error`/`undefined_result` (SPEC ┬º4.1, S3.3).
 pub(crate) fn js_no_value(robj: &Value) -> String {
     let t = robj
         .get("type")
@@ -3695,10 +3015,6 @@ pub(crate) fn js_no_value(robj: &Value) -> String {
     )
 }
 
-/// True for the one error the public evaluate tool turns into a void success.
-/// Internal eval callers keep the strict error; only the tool boundary reads
-/// this marker, so a JS error that merely mentions "undefined" is not mistaken
-/// for a valueless result.
 pub(crate) fn is_undefined_result(err: &str) -> bool {
     err.starts_with(&format!(
         "{}{}:",
@@ -3707,8 +3023,6 @@ pub(crate) fn is_undefined_result(err: &str) -> bool {
     ))
 }
 
-/// `send_raw` with an injectable response timeout (production passes 30s;
-/// tests pass a short budget against the black-hole rig).
 async fn send_raw_with_timeout(
     shared: &Arc<Shared>,
     method: &str,
@@ -3759,10 +3073,6 @@ async fn send_raw_with_timeout(
     }
 }
 
-/// Session-death class: these CDP error shapes mean the cached page
-/// session is gone (closed/crashed target, dropped session state, dead
-/// execution context) and must be invalidated ÔÇö never reused, never
-/// retried.
 pub(crate) fn is_session_death(error: &str) -> bool {
     let l = error.to_lowercase();
     l.contains("session with given id")
@@ -3771,22 +3081,11 @@ pub(crate) fn is_session_death(error: &str) -> bool {
         || l.contains("execution context was destroyed")
 }
 
-/// Drop the cached active session/target: a dead session must never be
-/// reused. The next `ensure_session` re-attaches (creating a page when the
-/// farm is empty).
 async fn invalidate_session(shared: &Arc<Shared>) {
     *shared.session.lock().await = None;
     *shared.target.lock().await = None;
 }
 
-/// Session-scoped send, exactly once. Ensures a page session and sends;
-/// on a send failure the cached session is dropped on ANY session-death
-/// class error (it must never be reused), but the command is NEVER resent:
-/// a lost response could otherwise duplicate a mutating command. A
-/// session-death failure returns a `stale session: ...` error stating the
-/// command may or may not have executed ÔÇö the caller repeats it only by
-/// choice, and the next call re-attaches (creating a page when none
-/// exists) and recovers. Returns the session the send used, plus the result.
 async fn send_session(
     shared: &Arc<Shared>,
     method: &str,
@@ -3854,8 +3153,6 @@ async fn ensure_session(shared: &Arc<Shared>) -> Result<String, String> {
     Ok(sid)
 }
 
-/// Attach to a page target, tracking it as the single active page for all
-/// session-scoped (`attach: true`) commands. Returns the new session id.
 async fn attach_to(shared: &Arc<Shared>, target_id: &str) -> Result<String, String> {
     let attached = send_raw(
         shared,
@@ -3911,10 +3208,6 @@ async fn attach_to(shared: &Arc<Shared>, target_id: &str) -> Result<String, Stri
     Ok(sid)
 }
 
-/// Page targets excluding devtools internals, in STABLE creation order
-/// (first-seen targetId order, not raw CDP order). The position in this
-/// list is the `index` used by the `tabs` tool: the opener stays 0 and
-/// freshly opened tabs append, no matter how CDP shuffles its own list.
 async fn ordered_targets(shared: &Arc<Shared>) -> Result<Vec<Value>, String> {
     let infos = page_targets(shared).await?;
     let mut order = shared.tab_order.lock().await;
@@ -3941,11 +3234,6 @@ async fn ordered_targets(shared: &Arc<Shared>) -> Result<Vec<Value>, String> {
     Ok(sorted)
 }
 
-/// Page targets excluding devtools internals, in raw CDP order (unstable -
-/// use `ordered_targets` for anything index-facing). Pages belonging to a
-/// registered isolated browser context (`crate::contexts`) are excluded: the
-/// legacy tab space is the default context only, so a legacy `tabs`/`select`
-/// can never attach to - or act on - a context's page.
 async fn page_targets(shared: &Arc<Shared>) -> Result<Vec<Value>, String> {
     let targets = send_raw(shared, "Target.getTargets", json!({}), None).await?;
     let infos = targets
@@ -4017,8 +3305,6 @@ async fn tabs_object(shared: &Arc<Shared>) -> Result<Value, String> {
     Ok(json!({"tabs": tabs, "ok": true}))
 }
 
-/// Best-effort live `(url, title)` from the active page session. Returns
-/// None when the page will not answer (caller falls back to target info).
 async fn live_page_info(shared: &Arc<Shared>) -> Option<(String, String)> {
     let session = shared.session.lock().await.clone()?;
     let eval = |expr: &str| {
@@ -4055,12 +3341,6 @@ async fn live_page_info(shared: &Arc<Shared>) -> Option<(String, String)> {
     Some((url, title))
 }
 
-/// Bounded settle for the active page after a tab switch/creation.
-/// When `expect_page` is true (the target record names a real URL), waits
-/// until the live page reports a committed, non-blank URL (20s cap): a
-/// fresh tab evaluates to "" / about:blank until its navigation commits,
-/// and returning earlier strands the next tool on the blank page. When
-/// false (a legitimate about:blank tab), returns on first non-empty href.
 async fn settle_new_tab(shared: &Arc<Shared>, expect_page: bool) {
     let session = match shared.session.lock().await.clone() {
         Some(s) => s,
@@ -4108,7 +3388,6 @@ async fn settle_new_tab(shared: &Arc<Shared>, expect_page: bool) {
     }
 }
 
-/// Push one message onto the console ring, evicting the oldest when full.
 async fn push_console(shared: &Arc<Shared>, msg: ConsoleMsg) {
     let mut q = shared.console.lock().await;
     if q.len() >= CONSOLE_CAP {
@@ -4117,9 +3396,6 @@ async fn push_console(shared: &Arc<Shared>, msg: ConsoleMsg) {
     q.push_back(msg);
 }
 
-/// A CDP RemoteObject rendered as the agent-visible string: real values
-/// verbatim, otherwise the description (e.g. `Error: ...`), otherwise the
-/// unserializable marker (`-Infinity`, `bigint`, ...), otherwise the type.
 fn remote_to_string(o: &Value) -> String {
     if let Some(v) = o.get("value") {
         if let Some(s) = v.as_str() {
@@ -4139,7 +3415,6 @@ fn remote_to_string(o: &Value) -> String {
         .to_string()
 }
 
-/// `Runtime.consoleAPICalled` params -> ConsoleMsg.
 fn console_message(params: &Value) -> ConsoleMsg {
     let mtype = params
         .get("type")
@@ -4182,7 +3457,6 @@ fn console_message(params: &Value) -> ConsoleMsg {
     }
 }
 
-/// `Runtime.exceptionThrown` params -> ConsoleMsg (type `error`).
 fn exc_message(params: &Value) -> ConsoleMsg {
     let d = params
         .get("exceptionDetails")
@@ -4214,7 +3488,6 @@ fn exc_message(params: &Value) -> ConsoleMsg {
     }
 }
 
-/// `Log.entryAdded` entry -> ConsoleMsg (failed resources, violations...).
 fn log_message(entry: &Value) -> ConsoleMsg {
     ConsoleMsg {
         mtype: entry
@@ -4244,9 +3517,6 @@ fn log_message(entry: &Value) -> ConsoleMsg {
     }
 }
 
-/// `Network.requestWillBeSent` params -> upsert a `NetEntry` (request leg).
-/// Redirect chains reuse the requestId; the entry keeps the FIRST url/method
-/// and the latest redirect target is appended to the url when it changes.
 async fn record_request(shared: &Arc<Shared>, p: &Value) {
     let rid = match p.get("requestId").and_then(|r| r.as_str()) {
         Some(r) => r.to_string(),
@@ -4300,8 +3570,6 @@ async fn record_request(shared: &Arc<Shared>, p: &Value) {
     q.push_back(entry);
 }
 
-/// `Network.responseReceived` params -> stamp status/mime on the entry.
-/// Responses without a prior request leg (cached/pushed) gain a minimal row.
 async fn record_response(shared: &Arc<Shared>, p: &Value) {
     let rid = match p.get("requestId").and_then(|r| r.as_str()) {
         Some(r) => r.to_string(),
@@ -4354,7 +3622,6 @@ async fn record_response(shared: &Arc<Shared>, p: &Value) {
     q.push_back(entry);
 }
 
-/// `Network.loadingFinished` / `loadingFailed` params -> close the entry.
 async fn record_finish(shared: &Arc<Shared>, p: &Value) {
     let rid = match p.get("requestId").and_then(|r| r.as_str()) {
         Some(r) => r,
@@ -4370,9 +3637,6 @@ async fn record_finish(shared: &Arc<Shared>, p: &Value) {
         .and_then(|e| e.as_str())
         .unwrap_or("")
         .to_string();
-    // loadingFailed carries these two facts; loadingFinished never does.
-    // Keep them verbatim and only overwrite when this event supplied them,
-    // so a later finish cannot erase the reason a request died.
     let blocked_reason = p
         .get("blockedReason")
         .and_then(|b| b.as_str())
@@ -4392,9 +3656,6 @@ async fn record_finish(shared: &Arc<Shared>, p: &Value) {
     }
 }
 
-/// Stamp one navigation observer from a `Network.requestWillBeSent`. The first
-/// Document request claims `doc_id`; a redirect hop reuses that id and carries
-/// `redirectResponse`, so the chain is the list of hops that led here.
 async fn record_nav_request(shared: &Arc<Shared>, p: &Value) {
     let mut o = shared.nav_obs.lock().await;
     if !o.armed || p.get("type").and_then(|t| t.as_str()) != Some("Document") {
@@ -4418,7 +3679,6 @@ async fn record_nav_request(shared: &Arc<Shared>, p: &Value) {
     }
 }
 
-/// Stamp the main Document status from `Network.responseReceived`.
 async fn record_nav_response(shared: &Arc<Shared>, p: &Value) {
     let mut o = shared.nav_obs.lock().await;
     if !o.armed || p.get("type").and_then(|t| t.as_str()) != Some("Document") {
@@ -4434,7 +3694,6 @@ async fn record_nav_response(shared: &Arc<Shared>, p: &Value) {
     }
 }
 
-/// Stamp the main Document finish time from `Network.loadingFinished`.
 async fn record_nav_finish(shared: &Arc<Shared>, p: &Value) {
     let mut o = shared.nav_obs.lock().await;
     if !o.armed {
@@ -4446,10 +3705,6 @@ async fn record_nav_finish(shared: &Arc<Shared>, p: &Value) {
     }
 }
 
-/// Keep the whole `Network.loadingFailed` payload for the armed navigation.
-/// `record_nav_finish` only stamps a timestamp; without this the requestId,
-/// blockedReason and canceled facts survive solely in the ring, which may
-/// have no entry at all if Network was enabled after the request started.
 async fn record_nav_failed(shared: &Arc<Shared>, p: &Value) {
     let mut o = shared.nav_obs.lock().await;
     if !o.armed {
@@ -4459,8 +3714,6 @@ async fn record_nav_failed(shared: &Arc<Shared>, p: &Value) {
         Some(r) => r,
         None => return,
     };
-    // A failure on a different request (a subresource, or a stale id from
-    // before this navigation) is not evidence about this navigation.
     if o.doc_id.as_deref().is_some_and(|doc| doc != rid) {
         return;
     }
@@ -4492,11 +3745,6 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
         }
         if v.get("method").and_then(|m| m.as_str()) == Some("Page.screencastFrame") {
             let params = v.get("params").cloned().unwrap_or(Value::Null);
-            // Two DIFFERENT ids ride on this event: the top-level envelope
-            // `sessionId` is the CDP session, while `params.sessionId` is the
-            // frame's ack token (a NUMBER on current Chrome). The ACK must
-            // echo the token verbatim and go out on the envelope's session;
-            // coercing the token to a string silently stops the screencast.
             let session_id = v
                 .get("sessionId")
                 .and_then(|s| s.as_str())
@@ -4524,8 +3772,6 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
                     received_ms: now_ms(),
                 });
             }
-            // CDP halts the screencast after one frame unless every frame
-            // is acknowledged on the same session that delivered it.
             let ack_id = shared.next_id.fetch_add(1, Ordering::SeqCst);
             let mut envelope = serde_json::Map::new();
             envelope.insert("id".to_string(), json!(ack_id));
@@ -4544,9 +3790,6 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
             continue;
         }
         if v.get("method").and_then(|m| m.as_str()) == Some("Fetch.requestPaused") {
-            // Row B3: queue the whole envelope. The interception consumer
-            // replies with fulfill/fail/continue on the SAME session; a paused
-            // request left unanswered freezes the page's fetch for ever.
             shared.fetch_events.lock().await.push_back(v.clone());
             shared.fetch_notify.notify_waiters();
             continue;
@@ -4756,9 +3999,6 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
     shared.extra_sessions.lock().await.clear();
 }
 
-/// Startup deadline for the owned-engine readiness poll (default 30s).
-/// `GLADIUS_STARTUP_TIMEOUT_SECS` overrides it (tests use it to force the
-/// timeout path quickly).
 fn startup_timeout() -> Duration {
     std::env::var("GLADIUS_STARTUP_TIMEOUT_SECS")
         .ok()
@@ -4767,10 +4007,6 @@ fn startup_timeout() -> Duration {
         .unwrap_or(Duration::from_secs(30))
 }
 
-/// RAII guard over the freshly spawned backend: dropping it with the child
-/// still inside kills the whole process tree. Every early return between
-/// spawn and the successful `Inner` build drops the guard, so NO
-/// startup-failure path can leak a browser process.
 struct ChildGuard {
     child: Option<tokio::process::Child>,
     pid: u32,
@@ -4785,13 +4021,6 @@ impl Drop for ChildGuard {
     }
 }
 
-/// Headed-mode request: headless-only BY OWNER DECISION (2026-10-17).
-/// There is no headed code path at all: the `chrome-headless-shell` artifact
-/// cannot go headed and that is a property we rely on. `GLADIUS_HEADED` set
-/// to a truthy non-blank value (`1`/`true`/`yes`, case-insensitive) is an
-/// explicit request for a visible browser and fails closed here; blank/unset
-/// (and `0`/`false`/`no`) means headless. A headed CLI flag is rejected in
-/// `main.rs` with the same error.
 fn headed_requested() -> bool {
     match std::env::var("GLADIUS_HEADED") {
         Ok(v) => {
@@ -4802,7 +4031,6 @@ fn headed_requested() -> bool {
     }
 }
 
-/// Headed-mode refusal text (single source: `launch` and `main.rs` share it).
 fn headed_unsupported_error() -> String {
     "headed mode is not supported: gladius is headless-only by owner decision \
      (2026-10-17); the owned chrome-headless-shell artifact cannot go headed. \
@@ -4810,10 +4038,6 @@ fn headed_unsupported_error() -> String {
         .to_string()
 }
 
-/// Launch dispatcher: a headed request fails closed (no headed path exists);
-/// `GLADIUS_CDP_URL` set means attach to the external engine instead of
-/// launching; an explicit Obscura opt-in launches owned Obscura; anything
-/// else launches the owned Chromium (`launch_owned_chromium`, the default).
 async fn launch(excluded_contexts: Arc<Mutex<HashMap<String, String>>>) -> Result<Inner, String> {
     if headed_requested() {
         return Err(headed_unsupported_error());
@@ -4828,29 +4052,17 @@ async fn launch(excluded_contexts: Arc<Mutex<HashMap<String, String>>>) -> Resul
     launch_owned_chromium(excluded_contexts).await
 }
 
-/// Pinned Chromium identity (keep in lockstep with
-/// `scripts/fetch-chromium.ps1` and `scripts/chromium-manifest.json`).
 const PINNED_CHROMIUM_VERSION: &str = "158.0.8127.36";
-/// First 8 hex chars of the pinned zip sha256 (the versioned cache dir tag).
 const PINNED_ZIP_SHORT8: &str = "9655950d";
-/// Env override for the explicit browser binary path.
 const CHROMIUM_ENV: &str = "GLADIUS_CHROMIUM";
-/// Env override for the versioned cache root.
 const CHROMIUM_CACHE_ENV: &str = "GLADIUS_CHROMIUM_CACHE";
-/// Zip-relative path of the chrome-headless-shell binary inside the versioned cache dir.
 const CHROMIUM_EXE_REL: &str = "chrome-headless-shell-win64/chrome-headless-shell.exe";
-/// Pinned Obscura version (keep in lockstep with `scripts/obscura-manifest.json`).
 const PINNED_OBSCURA_VERSION: &str = "0.2.7";
-/// First 8 hex chars of the pinned Obscura zip sha256 (same lockstep as above).
 const PINNED_OBSCURA_ZIP_SHORT8: &str = "be983b66";
-/// Env override for the explicit Obscura binary path (also the Obscura opt-in).
 const OBSCURA_ENV: &str = "GLADIUS_OBSCURA_EXE";
-/// Env override for the Obscura cache root (also an Obscura opt-in).
 const OBSCURA_CACHE_ENV: &str = "GLADIUS_OBSCURA_CACHE";
 const OBSCURA_EXE_NAME: &str = "obscura.exe";
 const OBSCURA_MANIFEST: &str = "crates/browser-engine/scripts/obscura-manifest.json";
-/// Pinned Obscura file entries (name, sha256, size); keep in lockstep with
-/// the files array in scripts/obscura-manifest.json (drift-tested).
 const OBSCURA_PINNED_FILES: &[(&str, &str, u64)] = &[
     (
         "obscura-worker.exe",
@@ -4881,9 +4093,6 @@ fn obscura_pin_for(name: &str) -> Option<(&'static str, u64)> {
         .map(|(_, sha, size)| (*sha, *size))
 }
 
-/// Verify one file against a pinned (sha256, size) pair: size first, then
-/// a streamed SHA-256. Any unreadable file or mismatch is a typed refusal
-/// naming the pin and the manifest; there is no partial pass.
 fn verify_obscura_pin(
     path: &std::path::Path,
     expected_sha256: &str,
@@ -4930,8 +4139,6 @@ fn verify_obscura_pin(
     Ok(())
 }
 
-/// Verify every pinned sibling (worker and DLLs) beside a cache candidate.
-/// A missing or tampered sibling refuses the whole cache entry.
 fn verify_obscura_siblings(dir: &std::path::Path) -> Result<(), String> {
     for (name, sha, size) in OBSCURA_PINNED_FILES {
         verify_obscura_pin(&dir.join(name), sha, *size)?;
@@ -4974,9 +4181,6 @@ fn obscura_file_key(file: &std::fs::File) -> u128 {
         | info.nFileIndexLow as u128
 }
 
-/// File identity captured through a held handle at verification time:
-/// size, SHA-256, modification time, and the platform file identifier
-/// where std exposes one (Unix dev+ino; Windows volume serial + file index).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ObscuraFileIdentity {
     size: u64,
@@ -5049,9 +4253,6 @@ fn capture_obscura_identity(
     obscura_identity_from(file, path)
 }
 
-/// Re-verify both the held handle and the path still name the captured
-/// file: the handle must hash identically, and a fresh open at the path
-/// must match size, hash, and file identity. Any change refuses.
 fn recheck_obscura_identity(
     file: &mut std::fs::File,
     path: &std::path::Path,
@@ -5088,8 +4289,6 @@ fn recheck_obscura_identity(
     Ok(())
 }
 
-/// A verified obscura.exe with its file held open from verification until
-/// spawn, so the handle hashed is the handle kept alive across spawn.
 struct VerifiedObscuraExe {
     path: std::path::PathBuf,
     file: std::fs::File,
@@ -5115,9 +4314,6 @@ impl VerifiedObscuraExe {
     }
 }
 
-/// Open and verify the pinned obscura.exe, hashing through the handle
-/// that is then held in the returned value. The file name must be the
-/// pinned exe name; any other pinned name is refused as the main exe.
 fn open_verified_obscura(path: &std::path::Path) -> Result<VerifiedObscuraExe, String> {
     let (exe_sha, exe_size) = obscura_pin_for(OBSCURA_EXE_NAME).expect("pinned obscura.exe entry");
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -5159,23 +4355,12 @@ fn open_verified_obscura(path: &std::path::Path) -> Result<VerifiedObscuraExe, S
     })
 }
 
-/// Pinned loopback-bind proof for the pinned Obscura build, reproduced
-/// from the pin-matching obscura.exe itself: `serve --help` shows
-/// `--host <HOST>` defaulting to 127.0.0.1, and a live run with
-/// `serve --host 127.0.0.1 --port <PORT>` listened only on
-/// 127.0.0.1:<PORT> with no main window. The fixture captures live in
-/// tests/fixtures/obscura/ and the binding test there ties these
-/// constants to that recorded evidence; the exe SHA must stay equal to
-/// the obscura.exe pin in the table above.
 const OBSCURA_VERIFIED_HOST_FLAG: &str = "--host";
 const OBSCURA_VERIFIED_HOST_VALUE: &str = "127.0.0.1";
 const OBSCURA_VERIFIED_SERVE_HELP_FRAGMENT: &str = "--host <HOST>\n          [default: 127.0.0.1]";
 const OBSCURA_VERIFIED_EXE_SHA256: &str =
     "34555bac6fd0e0bbeccea052bf94894896a11cc81d4bf45eee7e4deb56238dea";
-/// Bind flags proven to mean loopback-only: the single pinned host flag,
-/// recognised only in its pinned space form with the pinned value.
 const OBSCURA_VERIFIED_BIND_FLAGS: &[&str] = &[OBSCURA_VERIFIED_HOST_FLAG];
-/// Flags that widen the listen or file surface and must never be passed.
 const OBSCURA_FORBIDDEN_FLAGS: &[&str] = &["--allow-private-network", "--allow-file-access"];
 
 fn obscura_bind_evidence_pinned() -> bool {
@@ -5188,9 +4373,6 @@ fn obscura_bind_evidence_pinned() -> bool {
         && OBSCURA_VERIFIED_SERVE_HELP_FRAGMENT.contains(OBSCURA_VERIFIED_HOST_VALUE)
 }
 
-/// Proven only by the exact pinned shape: precisely one `--host` token
-/// whose next token is the pinned loopback value, no `--host=` token of
-/// any value, and no forbidden flag in any token.
 fn obscura_loopback_bind_proven(argv: &[String]) -> bool {
     if argv.iter().any(|a| {
         OBSCURA_FORBIDDEN_FLAGS
@@ -5215,9 +4397,6 @@ fn obscura_loopback_bind_proven(argv: &[String]) -> bool {
             .unwrap_or(false)
 }
 
-/// Pre-spawn gate: launch is refused unless the pinned bind evidence is
-/// intact and argv carries exactly the pinned space-form loopback host.
-/// Any other host value, form, duplication, or forbidden flag refuses.
 fn obscura_launch_preflight(argv: &[String]) -> Result<(), String> {
     if !obscura_bind_evidence_pinned() {
         return Err(format!(
@@ -5241,12 +4420,6 @@ fn obscura_launch_preflight(argv: &[String]) -> Result<(), String> {
     ))
 }
 
-/// Owned Chromium resolution: an explicit `GLADIUS_CHROMIUM` path wins when
-/// set and non-blank (must be a file), else the pinned build under the owned
-/// cache root (`GLADIUS_CHROMIUM_CACHE` when set and non-blank, otherwise
-/// `%LOCALAPPDATA%\gladius\chromium\<version>-<zip-sha8>\`). A missing
-/// browser is a CLEAR error naming `crates/browser-engine/scripts/fetch-chromium.ps1`:
-/// never a silent fallback to any ambient, shared, or system browser.
 pub(crate) fn find_chromium() -> Result<std::path::PathBuf, String> {
     if let Ok(p) = std::env::var(CHROMIUM_ENV) {
         if !p.trim().is_empty() {
@@ -5289,7 +4462,6 @@ pub(crate) fn find_chromium() -> Result<std::path::PathBuf, String> {
     ))
 }
 
-/// Obscura is opt-in only: either Obscura env var set (non-blank) selects it.
 fn obscura_selected() -> bool {
     [OBSCURA_ENV, OBSCURA_CACHE_ENV].iter().any(|k| {
         std::env::var(k)
@@ -5298,12 +4470,6 @@ fn obscura_selected() -> bool {
     })
 }
 
-/// Owned Obscura resolution: an explicit `GLADIUS_OBSCURA_EXE` path wins when
-/// set and non-blank (must be a file), else the pinned build under the owned
-/// cache root (`GLADIUS_OBSCURA_CACHE` when set, otherwise
-/// `%LOCALAPPDATA%\gladius\obscura\<version>-<zip-sha8>\obscura.exe`). A missing
-/// browser is a typed refusal naming `GLADIUS_OBSCURA_EXE` and the pinned
-/// manifest: never a silent fallback to any ambient Obscura path.
 fn find_verified_obscura() -> Result<VerifiedObscuraExe, String> {
     if let Ok(p) = std::env::var(OBSCURA_ENV) {
         if !p.trim().is_empty() {
@@ -5356,14 +4522,11 @@ fn find_verified_obscura() -> Result<VerifiedObscuraExe, String> {
     ))
 }
 
-/// Resolution-only wrapper: verifies exactly like
-/// `find_verified_obscura` and returns just the path.
 #[cfg(test)]
 pub(crate) fn find_obscura() -> Result<std::path::PathBuf, String> {
     Ok(find_verified_obscura()?.path)
 }
 
-/// Serve mode with the pinned verified loopback host and the owned port.
 fn obscura_argv(port: u16) -> Vec<String> {
     vec![
         "serve".to_string(),
@@ -5374,24 +4537,9 @@ fn obscura_argv(port: u16) -> Vec<String> {
     ]
 }
 
-/// Owned Chromium argv for `port` with private `profile_dir`. Each flag
-/// appears EXACTLY ONCE (kept with the repo's exactly-once discipline).
-/// Bare `--headless` selects Chrome's new headless mode (the default since
-/// Chrome 132; the removed old-mode spelling must never reappear). The
-/// profile dir is created fresh per instance before
-/// launch: since Chrome 136 the remote-debugging switches are ignored on
-/// the default data directory, so without a private profile no port binds
-/// and readiness never goes ready. `about:blank` is the last positional
-/// token. Never passed: sandbox-off switches (unsupported on Windows),
-/// dev-shm switches (Linux containers only), keychain/password-store
-/// flags, or the piped debug transport (it has no HTTP surface, so the
-/// readiness poll cannot work).
 fn chromium_argv(port: u16, profile_dir: &std::path::Path) -> Vec<String> {
     vec![
         "--headless".to_string(),
-        // Owned launch only: Chromium's own default is 764x429, so pin the
-        // window size here. An attached engine keeps whatever viewport its
-        // owner chose; attach replays only an existing override.
         "--window-size=1440,900".to_string(),
         format!("--remote-debugging-port={port}"),
         format!("--user-data-dir={}", profile_dir.display()),
@@ -5409,17 +4557,6 @@ fn chromium_argv(port: u16, profile_dir: &std::path::Path) -> Vec<String> {
     ]
 }
 
-/// Confine the OWNED Chromium ws endpoint to our loopback port.
-///
-/// The owned path frees its chosen port before the browser binds it, so a
-/// local squatter can claim the port and advertise `ws://<somewhere-else>/`
-/// via `/json/version`. The attach path (`resolve_ws_url`) must keep
-/// accepting whatever the user pointed at, so confinement lives here and is
-/// applied ONLY to the owned resolve result: the scheme must be `ws`/`wss`,
-/// the host (exactly as the connector's parser reports it, brackets
-/// stripped) must be loopback (`127.0.0.1`, `::1`, `localhost`), and the
-/// explicit port must equal the port we chose (a missing port is rejected).
-/// Pure: no I/O, unit-tested below.
 fn confine_owned_ws_uri(port: u16, uri: &TungsteniteHttpUri) -> Result<(), String> {
     let scheme_ok = uri
         .scheme_str()
@@ -5451,13 +4588,6 @@ fn confine_owned_ws_uri(port: u16, uri: &TungsteniteHttpUri) -> Result<(), Strin
     }
 }
 
-/// Parse an owned-path ws URL ONCE with the connector's own parser
-/// (`IntoClientRequest` - the same parse `connect_async` performs), confine
-/// the resulting URI to our loopback port, and return the SAME request for
-/// the connector to dial. Production (`launch_owned_chromium`) and the
-/// confinement tests both call this, so validation and dialing can never
-/// parse differently: the connector reads host/port off `request.uri()`,
-/// which is the exact value confined here. Never hand-roll URI parsing.
 fn owned_ws_request(port: u16, url: &str) -> Result<WsRequest, String> {
     let request = url
         .into_client_request()
@@ -5466,11 +4596,6 @@ fn owned_ws_request(port: u16, url: &str) -> Result<WsRequest, String> {
     Ok(request)
 }
 
-/// Remaining startup budget from a SINGLE clock sample. Returns `None` once
-/// the deadline has passed; callers map `None` to their phase's timeout
-/// error. The single sample is the point: deriving the expiry check and the
-/// subtraction from two separate `elapsed()` calls lets the subtraction
-/// underflow and panic instead of timing out.
 fn startup_remaining(start: Instant, deadline: Duration) -> Option<Duration> {
     let elapsed = start.elapsed();
     if elapsed >= deadline {
@@ -5480,10 +4605,6 @@ fn startup_remaining(start: Instant, deadline: Duration) -> Option<Duration> {
     }
 }
 
-/// Fail-closed child poll for the owned startup loop: an exited child is an
-/// error (the port may now belong to someone else - never keep polling it),
-/// and a `try_wait` failure is an error too (an unknown child state is never
-/// treated as alive).
 fn check_chromium_child(guard: &mut ChildGuard) -> Result<(), String> {
     match guard.child.as_mut().expect("guard holds child").try_wait() {
         Ok(Some(status)) => Err(format!("chromium child exited during startup: {status}")),
@@ -5492,12 +4613,6 @@ fn check_chromium_child(guard: &mut ChildGuard) -> Result<(), String> {
     }
 }
 
-/// Read the port Chromium chose from `<profile>/DevToolsActivePort`. Launching
-/// with `--remote-debugging-port=0` lets the browser bind its own free port,
-/// which removes the pick-then-free race where a local squatter claimed our
-/// probe port before the browser bound it. The first line of the file is the
-/// port; poll it inside the existing startup budget and fail closed if the
-/// child exits or the deadline passes first.
 async fn read_devtools_port(
     profile: &std::path::Path,
     start: Instant,
@@ -5527,35 +4642,12 @@ async fn read_devtools_port(
     }
 }
 
-/// Owned-launch attempts: the pick-port ÔåÆ spawn ÔåÆ readiness sequence runs up
-/// to this many times, with a FRESH `:0` pick per attempt (the pick lives
-/// inside the single-attempt function below, so a stale pick is never
-/// reused). Bounded so a permanently broken engine still fails fast with
-/// today's error instead of looping.
 const OWNED_LAUNCH_ATTEMPTS: usize = 3;
 
-/// Retryable owned-launch failure: ONLY the early-child-exit signal from
-/// `check_chromium_child` (`chromium child exited during startup: ...`) ÔÇö the
-/// stale-port race where a local squatter claimed our freed pick between the
-/// `:0` probe and the browser's own bind, so the browser died on its bind and
-/// exited before `/json/version` ever went ready. Everything else is
-/// fail-closed and never retried: the squatter-confinement rejections
-/// (`owned ws endpoint rejected: ...`) stay hard errors (re-rolling the port
-/// until a squatter's advertisement accidentally matched would defeat the
-/// confinement), a `try_wait` failure is unknown child state (never treated
-/// as a dead-port signal), and timeouts keep their existing budgets. Pure:
-/// no I/O, unit-tested below via the retry helper.
 fn launch_startup_exit_is_retryable(err: &str) -> bool {
     err.starts_with("chromium child exited during startup:")
 }
 
-/// Bounded retry over fallible attempts: runs `attempt` until it succeeds,
-/// surfaces a non-retryable error immediately, and surfaces the LAST error
-/// unchanged once `max_attempts` retryable failures exhaust the bound (an
-/// exhausted retry reports exactly what the final attempt reported ÔÇö nothing
-/// is hidden). `max_attempts` is clamped to at least 1. Pure control flow:
-/// the owned launch passes its single-attempt future plus the
-/// early-child-exit predicate; the unit tests pass scripted closures.
 async fn retry_attempts<T, E, F, Fut>(
     max_attempts: usize,
     is_retryable: impl Fn(&E) -> bool,
@@ -5581,16 +4673,6 @@ where
     Err(last.expect("retry bound >= 1 runs at least one attempt"))
 }
 
-/// Owned launch with stale-port retry: the pick-port ÔåÆ spawn ÔåÆ readiness
-/// sequence frees its chosen port before the browser binds it, so under
-/// parallel load a local squatter can claim the pick and the browser exits
-/// on its bind before `/json/version` ever goes ready. An early child exit
-/// during startup is therefore retried with a FRESH port pick, bounded by
-/// `OWNED_LAUNCH_ATTEMPTS`. Only that signal retries (see
-/// `launch_startup_exit_is_retryable`); every attempt otherwise behaves
-/// exactly like today's single launch ÔÇö same argv, same readiness poll,
-/// same budgets, same fail-closed confinement ÔÇö and exhaustion surfaces the
-/// last attempt's error unchanged.
 async fn launch_owned_chromium(
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
 ) -> Result<Inner, String> {
@@ -5602,22 +4684,6 @@ async fn launch_owned_chromium(
     .await
 }
 
-/// Single owned-launch attempt: the owned Chromium (chrome-headless-shell
-/// on a free loopback port with a fresh private profile), modelled as
-/// `Engine::Owned` so `close()` kills the tree we started and sweeps the
-/// profile. Picks a FRESH free port AND a fresh profile on every call (both
-/// live inside the single-attempt function below, so a stale pick is never
-/// reused). Readiness polls `GET http://127.0.0.1:<port>/json/version` for
-/// `webSocketDebuggerUrl` inside `startup_timeout()`. The ws URL then flows
-/// through the SAME shared machinery the attach path uses (`resolve_ws_url`
-/// handles `http://...` -> `/json/version` -> `webSocketDebuggerUrl`,
-/// bounded here by the remaining startup budget so one poll iteration can
-/// never exceed it), then through the SAME `owned_ws_request` the tests
-/// exercise (connector-parser parse + loopback-port confine, and the
-/// returned request is what `connect_async` dials - no re-parse), so the
-/// post-connect session/target flow is never forked. Every wait here is
-/// bounded (the browser also drops idle browser WS connections at ~60-70 s,
-/// so clients connect lazily on first tool use and bound every wait).
 async fn launch_owned_chromium_once(
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
 ) -> Result<Inner, String> {
@@ -5628,8 +4694,6 @@ async fn launch_owned_chromium_once(
     let chromium = find_chromium()?;
     debug_eprintln!("[gladius] profile: {}", profile.path().display());
     let mut std_cmd = std::process::Command::new(&chromium);
-    // Port 0: the browser binds its own free port and records it in
-    // DevToolsActivePort, so no squatter can claim a probe port we freed.
     std_cmd.args(chromium_argv(0, profile.path()));
     std_cmd
         .stdin(Stdio::null())
@@ -5638,7 +4702,7 @@ async fn launch_owned_chromium_once(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        std_cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        std_cmd.creation_flags(0x08000000);
     }
     let spawned = Command::from(std_cmd)
         .spawn()
@@ -5728,17 +4792,13 @@ async fn launch_owned_chromium_once(
     let (sink, stream) = ws.split();
     let shared = new_shared(sink, excluded_contexts);
     shared.owned.store(true, Ordering::SeqCst);
-    // The window flag sizes the outer window; the page viewport is smaller by
-    // the browser chrome. Pin the page to the same 1440x900 through the device
-    // metrics override that every owned session replays. An attached engine
-    // has its own Shared with no override, so it keeps its owner's viewport.
     *shared.viewport.lock().await = Some(json!({
         "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": false
     }));
     let reader = tokio::spawn(reader_loop(stream, shared.clone()));
     debug_eprintln!("[gladius] browser ready pid={pid} (chromium)");
     let child = guard.child.take().expect("guard holds child");
-    drop(guard); // disarmed: child moved out, Drop is a no-op
+    drop(guard);
     Ok(Inner {
         engine: Engine::Owned {
             _profile: profile,
@@ -5753,7 +4813,6 @@ async fn launch_owned_chromium_once(
     })
 }
 
-/// Fail-closed child poll for the owned Obscura startup loop (see the Chromium twin).
 fn check_obscura_child(guard: &mut ChildGuard) -> Result<(), String> {
     match guard.child.as_mut().expect("guard holds child").try_wait() {
         Ok(Some(status)) => Err(format!("obscura child exited during startup: {status}")),
@@ -5762,11 +4821,6 @@ fn check_obscura_child(guard: &mut ChildGuard) -> Result<(), String> {
     }
 }
 
-/// port, readiness via the loopback `/json/version` resolve plus the owned
-/// port, readiness via the loopback `/json/version` resolve plus the owned
-/// ws confinement, exactly like the Chromium owned path. No profile is
-/// created (serve mode has no cited profile flag) and nothing is swept; a
-/// failed startup drops `ChildGuard`, which kills only our own child.
 async fn launch_owned_obscura(
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
 ) -> Result<Inner, String> {
@@ -5792,7 +4846,7 @@ async fn launch_owned_obscura(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        std_cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        std_cmd.creation_flags(0x08000000);
     }
     let spawned = Command::from(std_cmd)
         .spawn()
@@ -5882,7 +4936,7 @@ async fn launch_owned_obscura(
     let reader = tokio::spawn(reader_loop(stream, shared.clone()));
     debug_eprintln!("[gladius] browser ready pid={pid} (obscura)");
     let child = guard.child.take().expect("guard holds child");
-    drop(guard); // disarmed: child moved out, Drop is a no-op
+    drop(guard);
     Ok(Inner {
         engine: Engine::OwnedObscura {
             #[cfg(windows)]
@@ -5895,9 +4949,6 @@ async fn launch_owned_obscura(
     })
 }
 
-/// Owned browser profile dir. The name carries our own pid
-/// (`gladius-<gladius-pid>-<millis>-<n>`) so a later launch can sweep it
-/// after a hard kill; graceful exit removes it via this Drop (as before).
 struct ProfileDir {
     path: std::path::PathBuf,
 }
@@ -5955,12 +5006,6 @@ impl Drop for ProfileDir {
     }
 }
 
-/// Deterministic profile sweep for `close()`: retries `remove_dir_all` until
-/// the dir is gone or the budget (10 s, matching the gate's poll window)
-/// expires. Returns `Err` (reported by the caller) instead of discarding
-/// the failure, so a red gate names its cause. Grandchildren still holding
-/// files under load are the reason for the retries: the tree is reaped
-/// before this runs, but Windows file locks release asynchronously.
 async fn sweep_profile_dir(path: &std::path::Path) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut last_err: String;
@@ -5989,17 +5034,6 @@ async fn sweep_profile_dir(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
-/// One owned-launch record: `%TEMP%/gladius-<gladius pid>.json`, holding
-/// `{pid, enginePid, profileDir, startedAt}` (`startedAt` is epoch millis).
-///
-/// The Windows job object is the PRIMARY hard-kill cover, and this file is
-/// the fallback authority for the launch path where job assignment failed
-/// (the `close()` path already logs "no job cover"): there a hard kill leaves
-/// a live browser holding its private profile, and a dir-only sweep cannot
-/// remove it. Written before readiness is declared; removed whenever this
-/// engine is dropped (graceful close, failed launch). A hard kill never runs
-/// `Drop`, so the file survives for the next launch to kill-then-sweep from
-/// (S2.2).
 struct PidRecord {
     path: std::path::PathBuf,
 }
@@ -6029,32 +5063,18 @@ impl Drop for PidRecord {
     }
 }
 
-/// Test-only hook (never set in production): skip the Windows job-object
-/// assignment, reproducing the launch path where job assignment failed. That
-/// is the ONLY path L4-2 survives on (SPEC ┬º11 ruling 1), and the only way to
-/// prove the pid file reaps an orphan the job cover is not reaping.
 fn test_no_job() -> bool {
     std::env::var("GLADIUS_TEST_NO_JOB")
         .map(|v| !v.trim().is_empty() && v.trim() != "0")
         .unwrap_or(false)
 }
 
-/// What an owned-launch record's `profileDir` names, once validated.
 enum RecordedProfile {
-    /// One of our own profile dirs, present: the ONLY path a record may
-    /// authorise deleting.
     Present(std::path::PathBuf),
-    /// Provably one of our profile dirs that is already gone: nothing to
-    /// delete, so only the record itself is dropped.
     Absent,
-    /// Anything else - a relative path, another directory, a junction pointing
-    /// out of the root, a name `ProfileDir::create` never makes. A record is
-    /// data read from a file, never a path authority, so doubt deletes nothing.
     Doubt,
 }
 
-/// Classify a record's `profileDir` against the root gladius actually creates
-/// in: `%TEMP%/gladius-<pid>-<millis>-<n>` (`ProfileDir::create`).
 fn recorded_profile(dir: &str) -> RecordedProfile {
     let path = std::path::Path::new(dir);
     if !path.is_absolute() {
@@ -6102,18 +5122,6 @@ fn recorded_profile(dir: &str) -> RecordedProfile {
     RecordedProfile::Present(canon)
 }
 
-/// Kill-then-sweep for owned-launch records whose owner is provably dead.
-///
-/// For each `%TEMP%/gladius-<pid>.json` whose owner gladius pid is gone:
-/// deletion requires the recorded engine pid to be **alive** AND its command
-/// line to carry our `--user-data-dir=<recorded profile>`, and the recorded
-/// profile to be one of our own `%TEMP%/gladius-<pid>-*` dirs. Then that tree
-/// is terminated (bounded), the profile dir is deleted and the record removed.
-/// Every other case - an unreadable or malformed record, a missing or dead
-/// `enginePid`, a profile outside the root, an unknown or foreign command
-/// line, a live owner - leaves the process, the directory and the record
-/// alone, exactly as the dir-only sweep is conservative. Runs before the
-/// dir-only sweep, which still covers profiles with no record at all.
 async fn sweep_stale_records() {
     let rd = match std::fs::read_dir(std::env::temp_dir()) {
         Ok(r) => r,
@@ -6188,9 +5196,6 @@ async fn sweep_stale_records() {
     }
 }
 
-/// Command line of a live process, or `None` when it cannot be read (any
-/// doubt keeps the process and its dir). Read-only WMI query, windowless,
-/// bounded: the launch path must never hang on a stuck query.
 #[cfg(windows)]
 fn process_cmdline(pid: u32) -> Option<String> {
     use std::os::windows::process::CommandExt;
@@ -6204,7 +5209,7 @@ fn process_cmdline(pid: u32) -> Option<String> {
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::null())
-    .creation_flags(0x08000000); // CREATE_NO_WINDOW
+    .creation_flags(0x08000000);
     let mut child = cmd.spawn().ok()?;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -6235,12 +5240,6 @@ fn process_cmdline(_pid: u32) -> Option<String> {
     None
 }
 
-/// True when `cl` carries `--user-data-dir=<dir>` as an argument of its own.
-/// The record's authority is one WHOLE switch: a longer path that merely begins
-/// with `<dir>` (`<dir>-suffix`, `<dir>.bak`) names a different browser, so it
-/// is not ours and neither it nor the recorded dir is touched. A command line
-/// that cannot be split into arguments (an unterminated quote) is doubt, so
-/// nothing is ours there either.
 fn cmdline_names_profile(cl: &str, dir: &str) -> bool {
     let want = profile_arg(dir);
     if want.is_empty() {
@@ -6274,21 +5273,12 @@ fn cmdline_names_profile(cl: &str, dir: &str) -> bool {
         })
 }
 
-/// One profile path reduced to the form Chromium is launched with: quotes off,
-/// separators unified, a trailing separator or whitespace dropped. Each of
-/// those still names the same directory, so none of them changes identity.
 fn profile_arg(v: &str) -> String {
     let v = v.trim().trim_matches('"').replace('/', "\\");
     v.trim_end_matches(|c: char| c == '\\' || c.is_whitespace())
         .to_string()
 }
 
-/// Owner pids a `gladius-` profile name can carry. The owned naming puts the
-/// pid first (`gladius-<pid>-<millis>-<n>`); diagnostic and tagged names carry
-/// it later (`gladius-aa-<pid>-<millis>`, `gladius-fix-a-<tag>-<pid>`). Only
-/// pure decimal tokens in u32 range count: a millisecond timestamp overflows
-/// and a tag like `aa` is not numeric. The owned naming keeps its exact
-/// single-pid behaviour; tagged names need every candidate dead to sweep.
 fn profile_owner_pids(name: &str) -> Vec<u32> {
     let rest = match name.strip_prefix("gladius-") {
         Some(r) => r,
@@ -6312,11 +5302,6 @@ fn profile_owner_pids(name: &str) -> Vec<u32> {
     pids
 }
 
-/// Delete `gladius-*` profile dirs whose owner pid is dead. Runs at every
-/// owned launch: the recovery path for hard-killed servers whose graceful
-/// cleanup never ran. Conservative: our prefix in the temp root only, never
-/// our own pid, never a symlink, and only provably-dead owners (any doubt
-/// keeps the dir, so a live server's profile is never swept).
 fn sweep_stale_profiles() {
     let rd = match std::fs::read_dir(std::env::temp_dir()) {
         Ok(r) => r,
@@ -6349,7 +5334,7 @@ fn owner_alive(pid: u32) -> bool {
 
 #[cfg(not(windows))]
 fn owner_alive(_pid: u32) -> bool {
-    true // conservative: never sweep where liveness is unchecked
+    true
 }
 
 #[cfg(windows)]
@@ -6362,7 +5347,7 @@ fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x08000000);
     }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -6404,10 +5389,6 @@ fn kill_tree(pid: u32) {
     }
 }
 
-/// Bounded async tree-kill for the `close()` path: `taskkill /T /F` wrapped
-/// in a 5 s timeout (never unbounded), with failures reported to stderr
-/// instead of discarded. The `CREATE_NO_WINDOW` flag keeps the reaper
-/// windowless like every other spawn.
 #[cfg(windows)]
 async fn kill_tree_bounded(pid: u32) {
     let mut cmd = tokio::process::Command::new("taskkill");
@@ -6415,7 +5396,7 @@ async fn kill_tree_bounded(pid: u32) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(0x08000000); // CREATE_NO_WINDOW
+        .creation_flags(0x08000000);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -6453,12 +5434,6 @@ fn kill_tree(_pid: u32) {}
 #[cfg(not(windows))]
 async fn kill_tree_bounded(_pid: u32) {}
 
-/// Raw `kernel32` job-object cover (G-4): no new crate. The spawned browser
-/// is assigned to a job with `KILL_ON_JOB_CLOSE`, so the OS reaps the whole
-/// tree when the last job handle closes - which happens on ANY gladius
-/// death, including a hard `TerminateProcess` that skips `Drop`/`kill_tree`.
-/// The handle lives in `Inner`: graceful `close()` keeps using `kill_tree`
-/// first, and the job fires only if stragglers remain.
 #[cfg(windows)]
 mod job {
     use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
@@ -6519,11 +5494,6 @@ mod job {
         fn GetLastError() -> u32;
     }
 
-    /// Assign `child` to a fresh kill-on-close job, returning the handle
-    /// that must stay open for the browser's lifetime. Returns `None` (with
-    /// a stderr note, graceful `kill_tree` still applies) where the host
-    /// already placed us in a job that forbids nesting - never fails the
-    /// launch over hard-kill cover alone.
     pub(super) fn arm(child: &tokio::process::Child) -> Option<OwnedHandle> {
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -6566,14 +5536,6 @@ mod job {
         }
     }
 
-    /// True unless the pid is provably dead (conservative: any doubt keeps
-    /// the profile dir, so a live server's profile is never swept).
-    ///
-    /// A terminated process whose object has not been fully released yet is a
-    /// ZOMBIE: `OpenProcess` still succeeds on it (the object exists while any
-    /// handle remains), so an open handle alone does not prove liveness. The
-    /// exit code does: `STILL_ACTIVE` is the only answer that means running,
-    /// and a process that exited with 259 reads as alive (the safe direction).
     pub(super) fn process_alive(pid: u32) -> bool {
         const STILL_ACTIVE: u32 = 259;
         unsafe {
@@ -6585,7 +5547,7 @@ mod job {
             let ok = GetExitCodeProcess(h, &mut code);
             CloseHandle(h);
             if ok == 0 {
-                return true; // unknown: never declare a process dead on doubt
+                return true;
             }
             code == STILL_ACTIVE
         }
@@ -6597,9 +5559,6 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
-    /// Rig for timeout/atomicity proofs: a real WS pair whose server side
-    /// NEVER answers (black-hole peer, local only), plus a sleeper child
-    /// standing in for the browser process (reaped by `close`).
     struct TestRig {
         browser: Browser,
         shared: Arc<Shared>,
@@ -6641,7 +5600,7 @@ mod tests {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            std_cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            std_cmd.creation_flags(0x08000000);
         }
         let child = Command::from(std_cmd).spawn().expect("spawn sleeper");
         let pid = child.id().expect("sleeper pid");
@@ -6659,7 +5618,7 @@ mod tests {
             reader,
         };
         let browser = Browser {
-            id: 0, // test rig: no interception state is keyed by this id
+            id: 0,
             state: AsyncMutex::new(Some(inner)),
             pid: Mutex::new(Some(pid)),
             launch_lock: AsyncMutex::new(()),
@@ -6690,9 +5649,6 @@ mod tests {
         }
     }
 
-    /// Rig for CDP FRAME-level assertions: a real WS peer that records every
-    /// `Input.dispatchMouseEvent` it receives and answers every command, so
-    /// the session flow completes and the exact sequence can be inspected.
     struct RecordingRig {
         browser: Browser,
         sent: Arc<std::sync::Mutex<Vec<Value>>>,
@@ -6776,7 +5732,7 @@ mod tests {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            std_cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            std_cmd.creation_flags(0x08000000);
         }
         let child = Command::from(std_cmd).spawn().expect("spawn sleeper");
         let pid = child.id().expect("sleeper pid");
@@ -6794,7 +5750,7 @@ mod tests {
             reader,
         };
         let browser = Browser {
-            id: 0, // test rig: no interception state is keyed by this id
+            id: 0,
             state: AsyncMutex::new(Some(inner)),
             pid: Mutex::new(Some(pid)),
             launch_lock: AsyncMutex::new(()),
@@ -6838,9 +5794,6 @@ mod tests {
         }
     }
 
-    /// The sweep must find owners in tagged names, not only in the owned
-    /// `gladius-<pid>-<millis>-<n>` shape. Millisecond timestamps overflow
-    /// u32 and a tag like `aa` is not a pid; neither may hide a real owner.
     #[test]
     fn profile_owner_pids_covers_owned_and_tagged_names() {
         assert_eq!(
@@ -6863,10 +5816,6 @@ mod tests {
         assert!(profile_owner_pids("not-gladius-12096").is_empty());
     }
 
-    /// The click contract at the CDP FRAME level: a default click is exactly
-    /// `mousePressed` + `mouseReleased` at the caller's exact float point, and
-    /// `hoverFirst:true` prepends exactly ONE `mouseMoved` at that same point.
-    /// No path sends a movement loop, steps, or interpolation.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn click_sends_no_mouse_moved_unless_hover_first() {
         let rig = recording_rig().await;
@@ -6929,11 +5878,6 @@ mod tests {
         rig.shutdown().await;
     }
 
-    /// The scratch diff tab is requested with `background:true` ONLY. An
-    /// engine that rejects the parameter gets a typed error and NO second,
-    /// foreground `Target.createTarget`: an activating tab on an attached
-    /// engine is exactly what the owner forbids. Hermetic (the peer answers
-    /// the rejection a real engine sends).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn scratch_target_refuses_foreground_fallback() {
         let rig = recording_rig().await;
@@ -7003,10 +5947,6 @@ mod tests {
             .unwrap_or(0)
     }
 
-    /// F6 proof: an unanswered call must not leave its `tx` in the pending
-    /// map. Pre-fix the timeout path returns without removing the entry (it
-    /// is removed only if a late response arrives, which never happens for
-    /// a dead peer): one leaked entry per timed-out call.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn send_raw_cleans_pending_on_timeout() {
         let rig = rig().await;
@@ -7026,10 +5966,6 @@ mod tests {
         rig.shutdown().await;
     }
 
-    /// Clipping a call from OUTSIDE (`tokio::time::timeout` around it) drops
-    /// the call future mid-await, which the call's own timeout path never
-    /// sees: the pending slot must still be cleared, or every clipped call
-    /// leaks one `tx` that a peer holding the response never answers.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn clipped_call_leaves_no_pending_entry() {
         let rig = rig().await;
@@ -7052,9 +5988,6 @@ mod tests {
         rig.shutdown().await;
     }
 
-    /// A CDP call that never answers must name the method and its budget.
-    /// The old "cdp: response timeout" gave a caller nothing to retry and
-    /// no way to tell which command stalled.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cdp_timeout_names_method_budget_and_recovery() {
         let rig = rig().await;
@@ -7076,9 +6009,6 @@ mod tests {
         rig.shutdown().await;
     }
 
-    /// Single-send policy pin (pure): the session-death class covers the
-    /// strict session-gone shape, the ambiguous shapes, and nothing else ÔÇö
-    /// every member invalidates the corpse, and NONE of them resends.
     #[test]
     fn session_death_class_covers_gone_and_ambiguous_only() {
         for e in [
@@ -7101,12 +6031,6 @@ mod tests {
         }
     }
 
-    /// Scripted fake CDP engine for the single-send proofs: the attach flow
-    /// is canned, and the FIRST `Page.enable` / `Runtime.evaluate` carrying
-    /// non-empty params fails with `first_error` (the attach flow's own
-    /// `{}` enables always succeed, so the scripted failure lands exactly
-    /// on the command under test). Every method seen is counted (`+params`
-    /// marks non-empty params).
     struct ScriptedFake {
         ws_url: String,
         methods: Arc<Mutex<Vec<String>>>,
@@ -7177,14 +6101,10 @@ mod tests {
         }
     }
 
-    /// Queue scripted `Runtime.evaluate` boolean results (falsy/truthy legs
-    /// of the pin tests). Unscripted evaluates answer boolean false.
     fn script_evals(fake: &ScriptedFake, vals: Vec<bool>) {
         *fake.eval_script.lock().unwrap() = vals.into_iter().map(Value::Bool).collect();
     }
 
-    /// One scripted-fake request/response step. Returns false when the
-    /// connection should close.
     async fn handle_fake_msg(
         msg: Result<Message, tokio_tungstenite::tungstenite::Error>,
         sink: &mut (impl futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
@@ -7268,12 +6188,6 @@ mod tests {
             .count()
     }
 
-    /// Single-send proof: on a session-death error the command goes out
-    /// exactly once, the corpse is dropped, and the caller gets the typed
-    /// stale-session error ÔÇö whose prose owns the ambiguity ("may or may
-    /// not have executed", never "not sent"). The next call re-attaches
-    /// and recovers. Covers the strict session-gone shape AND the
-    /// ambiguous shapes: both send exactly once.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn session_death_sends_once_then_recovers() {
         for msg in [
@@ -7330,9 +6244,6 @@ mod tests {
             .count()
     }
 
-    /// Expression polls fail fast on session death: `wait_for_expression`
-    /// returns the stale-session error after a single eval instead of
-    /// polling the corpse until the budget burns.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wait_for_expression_fails_fast_on_stale_session() {
         let fake = scripted_fake(Some("Session with given id not found".to_string())).await;
@@ -7363,11 +6274,6 @@ mod tests {
         }
     }
 
-    /// Expression continuity: a truthy result on a REPLACEMENT session must
-    /// not satisfy the original wait. Falsy polls latch S1; a mid-wait
-    /// detach re-attaches (S2) and the replacement answers truthy ÔÇö the pin
-    /// must trip with stale_session instead of reporting success. Pre-fix
-    /// this returned ok on the wrong page.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wait_for_expression_rejects_truthy_on_replacement_session() {
         let fake = scripted_fake(None).await;
@@ -7402,11 +6308,6 @@ mod tests {
         }
     }
 
-    /// Wait continuity: a mid-wait detach stops the poll at once instead
-    /// of migrating onto the re-attached page. The engine answers every
-    /// evaluate falsy; 200ms into the wait a detachedFromTarget for the
-    /// live session lands: the next poll re-attaches elsewhere and the pin
-    /// trips. Pre-fix this burns the whole budget on the fresh page.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wait_for_expression_stops_on_mid_wait_detach() {
         let fake = scripted_fake(None).await;
@@ -7443,11 +6344,6 @@ mod tests {
         }
     }
 
-    /// Network-idle continuity: a dead session mid-wait stops the poll at
-    /// once instead of burning the budget. One request is held in flight
-    /// forever (no quiet window can complete); 200ms into the wait a
-    /// detachedFromTarget for the live session lands. Pre-fix this polled
-    /// until the budget expired and reported timeout.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wait_network_idle_stops_on_dead_session() {
         let fake = scripted_fake(None).await;
@@ -7492,9 +6388,6 @@ mod tests {
         }
     }
 
-    /// F5 proof: `wait_for_load(100ms)` against a never-answering peer must
-    /// return in ~100ms, not after `send_raw`'s 30s per-call timeout. Pre-fix
-    /// the eval is unwrapped, so this blocks ~30s and fails the bound below.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wait_for_load_respects_cap_on_dead_peer() {
         let rig = rig().await;
@@ -7508,12 +6401,6 @@ mod tests {
         rig.shutdown().await;
     }
 
-    /// `wait_for` honors its OWN budget while the lazy
-    /// `Network.enable` enable is still outstanding. The peer answers the
-    /// attach flow (so the CDP session is established) and then holds the
-    /// `Network.enable` response forever: pre-fix the unwrapped await paid
-    /// `send_raw`'s 30s per-call timeout, so a 100ms wait answered ~300x
-    /// late, with a raw CDP error instead of the typed timeout.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wait_for_network_idle_honors_budget_when_enable_is_held() {
         let fake = fake_cdp_withholding(&["Network.enable"]).await;
@@ -7557,14 +6444,6 @@ mod tests {
         }
     }
 
-    /// Network follows the session: `Network.enable` is tracked PER SESSION
-    /// and replayed on every new attach, with the in-flight set cleared so
-    /// stale ids neither block nor fake the new tab's idle. Pre-fix the
-    /// enablement was one connection-wide boolean issued on the
-    /// then-current session and never replayed: a later attach left the new
-    /// tab unobserved while `wait_network_idle` still reported idle (a FALSE
-    /// idle). This test FAILS on that shape (second session never enabled,
-    /// stale in-flight retained) and passes on per-session replay + clear.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn network_enable_follows_session_on_attach() {
         use std::sync::Mutex as StdMutex;
@@ -7671,15 +6550,9 @@ mod tests {
         srv.abort();
     }
 
-    /// F4 proof: `console_drain` (single-lock take-and-return) against a
-    /// concurrent pusher. Every pushed message is either returned by some
-    /// drain or still in the ring: the reconciled total always equals what
-    /// was pushed. The pre-fix two-step shape (get-then-clear) lost 115 of
-    /// 150 messages on this same rig. Timing-dependent by nature: a failure
-    /// here means loss.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn console_drain_is_atomic() {
-        const N: u64 = 150; // under CONSOLE_CAP: no eviction can explain loss
+        const N: u64 = 150;
         let rig = rig().await;
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let sh = rig.shared.clone();
@@ -7723,8 +6596,6 @@ mod tests {
         rig.shutdown().await;
     }
 
-    /// Serialize env-touching tests: `GLADIUS_BACKEND_CAPS` / `GLADIUS_CDP_URL`
-    /// are process-global, so caps/url tests never run against each other.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     struct EnvGuard {
@@ -7754,8 +6625,6 @@ mod tests {
         }
     }
 
-    /// Minimal fake external CDP engine (loopback WS only): answers the
-    /// browser-domain calls the attach flow needs, records detach.
     struct FakeCdp {
         ws_url: String,
         detach_seen: Arc<std::sync::atomic::AtomicBool>,
@@ -7766,10 +6635,6 @@ mod tests {
         fake_cdp_withholding(&[]).await
     }
 
-    /// Same fake engine, except every method in `withheld` is answered with
-    /// silence (no response frame at all): the caller's per-call timeout is
-    /// the only thing that can end that call. Used to hold one specific CDP
-    /// call open without breaking the rest of the flow.
     async fn fake_cdp_withholding(withheld: &[&str]) -> FakeCdp {
         let withheld: Vec<String> = withheld.iter().map(|m| m.to_string()).collect();
         let detach_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -7803,7 +6668,7 @@ mod tests {
                         };
                         let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
                         if withheld.iter().any(|w| w == method) {
-                            continue; // held open: never answer
+                            continue;
                         }
                         if method == "Target.detachFromTarget" {
                             flag.store(true, Ordering::SeqCst);
@@ -7835,7 +6700,6 @@ mod tests {
         }
     }
 
-    /// Fake `/json/version` HTTP endpoint pointing at `ws_url` (loopback).
     async fn fake_version_http(ws_url: String) -> (String, tokio::task::JoinHandle<()>) {
         let ln = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -7883,7 +6747,7 @@ mod tests {
 
     fn wrap_attached(inner: Inner) -> Browser {
         Browser {
-            id: 0, // test rig: no interception state is keyed by this id
+            id: 0,
             state: AsyncMutex::new(Some(inner)),
             pid: Mutex::new(None),
             launch_lock: AsyncMutex::new(()),
@@ -7899,8 +6763,6 @@ mod tests {
         }
     }
 
-    /// Spawn a sleeper standing in for the EXTERNAL engine process. Returns
-    /// (pid, child): the child is owned by the test, never by gladius.
     async fn external_sleeper() -> (u32, tokio::process::Child) {
         let mut std_cmd = std::process::Command::new("powershell");
         std_cmd
@@ -7916,7 +6778,7 @@ mod tests {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            std_cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            std_cmd.creation_flags(0x08000000);
         }
         let child = Command::from(std_cmd)
             .spawn()
@@ -7925,7 +6787,6 @@ mod tests {
         (pid, child)
     }
 
-    /// Attach over ws:// connects and runs the shared CDP flow.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn attach_over_ws_runs_shared_flow() {
         let fake = fake_cdp().await;
@@ -7945,7 +6806,6 @@ mod tests {
         }
     }
 
-    /// Attach over http:// resolves the ws endpoint via /json/version.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn attach_over_http_resolves_via_json_version() {
         let fake = fake_cdp().await;
@@ -7972,11 +6832,6 @@ mod tests {
         }
     }
 
-    /// Ownership on close: an attached close detaches (server sees
-    /// detachFromTarget) and leaves the external process alive; it never
-    /// deletes anything it did not create (a canary dir planted before
-    /// attach must survive the close), and the attached variant owns no pid
-    /// by construction.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn attached_close_leaves_external_process_alive() {
         let fake = fake_cdp().await;
@@ -8020,7 +6875,6 @@ mod tests {
         }
     }
 
-    /// Capability parsing: only `render` and `dom-only` are accepted.
     #[test]
     fn backend_caps_parse_accepts_only_known_values() {
         assert_eq!(parse_backend_caps("render").unwrap(), BackendCaps::Render);
@@ -8036,8 +6890,6 @@ mod tests {
         assert!(parse_backend_caps("bogus").is_err());
     }
 
-    /// Default path selection: with neither env var set the backend is the
-    /// owned Chromium launch with render caps.
     #[test]
     fn default_path_is_chromium_render_when_no_env() {
         let (_lock, _env) = EnvGuard::hold(&[
@@ -8059,8 +6911,6 @@ mod tests {
         assert!(info.get("cdpUrl").is_none());
     }
 
-    /// Backend selection: unset -> chromium (the default and only launchable
-    /// engine); `GLADIUS_CDP_URL` set -> attach. There is no other knob.
     #[test]
     fn backend_selection_prefers_attach_then_chromium() {
         let (_lock, _env) = EnvGuard::hold(&[
@@ -8077,7 +6927,6 @@ mod tests {
         assert_eq!(info.get("cdpUrl"), Some(&json!("ws://127.0.0.1:9/")));
     }
 
-    /// Obscura argv: serve mode pins the verified loopback host exactly once.
     #[test]
     fn obscura_argv_is_serve_port_only() {
         let argv = obscura_argv(19432);
@@ -8106,7 +6955,6 @@ mod tests {
         assert!(obscura_loopback_bind_proven(&argv));
     }
 
-    /// Backend precedence: attach beats Obscura opt-in beats Chromium default.
     #[test]
     fn obscura_backend_precedence_attach_over_obscura_over_chromium() {
         let (_lock, _env) = EnvGuard::hold(&[
@@ -8146,9 +6994,6 @@ mod tests {
         assert_eq!(info.get("cdpUrl"), Some(&json!("ws://127.0.0.1:9/")));
     }
 
-    /// Obscura resolution: explicit exe must be a file; cache miss refuses
-    /// naming the pin and manifest; planted/tampered bytes refuse by
-    /// integrity verification. No fallback.
     #[test]
     fn obscura_resolution_missing_exe_refuses_naming_manifest() {
         let (_lock, _env) = EnvGuard::hold(&[
@@ -8234,7 +7079,6 @@ mod tests {
         std::fs::remove_dir_all(&scratch).ok();
     }
 
-    /// Pin drift: runtime Obscura constants must equal the pinned manifest.
     #[test]
     fn obscura_pinned_runtime_matches_manifest() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -8503,8 +7347,6 @@ mod tests {
         let e_size = recheck_obscura_identity(&mut held, &fpath, &identity)
             .expect_err("size change must refuse");
         assert!(e_size.contains("changed"), "{e_size}");
-        // Path replacement with identical bytes: held handle is unchanged,
-        // but the file now at the path is a different file and must refuse.
         let other = dir.join("other.bin");
         std::fs::write(&other, b"probe").expect("plant other");
         let mut held2 = std::fs::File::open(&other).expect("open other");
@@ -8574,9 +7416,6 @@ mod tests {
         }
     }
 
-    /// Headed requests fail closed: `GLADIUS_HEADED` truthy means the launch
-    /// dispatcher refuses with the headless-only error instead of launching
-    /// anything. Blank/unset/`0`/`false`/`no` mean headless (no refusal).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::await_holding_lock)]
     async fn headed_request_fails_closed() {
@@ -8599,11 +7438,6 @@ mod tests {
         }
     }
 
-    /// Chromium argv: the researched launch contract, each flag exactly
-    /// once, `about:blank` last. Bare `--headless` (the shell's selector);
-    /// the exact-set match below is the enforcement: any added flag
-    /// (a wrong headless selector, a sandbox-off switch, the piped debug
-    /// transport, keychain switches) fails it.
     #[test]
     fn chromium_argv_matches_launch_contract_once_and_no_more() {
         let dir = std::env::temp_dir().join("gladius-argv-probe");
@@ -8682,10 +7516,6 @@ mod tests {
         }
     }
 
-    /// Chromium resolution order: explicit `GLADIUS_CHROMIUM` wins when it
-    /// is a file; else the pinned cache path (honouring `GLADIUS_CHROMIUM_CACHE`
-    /// as the root); else a clear error naming `scripts/fetch-chromium.ps1`
-    /// that never falls back to any ambient, shared, or system browser.
     #[test]
     fn chromium_resolution_order_and_missing_error() {
         let (_lock, _env) =
@@ -8732,9 +7562,6 @@ mod tests {
         std::fs::remove_dir_all(&scratch).ok();
     }
 
-    /// Headless-shell identity: the pinned artifact is
-    /// `chrome-headless-shell.exe` inside `chrome-headless-shell-win64`.
-    /// Fails on the old full-Chrome pin, so a regression back to it cannot ship.
     #[test]
     fn pinned_browser_is_chrome_headless_shell() {
         assert_eq!(
@@ -8751,15 +7578,6 @@ mod tests {
         );
     }
 
-    /// Pin drift: the runtime constants MUST equal the committed
-    /// `scripts/chromium-manifest.json` pin. After an advertised browser
-    /// bump the executable keeps searching the OLD versioned directory
-    /// unless all three move together (manifest + PowerShell constants +
-    /// these runtime constants), so a clean machine would provision the
-    /// new browser and never find it. This test FAILS on any drift, so
-    /// drift can never ship silently. The update path
-    /// (`scripts/fetch-chromium.ps1 -Update` + `.github/workflows/browser-update.yml`)
-    /// rewrites all three in the same pass; this test is the validator.
     #[test]
     fn pinned_runtime_matches_manifest() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -8806,8 +7624,6 @@ mod tests {
         );
     }
 
-    /// dom-only refusal: screenshot errors naming the backend and the
-    /// reason, before any engine launch (no browser needed to prove it).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::await_holding_lock)]
     async fn dom_only_screenshot_refuses_without_image() {
@@ -8843,11 +7659,6 @@ mod tests {
         );
     }
 
-    /// Owned-endpoint confinement table, through the SAME `owned_ws_request`
-    /// production dials (parse with the connector's parser, confine
-    /// `request.uri()`, hand the request to `connect_async`). The attach
-    /// path (`resolve_ws_url`) is deliberately NOT confined - it must keep
-    /// accepting whatever the user pointed at.
     #[test]
     fn owned_ws_request_accepts_only_our_loopback_port() {
         for url in [
@@ -8861,29 +7672,22 @@ mod tests {
             owned_ws_request(5555, url).unwrap_or_else(|e| panic!("must accept {url:?}: {e}"));
         }
         for url in [
-            "ws://127.0.0.1:5556/devtools/browser/x",    // wrong port
-            "ws://192.168.1.10:5555/devtools/browser/x", // foreign IP
-            "ws://192.0.2.1:9000/",                      // TEST-NET-1 squatter shape
-            "http://127.0.0.1:5555/devtools/browser/x",  // non-ws scheme
+            "ws://127.0.0.1:5556/devtools/browser/x",
+            "ws://192.168.1.10:5555/devtools/browser/x",
+            "ws://192.0.2.1:9000/",
+            "http://127.0.0.1:5555/devtools/browser/x",
             "https://127.0.0.1:5555/x",
-            "ws://127.0.0.1.evil.com:5555/x", // suffix smuggle
+            "ws://127.0.0.1.evil.com:5555/x",
             "ws://localhost.evil.com:5555/x",
-            "ws://localhost.:5555/x", // trailing dot
+            "ws://localhost.:5555/x",
             "ws://127.0.0.1.:5555/x",
-            "ws://127.0.0.1/x", // missing port
+            "ws://127.0.0.1/x",
             "ws://localhost/x",
         ] {
             assert!(owned_ws_request(5555, url).is_err(), "must reject {url:?}");
         }
     }
 
-    /// Bypass regressions: the old hand-rolled parser ended the authority at
-    /// `/` only and took text after the last `@` as the host, so BOTH of
-    /// these were accepted for owned port 5555 while the CONNECTOR (which
-    /// ends the authority at the first `/`, `?`, or `#`) dials
-    /// `192.0.2.1:9000`. Validated through the same `owned_ws_request`
-    /// production dials: the connector parses identically because it reads
-    /// the same `request.uri()`.
     #[test]
     fn owned_ws_request_rejects_query_fragment_host_smuggle() {
         let q = "ws://192.0.2.1:9000?@127.0.0.1:5555/";
@@ -8894,12 +7698,6 @@ mod tests {
         debug_eprintln!("owned confinement rejects fragment-smuggle url {f}: {f_err}");
     }
 
-    /// Budget helper through the SAME `startup_remaining` production uses: a
-    /// fresh start yields the remaining budget, an expired start yields
-    /// `None` (the timeout error), and the boundary is already expired - a
-    /// handshake completing AT expiry is late (Tokio's `timeout` polls the
-    /// inner future first, so completion at expiry would otherwise read as
-    /// success).
     #[test]
     fn startup_remaining_enforces_the_deadline() {
         let deadline = Duration::from_millis(200);
@@ -8922,12 +7720,6 @@ mod tests {
         );
     }
 
-    /// Composition: squatter `/json/version` endpoints resolve over a REAL
-    /// local listener and are then rejected by the SAME `owned_ws_request`
-    /// production dials. Covers the plain foreign endpoint AND the crafted
-    /// query/fragment smuggle shapes (which carry the owned port after the
-    /// `@`, exactly what the old parser accepted). Bounded (the fake
-    /// answers immediately on loopback) and local only.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn owned_resolve_confine_rejects_squatter_endpoint() {
         let (base, http) = fake_version_http("ws://192.0.2.1:9000/".to_string()).await;
@@ -8958,9 +7750,6 @@ mod tests {
         }
     }
 
-    /// Owned-launch retry (a): two early-child exits then success ÔåÆ the
-    /// launch succeeds on attempt 3 and the attempt closure ran 3 times.
-    /// Scripted closures through the SAME `retry_attempts` production uses.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn launch_retry_succeeds_on_third_attempt() {
         let calls = Arc::new(AtomicUsize::new(0));
@@ -8990,11 +7779,6 @@ mod tests {
         );
     }
 
-    /// Owned-launch retry (b): a NON-retryable error (the squatter
-    /// confinement rejection) surfaces immediately ÔÇö the closure runs once,
-    /// no port re-roll. The predicate table asserts the boundary directly:
-    /// only the early-child-exit signal retries; confinement rejections,
-    /// unknown child state (`try_wait` failures), and timeouts never do.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn launch_retry_non_retryable_surfaces_immediately() {
         assert!(launch_startup_exit_is_retryable(
@@ -9034,9 +7818,6 @@ mod tests {
         );
     }
 
-    /// Owned-launch retry (c): exhausting the bound surfaces the LAST error
-    /// unchanged ÔÇö exactly what the final attempt reported, so nothing is
-    /// hidden.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn launch_retry_exhaustion_surfaces_last_error() {
         let calls = Arc::new(AtomicUsize::new(0));
