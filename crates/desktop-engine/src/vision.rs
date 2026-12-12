@@ -117,7 +117,7 @@ pub fn ocr_png(png: &[u8]) -> Result<Vec<Word>, OcrUnavailable> {
                 continue;
             }
             out.push(Word {
-                text: r(word.Text())?.to_string(),
+                text: r(word.Text())?.to_string_lossy(),
                 x: rect.X,
                 y: rect.Y,
                 w: rect.Width,
