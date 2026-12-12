@@ -3,6 +3,20 @@
 All notable changes to this project will be documented in this file.
 
 
+## [0.7.3] - 2026-12-12
+
+### Changed
+
+- Version alignment across Cargo, npm, lockfile and docs to 0.7.3.
+- Fold in the prior uncommitted documentation corrections: 46-tool CAPABILITIES/COMPATIBILITY/PERFORMANCE updates and live acceptance script.
+
+## [0.7.0] - 2026-12-12
+
+### Added
+
+- The catalog now publishes 46 tools (36 `browser_*`, 10 `desktop_*`) against the 32-tool floor, including `desktop_assert_layout`, `desktop_record` and `desktop_text`.
+- Optional Obscura browser backend, off by default: set `GLADIUS_OBSCURA_EXE` or `GLADIUS_OBSCURA_CACHE` to opt in. No Obscura engine is bundled, and Chromium stays the default.
+
 ## [0.6.10] - 2026-12-10
 
 ### Fixed
