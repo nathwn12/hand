@@ -639,7 +639,11 @@ pub fn screenshot_window_with_frame(a: &ShotArgs, frame: CaptureFrame) -> String
 }
 
 /// Window capture whose out write may clobber an existing file only when overwrite is true.
-pub fn screenshot_window_with_frame_overwrite(a: &ShotArgs, frame: CaptureFrame, overwrite: bool) -> String {
+pub fn screenshot_window_with_frame_overwrite(
+    a: &ShotArgs,
+    frame: CaptureFrame,
+    overwrite: bool,
+) -> String {
     use windows_sys::Win32::Foundation::HWND;
     let witness = RestoreWitness::begin();
     if no_steal_violated() {
@@ -1046,7 +1050,13 @@ pub fn screenshot_window_with_frame_overwrite(a: &ShotArgs, frame: CaptureFrame,
     };
     let mut blocks = vec![text_block(&crate::py_dumps(&Value::Object(cmap.clone())))];
     if a.out.is_none() {
-        blocks.insert(0, image_block(&base64::engine::general_purpose::STANDARD.encode(&data), mime));
+        blocks.insert(
+            0,
+            image_block(
+                &base64::engine::general_purpose::STANDARD.encode(&data),
+                mime,
+            ),
+        );
     }
     if a.elements {
         if let Err(e) = revalidate_locked(&locked) {
@@ -1557,7 +1567,13 @@ pub fn screenshot_desktop_overwrite(a: &ShotArgs, overwrite: bool) -> String {
     };
     let mut blocks = vec![text_block(&crate::py_dumps(&Value::Object(cmap.clone())))];
     if a.out.is_none() {
-        blocks.insert(0, image_block(&base64::engine::general_purpose::STANDARD.encode(&data), mime));
+        blocks.insert(
+            0,
+            image_block(
+                &base64::engine::general_purpose::STANDARD.encode(&data),
+                mime,
+            ),
+        );
     }
     if let Some(fg) = elements_hwnd {
         blocks.push(text_block(&elements_block(fg)));
@@ -1573,7 +1589,11 @@ pub fn dispatch_screenshot_with_frame(a: &ShotArgs, frame: CaptureFrame) -> Stri
     dispatch_screenshot_with_frame_overwrite(a, frame, false)
 }
 
-pub fn dispatch_screenshot_with_frame_overwrite(a: &ShotArgs, frame: CaptureFrame, overwrite: bool) -> String {
+pub fn dispatch_screenshot_with_frame_overwrite(
+    a: &ShotArgs,
+    frame: CaptureFrame,
+    overwrite: bool,
+) -> String {
     if a.window.is_some() || a.target.is_some() {
         screenshot_window_with_frame_overwrite(a, frame, overwrite)
     } else {
@@ -1591,11 +1611,54 @@ mod tests {
         let path = dir.join("exists.png");
         std::fs::write(&path, b"keep").expect("seed");
         let p = path.to_string_lossy().to_string();
-        let out = screenshot_window_with_frame_overwrite(&ShotArgs { element: None, allow_blank: false, display: -1, region: None, window: None, max_px: None, fmt: "png".to_string(), quality: None, grid: false, allow_crop_fallback: false, elements: false, target: None, out: Some(p.clone()), privacy_masks: vec![] }, CaptureFrame::Window, false);
-        assert!(out.contains("bad_out") && out.contains("refusing to overwrite"), "typed refusal, got: {out}");
+        let out = screenshot_window_with_frame_overwrite(
+            &ShotArgs {
+                element: None,
+                allow_blank: false,
+                display: -1,
+                region: None,
+                window: None,
+                max_px: None,
+                fmt: "png".to_string(),
+                quality: None,
+                grid: false,
+                allow_crop_fallback: false,
+                elements: false,
+                target: None,
+                out: Some(p.clone()),
+                privacy_masks: vec![],
+            },
+            CaptureFrame::Window,
+            false,
+        );
+        assert!(
+            out.contains("bad_out") && out.contains("refusing to overwrite"),
+            "typed refusal, got: {out}"
+        );
         assert_eq!(std::fs::read(&path).expect("read back"), b"keep");
-        let out2 = screenshot_desktop_overwrite(&ShotArgs { element: None, allow_blank: false, display: -1, region: None, window: None, max_px: None, fmt: "png".to_string(), quality: None, grid: false, allow_crop_fallback: false, elements: false, target: None, out: Some(p.clone()), privacy_masks: vec![] }, false);
-        assert!(out2.contains("refusing to overwrite"), "desktop refusal, got: {out2}");
+        let out2 = screenshot_desktop_overwrite(
+            &ShotArgs {
+                element: None,
+                allow_blank: false,
+                display: -1,
+                region: None,
+                window: None,
+                max_px: None,
+                fmt: "png".to_string(),
+                quality: None,
+                grid: false,
+                allow_crop_fallback: false,
+                elements: false,
+                target: None,
+                out: Some(p.clone()),
+                privacy_masks: vec![],
+            },
+            false,
+        );
+        assert!(
+            out2.contains("refusing to overwrite"),
+            "desktop refusal, got: {out2}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

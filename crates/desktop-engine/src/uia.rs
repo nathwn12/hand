@@ -1062,8 +1062,7 @@ impl<'a> Walk<'a> {
                         rect.get(2).copied().unwrap_or(0),
                         rect.get(3).copied().unwrap_or(0),
                     ];
-                    let offscreen =
-                        offscreen_flag(source_is_offscreen(&self.source, k), rect4);
+                    let offscreen = offscreen_flag(source_is_offscreen(&self.source, k), rect4);
                     let mut e = Map::new();
                     e.insert("win".to_string(), Value::from(self.win));
                     e.insert("role".to_string(), Value::from(role.clone()));
@@ -1362,8 +1361,7 @@ pub fn parse_layout_checks(v: Option<&Value>) -> Result<LayoutChecks, (String, S
                 let Some(b) = val.as_object() else {
                     return Err(layout_bad(
                         "box",
-                        "assert_layout: check 'box' must be object {x,y,w,h,tolerance}"
-                            .to_string(),
+                        "assert_layout: check 'box' must be object {x,y,w,h,tolerance}".to_string(),
                     ));
                 };
                 let mut bx = LayoutBox {
@@ -1478,9 +1476,7 @@ pub fn parse_layout_targets(v: &Value) -> Result<Vec<LayoutTarget>, (String, Str
                     Some(_) => {
                         return Err(layout_bad(
                             "targets",
-                            format!(
-                                "assert_layout: targets[{i}] 'expect_fp' must be a string"
-                            ),
+                            format!("assert_layout: targets[{i}] 'expect_fp' must be a string"),
                         ))
                     }
                 };
@@ -1507,9 +1503,7 @@ pub fn parse_layout_targets(v: &Value) -> Result<Vec<LayoutTarget>, (String, Str
             _ => {
                 return Err(layout_bad(
                     "targets",
-                    format!(
-                        "assert_layout: targets[{i}] must be a selector string or an object"
-                    ),
+                    format!("assert_layout: targets[{i}] must be a selector string or an object"),
                 ))
             }
         }
@@ -1541,7 +1535,9 @@ fn layout_candidate(e: &Map<String, Value>) -> Map<String, Value> {
     }
     m.insert(
         "rect".to_string(),
-        e.get("rect").cloned().unwrap_or(Value::from(vec![0, 0, 0, 0])),
+        e.get("rect")
+            .cloned()
+            .unwrap_or(Value::from(vec![0, 0, 0, 0])),
     );
     m
 }
@@ -1599,8 +1595,18 @@ pub fn resolve_layout_entry(
             None => ("name".to_string(), body.to_string()),
         }
     };
-    if !["name", "auto_id", "autoid", "automationid", "id", "path", "ref", "key", "role"]
-        .contains(&kind.as_str())
+    if ![
+        "name",
+        "auto_id",
+        "autoid",
+        "automationid",
+        "id",
+        "path",
+        "ref",
+        "key",
+        "role",
+    ]
+    .contains(&kind.as_str())
     {
         return LayoutResolve::Refused(format!(
             "unknown element selector kind \"{kind}\" (want name:|auto_id:|path:|ref:|key:) or role:<Role>[;<body>]{}",
@@ -1683,7 +1689,9 @@ pub fn resolve_layout_entry(
         None => {
             if hits.len() > 1 {
                 return LayoutResolve::Ambiguous(
-                    hits.iter().map(|&i| layout_candidate(&entries[i])).collect(),
+                    hits.iter()
+                        .map(|&i| layout_candidate(&entries[i]))
+                        .collect(),
                 );
             }
             hits[0]
@@ -1918,12 +1926,7 @@ pub fn evaluate_layout(
                 }
             }
             let mut expected = Map::new();
-            for (k, want) in [
-                ("x", spec.x),
-                ("y", spec.y),
-                ("w", spec.w),
-                ("h", spec.h),
-            ] {
+            for (k, want) in [("x", spec.x), ("y", spec.y), ("w", spec.w), ("h", spec.h)] {
                 if let Some(w) = want {
                     expected.insert(k.to_string(), serde_json::json!(w));
                 }
@@ -1979,7 +1982,11 @@ pub fn evaluate_layout(
 /// Returns entries, backend, truncated and depth-capped as reported.
 pub fn layout_walk(hwnd: HWND, max_depth: i64) -> (Vec<Map<String, Value>>, String, bool, bool) {
     let m = crate::shot::cached_model(hwnd, max_depth);
-    let dcapped = m.detail.get("depth_capped").and_then(Value::as_bool).unwrap_or(false);
+    let dcapped = m
+        .detail
+        .get("depth_capped")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     (m.entries.clone(), m.backend.clone(), m.truncated, dcapped)
 }
 
@@ -2557,7 +2564,18 @@ fn verify_identity(el: &Iface, expected: &ExpectedElement) -> Result<(), String>
     let aid = el_aid(el);
     let inv = el_invokable(el);
     let rect = el_rect(el);
-    let fp = crate::shot::element_fp(&role, &name, &aid, inv, [rect.first().copied().unwrap_or(0), rect.get(1).copied().unwrap_or(0), rect.get(2).copied().unwrap_or(0), rect.get(3).copied().unwrap_or(0)]);
+    let fp = crate::shot::element_fp(
+        &role,
+        &name,
+        &aid,
+        inv,
+        [
+            rect.first().copied().unwrap_or(0),
+            rect.get(1).copied().unwrap_or(0),
+            rect.get(2).copied().unwrap_or(0),
+            rect.get(3).copied().unwrap_or(0),
+        ],
+    );
     let fp_ok = expected.fp.is_empty() || fp == expected.fp;
     let fields_ok = role == expected.role && name == expected.name && aid == expected.auto_id;
     let rect_ok = expected.rect.is_empty() || rect == expected.rect;
@@ -3332,7 +3350,6 @@ mod tests {
         assert_eq!(expand_state_name(99), "Unknown");
     }
 
-
     fn layout_entry(
         name: &str,
         aid: &str,
@@ -3392,7 +3409,8 @@ mod tests {
         let (arg, _) =
             parse_layout_checks(Some(&serde_json::json!({"box": {"tolerance": -1}}))).unwrap_err();
         assert_eq!(arg, "box");
-        let (arg, _) = parse_layout_checks(Some(&serde_json::json!({"box": {"z": 1}}))).unwrap_err();
+        let (arg, _) =
+            parse_layout_checks(Some(&serde_json::json!({"box": {"z": 1}}))).unwrap_err();
         assert_eq!(arg, "box");
     }
 
@@ -3411,7 +3429,9 @@ mod tests {
         assert!(parse_layout_targets(&serde_json::json!([])).is_err());
         assert!(parse_layout_targets(&serde_json::json!([{"index": 0}])).is_err());
         assert!(parse_layout_targets(&serde_json::json!([{"selector": "x", "bogus": 1}])).is_err());
-        assert!(parse_layout_targets(&serde_json::json!([{"selector": "x", "index": -1}])).is_err());
+        assert!(
+            parse_layout_targets(&serde_json::json!([{"selector": "x", "index": -1}])).is_err()
+        );
         assert!(parse_layout_targets(&Value::from(3)).is_err());
     }
 
@@ -3420,7 +3440,14 @@ mod tests {
         let entries = vec![
             layout_entry("OK", "ok", "0", [110, 120, 80, 24], "fp-ok", Some(true)),
             layout_entry("Far", "far", "1", [900, 900, 10, 10], "fp-far", None),
-            layout_entry("Flat", "flat", "2", [100, 100, 0, 0], "fp-flat", Some(false)),
+            layout_entry(
+                "Flat",
+                "flat",
+                "2",
+                [100, 100, 0, 0],
+                "fp-flat",
+                Some(false),
+            ),
         ];
         let checks = parse_layout_checks(Some(&serde_json::json!({
             "enabled": true, "inWindow": true, "offscreen": false,
@@ -3433,7 +3460,10 @@ mod tests {
             &checks,
             [100, 100, 400, 300],
         );
-        let LayoutOutcome::Verdict { pass, checks: cs, .. } = out else {
+        let LayoutOutcome::Verdict {
+            pass, checks: cs, ..
+        } = out
+        else {
             panic!("expected verdict");
         };
         assert!(pass, "all checks must pass: {cs:?}");
@@ -3446,10 +3476,16 @@ mod tests {
             &checks,
             [100, 100, 400, 300],
         );
-        let LayoutOutcome::Verdict { pass, checks: cs, .. } = out else {
+        let LayoutOutcome::Verdict {
+            pass, checks: cs, ..
+        } = out
+        else {
             panic!("expected verdict");
         };
-        assert!(!pass, "unreadable enabled and outside window must fail: {cs:?}");
+        assert!(
+            !pass,
+            "unreadable enabled and outside window must fail: {cs:?}"
+        );
 
         let miss = parse_layout_checks(Some(&serde_json::json!({"exists": false}))).unwrap();
         let out = evaluate_layout(&entries, &[layout_target("name:Nope")], &miss, [0, 0, 9, 9]);
@@ -3461,13 +3497,21 @@ mod tests {
 
     #[test]
     fn layout_box_tolerance_and_delta_are_reported() {
-        let entries = vec![layout_entry("OK", "ok", "0", [110, 120, 80, 24], "fp-ok", Some(true))];
+        let entries = vec![layout_entry(
+            "OK",
+            "ok",
+            "0",
+            [110, 120, 80, 24],
+            "fp-ok",
+            Some(true),
+        )];
         let checks = parse_layout_checks(Some(&serde_json::json!({
             "box": {"x": 100, "y": 120, "w": 80, "h": 24, "tolerance": 5}
         })))
         .unwrap();
-        let LayoutOutcome::Verdict { pass, checks: cs, .. } =
-            evaluate_layout(&entries, &[layout_target("OK")], &checks, [0, 0, 999, 999])
+        let LayoutOutcome::Verdict {
+            pass, checks: cs, ..
+        } = evaluate_layout(&entries, &[layout_target("OK")], &checks, [0, 0, 999, 999])
         else {
             panic!("expected verdict");
         };
@@ -3485,12 +3529,19 @@ mod tests {
             layout_entry("C", "c", "2", [300, 300, 10, 10], "fp-c", Some(true)),
         ];
         let checks = parse_layout_checks(Some(&serde_json::json!({"overlaps": true}))).unwrap();
-        let LayoutOutcome::Verdict { pass, checks: cs, .. } = evaluate_layout(
+        let LayoutOutcome::Verdict {
+            pass, checks: cs, ..
+        } = evaluate_layout(
             &entries,
-            &[layout_target("name:A"), layout_target("name:B"), layout_target("name:C")],
+            &[
+                layout_target("name:A"),
+                layout_target("name:B"),
+                layout_target("name:C"),
+            ],
             &checks,
             [0, 0, 999, 999],
-        ) else {
+        )
+        else {
             panic!("expected verdict");
         };
         assert!(pass, "A/B overlap must satisfy overlaps:true: {cs:?}");
@@ -3504,7 +3555,9 @@ mod tests {
             index: None,
         };
         match evaluate_layout(&entries, &[stale], &checks, [0, 0, 9, 9]) {
-            LayoutOutcome::StaleRef { expected, actual, .. } => {
+            LayoutOutcome::StaleRef {
+                expected, actual, ..
+            } => {
                 assert_eq!(expected, "fp-old");
                 assert_eq!(actual, "fp-a");
             }
@@ -3542,10 +3595,38 @@ mod tests {
     #[test]
     fn layout_role_prefix_parity_with_desktop_do() {
         let mut entries = vec![
-            layout_entry("Field", "f0", "0", [100, 100, 10, 10], "fp-text", Some(true)),
-            layout_entry("Field", "f1", "1", [200, 100, 10, 10], "fp-combo", Some(true)),
-            layout_entry("Field", "f2", "2", [300, 100, 10, 10], "fp-edit", Some(true)),
-            layout_entry("Field", "f3", "3", [400, 100, 10, 10], "fp-edit2", Some(true)),
+            layout_entry(
+                "Field",
+                "f0",
+                "0",
+                [100, 100, 10, 10],
+                "fp-text",
+                Some(true),
+            ),
+            layout_entry(
+                "Field",
+                "f1",
+                "1",
+                [200, 100, 10, 10],
+                "fp-combo",
+                Some(true),
+            ),
+            layout_entry(
+                "Field",
+                "f2",
+                "2",
+                [300, 100, 10, 10],
+                "fp-edit",
+                Some(true),
+            ),
+            layout_entry(
+                "Field",
+                "f3",
+                "3",
+                [400, 100, 10, 10],
+                "fp-edit2",
+                Some(true),
+            ),
         ];
         for (e, role) in entries.iter_mut().zip(["Text", "ComboBox", "Edit", "Edit"]) {
             e.insert("role".to_string(), Value::from(role));
@@ -3594,7 +3675,14 @@ mod tests {
 
     #[test]
     fn layout_empty_expect_fp_is_a_stale_mismatch_not_a_skip() {
-        let entries = vec![layout_entry("A", "a", "0", [100, 100, 50, 50], "fp-a", Some(true))];
+        let entries = vec![layout_entry(
+            "A",
+            "a",
+            "0",
+            [100, 100, 50, 50],
+            "fp-a",
+            Some(true),
+        )];
         let checks = LayoutChecks::default();
         for want in ["", "   "] {
             let t = LayoutTarget {
@@ -3603,11 +3691,15 @@ mod tests {
                 index: None,
             };
             match evaluate_layout(&entries, &[t], &checks, [0, 0, 999, 999]) {
-                LayoutOutcome::StaleRef { expected, actual, .. } => {
+                LayoutOutcome::StaleRef {
+                    expected, actual, ..
+                } => {
                     assert_eq!(expected, want);
                     assert_eq!(actual, "fp-a");
                 }
-                other => panic!("supplied-empty expect_fp {want:?} must refuse stale_ref, got: {other:?}"),
+                other => panic!(
+                    "supplied-empty expect_fp {want:?} must refuse stale_ref, got: {other:?}"
+                ),
             }
         }
     }

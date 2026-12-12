@@ -636,8 +636,7 @@ fn ambiguity_args(amb: &Fixture) -> (Value, KeyCheck) {
     let mut expected_keys = vec![format!("{fp0}#0"), format!("{fp1}#0")];
     expected_keys.sort();
     assert_eq!(
-        ok_keys,
-        expected_keys,
+        ok_keys, expected_keys,
         "the two OK buttons need distinct per-entry keys"
     );
     let ref_element = format!("ref:{}", oks[0]["ref"].as_str().expect("ref"));

@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats,
-    GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+    CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
@@ -1088,7 +1088,9 @@ fn dib_layout(dib: &[u8]) -> Result<DibLayout, String> {
         return Err(bad(format!("unsupported dib compression {compression}")));
     }
     if bits != 24 && bits != 32 {
-        return Err(bad(format!("unsupported dib bit count {bits} (want 24 or 32)")));
+        return Err(bad(format!(
+            "unsupported dib bit count {bits} (want 24 or 32)"
+        )));
     }
     if width <= 0 || raw_height == 0 {
         return Err(bad(format!("bad dib dimensions {width}x{raw_height}")));
@@ -1138,7 +1140,11 @@ fn dib_to_rgba(dib: &[u8]) -> Result<crate::cap::RgbaImg, String> {
             rgba[d + 3] = if bpp >= 4 { dib[s + 3] } else { 255 };
         }
     }
-    Ok(crate::cap::RgbaImg { w: layout.width as i32, h: layout.height as i32, rgba })
+    Ok(crate::cap::RgbaImg {
+        w: layout.width as i32,
+        h: layout.height as i32,
+        rgba,
+    })
 }
 
 fn rgba_to_dib(img: &crate::cap::RgbaImg) -> Result<Vec<u8>, String> {
@@ -1149,7 +1155,10 @@ fn rgba_to_dib(img: &crate::cap::RgbaImg) -> Result<Vec<u8>, String> {
     let w = width as usize;
     let h = height as usize;
     if img.rgba.len() < w * h * 4 {
-        return Err(bad(format!("short pixel buffer ({} bytes for {width}x{height} RGBA)", img.rgba.len())));
+        return Err(bad(format!(
+            "short pixel buffer ({} bytes for {width}x{height} RGBA)",
+            img.rgba.len()
+        )));
     }
     let pixel_bytes = w * h * 4;
     let total = 40 + pixel_bytes;
@@ -1241,7 +1250,8 @@ fn png_dimensions(bytes: &[u8]) -> Result<(i64, i64), String> {
     if bytes.len() < 24 || bytes[12..16] != *b"IHDR" {
         return Err(bad("png missing IHDR".to_string()));
     }
-    let be = |i: usize| u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as i64;
+    let be =
+        |i: usize| u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as i64;
     let (w, h) = (be(16), be(20));
     check_clip_image_dims(w, h)?;
     Ok((w, h))
@@ -1288,12 +1298,10 @@ fn parse_clip_image_file(bytes: &[u8]) -> Result<ClipImageFile, String> {
             ));
         }
     }
-    Err(bad(
-        format!(
-            "unsupported image file ({} bytes; want PNG, BMP or DIB)",
-            bytes.len()
-        ),
-    ))
+    Err(bad(format!(
+        "unsupported image file ({} bytes; want PNG, BMP or DIB)",
+        bytes.len()
+    )))
 }
 
 fn clipboard_image_path_arg(ad: &Map<String, Value>) -> Result<String, String> {
@@ -1417,17 +1425,14 @@ fn clipboard_restore_previous(previous: &ClipboardPrevious) -> Result<(), Clipbo
         ClipboardPrevious::Text(s) => clipboard_set_text(s).map(|_| ()),
         ClipboardPrevious::Image(d) => clipboard_set_dib(d).map(|_| ()),
         ClipboardPrevious::TextImage(s, d) => {
-            check_clip_len(s.chars().count())
-                .map_err(|_| ClipboardError::new("clip_len", 0, 0))?;
-            check_clip_image_len(d.len())
-                .map_err(|_| ClipboardError::new("clip_dib_len", 0, 0))?;
+            check_clip_len(s.chars().count()).map_err(|_| ClipboardError::new("clip_len", 0, 0))?;
+            check_clip_image_len(d.len()).map_err(|_| ClipboardError::new("clip_dib_len", 0, 0))?;
             let units: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
             let mut text_bytes = Vec::with_capacity(units.len() * 2);
             for u in &units {
                 text_bytes.extend_from_slice(&u.to_le_bytes());
             }
-            clipboard_set_formats(&[(CF_UNICODETEXT, text_bytes), (CF_DIB, d.clone())])
-                .map(|_| ())
+            clipboard_set_formats(&[(CF_UNICODETEXT, text_bytes), (CF_DIB, d.clone())]).map(|_| ())
         }
         ClipboardPrevious::Empty | ClipboardPrevious::NonText => clipboard_clear().map(|_| ()),
         ClipboardPrevious::Incomplete(_) => Ok(()),
@@ -2328,10 +2333,20 @@ fn wf_winner_current(hwnd: HWND, elem: &Value, winner: &Map<String, Value>) -> b
     }
 }
 
-
-fn resolve_model_entry(hwnd: i64, prefer_depth: i64, spec: Option<&Value>, index: Option<&Value>) -> (crate::shot::ElementModel, MatchOut) {
+fn resolve_model_entry(
+    hwnd: i64,
+    prefer_depth: i64,
+    spec: Option<&Value>,
+    index: Option<&Value>,
+) -> (crate::shot::ElementModel, MatchOut) {
     fn model_of(whole: &crate::shot::ElementModel) -> crate::shot::ElementModel {
-        crate::shot::ElementModel { entries: whole.entries.clone(), truncated: whole.truncated, backend: whole.backend.clone(), detail: whole.detail.clone(), next_offset: None }
+        crate::shot::ElementModel {
+            entries: whole.entries.clone(),
+            truncated: whole.truncated,
+            backend: whole.backend.clone(),
+            detail: whole.detail.clone(),
+            next_offset: None,
+        }
     }
     let mut depth = prefer_depth.clamp(1, 20);
     loop {
@@ -2365,14 +2380,33 @@ fn apply_postcondition(m: &mut Map<String, Value>, satisfied: bool, waited_ms: f
     }
 }
 
-fn run_click_postcondition(m: &mut Map<String, Value>, target: i64, ad: &Map<String, Value>, enabled: bool) {
-    if !enabled { return; }
-    if ad.get("auto_postcondition").is_some_and(|v| !py_truthy(v)) { return; }
-    let timeout_ms = opt_py_int(ad, "postcondition_timeout_ms", 2000).unwrap_or(2000).clamp(100, 10000);
+fn run_click_postcondition(
+    m: &mut Map<String, Value>,
+    target: i64,
+    ad: &Map<String, Value>,
+    enabled: bool,
+) {
+    if !enabled {
+        return;
+    }
+    if ad.get("auto_postcondition").is_some_and(|v| !py_truthy(v)) {
+        return;
+    }
+    let timeout_ms = opt_py_int(ad, "postcondition_timeout_ms", 2000)
+        .unwrap_or(2000)
+        .clamp(100, 10000);
     let (dwm, _fb) = crate::dwm_rect(target as HWND);
     let mut a = Map::new();
     a.insert("kind".to_string(), Value::from("stable"));
-    a.insert("region".to_string(), Value::from(vec![Value::from(dwm[0]), Value::from(dwm[1]), Value::from(dwm[2]), Value::from(dwm[3])]));
+    a.insert(
+        "region".to_string(),
+        Value::from(vec![
+            Value::from(dwm[0]),
+            Value::from(dwm[1]),
+            Value::from(dwm[2]),
+            Value::from(dwm[3]),
+        ]),
+    );
     a.insert("timeout_ms".to_string(), Value::from(timeout_ms));
     a.insert("poll_ms".to_string(), Value::from(50));
     let t0 = Instant::now();
@@ -2459,7 +2493,10 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
     if kind.is_empty() {
         if state_raw == "window_appear" || state_raw == "window_disappear" {
             kind = state_raw.clone();
-        } else if a.get("element").is_some_and(|v| py_truthy(v) && !py_str(v).trim().is_empty()) {
+        } else if a
+            .get("element")
+            .is_some_and(|v| py_truthy(v) && !py_str(v).trim().is_empty())
+        {
             kind = "element".to_string();
         }
     }
@@ -2522,7 +2559,8 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
                     if crate::cancel::cancelled() {
                         return wf_done(t0, false, false, Some("cancelled".to_string()));
                     }
-                    let current: Vec<i64> = crate::enum_windows().iter().map(|h| *h as i64).collect();
+                    let current: Vec<i64> =
+                        crate::enum_windows().iter().map(|h| *h as i64).collect();
                     let hit = if kind == "window_appear" {
                         current.iter().any(|h| !baseline.contains(h))
                     } else {
@@ -2826,7 +2864,10 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
             let tgt: Option<HWND> = match win_sel.as_deref() {
                 Some(sel) => resolve_selector(sel).0,
                 None => {
-                    let injected = a.get("_target_hwnd").and_then(|v| v.as_i64()).filter(|h| *h > 0);
+                    let injected = a
+                        .get("_target_hwnd")
+                        .and_then(|v| v.as_i64())
+                        .filter(|h| *h > 0);
                     if let Some(h) = injected {
                         Some(h as HWND)
                     } else {
@@ -2953,7 +2994,9 @@ fn resolution_label(mcands: &Option<Vec<Map<String, Value>>>) -> &'static str {
 /// meant, so focus goes through the lock (pid + process creation time +
 /// image + class) and is revalidated immediately before the focus call ÔÇö
 /// the same seam `screenshot`'s legacy `window:` selector uses.
-fn retarget_spec(ad: &Map<String, Value>) -> Result<crate::target::TargetSpec, crate::target::TargetError> {
+fn retarget_spec(
+    ad: &Map<String, Value>,
+) -> Result<crate::target::TargetSpec, crate::target::TargetError> {
     if let Some(v) = ad.get("target").filter(|v| !v.is_null()) {
         return crate::target::TargetSpec::parse(v);
     }
@@ -3181,7 +3224,10 @@ fn match_element(
         ("role".to_string(), String::new())
     } else {
         match body.find(':') {
-            Some(p) => (body[..p].trim().to_lowercase(), body[p + 1..].trim().to_string()),
+            Some(p) => (
+                body[..p].trim().to_lowercase(),
+                body[p + 1..].trim().to_string(),
+            ),
             None => ("name".to_string(), body.trim().to_string()),
         }
     };
@@ -4489,7 +4535,11 @@ pub fn do_burst(args: &DoArgs) -> String {
     let t_all = Instant::now();
     let appear_baseline: Vec<i64> = crate::enum_windows().iter().map(|h| *h as i64).collect();
     let budget = burst_budget();
-    let resolve_depth: i64 = if args.max_depth > 0 { args.max_depth.clamp(1, 20) } else { 8 };
+    let resolve_depth: i64 = if args.max_depth > 0 {
+        args.max_depth.clamp(1, 20)
+    } else {
+        8
+    };
     let focus_before = fg_now();
     let cursor_before = cursor_now();
     let tick_before = crate::no_steal::input_tick();
@@ -5017,7 +5067,12 @@ pub fn do_burst(args: &DoArgs) -> String {
                     apply_pixel_verify(&mut m, target, before);
                 }
                 if typ == "click" && n_b > 0 {
-                    run_click_postcondition(&mut m, target, ad, args.auto_postcondition && !dry_run);
+                    run_click_postcondition(
+                        &mut m,
+                        target,
+                        ad,
+                        args.auto_postcondition && !dry_run,
+                    );
                 }
                 if let Some(e) = err_b {
                     m.insert("error".to_string(), Value::from(e));
@@ -6621,7 +6676,10 @@ pub fn do_burst(args: &DoArgs) -> String {
                     m.insert("bytes".to_string(), Value::from(parsed.dib.len() as i64));
                     m.insert("sha256".to_string(), Value::from(parsed.sha256.clone()));
                     m.insert("format".to_string(), Value::from(parsed.format));
-                    m.insert("source_bytes".to_string(), Value::from(parsed.source_bytes as i64));
+                    m.insert(
+                        "source_bytes".to_string(),
+                        Value::from(parsed.source_bytes as i64),
+                    );
                     return Ok(Some(m));
                 }
                 if let Err(e) = clip.before_write() {
@@ -6643,7 +6701,10 @@ pub fn do_burst(args: &DoArgs) -> String {
                         m.insert("bytes".to_string(), Value::from(bytes as i64));
                         m.insert("sha256".to_string(), Value::from(parsed.sha256.clone()));
                         m.insert("format".to_string(), Value::from(parsed.format));
-                        m.insert("source_bytes".to_string(), Value::from(parsed.source_bytes as i64));
+                        m.insert(
+                            "source_bytes".to_string(),
+                            Value::from(parsed.source_bytes as i64),
+                        );
                         m.insert("attempts".to_string(), Value::from(attempts as i64));
                         return Ok(Some(m));
                     }
@@ -6662,12 +6723,19 @@ pub fn do_burst(args: &DoArgs) -> String {
                 } else {
                     st.marked.clear();
                 }
-                let out_path = match ad.get("out").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                let out_path = match ad
+                    .get("out")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
                     Some(s) => s.to_string(),
                     None => {
                         let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                         m.insert("code".to_string(), Value::from("bad_out"));
-                        m.insert("error".to_string(), Value::from("bad_out: clipboard_get_image needs an out path string"));
+                        m.insert(
+                            "error".to_string(),
+                            Value::from("bad_out: clipboard_get_image needs an out path string"),
+                        );
                         return Ok(Some(m));
                     }
                 };
@@ -6675,7 +6743,12 @@ pub fn do_burst(args: &DoArgs) -> String {
                 if !std::path::Path::new(&out_path).is_absolute() {
                     let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                     m.insert("code".to_string(), Value::from("bad_out"));
-                    m.insert("error".to_string(), Value::from(format!("bad_out: out must be an absolute path (got {out_path})")));
+                    m.insert(
+                        "error".to_string(),
+                        Value::from(format!(
+                            "bad_out: out must be an absolute path (got {out_path})"
+                        )),
+                    );
                     return Ok(Some(m));
                 }
                 if let Err(e) = crate::cap::check_out_overwrite(&out_path, overwrite) {
@@ -6707,21 +6780,26 @@ pub fn do_burst(args: &DoArgs) -> String {
                             Err(e) => {
                                 let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                                 m.insert("code".to_string(), Value::from("bad_image_format"));
-                                m.insert("error".to_string(), Value::from(format!("bad_image_format: {e}")));
+                                m.insert(
+                                    "error".to_string(),
+                                    Value::from(format!("bad_image_format: {e}")),
+                                );
                                 return Ok(Some(m));
                             }
                         };
                         let width = img.w as i64;
                         let height = img.h as i64;
-                        let sha = match crate::cap::write_bytes_out_overwrite(&out_path, &png, overwrite) {
-                            Ok(s) => s,
-                            Err(e) => {
-                                let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                                m.insert("code".to_string(), Value::from("bad_out"));
-                                m.insert("error".to_string(), Value::from(e));
-                                return Ok(Some(m));
-                            }
-                        };
+                        let sha =
+                            match crate::cap::write_bytes_out_overwrite(&out_path, &png, overwrite)
+                            {
+                                Ok(s) => s,
+                                Err(e) => {
+                                    let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                                    m.insert("code".to_string(), Value::from("bad_out"));
+                                    m.insert("error".to_string(), Value::from(e));
+                                    return Ok(Some(m));
+                                }
+                            };
                         let mut m = base_entry(i, &typ_v, true, elapsed_ms(&t0));
                         m.insert("delivered".to_string(), Value::from("none"));
                         m.insert("path".to_string(), Value::from(out_path.clone()));
@@ -7223,24 +7301,57 @@ pub fn do_burst(args: &DoArgs) -> String {
                         let model = element_model(next.hwnd as HWND, crate::UIA_DEPTH_LIMIT, 0);
                         (
                             0u64,
-                            model.detail.get("generation").and_then(Value::as_u64).unwrap_or(0),
-                            model.detail.get("tree_hash").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            model
+                                .detail
+                                .get("generation")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0),
+                            model
+                                .detail
+                                .get("tree_hash")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
                             model.backend.clone(),
                             model.entries.len() as i64,
                             model.truncated,
-                            model.entries.iter().map(|e| Value::from(entry_str(e, "fp"))).collect::<Vec<Value>>(),
+                            model
+                                .entries
+                                .iter()
+                                .map(|e| Value::from(entry_str(e, "fp")))
+                                .collect::<Vec<Value>>(),
                         )
                     } else {
                         crate::shot::retire_snapshots();
-                        let (model, sid, _lease) = crate::shot::read_model(next.hwnd as HWND, crate::UIA_DEPTH_LIMIT, 0, None, None, None);
+                        let (model, sid, _lease) = crate::shot::read_model(
+                            next.hwnd as HWND,
+                            crate::UIA_DEPTH_LIMIT,
+                            0,
+                            None,
+                            None,
+                            None,
+                        );
                         (
                             sid,
-                            model.detail.get("generation").and_then(Value::as_u64).unwrap_or(0),
-                            model.detail.get("tree_hash").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            model
+                                .detail
+                                .get("generation")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0),
+                            model
+                                .detail
+                                .get("tree_hash")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
                             model.backend.clone(),
                             model.entries.len() as i64,
                             model.truncated,
-                            model.entries.iter().map(|e| Value::from(entry_str(e, "fp"))).collect::<Vec<Value>>(),
+                            model
+                                .entries
+                                .iter()
+                                .map(|e| Value::from(entry_str(e, "fp")))
+                                .collect::<Vec<Value>>(),
                         )
                     };
                 target_lock = Some(next.clone());
@@ -7248,7 +7359,11 @@ pub fn do_burst(args: &DoArgs) -> String {
                 bg_mode = true;
                 bg_error = None;
                 private_desktop = if hidden_mode {
-                    private_desktop_earned(hidden_created, &hidden_name, crate::window_desktop_name(next.hwnd as HWND).as_deref())
+                    private_desktop_earned(
+                        hidden_created,
+                        &hidden_name,
+                        crate::window_desktop_name(next.hwnd as HWND).as_deref(),
+                    )
                 } else {
                     false
                 };
@@ -7262,7 +7377,10 @@ pub fn do_burst(args: &DoArgs) -> String {
                 m.insert("delivered".to_string(), Value::from("none"));
                 m.insert("via".to_string(), Value::from("none"));
                 m.insert("hwnd".to_string(), Value::from(next.hwnd));
-                m.insert("previous_hwnd".to_string(), previous_hwnd.map(Value::from).unwrap_or(Value::Null));
+                m.insert(
+                    "previous_hwnd".to_string(),
+                    previous_hwnd.map(Value::from).unwrap_or(Value::Null),
+                );
                 m.insert("changed".to_string(), Value::from(changed));
                 m.insert("pid".to_string(), Value::from(next.pid as i64));
                 m.insert("exe".to_string(), Value::from(next.exe.clone()));
@@ -7275,7 +7393,10 @@ pub fn do_burst(args: &DoArgs) -> String {
                 m.insert("elements".to_string(), Value::from(elements_count));
                 m.insert("truncated".to_string(), Value::from(truncated));
                 m.insert("fps".to_string(), Value::Array(fps));
-                m.insert("retargets".to_string(), Value::from(relock_state.retargets as i64));
+                m.insert(
+                    "retargets".to_string(),
+                    Value::from(relock_state.retargets as i64),
+                );
                 if dry_run {
                     m.insert("dry_run".to_string(), Value::from(true));
                 }
@@ -7334,7 +7455,12 @@ pub fn do_burst(args: &DoArgs) -> String {
                 };
                 wf_action.insert(
                     "_appear_baseline".to_string(),
-                    Value::from(appear_baseline.iter().map(|h| Value::from(*h)).collect::<Vec<_>>()),
+                    Value::from(
+                        appear_baseline
+                            .iter()
+                            .map(|h| Value::from(*h))
+                            .collect::<Vec<_>>(),
+                    ),
                 );
                 if let Some(h) = bg_hwnd.or_else(|| target_lock.as_ref().map(|l| l.hwnd)) {
                     wf_action.insert("_target_hwnd".to_string(), Value::from(h));
@@ -7839,7 +7965,10 @@ pub fn do_burst(args: &DoArgs) -> String {
         Value::from(fg_now() == focus_before),
     );
     if relock_state.retargets > 0 {
-        payload.insert("retargets".to_string(), Value::from(relock_state.retargets as i64));
+        payload.insert(
+            "retargets".to_string(),
+            Value::from(relock_state.retargets as i64),
+        );
     }
     if let Some(failed_at) = failed_retarget_index {
         payload.insert("retarget_failed".to_string(), Value::from(true));
@@ -8092,21 +8221,45 @@ mod tests {
         m.insert("effect".to_string(), Value::from("unverified"));
         apply_postcondition(&mut m, false, 2000.0);
         assert_eq!(m.get("ok"), Some(&Value::from(false)));
-        assert_eq!(m.get("code").and_then(Value::as_str), Some("effect_unverified"));
-        assert_eq!(m.get("effect").and_then(Value::as_str), Some("effect_unverified"));
-        assert!(m.get("next_action").and_then(Value::as_str).is_some_and(|s| s.contains("auto_postcondition:false")));
-        assert_eq!(m.get("postcondition").and_then(|p| p.get("satisfied")), Some(&Value::from(false)));
+        assert_eq!(
+            m.get("code").and_then(Value::as_str),
+            Some("effect_unverified")
+        );
+        assert_eq!(
+            m.get("effect").and_then(Value::as_str),
+            Some("effect_unverified")
+        );
+        assert!(m
+            .get("next_action")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.contains("auto_postcondition:false")));
+        assert_eq!(
+            m.get("postcondition").and_then(|p| p.get("satisfied")),
+            Some(&Value::from(false))
+        );
     }
 
     #[test]
     fn posted_click_auto_postcondition_runs_stable_wait() {
         let _g = crate::fixture::desktop();
         let fx = crate::fixture::Fixture::private();
-        let out = do_burst(&DoArgs { target: Some(serde_json::json!({"hwnd": fx.hwnd_i64()})), auto_postcondition: true, ..DoArgs::new(&[serde_json::json!({"type": "click", "x": 20, "y": 90})]) });
+        let out = do_burst(&DoArgs {
+            target: Some(serde_json::json!({"hwnd": fx.hwnd_i64()})),
+            auto_postcondition: true,
+            ..DoArgs::new(&[serde_json::json!({"type": "click", "x": 20, "y": 90})])
+        });
         let r = sc(&out)["results"][0].clone();
-        assert!(r.get("postcondition").is_some(), "posted click must carry a postcondition: {r}");
+        assert!(
+            r.get("postcondition").is_some(),
+            "posted click must carry a postcondition: {r}"
+        );
         assert_eq!(r["postcondition"]["kind"], Value::from("stable"));
-        assert!(r["effect"].as_str().is_some_and(|e| e.contains("unverified")), "raw click effect is never promoted to verified: {r}");
+        assert!(
+            r["effect"]
+                .as_str()
+                .is_some_and(|e| e.contains("unverified")),
+            "raw click effect is never promoted to verified: {r}"
+        );
         println!("POSTCONDITION_OK ok={}", r["ok"]);
     }
 
@@ -9979,7 +10132,13 @@ mod tests {
         m.insert("ref".to_string(), Value::from(format!("{win}.{path}")));
         m.insert(
             "fp".to_string(),
-            Value::from(crate::shot::element_fp("Button", name, "", true, [0, 0, 10, 10])),
+            Value::from(crate::shot::element_fp(
+                "Button",
+                name,
+                "",
+                true,
+                [0, 0, 10, 10],
+            )),
         );
         m
     }
@@ -10291,17 +10450,22 @@ mod tests {
             hit.expect("role hit").get("role").and_then(Value::as_str),
             Some("Edit")
         );
-        let (hit, err, _) =
-            match_element(&entries, Some(&Value::from("ROLE:comboBOX;name:Field")), None);
-        assert!(err.is_none(), "role matching must be case-insensitive: {err:?}");
+        let (hit, err, _) = match_element(
+            &entries,
+            Some(&Value::from("ROLE:comboBOX;name:Field")),
+            None,
+        );
+        assert!(
+            err.is_none(),
+            "role matching must be case-insensitive: {err:?}"
+        );
         assert_eq!(
             hit.expect("case-insensitive role hit")
                 .get("role")
                 .and_then(Value::as_str),
             Some("ComboBox")
         );
-        let (hit, err, cands) =
-            match_element(&entries, Some(&Value::from("name:Field")), None);
+        let (hit, err, cands) = match_element(&entries, Some(&Value::from("name:Field")), None);
         assert!(hit.is_none());
         let e = err.expect("plain name: with three roles must stay ambiguous");
         assert!(e.contains("ambiguous element"), "{e}");
@@ -10313,7 +10477,9 @@ mod tests {
         let (hit, err, _) = match_element(&entries, Some(&Value::from("role:Edit")), None);
         assert!(err.is_none(), "bare role: must resolve: {err:?}");
         assert_eq!(
-            hit.expect("bare role hit").get("role").and_then(Value::as_str),
+            hit.expect("bare role hit")
+                .get("role")
+                .and_then(Value::as_str),
             Some("Edit")
         );
         let (miss, err, _) =
@@ -10340,8 +10506,7 @@ mod tests {
         entries[1].insert("fp".to_string(), Value::from("fp-edit-1"));
         entries[2].insert("fp".to_string(), Value::from("fp-text-2"));
         for selector in ["role:Edit;name:Field", "role:Edit"] {
-            let (hit, err, cands) =
-                match_element(&entries, Some(&Value::from(selector)), None);
+            let (hit, err, cands) = match_element(&entries, Some(&Value::from(selector)), None);
             assert!(hit.is_none(), "{selector} must not resolve: {hit:?}");
             let e = err.expect("two same-role Edits must stay ambiguous");
             assert!(e.contains("ambiguous element"), "{selector}: {e}");
@@ -11224,17 +11389,35 @@ mod tests {
             serde_json::json!({"type": "invoke", "element": "name:OK", "expect_fp": fp_before}),
         ];
         let (_, first) = burst_bg(&actions, &bg, true);
-        assert_eq!(first.get("ok"), Some(&Value::from(false)), "pre-resize fp must refuse, got: {first:?}");
-        assert_eq!(first.get("code").and_then(|c| c.as_str()), Some("stale_ref"), "{first:?}");
+        assert_eq!(
+            first.get("ok"),
+            Some(&Value::from(false)),
+            "pre-resize fp must refuse, got: {first:?}"
+        );
+        assert_eq!(
+            first.get("code").and_then(|c| c.as_str()),
+            Some("stale_ref"),
+            "{first:?}"
+        );
         let e = first.get("error").and_then(|v| v.as_str()).unwrap_or("");
-        assert!(e.contains("stale_ref"), "refusal must be typed stale_ref, got: {e}");
+        assert!(
+            e.contains("stale_ref"),
+            "refusal must be typed stale_ref, got: {e}"
+        );
         let fp_after = fp_of_ok(&fx);
-        assert_ne!(fp_before, fp_after, "geometry generation bump must change fp");
+        assert_ne!(
+            fp_before, fp_after,
+            "geometry generation bump must change fp"
+        );
         let actions = vec![
             serde_json::json!({"type": "invoke", "element": "name:OK", "expect_fp": fp_after}),
         ];
         let (_, second) = burst_bg(&actions, &bg, true);
-        assert_eq!(second.get("ok"), Some(&Value::from(true)), "fresh fp must resolve, got: {second:?}");
+        assert_eq!(
+            second.get("ok"),
+            Some(&Value::from(true)),
+            "fresh fp must resolve, got: {second:?}"
+        );
     }
 
     #[test]
@@ -11253,13 +11436,44 @@ mod tests {
             .and_then(|sc| sc.get("results").cloned())
             .and_then(|r| r.as_array().cloned())
             .unwrap_or_default();
-        assert_eq!(results.len(), 2, "both alias waits must report, payload: {payload}");
-        assert_eq!(first.get("type").and_then(|v| v.as_str()), Some("wait_for"), "{first:?}");
-        assert_eq!(results[0].get("ok"), Some(&Value::from(true)), "element exists alias must satisfy: {:?}", results[0]);
-        assert_eq!(results[0].get("satisfied"), Some(&Value::from(true)), "{:?}", results[0]);
-        assert!(results[0].get("satisfied_by").is_some_and(|v| !v.is_null()), "alias element wait must name satisfied_by: {:?}", results[0]);
-        assert_eq!(results[1].get("ok"), Some(&Value::from(true)), "window_appear alias must not error: {:?}", results[1]);
-        assert!(results[1].get("error").is_none(), "window_appear alias must not carry an error: {:?}", results[1]);
+        assert_eq!(
+            results.len(),
+            2,
+            "both alias waits must report, payload: {payload}"
+        );
+        assert_eq!(
+            first.get("type").and_then(|v| v.as_str()),
+            Some("wait_for"),
+            "{first:?}"
+        );
+        assert_eq!(
+            results[0].get("ok"),
+            Some(&Value::from(true)),
+            "element exists alias must satisfy: {:?}",
+            results[0]
+        );
+        assert_eq!(
+            results[0].get("satisfied"),
+            Some(&Value::from(true)),
+            "{:?}",
+            results[0]
+        );
+        assert!(
+            results[0].get("satisfied_by").is_some_and(|v| !v.is_null()),
+            "alias element wait must name satisfied_by: {:?}",
+            results[0]
+        );
+        assert_eq!(
+            results[1].get("ok"),
+            Some(&Value::from(true)),
+            "window_appear alias must not error: {:?}",
+            results[1]
+        );
+        assert!(
+            results[1].get("error").is_none(),
+            "window_appear alias must not carry an error: {:?}",
+            results[1]
+        );
     }
 
     /// Gap-2 proof: the detection logic under test. Blocked exactly when the
@@ -12726,25 +12940,41 @@ mod tests {
     fn clip_rgba_png_dib_roundtrip_preserves_alpha() {
         let mut rgba = vec![0u8; 16 * 16 * 4];
         for i in 0..16 * 16 {
-            rgba[4*i] = (i % 251) as u8;
-            rgba[4*i+1] = ((i * 7) % 253) as u8;
-            rgba[4*i+2] = ((i * 13) % 255) as u8;
-            rgba[4*i+3] = [0u8, 128, 255, 64][i % 4];
+            rgba[4 * i] = (i % 251) as u8;
+            rgba[4 * i + 1] = ((i * 7) % 253) as u8;
+            rgba[4 * i + 2] = ((i * 13) % 255) as u8;
+            rgba[4 * i + 3] = [0u8, 128, 255, 64][i % 4];
         }
-        let img = crate::cap::RgbaImg { w: 16, h: 16, rgba: rgba.clone() };
+        let img = crate::cap::RgbaImg {
+            w: 16,
+            h: 16,
+            rgba: rgba.clone(),
+        };
         let dib = rgba_to_dib(&img).expect("rgba to dib");
         assert_eq!(dib[43], 0, "first pixel alpha 0 must survive into CF_DIB");
-        assert_eq!(dib[47], 128, "second pixel alpha 128 must survive into CF_DIB");
+        assert_eq!(
+            dib[47], 128,
+            "second pixel alpha 128 must survive into CF_DIB"
+        );
         assert_eq!(dib[51], 255);
         let back = dib_to_rgba(&dib).expect("dib to rgba");
-        assert_eq!(back.rgba, rgba, "CF_DIB round-trip must preserve alpha exactly");
+        assert_eq!(
+            back.rgba, rgba,
+            "CF_DIB round-trip must preserve alpha exactly"
+        );
         let png = crate::cap::encode_png_rgba(&img).expect("encode rgba png");
         let parsed = parse_clip_image_file(&png).expect("parse rgba png");
         assert_eq!(parsed.format, "png");
         let back2 = dib_to_rgba(&parsed.dib).expect("parsed dib to rgba");
-        assert_eq!(back2.rgba, rgba, "PNG file to CF_DIB must preserve alpha exactly");
+        assert_eq!(
+            back2.rgba, rgba,
+            "PNG file to CF_DIB must preserve alpha exactly"
+        );
         let png2 = crate::cap::encode_png_rgba(&back).expect("re-encode");
-        assert_eq!(crate::cap::decode_png_rgba(&png2).expect("decode").rgba, rgba);
+        assert_eq!(
+            crate::cap::decode_png_rgba(&png2).expect("decode").rgba,
+            rgba
+        );
         println!("CLIP_RGBA_ALPHA_OK 16x16");
     }
 
@@ -12817,12 +13047,26 @@ mod tests {
         assert!(check_clip_image_len(MAX_CLIP_IMAGE_BYTES).is_ok());
         let e = check_clip_image_len(MAX_CLIP_IMAGE_BYTES + 1).unwrap_err();
         assert!(e.contains("33554432"), "{e}");
-        let ad: Map<String, Value> = serde_json::json!({"type": "clipboard_set_image"}).as_object().unwrap().clone();
+        let ad: Map<String, Value> = serde_json::json!({"type": "clipboard_set_image"})
+            .as_object()
+            .unwrap()
+            .clone();
         assert!(clipboard_image_path_arg(&ad).is_err());
-        let ad: Map<String, Value> = serde_json::json!({"type": "clipboard_set_image", "path": "  "}).as_object().unwrap().clone();
+        let ad: Map<String, Value> =
+            serde_json::json!({"type": "clipboard_set_image", "path": "  "})
+                .as_object()
+                .unwrap()
+                .clone();
         assert!(clipboard_image_path_arg(&ad).is_err());
-        let ad: Map<String, Value> = serde_json::json!({"type": "clipboard_set_image", "path": "C:\\tmp\\a.png"}).as_object().unwrap().clone();
-        assert_eq!(clipboard_image_path_arg(&ad).expect("path arg"), "C:\\tmp\\a.png");
+        let ad: Map<String, Value> =
+            serde_json::json!({"type": "clipboard_set_image", "path": "C:\\tmp\\a.png"})
+                .as_object()
+                .unwrap()
+                .clone();
+        assert_eq!(
+            clipboard_image_path_arg(&ad).expect("path arg"),
+            "C:\\tmp\\a.png"
+        );
         println!("CLIP_IMAGE_REJECT_OK");
     }
 
@@ -12838,7 +13082,10 @@ mod tests {
         let before = unsafe { GetClipboardSequenceNumber() };
         let payload = sc(&do_burst(&DoArgs::new(&actions)));
         let after = unsafe { GetClipboardSequenceNumber() };
-        assert_eq!(before, after, "unflagged image write must not touch the clipboard");
+        assert_eq!(
+            before, after,
+            "unflagged image write must not touch the clipboard"
+        );
         let r = &payload["results"][0];
         assert_eq!(r["ok"], Value::from(false), "{r}");
         assert_eq!(r["code"], Value::from("no_clipboard_policy"), "{r}");
@@ -12890,21 +13137,42 @@ mod tests {
 
     #[test]
     fn retarget_spec_parse_pure() {
-        let ad = serde_json::json!({"type": "retarget", "target": {"hwnd": 123}}).as_object().unwrap().clone();
+        let ad = serde_json::json!({"type": "retarget", "target": {"hwnd": 123}})
+            .as_object()
+            .unwrap()
+            .clone();
         assert_eq!(retarget_spec(&ad).expect("object spec").hwnd, Some(123));
-        let ad = serde_json::json!({"type": "retarget", "target": "hwnd:42"}).as_object().unwrap().clone();
+        let ad = serde_json::json!({"type": "retarget", "target": "hwnd:42"})
+            .as_object()
+            .unwrap()
+            .clone();
         assert_eq!(retarget_spec(&ad).expect("string spec").hwnd, Some(42));
-        let ad = serde_json::json!({"type": "retarget", "hwnd": 7}).as_object().unwrap().clone();
+        let ad = serde_json::json!({"type": "retarget", "hwnd": 7})
+            .as_object()
+            .unwrap()
+            .clone();
         assert_eq!(retarget_spec(&ad).expect("direct spec").hwnd, Some(7));
-        let ad = serde_json::json!({"type": "retarget", "selector": "title:Dialog"}).as_object().unwrap().clone();
+        let ad = serde_json::json!({"type": "retarget", "selector": "title:Dialog"})
+            .as_object()
+            .unwrap()
+            .clone();
         assert_eq!(
-            retarget_spec(&ad).expect("selector spec").title_contains.as_deref(),
+            retarget_spec(&ad)
+                .expect("selector spec")
+                .title_contains
+                .as_deref(),
             Some("Dialog")
         );
-        let ad = serde_json::json!({"type": "retarget"}).as_object().unwrap().clone();
+        let ad = serde_json::json!({"type": "retarget"})
+            .as_object()
+            .unwrap()
+            .clone();
         let e = retarget_spec(&ad).unwrap_err();
         assert_eq!(e.code, crate::target::BAD, "{e:?}");
-        let ad = serde_json::json!({"type": "retarget", "target": {"bogus": 1}}).as_object().unwrap().clone();
+        let ad = serde_json::json!({"type": "retarget", "target": {"bogus": 1}})
+            .as_object()
+            .unwrap()
+            .clone();
         assert!(retarget_spec(&ad).is_err());
         println!("RETARGET_PARSE_OK");
     }
@@ -12919,9 +13187,17 @@ mod tests {
         let payload = sc(&do_burst(&DoArgs::new(&actions)));
         let results = payload["results"].as_array().expect("results");
         assert_eq!(results[0]["ok"], Value::from(false), "{results:?}");
-        assert_eq!(results[0]["code"], Value::from(crate::target::BAD), "{results:?}");
+        assert_eq!(
+            results[0]["code"],
+            Value::from(crate::target::BAD),
+            "{results:?}"
+        );
         assert_eq!(results[1]["ok"], Value::from(false), "{results:?}");
-        assert_eq!(results[1]["code"], Value::from(crate::target::GONE), "{results:?}");
+        assert_eq!(
+            results[1]["code"],
+            Value::from(crate::target::GONE),
+            "{results:?}"
+        );
         assert_eq!(results[2]["ok"], Value::from(true), "{results:?}");
         assert!(payload.get("target_locked").is_none(), "{payload}");
         println!("RETARGET_REFUSAL_OK");
@@ -12953,7 +13229,8 @@ mod tests {
         let h1 = fx1.hwnd_i64();
         let h2 = fx2.hwnd_i64();
         let id_old = {
-            let (_m, id, _lease) = crate::shot::read_model(fx1.hwnd(), crate::UIA_DEPTH_LIMIT, 0, None, None, None);
+            let (_m, id, _lease) =
+                crate::shot::read_model(fx1.hwnd(), crate::UIA_DEPTH_LIMIT, 0, None, None, None);
             id
         };
         assert!(id_old > 0, "fixture walk must issue a snapshot id");
@@ -12977,15 +13254,35 @@ mod tests {
         assert_eq!(payload["target_locked"], Value::from(h2), "{payload}");
         assert_eq!(payload["retargets"], Value::from(1), "{payload}");
         let id_hit = {
-            let (_m2, id, _lease2) = crate::shot::read_model(fx2.hwnd(), crate::UIA_DEPTH_LIMIT, 0, None, None, Some(sid));
+            let (_m2, id, _lease2) = crate::shot::read_model(
+                fx2.hwnd(),
+                crate::UIA_DEPTH_LIMIT,
+                0,
+                None,
+                None,
+                Some(sid),
+            );
             id
         };
-        assert_eq!(id_hit, sid, "fresh snapshot must be stored for the new window");
+        assert_eq!(
+            id_hit, sid,
+            "fresh snapshot must be stored for the new window"
+        );
         let id_rewalk = {
-            let (_m3, id, _lease3) = crate::shot::read_model(fx1.hwnd(), crate::UIA_DEPTH_LIMIT, 0, None, None, Some(id_old));
+            let (_m3, id, _lease3) = crate::shot::read_model(
+                fx1.hwnd(),
+                crate::UIA_DEPTH_LIMIT,
+                0,
+                None,
+                None,
+                Some(id_old),
+            );
             id
         };
-        assert_ne!(id_rewalk, id_old, "previous memo must be retired by retarget");
+        assert_ne!(
+            id_rewalk, id_old,
+            "previous memo must be retired by retarget"
+        );
         println!("RETARGET_LIVE_OK h1={h1} h2={h2} snapshot={sid}");
     }
 
@@ -13010,13 +13307,37 @@ mod tests {
         let results = payload["results"].as_array().expect("results");
         assert_eq!(results.len(), 5, "{results:?}");
         assert_eq!(results[0]["ok"], Value::from(false), "{results:?}");
-        assert_eq!(results[0]["code"], Value::from(crate::target::GONE), "{results:?}");
-        assert_eq!(results[0]["retarget_failed"], Value::from(true), "{results:?}");
-        assert_eq!(results[0]["retarget_failed_index"], Value::from(0), "{results:?}");
+        assert_eq!(
+            results[0]["code"],
+            Value::from(crate::target::GONE),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[0]["retarget_failed"],
+            Value::from(true),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[0]["retarget_failed_index"],
+            Value::from(0),
+            "{results:?}"
+        );
         assert_eq!(results[1]["ok"], Value::from(false), "{results:?}");
-        assert_eq!(results[1]["code"], Value::from("retarget_failed"), "{results:?}");
-        assert_eq!(results[1]["retarget_failed"], Value::from(true), "{results:?}");
-        assert_eq!(results[1]["retarget_failed_index"], Value::from(0), "{results:?}");
+        assert_eq!(
+            results[1]["code"],
+            Value::from("retarget_failed"),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[1]["retarget_failed"],
+            Value::from(true),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[1]["retarget_failed_index"],
+            Value::from(0),
+            "{results:?}"
+        );
         assert_eq!(results[1]["satisfied"], Value::from(false), "{results:?}");
         assert!(results[1]["satisfied_by"].is_null(), "{results:?}");
         assert!(results[1].get("fp").is_none(), "{results:?}");
@@ -13024,26 +13345,57 @@ mod tests {
         assert!(results[1].get("element").is_none(), "{results:?}");
         assert!(results[1].get("candidates").is_none(), "{results:?}");
         assert_eq!(results[2]["ok"], Value::from(false), "{results:?}");
-        assert_eq!(results[2]["code"], Value::from("retarget_failed"), "{results:?}");
-        assert_eq!(results[2]["retarget_failed_index"], Value::from(0), "{results:?}");
+        assert_eq!(
+            results[2]["code"],
+            Value::from("retarget_failed"),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[2]["retarget_failed_index"],
+            Value::from(0),
+            "{results:?}"
+        );
         assert!(results[2].get("fp").is_none(), "{results:?}");
         assert!(results[2].get("element").is_none(), "{results:?}");
         assert!(results[2].get("candidates").is_none(), "{results:?}");
         assert_eq!(results[3]["ok"], Value::from(true), "{results:?}");
-        assert_eq!(results[3]["retarget_failed"], Value::from(true), "{results:?}");
-        assert_eq!(results[3]["retarget_failed_index"], Value::from(0), "{results:?}");
+        assert_eq!(
+            results[3]["retarget_failed"],
+            Value::from(true),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[3]["retarget_failed_index"],
+            Value::from(0),
+            "{results:?}"
+        );
         // A retry is still allowed while latched; its own failure becomes the
         // new latch index, so the gate never hides the latest failure.
         assert_eq!(results[4]["ok"], Value::from(false), "{results:?}");
-        assert_eq!(results[4]["code"], Value::from(crate::target::GONE), "{results:?}");
-        assert_eq!(results[4]["retarget_failed_index"], Value::from(4), "{results:?}");
+        assert_eq!(
+            results[4]["code"],
+            Value::from(crate::target::GONE),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[4]["retarget_failed_index"],
+            Value::from(4),
+            "{results:?}"
+        );
         assert_eq!(payload["retarget_failed"], Value::from(true), "{payload}");
-        assert_eq!(payload["retarget_failed_index"], Value::from(4), "{payload}");
+        assert_eq!(
+            payload["retarget_failed_index"],
+            Value::from(4),
+            "{payload}"
+        );
         assert!(payload.get("target_locked").is_none(), "{payload}");
         // Policy control, pure: only the retry-capable verbs survive the latch.
         assert!(retarget_allows("retarget"), "a retry must be admitted");
         assert!(retarget_allows("wait"), "a plain wait must be admitted");
-        assert!(!retarget_allows("wait_for"), "an element wait must be blocked");
+        assert!(
+            !retarget_allows("wait_for"),
+            "an element wait must be blocked"
+        );
         assert!(!retarget_allows("invoke"), "an action must be blocked");
         println!("FAILED_RETARGET_FAILCLOSED_OK");
     }
@@ -13056,7 +13408,9 @@ mod tests {
         let src = crate::cap::Img {
             w: 3,
             h: 2,
-            px: vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 10, 20, 30, 40, 50, 60, 70, 80, 90],
+            px: vec![
+                255, 0, 0, 0, 255, 0, 0, 0, 255, 10, 20, 30, 40, 50, 60, 70, 80, 90,
+            ],
         };
         let png = crate::cap::encode_png(&src).expect("source png");
         let src_path = clip_image_tmp("roundtrip-src.png");
@@ -13082,7 +13436,10 @@ mod tests {
             Value::from(crate::cap::sha256_hex(&png)),
             "{results:?}"
         );
-        assert!(results[0].get("text").is_none(), "no pixel bytes in reply: {results:?}");
+        assert!(
+            results[0].get("text").is_none(),
+            "no pixel bytes in reply: {results:?}"
+        );
         assert!(results[0].get("px").is_none(), "{results:?}");
         assert_eq!(results[1]["ok"], Value::from(true), "{results:?}");
         assert_eq!(results[1]["width"], Value::from(3), "{results:?}");
@@ -13095,10 +13452,25 @@ mod tests {
             "{results:?}"
         );
         let decoded = crate::cap::decode_png(&written).expect("decode written png");
-        assert_eq!(decoded.px, src.px, "clipboard image round trip must keep pixels");
-        assert_eq!(payload["clipboard"]["previous"], Value::from("text"), "{payload}");
-        assert_eq!(payload["clipboard"]["restores"], Value::from(1), "{payload}");
-        assert_eq!(clip_get_retry(), "A", "restore verified: owner text must be back");
+        assert_eq!(
+            decoded.px, src.px,
+            "clipboard image round trip must keep pixels"
+        );
+        assert_eq!(
+            payload["clipboard"]["previous"],
+            Value::from("text"),
+            "{payload}"
+        );
+        assert_eq!(
+            payload["clipboard"]["restores"],
+            Value::from(1),
+            "{payload}"
+        );
+        assert_eq!(
+            clip_get_retry(),
+            "A",
+            "restore verified: owner text must be back"
+        );
         let _ = std::fs::remove_file(&src_path);
         let _ = std::fs::remove_file(&out_path);
         println!("CLIP_IMAGE_LIVE_OK");
@@ -13149,10 +13521,22 @@ mod tests {
         let r = &payload["results"][0];
         assert_eq!(r["ok"], Value::from(false), "{r}");
         assert_eq!(r["code"], Value::from("clipboard_restore_unsafe"), "{r}");
-        assert_eq!(payload["clipboard"]["previous"], Value::from("incomplete"), "{payload}");
+        assert_eq!(
+            payload["clipboard"]["previous"],
+            Value::from("incomplete"),
+            "{payload}"
+        );
         assert_eq!(payload["clipboard"]["writes"], Value::from(0), "{payload}");
-        assert_eq!(payload["clipboard"]["restores"], Value::from(0), "{payload}");
-        assert_eq!(clip_get_retry(), "A", "refused write must leave owner text untouched");
+        assert_eq!(
+            payload["clipboard"]["restores"],
+            Value::from(0),
+            "{payload}"
+        );
+        assert_eq!(
+            clip_get_retry(),
+            "A",
+            "refused write must leave owner text untouched"
+        );
         assert_ne!(
             unsafe { IsClipboardFormatAvailable(custom) },
             0,
@@ -13166,8 +13550,16 @@ mod tests {
         });
         let r = &payload["results"][0];
         assert_eq!(r["code"], Value::from("clipboard_restore_unsafe"), "{r}");
-        assert_eq!(payload["clipboard"]["previous"], Value::from("incomplete"), "{payload}");
-        assert_eq!(clip_get_retry(), "A", "tiny-DIB refusal must leave owner text untouched");
+        assert_eq!(
+            payload["clipboard"]["previous"],
+            Value::from("incomplete"),
+            "{payload}"
+        );
+        assert_eq!(
+            clip_get_retry(),
+            "A",
+            "tiny-DIB refusal must leave owner text untouched"
+        );
         seed_formats(&[(CF_UNICODETEXT, utf16_bytes("A")), (custom, vec![9, 9, 9])]);
         let payload = do_burst_clip_retry(&DoArgs {
             allow_clipboard: true,
@@ -13176,9 +13568,17 @@ mod tests {
         });
         let r = &payload["results"][0];
         assert_eq!(r["ok"], Value::from(true), "{r}");
-        assert_eq!(payload["clipboard"]["previous"], Value::from("incomplete"), "{payload}");
+        assert_eq!(
+            payload["clipboard"]["previous"],
+            Value::from("incomplete"),
+            "{payload}"
+        );
         assert_eq!(payload["clipboard"]["writes"], Value::from(1), "{payload}");
-        assert_eq!(payload["clipboard"]["restores"], Value::from(0), "{payload}");
+        assert_eq!(
+            payload["clipboard"]["restores"],
+            Value::from(0),
+            "{payload}"
+        );
         assert_eq!(clip_get_retry(), "B");
         clip_restore_best_effort(&owner_snap);
         println!("CLIP_RESTORE_UNSAFE_OK");
@@ -13192,8 +13592,14 @@ mod tests {
         }));
         assert_eq!(dry["clipboard"]["previous"], Value::from("none"), "{dry}");
         assert_eq!(dry["clipboard"]["writes"], Value::from(0), "{dry}");
-        let read_only = sc(&do_burst(&DoArgs::new(&[serde_json::json!({"type": "wait", "ms": 1})])));
-        assert_eq!(read_only["clipboard"]["previous"], Value::from("none"), "{read_only}");
+        let read_only = sc(&do_burst(&DoArgs::new(&[
+            serde_json::json!({"type": "wait", "ms": 1}),
+        ])));
+        assert_eq!(
+            read_only["clipboard"]["previous"],
+            Value::from("none"),
+            "{read_only}"
+        );
         let _lock = clip_test_lock();
         let _owner = ClipboardOwnerGuard(clip_snapshot_retry());
         let mut cleared = false;
@@ -13211,8 +13617,16 @@ mod tests {
             ..DoArgs::new(&[serde_json::json!({"type": "clipboard_set", "text": "X"})])
         });
         assert_eq!(payload["results"][0]["ok"], Value::from(true), "{payload}");
-        assert_eq!(payload["clipboard"]["previous"], Value::from("empty"), "{payload}");
-        assert_eq!(payload["clipboard"]["restores"], Value::from(1), "{payload}");
+        assert_eq!(
+            payload["clipboard"]["previous"],
+            Value::from("empty"),
+            "{payload}"
+        );
+        assert_eq!(
+            payload["clipboard"]["restores"],
+            Value::from(1),
+            "{payload}"
+        );
         println!("CLIP_PREVIOUS_NONE_VS_EMPTY_OK");
     }
 }

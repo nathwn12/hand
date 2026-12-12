@@ -3,8 +3,7 @@
 use crate::burst::do_burst;
 use crate::schemas::{
     TOOL_ASSERT_LAYOUT, TOOL_CURSOR, TOOL_DIFF, TOOL_DO, TOOL_ELEMENTS, TOOL_LIST_WINDOWS,
-    TOOL_RECORD,
-    TOOL_SCREENSHOT, TOOL_WINDOW,
+    TOOL_RECORD, TOOL_SCREENSHOT, TOOL_WINDOW,
 };
 use crate::screen::{dispatch_screenshot_with_frame_overwrite, ShotArgs};
 use crate::shot::{compact_entry, elements_object, CaptureFrame};
@@ -262,12 +261,12 @@ fn call_elements(args: &Map<String, Value>) -> String {
             "query",
             "role",
             "snapshot_id",
-        "since_hash",
-        "since_generation",
-        "delta",
-        "fields",
-        "projection",
-        "terse",
+            "since_hash",
+            "since_generation",
+            "delta",
+            "fields",
+            "projection",
+            "terse",
         ],
     );
     let title = opt_str(args, &mut errs, "title");
@@ -283,15 +282,31 @@ fn call_elements(args: &Map<String, Value>) -> String {
     let since_generation = opt_int(args, &mut errs, "since_generation");
     let delta_flag = req_bool(args, &mut errs, "delta");
     let terse_flag = req_bool(args, &mut errs, "terse");
-    let fields_arg: Option<Vec<String>> = match args.get("fields").or_else(|| args.get("projection")) {
-        None | Some(Value::Null) => None,
-        Some(Value::Array(a)) => Some(a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()),
-        Some(Value::String(s)) => Some(s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()),
-        Some(other) => {
-            errs.push(crate::VErr { loc: "fields".to_string(), msg: "Input should be a valid list of strings".to_string(), typ: "list_type".to_string(), iv: crate::render_iv(other), it: crate::input_type_of(other).to_string() });
-            None
-        }
-    };
+    let fields_arg: Option<Vec<String>> =
+        match args.get("fields").or_else(|| args.get("projection")) {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(a)) => Some(
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect(),
+            ),
+            Some(Value::String(s)) => Some(
+                s.split(',')
+                    .map(|x| x.trim().to_string())
+                    .filter(|x| !x.is_empty())
+                    .collect(),
+            ),
+            Some(other) => {
+                errs.push(crate::VErr {
+                    loc: "fields".to_string(),
+                    msg: "Input should be a valid list of strings".to_string(),
+                    typ: "list_type".to_string(),
+                    iv: crate::render_iv(other),
+                    it: crate::input_type_of(other).to_string(),
+                });
+                None
+            }
+        };
     if !errs.is_empty() {
         return err_result_text(&verr_text("elements", &errs));
     }
@@ -307,7 +322,10 @@ fn call_elements(args: &Map<String, Value>) -> String {
         snapshot_id.unwrap().filter(|v| *v > 0).map(|v| v as u64),
     );
     let since_hash_v = since_hash.unwrap().filter(|s| !s.trim().is_empty());
-    let since_gen_v = since_generation.unwrap().filter(|x| *x > 0).map(|x| x as u64);
+    let since_gen_v = since_generation
+        .unwrap()
+        .filter(|x| *x > 0)
+        .map(|x| x as u64);
     let delta_v = delta_flag.unwrap_or(false);
     let terse_v = terse_flag.unwrap_or(false);
     if !(1..=32).contains(&md) {
@@ -411,7 +429,9 @@ fn call_elements(args: &Map<String, Value>) -> String {
     if let Some(fields) = &fields_arg {
         if !fields.is_empty() {
             for entry_v in entries.iter_mut() {
-                if let Value::Object(m) = entry_v { m.retain(|k, _| fields.iter().any(|f| f == k)); }
+                if let Value::Object(m) = entry_v {
+                    m.retain(|k, _| fields.iter().any(|f| f == k));
+                }
             }
         }
     }
@@ -423,7 +443,10 @@ fn call_elements(args: &Map<String, Value>) -> String {
         model.next_offset,
     );
     o.insert("snapshot_id".to_string(), Value::from(snapshot_out));
-    let cur_hash = o.get("tree_hash").and_then(Value::as_str).map(str::to_string);
+    let cur_hash = o
+        .get("tree_hash")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let cur_gen = o.get("generation").and_then(Value::as_u64).unwrap_or(0);
     if let Some(sh) = &since_hash_v {
         let gen_ok = since_gen_v.is_none_or(|g| g == cur_gen);
@@ -431,7 +454,10 @@ fn call_elements(args: &Map<String, Value>) -> String {
             let mut tiny = Map::new();
             tiny.insert("ok".to_string(), Value::from(true));
             tiny.insert("unchanged".to_string(), Value::from(true));
-            tiny.insert("tree_hash".to_string(), Value::from(cur_hash.clone().unwrap_or_default()));
+            tiny.insert(
+                "tree_hash".to_string(),
+                Value::from(cur_hash.clone().unwrap_or_default()),
+            );
             tiny.insert("generation".to_string(), Value::from(cur_gen));
             tiny.insert("snapshot_id".to_string(), Value::from(snapshot_out));
             return wrapped_text(&py_dumps(&Value::Object(tiny)));
@@ -637,8 +663,7 @@ fn call_assert_layout(args: &Map<String, Value>) -> String {
             payload.insert("hwnd".to_string(), Value::from(hwnd_h as i64));
         }
     };
-    let (mut entries, backend, truncated, depth_capped) =
-        crate::uia::layout_walk(hwnd_h, md);
+    let (mut entries, backend, truncated, depth_capped) = crate::uia::layout_walk(hwnd_h, md);
     crate::shot::attach_element_keys(&mut entries);
     if checks.enabled.is_some() {
         let mut seen: Vec<usize> = Vec::new();
@@ -657,13 +682,11 @@ fn call_assert_layout(args: &Map<String, Value>) -> String {
                     }
                 } else {
                     match entries[i].get("hwnd").and_then(Value::as_i64) {
-                        Some(ch) => Some(
-                            unsafe {
-                                windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(
-                                    ch as windows_sys::Win32::Foundation::HWND,
-                                ) != 0
-                            },
-                        ),
+                        Some(ch) => Some(unsafe {
+                            windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(
+                                ch as windows_sys::Win32::Foundation::HWND,
+                            ) != 0
+                        }),
                         None => None,
                     }
                 };
@@ -676,7 +699,8 @@ fn call_assert_layout(args: &Map<String, Value>) -> String {
     }
     let mut rc = windows_sys::Win32::Foundation::RECT::default();
     let window_rect: [i64; 4] =
-        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd_h, &mut rc) } != 0
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd_h, &mut rc) }
+            != 0
         {
             [
                 rc.left as i64,
@@ -743,12 +767,20 @@ fn call_assert_layout(args: &Map<String, Value>) -> String {
             payload.insert("target".to_string(), Value::from(selector));
             payload.insert(
                 "candidates".to_string(),
-                Value::from(candidates.into_iter().map(Value::Object).collect::<Vec<_>>()),
+                Value::from(
+                    candidates
+                        .into_iter()
+                        .map(Value::Object)
+                        .collect::<Vec<_>>(),
+                ),
             );
         }
         crate::uia::LayoutOutcome::Refused { selector, error } => {
-            let code =
-                if error.starts_with("ambiguous ") { "ambiguous_target" } else { "invalid_args" };
+            let code = if error.starts_with("ambiguous ") {
+                "ambiguous_target"
+            } else {
+                "invalid_args"
+            };
             payload.insert("ok".to_string(), Value::from(false));
             payload.insert("code".to_string(), Value::from(code));
             payload.insert("error".to_string(), Value::from(error));
@@ -1086,7 +1118,13 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
     let purpose = opt_str(args, &mut errs, "purpose");
     if let Some(Some(p)) = purpose.as_ref() {
         if p != "view" && p != "proof" {
-            errs.push(crate::VErr { loc: "purpose".to_string(), msg: "Input should be 'view' or 'proof'".to_string(), typ: "literal_error".to_string(), iv: crate::render_iv(&Value::String(p.clone())), it: "str".to_string() });
+            errs.push(crate::VErr {
+                loc: "purpose".to_string(),
+                msg: "Input should be 'view' or 'proof'".to_string(),
+                typ: "literal_error".to_string(),
+                iv: crate::render_iv(&Value::String(p.clone())),
+                it: "str".to_string(),
+            });
         }
     }
     if !errs.is_empty() {
@@ -1100,7 +1138,12 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
         },
     };
     let purpose_v = purpose.unwrap().unwrap_or_default();
-    let max_px_eff: Option<i64> = if purpose_v == "view" && max_px.as_ref().is_some_and(|m| m.is_none()) { Some(1024) } else { max_px.clone().unwrap() };
+    let max_px_eff: Option<i64> =
+        if purpose_v == "view" && max_px.as_ref().is_some_and(|m| m.is_none()) {
+            Some(1024)
+        } else {
+            max_px.clone().unwrap()
+        };
     dispatch_screenshot_with_frame_overwrite(
         &ShotArgs {
             display: display.unwrap(),
@@ -1232,7 +1275,11 @@ fn burst_retargeted(out: &str, dry_run: bool) -> bool {
     let Some(sc) = v.get("structuredContent") else {
         return false;
     };
-    if sc.get("retargets").and_then(Value::as_i64).is_none_or(|n| n <= 0) {
+    if sc
+        .get("retargets")
+        .and_then(Value::as_i64)
+        .is_none_or(|n| n <= 0)
+    {
         return false;
     }
     let Some(results) = sc.get("results").and_then(Value::as_array) else {
@@ -1526,7 +1573,19 @@ fn call_noargs(tool: &str, args: &Map<String, Value>) -> Option<String> {
 
 fn call_list_windows(args: &Map<String, Value>) -> String {
     let mut errs = Vec::new();
-    check_no_extra(args, &mut errs, &["include_app_ids", "exe", "titleContains", "title_contains", "class_contains", "classContains", "since_hash"]);
+    check_no_extra(
+        args,
+        &mut errs,
+        &[
+            "include_app_ids",
+            "exe",
+            "titleContains",
+            "title_contains",
+            "class_contains",
+            "classContains",
+            "since_hash",
+        ],
+    );
     let include_app_ids = req_bool(args, &mut errs, "include_app_ids");
     let exe = opt_str(args, &mut errs, "exe");
     let title_contains = opt_str(args, &mut errs, "titleContains");
@@ -1537,7 +1596,12 @@ fn call_list_windows(args: &Map<String, Value>) -> String {
     if !errs.is_empty() {
         return err_result_text(&verr_text("list_windows", &errs));
     }
-    let pick = |o: &Option<Option<String>>| o.as_ref().and_then(|x| x.as_deref()).filter(|s| !s.trim().is_empty()).map(str::to_string);
+    let pick = |o: &Option<Option<String>>| {
+        o.as_ref()
+            .and_then(|x| x.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+    };
     let title_v = pick(&title_contains).or_else(|| pick(&title_contains_alt));
     let class_v = pick(&class_contains).or_else(|| pick(&class_contains_alt));
     crate::winop::do_list_windows_filtered(
@@ -1940,28 +2004,73 @@ pub fn monitor_count() -> i64 {
 /// `tools/list` result.
 
 fn patch_tool_schemas(v: &mut Value) {
-    let Some(tools) = v.get_mut("tools").and_then(Value::as_array_mut) else { return; };
+    let Some(tools) = v.get_mut("tools").and_then(Value::as_array_mut) else {
+        return;
+    };
     for tool in tools.iter_mut() {
-        let name = tool.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        let name = tool
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let props_to_add: Vec<(&str, Value)> = match name.as_str() {
             "list_windows" => vec![
-                ("exe", serde_json::json!({"type": ["string", "null"], "default": null})),
-                ("titleContains", serde_json::json!({"type": ["string", "null"], "default": null})),
-                ("class_contains", serde_json::json!({"type": ["string", "null"], "default": null})),
-                ("since_hash", serde_json::json!({"type": ["string", "null"], "default": null})),
+                (
+                    "exe",
+                    serde_json::json!({"type": ["string", "null"], "default": null}),
+                ),
+                (
+                    "titleContains",
+                    serde_json::json!({"type": ["string", "null"], "default": null}),
+                ),
+                (
+                    "class_contains",
+                    serde_json::json!({"type": ["string", "null"], "default": null}),
+                ),
+                (
+                    "since_hash",
+                    serde_json::json!({"type": ["string", "null"], "default": null}),
+                ),
             ],
             "elements" => vec![
-                ("since_hash", serde_json::json!({"type": ["string", "null"], "default": null})),
-                ("since_generation", serde_json::json!({"type": ["integer", "null"], "default": null})),
-                ("delta", serde_json::json!({"type": "boolean", "default": false})),
-                ("fields", serde_json::json!({"type": "array", "items": {"type": "string"}})),
-                ("projection", serde_json::json!({"type": "array", "items": {"type": "string"}})),
-                ("terse", serde_json::json!({"type": "boolean", "default": false})),
+                (
+                    "since_hash",
+                    serde_json::json!({"type": ["string", "null"], "default": null}),
+                ),
+                (
+                    "since_generation",
+                    serde_json::json!({"type": ["integer", "null"], "default": null}),
+                ),
+                (
+                    "delta",
+                    serde_json::json!({"type": "boolean", "default": false}),
+                ),
+                (
+                    "fields",
+                    serde_json::json!({"type": "array", "items": {"type": "string"}}),
+                ),
+                (
+                    "projection",
+                    serde_json::json!({"type": "array", "items": {"type": "string"}}),
+                ),
+                (
+                    "terse",
+                    serde_json::json!({"type": "boolean", "default": false}),
+                ),
             ],
-            "screenshot" => vec![("purpose", serde_json::json!({"type": ["string", "null"], "default": null}))],
+            "screenshot" => vec![(
+                "purpose",
+                serde_json::json!({"type": ["string", "null"], "default": null}),
+            )],
             "do" => vec![
-                ("auto_postcondition", serde_json::json!({"type": "boolean", "default": true})),
-                ("max_depth", serde_json::json!({"type": "integer", "default": 0})),
+                (
+                    "auto_postcondition",
+                    serde_json::json!({"type": "boolean", "default": true}),
+                ),
+                (
+                    "max_depth",
+                    serde_json::json!({"type": "integer", "default": 0}),
+                ),
             ],
             _ => continue,
         };
@@ -1974,18 +2083,25 @@ fn patch_tool_schemas(v: &mut Value) {
         };
         if let Some(obj) = tool.as_object_mut() {
             if let Some(schema) = obj.get_mut("inputSchema").and_then(Value::as_object_mut) {
-                let props = schema.entry("properties").or_insert_with(|| serde_json::json!({}));
+                let props = schema
+                    .entry("properties")
+                    .or_insert_with(|| serde_json::json!({}));
                 if let Value::Object(pmap) = props {
-                    for (k, val) in props_to_add { pmap.entry(k.to_string()).or_insert(val); }
+                    for (k, val) in props_to_add {
+                        pmap.entry(k.to_string()).or_insert(val);
+                    }
                 }
             }
-            if let Some(Value::String(d)) = obj.get_mut("description") { d.push_str(note); }
+            if let Some(Value::String(d)) = obj.get_mut("description") {
+                d.push_str(note);
+            }
         }
     }
 }
 
 pub fn hand_tools_list() -> Value {
-    let mut v: Value = serde_json::from_str(&tools_list_result()).unwrap_or_else(|_| serde_json::json!({"tools": []}));
+    let mut v: Value = serde_json::from_str(&tools_list_result())
+        .unwrap_or_else(|_| serde_json::json!({"tools": []}));
     patch_tool_schemas(&mut v);
     v
 }
@@ -2080,7 +2196,11 @@ mod tests {
         );
         let missing = call_assert_layout(&elements_args(&[("title", Value::from("x"))]));
         let v: Value = serde_json::from_str(&missing).expect("envelope");
-        assert_eq!(v["isError"], Value::from(true), "missing targets: {missing}");
+        assert_eq!(
+            v["isError"],
+            Value::from(true),
+            "missing targets: {missing}"
+        );
         let sc = v.get("structuredContent").expect("typed payload");
         assert_eq!(sc["code"], Value::from("invalid_args"), "{sc}");
         assert_eq!(sc["arg"], Value::from("targets"), "{sc}");
@@ -2136,11 +2256,22 @@ mod tests {
         let wrong = elements_args(&[
             ("hwnd", Value::from(hwnd)),
             ("targets", serde_json::json!(["name:OK"])),
-            ("checks", serde_json::json!({"box": {"w": w + 5000, "tolerance": 0}})),
+            (
+                "checks",
+                serde_json::json!({"box": {"w": w + 5000, "tolerance": 0}}),
+            ),
         ]);
         let (outer, sc) = assert_layout_payload(&wrong);
-        assert_eq!(outer["isError"], Value::from(false), "a false verdict still ran: {sc}");
-        assert_eq!(sc["pass"], Value::from(false), "wrong box must fail the verdict: {sc}");
+        assert_eq!(
+            outer["isError"],
+            Value::from(false),
+            "a false verdict still ran: {sc}"
+        );
+        assert_eq!(
+            sc["pass"],
+            Value::from(false),
+            "wrong box must fail the verdict: {sc}"
+        );
 
         let stale = elements_args(&[
             ("hwnd", Value::from(hwnd)),
@@ -2151,7 +2282,11 @@ mod tests {
             ("checks", serde_json::json!({"exists": true})),
         ]);
         let (outer, sc) = assert_layout_payload(&stale);
-        assert_eq!(outer["isError"], Value::from(true), "stale fp is a tool error: {sc}");
+        assert_eq!(
+            outer["isError"],
+            Value::from(true),
+            "stale fp is a tool error: {sc}"
+        );
         assert_eq!(sc["code"], Value::from("stale_ref"), "{sc}");
         assert_eq!(sc["actual_fp"], Value::from(fp.as_str()), "{sc}");
 
@@ -2167,29 +2302,46 @@ mod tests {
         let retarget_ok = serde_json::json!({"type": "retarget", "ok": true, "snapshot_id": 7});
         let retarget_failed = serde_json::json!({"type": "retarget", "ok": false});
         assert!(burst_retargeted(
-            &env(serde_json::json!({"retargets": 1, "results": [step("click"), retarget_ok.clone()]})),
+            &env(
+                serde_json::json!({"retargets": 1, "results": [step("click"), retarget_ok.clone()]})
+            ),
             false
         ));
         assert!(burst_retargeted(
-            &env(serde_json::json!({"retargets": 1, "results": [retarget_ok.clone(), step("wait")]})),
+            &env(
+                serde_json::json!({"retargets": 1, "results": [retarget_ok.clone(), step("wait")]})
+            ),
             false
         ));
         assert!(!burst_retargeted(
-            &env(serde_json::json!({"retargets": 1, "results": [retarget_ok.clone(), step("click")]})),
+            &env(
+                serde_json::json!({"retargets": 1, "results": [retarget_ok.clone(), step("click")]})
+            ),
             false
         ));
         assert!(!burst_retargeted(
-            &env(serde_json::json!({"retargets": 2, "results": [retarget_ok.clone(), step("click"), retarget_failed.clone()]})),
+            &env(
+                serde_json::json!({"retargets": 2, "results": [retarget_ok.clone(), step("click"), retarget_failed.clone()]})
+            ),
             false
         ));
         assert!(!burst_retargeted(
             &env(serde_json::json!({"retargets": 1, "results": [retarget_ok.clone()]})),
             true
         ));
-        assert!(!burst_retargeted(&env(serde_json::json!({"retargets": 0, "results": [retarget_ok.clone()]})), false));
-        assert!(!burst_retargeted(&env(serde_json::json!({"ok": true})), false));
+        assert!(!burst_retargeted(
+            &env(serde_json::json!({"retargets": 0, "results": [retarget_ok.clone()]})),
+            false
+        ));
+        assert!(!burst_retargeted(
+            &env(serde_json::json!({"ok": true})),
+            false
+        ));
         assert!(!burst_retargeted("not json", false));
-        assert!(!burst_retargeted(&env(serde_json::json!({"retargets": 1})), false));
+        assert!(!burst_retargeted(
+            &env(serde_json::json!({"retargets": 1})),
+            false
+        ));
     }
     #[test]
     fn parse_error_gets_reply() {
@@ -2764,16 +2916,35 @@ mod tests {
         let base = elements_payload(&elements_args(&[("hwnd", Value::from(f.hwnd_i64()))]));
         let hash = base["tree_hash"].as_str().expect("tree_hash").to_string();
         let gen = base["generation"].as_u64().expect("generation");
-        let delta = call_elements(&elements_args(&[("hwnd", Value::from(f.hwnd_i64())), ("since_hash", Value::from(hash.clone())), ("since_generation", Value::from(gen)), ("delta", Value::from(true))]));
+        let delta = call_elements(&elements_args(&[
+            ("hwnd", Value::from(f.hwnd_i64())),
+            ("since_hash", Value::from(hash.clone())),
+            ("since_generation", Value::from(gen)),
+            ("delta", Value::from(true)),
+        ]));
         let outer: Value = serde_json::from_str(&delta).expect("delta frame");
-        assert_eq!(outer["structuredContent"]["unchanged"], Value::from(true), "{delta}");
-        assert!(delta.len() <= 1024, "delta reply must be tiny, got {} bytes: {delta}", delta.len());
-        let proj = elements_payload(&elements_args(&[("hwnd", Value::from(f.hwnd_i64())), ("fields", serde_json::json!(["ref", "name", "fp"]))]));
+        assert_eq!(
+            outer["structuredContent"]["unchanged"],
+            Value::from(true),
+            "{delta}"
+        );
+        assert!(
+            delta.len() <= 1024,
+            "delta reply must be tiny, got {} bytes: {delta}",
+            delta.len()
+        );
+        let proj = elements_payload(&elements_args(&[
+            ("hwnd", Value::from(f.hwnd_i64())),
+            ("fields", serde_json::json!(["ref", "name", "fp"])),
+        ]));
         let els = proj["elements"].as_array().expect("elements array");
         assert!(!els.is_empty(), "projection keeps entries");
         for e in els {
             for k in e.as_object().expect("entry").keys() {
-                assert!(["ref", "name", "fp"].contains(&k.as_str()), "unexpected projected key {k}");
+                assert!(
+                    ["ref", "name", "fp"].contains(&k.as_str()),
+                    "unexpected projected key {k}"
+                );
             }
         }
     }

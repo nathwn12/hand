@@ -557,7 +557,9 @@ pub fn do_window(a: &WinArgs) -> String {
 }
 
 pub fn windows_hash(wins: &[Map<String, Value>]) -> String {
-    let text = crate::py_dumps(&Value::Array(wins.iter().cloned().map(Value::Object).collect::<Vec<_>>()));
+    let text = crate::py_dumps(&Value::Array(
+        wins.iter().cloned().map(Value::Object).collect::<Vec<_>>(),
+    ));
     let mut h: u64 = 0xcbf29ce484222325;
     for b in text.bytes() {
         h ^= b as u64;
@@ -566,28 +568,55 @@ pub fn windows_hash(wins: &[Map<String, Value>]) -> String {
     format!("{h:016x}")
 }
 
-fn window_matches_filters(info: &Map<String, Value>, exe: Option<&str>, title_contains: Option<&str>, class_contains: Option<&str>) -> bool {
-    let text = |k: &str| info.get(k).and_then(Value::as_str).unwrap_or("").to_lowercase();
+fn window_matches_filters(
+    info: &Map<String, Value>,
+    exe: Option<&str>,
+    title_contains: Option<&str>,
+    class_contains: Option<&str>,
+) -> bool {
+    let text = |k: &str| {
+        info.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_lowercase()
+    };
     if let Some(f) = exe.filter(|s| !s.trim().is_empty()) {
         let needle = f.trim().to_lowercase();
         let have = text("exe");
-        if !(have == needle || have.contains(&needle) || crate::exe_stem(&have) == crate::exe_stem(&needle)) { return false; }
+        if !(have == needle
+            || have.contains(&needle)
+            || crate::exe_stem(&have) == crate::exe_stem(&needle))
+        {
+            return false;
+        }
     }
     if let Some(f) = title_contains.filter(|s| !s.trim().is_empty()) {
-        if !text("title").contains(&f.trim().to_lowercase()) { return false; }
+        if !text("title").contains(&f.trim().to_lowercase()) {
+            return false;
+        }
     }
     if let Some(f) = class_contains.filter(|s| !s.trim().is_empty()) {
-        if !text("class").contains(&f.trim().to_lowercase()) { return false; }
+        if !text("class").contains(&f.trim().to_lowercase()) {
+            return false;
+        }
     }
     true
 }
 
-pub fn do_list_windows_filtered(include_app_ids: bool, exe: Option<&str>, title_contains: Option<&str>, class_contains: Option<&str>, since_hash: Option<&str>) -> String {
+pub fn do_list_windows_filtered(
+    include_app_ids: bool,
+    exe: Option<&str>,
+    title_contains: Option<&str>,
+    class_contains: Option<&str>,
+    since_hash: Option<&str>,
+) -> String {
     let mut out: Vec<Map<String, Value>> = Vec::new();
     let mut z = 0i64;
     for h in enum_windows() {
         if let Some(mut info) = window_info(h, include_app_ids) {
-            if !window_matches_filters(&info, exe, title_contains, class_contains) { continue; }
+            if !window_matches_filters(&info, exe, title_contains, class_contains) {
+                continue;
+            }
             info.insert("z_index".to_string(), Value::from(z));
             z += 1;
             out.push(info);
@@ -596,7 +625,14 @@ pub fn do_list_windows_filtered(include_app_ids: bool, exe: Option<&str>, title_
     let hash = windows_hash(&out);
     let unchanged = since_hash.is_some_and(|s| !s.trim().is_empty() && s.trim() == hash);
     let mut payload = Map::new();
-    payload.insert("windows".to_string(), Value::Array(if unchanged { Vec::new() } else { out.into_iter().map(Value::Object).collect() }));
+    payload.insert(
+        "windows".to_string(),
+        Value::Array(if unchanged {
+            Vec::new()
+        } else {
+            out.into_iter().map(Value::Object).collect()
+        }),
+    );
     payload.insert("windows_hash".to_string(), Value::from(hash));
     payload.insert("unchanged".to_string(), Value::from(unchanged));
     wrapped_text(&crate::py_dumps(&Value::Object(payload)))
@@ -640,22 +676,56 @@ mod tests {
         let all = do_list_windows_filtered(false, None, None, None, None);
         let outer: Value = serde_json::from_str(&all).expect("outer frame");
         let sc = outer.get("structuredContent").expect("structuredContent");
-        let wins = sc.get("windows").and_then(|v| v.as_array()).expect("windows array");
-        assert!(!wins.is_empty(), "a desktop has at least one visible window");
-        let hash = sc.get("windows_hash").and_then(Value::as_str).expect("windows_hash").to_string();
+        let wins = sc
+            .get("windows")
+            .and_then(|v| v.as_array())
+            .expect("windows array");
+        assert!(
+            !wins.is_empty(),
+            "a desktop has at least one visible window"
+        );
+        let hash = sc
+            .get("windows_hash")
+            .and_then(Value::as_str)
+            .expect("windows_hash")
+            .to_string();
         assert_eq!(sc.get("unchanged"), Some(&Value::from(false)));
-        let some_exe = wins[0].get("exe").and_then(Value::as_str).unwrap_or("").to_string();
+        let some_exe = wins[0]
+            .get("exe")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let filtered = do_list_windows_filtered(false, Some(&some_exe), None, None, None);
         let fo: Value = serde_json::from_str(&filtered).expect("filtered frame");
-        let fwins = fo["structuredContent"]["windows"].as_array().expect("filtered windows");
+        let fwins = fo["structuredContent"]["windows"]
+            .as_array()
+            .expect("filtered windows");
         assert!(fwins.len() < wins.len(), "exe filter must shrink the reply");
-        for win in fwins { assert!(window_matches_filters(win.as_object().expect("window"), Some(&some_exe), None, None)); }
-        let fhash = fo["structuredContent"]["windows_hash"].as_str().expect("filtered hash").to_string();
+        for win in fwins {
+            assert!(window_matches_filters(
+                win.as_object().expect("window"),
+                Some(&some_exe),
+                None,
+                None
+            ));
+        }
+        let fhash = fo["structuredContent"]["windows_hash"]
+            .as_str()
+            .expect("filtered hash")
+            .to_string();
         let since = do_list_windows_filtered(false, Some(&some_exe), None, None, Some(&fhash));
         let so: Value = serde_json::from_str(&since).expect("since frame");
         assert_eq!(so["structuredContent"]["unchanged"], Value::from(true));
-        assert!(so["structuredContent"]["windows"].as_array().expect("since windows").is_empty());
-        assert!(since.len() < filtered.len() / 2, "since_hash reply must be tiny: {} vs {}", since.len(), filtered.len());
+        assert!(so["structuredContent"]["windows"]
+            .as_array()
+            .expect("since windows")
+            .is_empty());
+        assert!(
+            since.len() < filtered.len() / 2,
+            "since_hash reply must be tiny: {} vs {}",
+            since.len(),
+            filtered.len()
+        );
         let _ = hash;
     }
 
@@ -1249,9 +1319,18 @@ mod tests {
 
     #[test]
     fn resize_clamp_report_names_clamped_only_on_mismatch() {
-        assert_eq!(resize_clamp_report(800, 600, Some((800, 600))), (Some(800), Some(600), Some(false)));
-        assert_eq!(resize_clamp_report(10, 600, Some((120, 600))), (Some(120), Some(600), Some(true)));
-        assert_eq!(resize_clamp_report(800, 10, Some((800, 45))), (Some(800), Some(45), Some(true)));
+        assert_eq!(
+            resize_clamp_report(800, 600, Some((800, 600))),
+            (Some(800), Some(600), Some(false))
+        );
+        assert_eq!(
+            resize_clamp_report(10, 600, Some((120, 600))),
+            (Some(120), Some(600), Some(true))
+        );
+        assert_eq!(
+            resize_clamp_report(800, 10, Some((800, 45))),
+            (Some(800), Some(45), Some(true))
+        );
         assert_eq!(resize_clamp_report(800, 600, None), (None, None, None));
     }
 
@@ -1281,11 +1360,31 @@ mod tests {
         assert_eq!(sc["requested_height"], Value::from(480));
         let want = window_rect(f.hwnd());
         let (ww, wh) = ((want[2] - want[0]) as i64, (want[3] - want[1]) as i64);
-        assert_eq!(sc["actual_width"], Value::from(ww), "actual must be the readback: {sc}");
-        assert_eq!(sc["actual_height"], Value::from(wh), "actual must be the readback: {sc}");
-        assert_eq!(sc["width"], Value::from(ww), "width must carry the actual size: {sc}");
-        assert_eq!(sc["height"], Value::from(wh), "height must carry the actual size: {sc}");
-        assert_eq!(sc["readback_failed"], Value::from(false), "readback must succeed here: {sc}");
+        assert_eq!(
+            sc["actual_width"],
+            Value::from(ww),
+            "actual must be the readback: {sc}"
+        );
+        assert_eq!(
+            sc["actual_height"],
+            Value::from(wh),
+            "actual must be the readback: {sc}"
+        );
+        assert_eq!(
+            sc["width"],
+            Value::from(ww),
+            "width must carry the actual size: {sc}"
+        );
+        assert_eq!(
+            sc["height"],
+            Value::from(wh),
+            "height must carry the actual size: {sc}"
+        );
+        assert_eq!(
+            sc["readback_failed"],
+            Value::from(false),
+            "readback must succeed here: {sc}"
+        );
         assert_eq!(
             sc["clamped"],
             Value::from(ww != 640 || wh != 480),

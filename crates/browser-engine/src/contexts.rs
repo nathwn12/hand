@@ -4173,10 +4173,7 @@ mod tests {
         );
 
         std::env::remove_var("GLADIUS_OBSCURA_EXE");
-        std::env::set_var(
-            "GLADIUS_OBSCURA_CACHE",
-            r"C:\no-such-gladius-dir-xyz\cache",
-        );
+        std::env::set_var("GLADIUS_OBSCURA_CACHE", r"C:\no-such-gladius-dir-xyz\cache");
         assert_eq!(backend_name(), "obscura");
         assert_eq!(engine_label(), "obscura (owned)");
 
@@ -4658,10 +4655,7 @@ mod tests {
         let hit = json!({"targetId": "T1", "type": "page", "browserContextId": "CTX1"});
         let e = verify_target_in_context("obscura", Some(&hit), "CTX1")
             .expect_err("obscura isolation is unproven and must refuse");
-        assert!(
-            e.contains("obscura") && e.contains("UNVERIFIED"),
-            "{e}"
-        );
+        assert!(e.contains("obscura") && e.contains("UNVERIFIED"), "{e}");
         assert!(
             verify_target_in_context("chromium", Some(&hit), "CTX1").is_ok(),
             "chromium with proven membership proceeds"
@@ -4765,7 +4759,10 @@ mod tests {
             destroy_prose.contains("still tracked"),
             "destroy surfaces still-tracked: {destroy_prose}"
         );
-        assert!(destroy_tracked, "context remains tracked after failed destroy");
+        assert!(
+            destroy_tracked,
+            "context remains tracked after failed destroy"
+        );
         assert!(
             all_text.contains("could not be disposed"),
             "destroy_all surfaces failure: {all_text}"

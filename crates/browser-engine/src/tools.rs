@@ -4201,15 +4201,30 @@ mod tests {
             json!(["x", "y", "width", "height"]),
             "{visual}"
         );
-        assert_eq!(props["clip"]["properties"]["width"]["exclusiveMinimum"], 0, "{visual}");
-        assert_eq!(props["clip"]["properties"]["height"]["exclusiveMinimum"], 0, "{visual}");
+        assert_eq!(
+            props["clip"]["properties"]["width"]["exclusiveMinimum"], 0,
+            "{visual}"
+        );
+        assert_eq!(
+            props["clip"]["properties"]["height"]["exclusiveMinimum"], 0,
+            "{visual}"
+        );
         let out = &visual["outputSchema"]["properties"];
         assert_eq!(out["element"]["type"], "string", "{visual}");
         assert_eq!(out["clip"]["type"], "object", "{visual}");
         let desc = visual["description"].as_str().expect("description");
-        assert!(desc.contains("element="), "description names element=: {desc}");
-        assert!(desc.contains("clip={x,y,width,height}"), "description names clip=: {desc}");
-        assert!(desc.contains("never silently widened"), "description forbids widening: {desc}");
+        assert!(
+            desc.contains("element="),
+            "description names element=: {desc}"
+        );
+        assert!(
+            desc.contains("clip={x,y,width,height}"),
+            "description names clip=: {desc}"
+        );
+        assert!(
+            desc.contains("never silently widened"),
+            "description forbids widening: {desc}"
+        );
     }
 
     #[test]
@@ -4234,8 +4249,16 @@ mod tests {
         ];
         for (action, element, clip, full, fid, arg) in cases {
             let err = v(action, element, clip, full, fid).unwrap_err();
-            assert_eq!(err.sc["code"], "invalid_args", "{action} {element:?} clip={clip} full={full} fid={fid:?}: {}", err.sc);
-            assert_eq!(err.sc["arg"], arg, "{action} {element:?} clip={clip} full={full} fid={fid:?}: {}", err.sc);
+            assert_eq!(
+                err.sc["code"], "invalid_args",
+                "{action} {element:?} clip={clip} full={full} fid={fid:?}: {}",
+                err.sc
+            );
+            assert_eq!(
+                err.sc["arg"], arg,
+                "{action} {element:?} clip={clip} full={full} fid={fid:?}: {}",
+                err.sc
+            );
             assert_eq!(err.sc["tool"], "visual", "{}", err.sc);
         }
     }
@@ -4243,10 +4266,14 @@ mod tests {
     #[test]
     fn visual_clip_arg_parses_page_region_and_refuses_bad_shapes() {
         use super::visual_clip_arg;
-        let clip = visual_clip_arg(&json!({"clip": {"x": 10, "y": 20.5, "width": 300, "height": 150}}))
-            .expect("valid clip")
-            .expect("clip present");
-        assert_eq!((clip.x, clip.y, clip.width, clip.height), (10.0, 20.5, 300.0, 150.0));
+        let clip =
+            visual_clip_arg(&json!({"clip": {"x": 10, "y": 20.5, "width": 300, "height": 150}}))
+                .expect("valid clip")
+                .expect("clip present");
+        assert_eq!(
+            (clip.x, clip.y, clip.width, clip.height),
+            (10.0, 20.5, 300.0, 150.0)
+        );
         assert!(visual_clip_arg(&json!({})).expect("absent").is_none());
         for bad in [
             json!({"clip": {"x": 10, "y": 20, "width": 300}}),
@@ -4262,15 +4289,25 @@ mod tests {
     #[test]
     fn visual_leaf_rect_maps_probe_markers_to_typed_refusals() {
         use super::visual_leaf_rect;
-        let (x, y, w, h) = visual_leaf_rect(&json!({"x": 1, "y": 2, "w": 300, "h": 150}), "#demo-canvas", Some("F1"))
-            .expect("measurable box");
+        let (x, y, w, h) = visual_leaf_rect(
+            &json!({"x": 1, "y": 2, "w": 300, "h": 150}),
+            "#demo-canvas",
+            Some("F1"),
+        )
+        .expect("measurable box");
         assert_eq!((x, y, w, h), (1.0, 2.0, 300.0, 150.0));
-        let hidden = visual_leaf_rect(&json!("GLADIUS_HIDDEN"), "#demo-canvas", Some("F1")).unwrap_err();
+        let hidden =
+            visual_leaf_rect(&json!("GLADIUS_HIDDEN"), "#demo-canvas", Some("F1")).unwrap_err();
         assert_eq!(hidden.sc["code"], "not_actionable", "{}", hidden.sc);
         assert_eq!(hidden.sc["frame"], "F1", "{}", hidden.sc);
         let gone = visual_leaf_rect(&json!("GLADIUS_NOTFOUND"), "#demo-canvas", None).unwrap_err();
         assert_eq!(gone.sc["code"], "invalid_target", "{}", gone.sc);
-        let empty = visual_leaf_rect(&json!({"x": 1, "y": 2, "w": 0, "h": 150}), "#demo-canvas", None).unwrap_err();
+        let empty = visual_leaf_rect(
+            &json!({"x": 1, "y": 2, "w": 0, "h": 150}),
+            "#demo-canvas",
+            None,
+        )
+        .unwrap_err();
         assert_eq!(empty.sc["code"], "not_actionable", "{}", empty.sc);
     }
 
@@ -4416,32 +4453,66 @@ mod tests {
         };
         let alert_plain = find_named(&plain, "Show alert").expect("alert node");
         let sel_plain = alert_plain["selector"].as_str().expect("selector path");
-        assert!(!sel_plain.is_empty(), "selector path present: {alert_plain}");
+        assert!(
+            !sel_plain.is_empty(),
+            "selector path present: {alert_plain}"
+        );
         assert_eq!(sel_plain, "#btn-alert", "{alert_plain}");
         let boxed = super::call("snapshot", &json!({"boxes": true}), &browser).await;
         assert!(boxed.get("isError").is_none(), "{boxed}");
         let alert_boxed = find_named(&boxed, "Show alert").expect("alert node boxed");
-        assert_eq!(alert_boxed["selector"], sel_plain, "boxes parity: {alert_boxed}");
-        assert!(alert_boxed.get("box").is_some(), "box present: {alert_boxed}");
+        assert_eq!(
+            alert_boxed["selector"], sel_plain,
+            "boxes parity: {alert_boxed}"
+        );
+        assert!(
+            alert_boxed.get("box").is_some(),
+            "box present: {alert_boxed}"
+        );
         let legacy = super::call("snapshot", &json!({"mode": "legacy"}), &browser).await;
         assert!(legacy.get("isError").is_none(), "{legacy}");
         let alert_legacy = find_named(&legacy, "Show alert").expect("alert legacy node");
-        assert_eq!(alert_legacy["selector"], sel_plain, "legacy parity: {alert_legacy}");
+        assert_eq!(
+            alert_legacy["selector"], sel_plain,
+            "legacy parity: {alert_legacy}"
+        );
         let first = super::call("snapshot", &json!({}), &browser).await;
-        let next = first["structuredContent"]["nextOffset"].as_u64().expect("nextOffset paging");
-        let sid = first["structuredContent"]["snapshotId"].as_str().expect("snapshotId").to_string();
-        let second = super::call("snapshot", &json!({"snapshotId": sid, "offset": next}), &browser).await;
+        let next = first["structuredContent"]["nextOffset"]
+            .as_u64()
+            .expect("nextOffset paging");
+        let sid = first["structuredContent"]["snapshotId"]
+            .as_str()
+            .expect("snapshotId")
+            .to_string();
+        let second = super::call(
+            "snapshot",
+            &json!({"snapshotId": sid, "offset": next}),
+            &browser,
+        )
+        .await;
         assert!(second.get("isError").is_none(), "{second}");
-        let second_nodes = second["structuredContent"]["nodes"].as_array().expect("paged nodes");
+        let second_nodes = second["structuredContent"]["nodes"]
+            .as_array()
+            .expect("paged nodes");
         assert!(!second_nodes.is_empty(), "second page has nodes");
         assert!(
-            second_nodes.iter().all(|n| n["selector"].as_str().is_some_and(|s| !s.is_empty())),
+            second_nodes
+                .iter()
+                .all(|n| n["selector"].as_str().is_some_and(|s| !s.is_empty())),
             "paged nodes keep selector paths: {second_nodes:?}"
         );
-        let typed = super::call("type", &json!({"element": "#text-input", "text": "stable-07"}), &browser).await;
+        let typed = super::call(
+            "type",
+            &json!({"element": "#text-input", "text": "stable-07"}),
+            &browser,
+        )
+        .await;
         let _ = browser.close().await;
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(typed.get("isError").is_none(), "selector type after nav: {typed}");
+        assert!(
+            typed.get("isError").is_none(),
+            "selector type after nav: {typed}"
+        );
     }
 
     #[tokio::test]
@@ -4461,10 +4532,18 @@ mod tests {
             .expect("alert node");
         let sel = node["selector"].as_str().expect("selector").to_string();
         let clicked = super::call("click", &json!({"element": sel}), &browser).await;
-        let out = browser.eval("document.getElementById('out').textContent").await;
+        let out = browser
+            .eval("document.getElementById('out').textContent")
+            .await;
         let _ = browser.close().await;
-        assert!(clicked.get("isError").is_none(), "click by snapshot selector: {clicked}");
-        assert_eq!(out.ok().and_then(|v| v.as_str().map(str::to_string)), Some("clicked".to_string()));
+        assert!(
+            clicked.get("isError").is_none(),
+            "click by snapshot selector: {clicked}"
+        );
+        assert_eq!(
+            out.ok().and_then(|v| v.as_str().map(str::to_string)),
+            Some("clicked".to_string())
+        );
     }
 
     #[tokio::test]
@@ -4482,17 +4561,31 @@ mod tests {
             &browser,
         )
         .await;
-        assert!(view.get("isError").is_none(), "view screenshot errored: {view}");
+        assert!(
+            view.get("isError").is_none(),
+            "view screenshot errored: {view}"
+        );
         let content = view["content"].as_array().expect("content");
         assert!(
             content.iter().all(|b| b.get("data").is_none()),
             "path set suppresses base64 image block: {view}"
         );
         let sc = &view["structuredContent"];
-        assert_eq!(sc["path"], view_path.to_string_lossy().to_string(), "{view}");
+        assert_eq!(
+            sc["path"],
+            view_path.to_string_lossy().to_string(),
+            "{view}"
+        );
         let on_disk = std::fs::read(&view_path).expect("view file");
-        assert_eq!(sc["sha256"], crate::clipboard::sha256(&on_disk), "sha256 of file bytes: {view}");
-        assert_eq!(sc["size"]["width"], 1024, "view long edge clamped to 1024: {view}");
+        assert_eq!(
+            sc["sha256"],
+            crate::clipboard::sha256(&on_disk),
+            "sha256 of file bytes: {view}"
+        );
+        assert_eq!(
+            sc["size"]["width"], 1024,
+            "view long edge clamped to 1024: {view}"
+        );
         assert_eq!(sc["size"]["height"], 614, "{view}");
         let proof_path = dir.join("proof.png");
         let proof = super::call(
@@ -4502,9 +4595,22 @@ mod tests {
         )
         .await;
         let _ = browser.close().await;
-        assert!(proof.get("isError").is_none(), "proof screenshot errored: {proof}");
-        assert_eq!(proof["structuredContent"]["size"]["width"], 2000, "proof keeps full res: {proof}");
-        assert!(proof["content"].as_array().expect("content").iter().all(|b| b.get("data").is_none()), "out alias also suppresses base64: {proof}");
+        assert!(
+            proof.get("isError").is_none(),
+            "proof screenshot errored: {proof}"
+        );
+        assert_eq!(
+            proof["structuredContent"]["size"]["width"], 2000,
+            "proof keeps full res: {proof}"
+        );
+        assert!(
+            proof["content"]
+                .as_array()
+                .expect("content")
+                .iter()
+                .all(|b| b.get("data").is_none()),
+            "out alias also suppresses base64: {proof}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4524,14 +4630,31 @@ mod tests {
         let step = &sc["steps"][0];
         assert_eq!(step["ok"], false, "evaluate on cold engine fails: {reply}");
         assert!(step["ms"].as_i64().is_some(), "{step}");
-        assert!(step.get("result").is_none() && step.get("error").is_none(), "summary drops full result: {step}");
-        assert!(step["hash"].as_str().is_some_and(|h| h.len() == 64), "summary hash: {step}");
+        assert!(
+            step.get("result").is_none() && step.get("error").is_none(),
+            "summary drops full result: {step}"
+        );
+        assert!(
+            step["hash"].as_str().is_some_and(|h| h.len() == 64),
+            "summary hash: {step}"
+        );
         assert_eq!(sc["result_mode"], "summary", "{reply}");
         let on_disk = std::fs::read(&out_path).expect("spill file");
-        assert_eq!(sc["out"]["sha256"], crate::clipboard::sha256(&on_disk), "spill sha: {reply}");
-        assert_eq!(sc["out"]["path"], out_path.to_string_lossy().to_string(), "{reply}");
+        assert_eq!(
+            sc["out"]["sha256"],
+            crate::clipboard::sha256(&on_disk),
+            "spill sha: {reply}"
+        );
+        assert_eq!(
+            sc["out"]["path"],
+            out_path.to_string_lossy().to_string(),
+            "{reply}"
+        );
         let spilled: serde_json::Value = serde_json::from_slice(&on_disk).expect("spill json");
-        assert!(spilled["steps"][0].get("error").is_some(), "spill keeps full error: {spilled}");
+        assert!(
+            spilled["steps"][0].get("error").is_some(),
+            "spill keeps full error: {spilled}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5411,14 +5534,21 @@ pub(crate) async fn tool_screenshot(
                     .await
                     .ok();
                 let dims = m.as_ref().and_then(|v| v.as_array()).and_then(|a| {
-                    match (a.first().and_then(|x| x.as_f64()), a.get(1).and_then(|x| x.as_f64())) {
+                    match (
+                        a.first().and_then(|x| x.as_f64()),
+                        a.get(1).and_then(|x| x.as_f64()),
+                    ) {
                         (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some((w, h)),
                         _ => None,
                     }
                 });
                 match dims {
                     Some(d) => Some(d),
-                    None => browser.viewport_readback().await.ok().map(|(w, h, _)| (w as f64, h as f64)),
+                    None => browser
+                        .viewport_readback()
+                        .await
+                        .ok()
+                        .map(|(w, h, _)| (w as f64, h as f64)),
                 }
             }
             None => {
@@ -5428,10 +5558,18 @@ pub(crate) async fn tool_screenshot(
                     if vw > 0.0 && vh > 0.0 {
                         Some((vw, vh))
                     } else {
-                        browser.viewport_readback().await.ok().map(|(w, h, _)| (w as f64, h as f64))
+                        browser
+                            .viewport_readback()
+                            .await
+                            .ok()
+                            .map(|(w, h, _)| (w as f64, h as f64))
                     }
                 } else {
-                    browser.viewport_readback().await.ok().map(|(w, h, _)| (w as f64, h as f64))
+                    browser
+                        .viewport_readback()
+                        .await
+                        .ok()
+                        .map(|(w, h, _)| (w as f64, h as f64))
                 }
             }
         };
@@ -5441,7 +5579,12 @@ pub(crate) async fn tool_screenshot(
             if long > bound_f && long > 0.0 {
                 scale *= bound_f / long;
                 if effective_clip.is_none() {
-                    effective_clip = Some(crate::capture::Clip { x: 0.0, y: 0.0, width: sw, height: sh });
+                    effective_clip = Some(crate::capture::Clip {
+                        x: 0.0,
+                        y: 0.0,
+                        width: sw,
+                        height: sh,
+                    });
                 }
             }
         }
@@ -5497,7 +5640,10 @@ pub(crate) async fn tool_screenshot(
     }
     if let Some(p) = path {
         meta.insert("path".to_string(), json!(p));
-        meta.insert("sha256".to_string(), json!(crate::clipboard::sha256(&cap.bytes)));
+        meta.insert(
+            "sha256".to_string(),
+            json!(crate::clipboard::sha256(&cap.bytes)),
+        );
     }
     if let Some(pu) = purpose {
         meta.insert("purpose".to_string(), json!(pu));
@@ -5516,8 +5662,10 @@ pub(crate) async fn tool_screenshot(
     }
     let meta = Value::Object(meta);
     if path.is_some() {
-        return Ok(json!({"content": [{"type": "text", "text": meta.to_string()}],
-                         "structuredContent": meta}));
+        return Ok(
+            json!({"content": [{"type": "text", "text": meta.to_string()}],
+                         "structuredContent": meta}),
+        );
     }
     Ok(
         json!({"content": [{"type": "image", "data": cap.base64, "mimeType": cap.format.mime()},
@@ -5661,7 +5809,6 @@ async fn tool_layout(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
         .map(|v| ok_text(v.to_string()))
 }
 
-
 fn visual_clip_json(clip: &crate::capture::Clip) -> Value {
     json!({"x": clip.x, "y": clip.y, "w": clip.width, "h": clip.height})
 }
@@ -5673,9 +5820,19 @@ fn visual_clip_arg(args: &Value) -> Result<Option<crate::capture::Clip>, ToolErr
             let pick = |k: &str| v.get(k).and_then(|x| x.as_f64());
             match (pick("x"), pick("y"), pick("width"), pick("height")) {
                 (Some(x), Some(y), Some(w), Some(h))
-                    if x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 =>
+                    if x.is_finite()
+                        && y.is_finite()
+                        && w.is_finite()
+                        && h.is_finite()
+                        && w > 0.0
+                        && h > 0.0 =>
                 {
-                    Ok(Some(crate::capture::Clip { x, y, width: w, height: h }))
+                    Ok(Some(crate::capture::Clip {
+                        x,
+                        y,
+                        width: w,
+                        height: h,
+                    }))
                 }
                 _ => Err(ToolErr::typed(
                     "visual: 'clip' needs finite x, y and positive width/height".to_string(),
@@ -5701,7 +5858,10 @@ fn visual_region_validate(
     };
     if let Some(el) = element {
         if el.trim().is_empty() {
-            return bad("visual: 'element' must be a non-empty selector or @eN ref".to_string(), "element");
+            return bad(
+                "visual: 'element' must be a non-empty selector or @eN ref".to_string(),
+                "element",
+            );
         }
     }
     if matches!(action, "list" | "delete") && (element.is_some() || clip_present) {
@@ -5712,7 +5872,10 @@ fn visual_region_validate(
         );
     }
     if element.is_some() && clip_present {
-        return bad("visual: 'element' and 'clip' are two framings of one capture; pass one".to_string(), "clip");
+        return bad(
+            "visual: 'element' and 'clip' are two framings of one capture; pass one".to_string(),
+            "clip",
+        );
     }
     if full && element.is_some() {
         return bad("visual: 'fullPage' cannot be combined with 'element' (capture the element or the full page)".to_string(), "fullPage");
@@ -5825,7 +5988,14 @@ async fn visual_frame_element_clip(
     let (x, y, w, h) = if let Some(sel) = ax_sel_parse("visual", element)? {
         let hit = ax_resolve(browser, "visual", &sel, element, Some(fid)).await?;
         let oid = ax_object(browser, "visual", element, &hit).await?;
-        let v = call_on_object_in(browser, hit.session.as_deref(), &oid, VISUAL_RECT_FN, vec![]).await?;
+        let v = call_on_object_in(
+            browser,
+            hit.session.as_deref(),
+            &oid,
+            VISUAL_RECT_FN,
+            vec![],
+        )
+        .await?;
         if let Some(s) = v.as_str() {
             if let Some(e) = ax_status_err("visual", element, &hit, Some(s)) {
                 return Err(e);
@@ -5931,18 +6101,28 @@ async fn tool_visual(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
     let element: Option<String> = match args.get("element") {
         None => None,
-        Some(v) => match v.as_str() {
-            Some(s) => Some(s.to_string()),
-            None => {
-                return Err(ToolErr::typed(
-                    "visual: 'element' must be a string CSS selector, AX selector form, or @eN ref".to_string(),
+        Some(v) => {
+            match v.as_str() {
+                Some(s) => Some(s.to_string()),
+                None => return Err(ToolErr::typed(
+                    "visual: 'element' must be a string CSS selector, AX selector form, or @eN ref"
+                        .to_string(),
                     json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "visual", "arg": "element"}),
-                ))
+                )),
             }
-        },
+        }
     };
-    let full = args.get("fullPage").and_then(|v| v.as_bool()).unwrap_or(false);
-    visual_region_validate(action, element.as_deref(), args.get("clip").is_some(), full, fid.as_deref())?;
+    let full = args
+        .get("fullPage")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    visual_region_validate(
+        action,
+        element.as_deref(),
+        args.get("clip").is_some(),
+        full,
+        fid.as_deref(),
+    )?;
     let explicit_clip = if matches!(action, "save" | "compare") {
         visual_clip_arg(args)?
     } else {
@@ -5984,7 +6164,9 @@ async fn tool_visual(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
     let safe = safe.as_deref().unwrap_or_default();
     match action {
         "save" => {
-            let (clip, clip_json) = visual_resolve_clip(browser, element.as_deref(), explicit_clip, fid.as_deref()).await?;
+            let (clip, clip_json) =
+                visual_resolve_clip(browser, element.as_deref(), explicit_clip, fid.as_deref())
+                    .await?;
             let mut v = crate::visual::save(browser, safe, full, clip).await?;
             stamp_frame(&mut v, fid.as_deref(), clip_json, element.as_deref());
             Ok(ok_text(v.to_string()))
@@ -6004,7 +6186,9 @@ async fn tool_visual(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
             if !crate::visual::exists(safe) {
                 return Err(not_found_baseline(safe));
             }
-            let (clip, clip_json) = visual_resolve_clip(browser, element.as_deref(), explicit_clip, fid.as_deref()).await?;
+            let (clip, clip_json) =
+                visual_resolve_clip(browser, element.as_deref(), explicit_clip, fid.as_deref())
+                    .await?;
             let antialias_arg = args.get("antialias").and_then(|v| v.as_bool());
             let include_aa = args.get("includeAA").and_then(|v| v.as_bool());
             if let (Some(a), Some(i)) = (antialias_arg, include_aa) {
@@ -7284,7 +7468,17 @@ fn effective_step_budget_ms(requested: u64, _tool: &str, args: &Value) -> u64 {
 }
 
 async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
-    check_unknown("run", args, &["steps", "continueOnError", "timeoutMs", "result_mode", "out"])?;
+    check_unknown(
+        "run",
+        args,
+        &[
+            "steps",
+            "continueOnError",
+            "timeoutMs",
+            "result_mode",
+            "out",
+        ],
+    )?;
     let result_mode = match args.get("result_mode") {
         None => "full",
         Some(v) => match v.as_str() {
@@ -7417,7 +7611,10 @@ async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
                                 "assert_failed" => json!("fail"),
                                 _ => json!("error"),
                             });
-                        let keys = payload.and_then(|p| p.as_object()).map(|o| o.len()).unwrap_or(0);
+                        let keys = payload
+                            .and_then(|p| p.as_object())
+                            .map(|o| o.len())
+                            .unwrap_or(0);
                         json!({
                             "index": entry.get("index").cloned().unwrap_or(Value::Null),
                             "tool": entry.get("tool").cloned().unwrap_or(Value::Null),
@@ -7445,12 +7642,16 @@ async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         }
         if let Some(parent) = dest.parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| ToolErr::fallback(format!("run: cannot create 'out' parent directory: {e}")))?;
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    ToolErr::fallback(format!("run: cannot create 'out' parent directory: {e}"))
+                })?;
             }
         }
         let bytes = full_account.to_string().into_bytes();
-        std::fs::write(dest, &bytes).map_err(|e| ToolErr::fallback(format!("run: writing 'out' failed: {e}")))?;
-        reply["out"] = json!({"path": out, "sha256": crate::clipboard::sha256(&bytes), "bytes": bytes.len()});
+        std::fs::write(dest, &bytes)
+            .map_err(|e| ToolErr::fallback(format!("run: writing 'out' failed: {e}")))?;
+        reply["out"] =
+            json!({"path": out, "sha256": crate::clipboard::sha256(&bytes), "bytes": bytes.len()});
         if result_mode != "summary" {
             reply["result_mode"] = json!(result_mode);
         }

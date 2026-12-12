@@ -124,7 +124,12 @@ async fn scrolled_element_visual_save_change_compare_update_compare() {
     std::fs::create_dir_all(&visual_dir).expect("visual dir");
     std::env::set_var("GLADIUS_VISUAL_DIR", &visual_dir);
     let browser = Browser::new();
-    let resp = call("navigate", &json!({"url": format!("{}/", fixture.base)}), &browser).await;
+    let resp = call(
+        "navigate",
+        &json!({"url": format!("{}/", fixture.base)}),
+        &browser,
+    )
+    .await;
     assert!(!is_error(&resp), "navigate failed: {resp}");
 
     let resp = call(
@@ -154,7 +159,11 @@ async fn scrolled_element_visual_save_change_compare_update_compare() {
     assert!(!is_error(&resp), "visual save failed: {resp}");
     let saved = structured(&resp).clone();
     near(f(&saved["clip"], "x"), 0.0, "saved clip x");
-    near(f(&saved["clip"], "y"), 500.0, "saved clip y is page coordinate");
+    near(
+        f(&saved["clip"], "y"),
+        500.0,
+        "saved clip y is page coordinate",
+    );
     near(f(&saved["clip"], "w"), 200.0, "saved clip w");
     near(f(&saved["clip"], "h"), 120.0, "saved clip h");
 
@@ -173,7 +182,11 @@ async fn scrolled_element_visual_save_change_compare_update_compare() {
     assert!(!is_error(&resp), "layout failed: {resp}");
     let el = structured(&resp)["elements"][0].clone();
     near(f(&el["rect"], "y"), 200.0, "layout rect y is viewport");
-    near(f(&el["documentBox"], "y"), 500.0, "layout documentBox y is page");
+    near(
+        f(&el["documentBox"], "y"),
+        500.0,
+        "layout documentBox y is page",
+    );
     near(f(&el["box"], "y"), 200.0, "layout box y is viewport");
 
     let shot_path = dir.path().join("element.png");
@@ -204,10 +217,22 @@ async fn scrolled_element_visual_save_change_compare_update_compare() {
     .await;
     assert!(!is_error(&resp), "visual compare failed: {resp}");
     let changed = structured(&resp).clone();
-    assert_eq!(changed["pixelsIdentical"], false, "repaint must differ: {changed}");
-    assert_eq!(changed["pass"], false, "repaint must fail tolerance: {changed}");
-    assert_eq!(changed["diffPixels"], 24000, "every target pixel changed: {changed}");
-    assert_eq!(changed["totalPixels"], 24000, "target pixel count: {changed}");
+    assert_eq!(
+        changed["pixelsIdentical"], false,
+        "repaint must differ: {changed}"
+    );
+    assert_eq!(
+        changed["pass"], false,
+        "repaint must fail tolerance: {changed}"
+    );
+    assert_eq!(
+        changed["diffPixels"], 24000,
+        "every target pixel changed: {changed}"
+    );
+    assert_eq!(
+        changed["totalPixels"], 24000,
+        "target pixel count: {changed}"
+    );
 
     let resp = call(
         "visual",
@@ -225,8 +250,14 @@ async fn scrolled_element_visual_save_change_compare_update_compare() {
     .await;
     assert!(!is_error(&resp), "explicit compare failed: {resp}");
     let explicit = structured(&resp).clone();
-    assert_eq!(explicit["pixelsIdentical"], true, "element capture equals explicit page clip pixels: {explicit}");
-    assert_eq!(explicit["diffPixels"], 0, "element capture equals explicit page clip: {explicit}");
+    assert_eq!(
+        explicit["pixelsIdentical"], true,
+        "element capture equals explicit page clip pixels: {explicit}"
+    );
+    assert_eq!(
+        explicit["diffPixels"], 0,
+        "element capture equals explicit page clip: {explicit}"
+    );
 
     let resp = call(
         "visual",
@@ -236,7 +267,10 @@ async fn scrolled_element_visual_save_change_compare_update_compare() {
     .await;
     assert!(!is_error(&resp), "visual update failed: {resp}");
     let updated = structured(&resp).clone();
-    assert_eq!(updated["updated"], true, "update rewrites baseline: {updated}");
+    assert_eq!(
+        updated["updated"], true,
+        "update rewrites baseline: {updated}"
+    );
 
     let resp = call(
         "visual",
@@ -246,7 +280,13 @@ async fn scrolled_element_visual_save_change_compare_update_compare() {
     .await;
     assert!(!is_error(&resp), "visual clean compare failed: {resp}");
     let clean = structured(&resp).clone();
-    assert_eq!(clean["pixelsIdentical"], true, "updated baseline identical: {clean}");
+    assert_eq!(
+        clean["pixelsIdentical"], true,
+        "updated baseline identical: {clean}"
+    );
     assert_eq!(clean["pass"], true, "updated baseline passes: {clean}");
-    assert_eq!(clean["diffPixels"], 0, "updated baseline zero diff: {clean}");
+    assert_eq!(
+        clean["diffPixels"], 0,
+        "updated baseline zero diff: {clean}"
+    );
 }

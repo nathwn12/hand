@@ -1693,7 +1693,10 @@ mod tests {
 
     #[test]
     fn file_access_refusal_is_none_only_for_chromium() {
-        assert!(file_access_refusal("chromium").is_none(), "owned chromium proceeds");
+        assert!(
+            file_access_refusal("chromium").is_none(),
+            "owned chromium proceeds"
+        );
         for backend in ["obscura", "external-cdp", "unknown-engine"] {
             let refusal = file_access_refusal(backend).expect("non-chromium refused");
             let prose = refusal.prose();

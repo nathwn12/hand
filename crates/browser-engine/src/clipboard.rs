@@ -176,7 +176,13 @@ async fn ensure_permission(
         return Ok(());
     }
     let want_write = is_write
-        || granted.contains(&grant_key(browser.id(), browser.generation(), context_id, origin, true));
+        || granted.contains(&grant_key(
+            browser.id(),
+            browser.generation(),
+            context_id,
+            origin,
+            true,
+        ));
     let permissions = permission_tier(want_write).1;
     let mut params = json!({"origin": origin, "permissions": permissions});
     if let Some(id) = context_id {
@@ -1405,7 +1411,9 @@ mod tests {
     #[test]
     fn clipboard_file_origin_is_grantable_but_opaque_urls_are_not() {
         assert_eq!(
-            origin_of("file:///Q:/PROJECTS/PERSONAL/public/hand/test-suite-0.7.0/page.html#section-3"),
+            origin_of(
+                "file:///Q:/PROJECTS/PERSONAL/public/hand/test-suite-0.7.0/page.html#section-3"
+            ),
             Some("file://".to_string())
         );
         assert_eq!(origin_of("about:blank"), None);
@@ -1424,8 +1432,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hand-clipboard-file-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let page = dir.join("page.html");
-        std::fs::write(&page, "<!doctype html><html><body><p>file clipboard</p></body></html>")
-            .expect("write page");
+        std::fs::write(
+            &page,
+            "<!doctype html><html><body><p>file clipboard</p></body></html>",
+        )
+        .expect("write page");
         let url = format!("file:///{}", page.to_string_lossy().replace('\\', "/"));
         let browser = crate::metrics::launch_and_navigate(&url).await;
         let written = call(
@@ -1434,20 +1445,41 @@ mod tests {
             &browser,
         )
         .await;
-        assert!(written.get("isError").is_none(), "file text write errored: {written}");
-        assert_eq!(written["structuredContent"]["origin"], "file://", "{written}");
+        assert!(
+            written.get("isError").is_none(),
+            "file text write errored: {written}"
+        );
+        assert_eq!(
+            written["structuredContent"]["origin"], "file://",
+            "{written}"
+        );
         let read_text = call("clipboard", &json!({"action": "read"}), &browser).await;
-        assert!(read_text.get("isError").is_none(), "file text read errored: {read_text}");
-        assert_eq!(read_text["structuredContent"]["text"], "FILE-TEXT-06", "{read_text}");
+        assert!(
+            read_text.get("isError").is_none(),
+            "file text read errored: {read_text}"
+        );
+        assert_eq!(
+            read_text["structuredContent"]["text"], "FILE-TEXT-06",
+            "{read_text}"
+        );
         let written_img = call(
             "clipboard",
             &json!({"action": "write_image", "image_base64": PNG_16X16_B64, "allow_clipboard": true}),
             &browser,
         )
         .await;
-        assert!(written_img.get("isError").is_none(), "file image write errored: {written_img}");
-        assert_eq!(written_img["structuredContent"]["width"], 16, "{written_img}");
-        assert_eq!(written_img["structuredContent"]["height"], 16, "{written_img}");
+        assert!(
+            written_img.get("isError").is_none(),
+            "file image write errored: {written_img}"
+        );
+        assert_eq!(
+            written_img["structuredContent"]["width"], 16,
+            "{written_img}"
+        );
+        assert_eq!(
+            written_img["structuredContent"]["height"], 16,
+            "{written_img}"
+        );
         let out_path = dir.join("readback.png");
         let read_img = call(
             "clipboard",
@@ -1455,7 +1487,10 @@ mod tests {
             &browser,
         )
         .await;
-        assert!(read_img.get("isError").is_none(), "file image read errored: {read_img}");
+        assert!(
+            read_img.get("isError").is_none(),
+            "file image read errored: {read_img}"
+        );
         assert_eq!(read_img["structuredContent"]["width"], 16, "{read_img}");
         assert_eq!(read_img["structuredContent"]["height"], 16, "{read_img}");
         let bytes = std::fs::read(&out_path).expect("readback file");
@@ -1466,7 +1501,11 @@ mod tests {
         );
         let mismatches = browser.eval(&expr).await;
         let _ = browser.close().await;
-        assert_eq!(mismatches.ok().and_then(|v| v.as_i64()), Some(0), "16x16 pixels must round-trip exact");
+        assert_eq!(
+            mismatches.ok().and_then(|v| v.as_i64()),
+            Some(0),
+            "16x16 pixels must round-trip exact"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

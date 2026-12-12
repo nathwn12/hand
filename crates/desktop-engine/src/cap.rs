@@ -998,38 +998,82 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<RgbaImg, String> {
     use std::io::Cursor;
     let dec = png::Decoder::new(Cursor::new(bytes));
     let mut reader = dec.read_info().map_err(|e| format!("{e}"))?;
-    let buf_len = reader.output_buffer_size().ok_or_else(|| "error: bad_png: cannot size the decode buffer".to_string())?;
+    let buf_len = reader
+        .output_buffer_size()
+        .ok_or_else(|| "error: bad_png: cannot size the decode buffer".to_string())?;
     let mut buf = vec![0u8; buf_len];
     let info = reader.next_frame(&mut buf).map_err(|e| format!("{e}"))?;
     if info.bit_depth != png::BitDepth::Eight {
-        return Err(format!("error: bad_png: only 8-bit PNGs decode (got {:?})", info.bit_depth));
+        return Err(format!(
+            "error: bad_png: only 8-bit PNGs decode (got {:?})",
+            info.bit_depth
+        ));
     }
     let (w, h) = (info.width as i32, info.height as i32);
     let n = (w as usize) * (h as usize);
     let rgba: Vec<u8> = match info.color_type {
         png::ColorType::Rgba => {
-            if buf.len() < n * 4 { return Err(format!("error: bad_png: short RGBA frame ({} bytes for a {w}x{h} image)", buf.len())); }
+            if buf.len() < n * 4 {
+                return Err(format!(
+                    "error: bad_png: short RGBA frame ({} bytes for a {w}x{h} image)",
+                    buf.len()
+                ));
+            }
             buf[..n * 4].to_vec()
         }
         png::ColorType::Rgb => {
-            if buf.len() < n * 3 { return Err(format!("error: bad_png: short RGB frame ({} bytes for a {w}x{h} image)", buf.len())); }
+            if buf.len() < n * 3 {
+                return Err(format!(
+                    "error: bad_png: short RGB frame ({} bytes for a {w}x{h} image)",
+                    buf.len()
+                ));
+            }
             let mut out = vec![0u8; n * 4];
-            for i in 0..n { out[4*i] = buf[3*i]; out[4*i+1] = buf[3*i+1]; out[4*i+2] = buf[3*i+2]; out[4*i+3] = 255; }
+            for i in 0..n {
+                out[4 * i] = buf[3 * i];
+                out[4 * i + 1] = buf[3 * i + 1];
+                out[4 * i + 2] = buf[3 * i + 2];
+                out[4 * i + 3] = 255;
+            }
             out
         }
         png::ColorType::Grayscale => {
-            if buf.len() < n { return Err(format!("error: bad_png: short grayscale frame ({} bytes for a {w}x{h} image)", buf.len())); }
+            if buf.len() < n {
+                return Err(format!(
+                    "error: bad_png: short grayscale frame ({} bytes for a {w}x{h} image)",
+                    buf.len()
+                ));
+            }
             let mut out = vec![0u8; n * 4];
-            for i in 0..n { out[4*i] = buf[i]; out[4*i+1] = buf[i]; out[4*i+2] = buf[i]; out[4*i+3] = 255; }
+            for i in 0..n {
+                out[4 * i] = buf[i];
+                out[4 * i + 1] = buf[i];
+                out[4 * i + 2] = buf[i];
+                out[4 * i + 3] = 255;
+            }
             out
         }
         png::ColorType::GrayscaleAlpha => {
-            if buf.len() < n * 2 { return Err(format!("error: bad_png: short grayscale+alpha frame ({} bytes for a {w}x{h} image)", buf.len())); }
+            if buf.len() < n * 2 {
+                return Err(format!(
+                    "error: bad_png: short grayscale+alpha frame ({} bytes for a {w}x{h} image)",
+                    buf.len()
+                ));
+            }
             let mut out = vec![0u8; n * 4];
-            for i in 0..n { out[4*i] = buf[2*i]; out[4*i+1] = buf[2*i]; out[4*i+2] = buf[2*i]; out[4*i+3] = buf[2*i+1]; }
+            for i in 0..n {
+                out[4 * i] = buf[2 * i];
+                out[4 * i + 1] = buf[2 * i];
+                out[4 * i + 2] = buf[2 * i];
+                out[4 * i + 3] = buf[2 * i + 1];
+            }
             out
         }
-        t => return Err(format!("error: bad_png: unsupported PNG color type ({t:?}); save an RGB/RGBA PNG")),
+        t => {
+            return Err(format!(
+                "error: bad_png: unsupported PNG color type ({t:?}); save an RGB/RGBA PNG"
+            ))
+        }
     };
     Ok(RgbaImg { w, h, rgba })
 }
@@ -1413,7 +1457,11 @@ pub fn check_out_overwrite(path: &str, overwrite: bool) -> Result<(), String> {
 /// the SHA-256 hex of the written bytes. `path` must be absolute.
 /// When `overwrite` is false an existing target is a typed refusal and the
 /// file is opened create_new, so a race cannot clobber it either.
-pub fn write_bytes_out_overwrite(path: &str, bytes: &[u8], overwrite: bool) -> Result<String, String> {
+pub fn write_bytes_out_overwrite(
+    path: &str,
+    bytes: &[u8],
+    overwrite: bool,
+) -> Result<String, String> {
     let p = std::path::Path::new(path);
     if !p.is_absolute() {
         return Err(format!(
@@ -1433,7 +1481,11 @@ pub fn write_bytes_out_overwrite(path: &str, bytes: &[u8], overwrite: bool) -> R
             .map_err(|e| format!("error: bad_out: cannot write {}: {e}", p.display()))?;
     } else {
         use std::io::Write;
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(p) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(p)
+        {
             Ok(mut f) => {
                 f.write_all(bytes)
                     .map_err(|e| format!("error: bad_out: cannot write {}: {e}", p.display()))?;
@@ -1468,7 +1520,12 @@ pub fn out_object(path: &str, bytes_len: usize, fmt: &str) -> Map<String, Value>
 }
 
 /// The out payload with sha256: digest of the exact bytes written, from the checked write.
-pub fn out_object_with_sha(path: &str, bytes_len: usize, fmt: &str, sha256: &str) -> Map<String, Value> {
+pub fn out_object_with_sha(
+    path: &str,
+    bytes_len: usize,
+    fmt: &str,
+    sha256: &str,
+) -> Map<String, Value> {
     let mut o = out_object(path, bytes_len, fmt);
     o.insert("sha256".to_string(), Value::from(sha256.to_string()));
     o
@@ -1589,8 +1646,14 @@ mod tests {
 
     #[test]
     fn sha256_hex_matches_known_vectors() {
-        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
     }
 
     #[test]
@@ -1603,14 +1666,27 @@ mod tests {
         let sha = write_bytes_out_overwrite(&p, b"abc", false).expect("first write");
         assert_eq!(sha, sha256_hex(b"abc"));
         assert_eq!(std::fs::read(&path).expect("read back"), b"abc");
-        let err = write_bytes_out_overwrite(&p, b"xyz", false).expect_err("second write must refuse");
-        assert!(err.contains("bad_out") && err.contains("refusing to overwrite") && err.contains("overwrite:true"), "typed refusal, got: {err}");
-        assert_eq!(std::fs::read(&path).expect("read back"), b"abc", "refusal must not clobber");
+        let err =
+            write_bytes_out_overwrite(&p, b"xyz", false).expect_err("second write must refuse");
+        assert!(
+            err.contains("bad_out")
+                && err.contains("refusing to overwrite")
+                && err.contains("overwrite:true"),
+            "typed refusal, got: {err}"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("read back"),
+            b"abc",
+            "refusal must not clobber"
+        );
         let sha2 = write_bytes_out_overwrite(&p, b"xyz", true).expect("overwrite opt-in");
         assert_eq!(sha2, sha256_hex(b"xyz"));
         assert_eq!(std::fs::read(&path).expect("read back"), b"xyz");
         let obj = out_object_with_sha(&p, 3, "png", &sha2);
-        assert_eq!(obj.get("sha256").and_then(Value::as_str), Some(sha2.as_str()));
+        assert_eq!(
+            obj.get("sha256").and_then(Value::as_str),
+            Some(sha2.as_str())
+        );
         assert!(check_out_overwrite(&p, true).is_ok());
         assert!(check_out_overwrite(&p, false).is_err());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1657,16 +1733,23 @@ mod tests {
     fn png_rgba_roundtrip_preserves_alpha_exactly() {
         let mut rgba = vec![0u8; 16 * 16 * 4];
         for i in 0..16 * 16 {
-            rgba[4*i] = (i % 251) as u8;
-            rgba[4*i+1] = ((i * 7) % 253) as u8;
-            rgba[4*i+2] = ((i * 13) % 255) as u8;
-            rgba[4*i+3] = [0u8, 128, 255, 64][i % 4];
+            rgba[4 * i] = (i % 251) as u8;
+            rgba[4 * i + 1] = ((i * 7) % 253) as u8;
+            rgba[4 * i + 2] = ((i * 13) % 255) as u8;
+            rgba[4 * i + 3] = [0u8, 128, 255, 64][i % 4];
         }
-        let img = RgbaImg { w: 16, h: 16, rgba: rgba.clone() };
+        let img = RgbaImg {
+            w: 16,
+            h: 16,
+            rgba: rgba.clone(),
+        };
         let png = encode_png_rgba(&img).expect("encode rgba png");
         let back = decode_png_rgba(&png).expect("decode rgba png");
         assert_eq!((back.w, back.h), (16, 16));
-        assert_eq!(back.rgba, rgba, "alpha must round-trip pixel-exact, never flattened to 255");
+        assert_eq!(
+            back.rgba, rgba,
+            "alpha must round-trip pixel-exact, never flattened to 255"
+        );
         assert_eq!(back.rgba[3], 0);
         assert_eq!(back.rgba[7], 128);
         assert_eq!(back.rgba[11], 255);

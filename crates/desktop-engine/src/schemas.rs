@@ -187,15 +187,36 @@ mod tests {
         assert_eq!(tool["name"], serde_json::json!("assert_layout"));
         let input = &tool["inputSchema"]["properties"];
         for name in ["title", "hwnd", "target", "max_depth", "targets", "checks"] {
-            assert!(input.get(name).is_some(), "assert_layout input needs {name}");
+            assert!(
+                input.get(name).is_some(),
+                "assert_layout input needs {name}"
+            );
         }
-        assert_eq!(tool["inputSchema"]["required"], serde_json::json!(["targets"]));
+        assert_eq!(
+            tool["inputSchema"]["required"],
+            serde_json::json!(["targets"])
+        );
         let checks = &input["checks"]["properties"];
-        for name in ["exists", "enabled", "inWindow", "offscreen", "overlaps", "box"] {
+        for name in [
+            "exists",
+            "enabled",
+            "inWindow",
+            "offscreen",
+            "overlaps",
+            "box",
+        ] {
             assert!(checks.get(name).is_some(), "checks schema needs {name}");
         }
         let out = &tool["outputSchema"]["properties"];
-        for name in ["ok", "pass", "checks", "targets", "code", "expected_fp", "actual_fp"] {
+        for name in [
+            "ok",
+            "pass",
+            "checks",
+            "targets",
+            "code",
+            "expected_fp",
+            "actual_fp",
+        ] {
             assert!(out.get(name).is_some(), "assert_layout output needs {name}");
         }
         assert_eq!(tool["annotations"]["readOnlyHint"], serde_json::json!(true));
@@ -214,6 +235,9 @@ mod tests {
             assert!(wout.get(name).is_some(), "window output needs {name}");
         }
         let desc = window["description"].as_str().expect("window description");
-        assert!(desc.contains("clamped:true"), "window must document clamped: {desc}");
+        assert!(
+            desc.contains("clamped:true"),
+            "window must document clamped: {desc}"
+        );
     }
 }

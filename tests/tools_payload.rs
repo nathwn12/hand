@@ -115,18 +115,29 @@ fn restored_schema_facts_stay_published() {
         json!(8192)
     );
     for needle in ["purpose", "out", "max_px", "sha256"] {
-        let d = shot["description"].as_str().expect("browser_screenshot description");
-        assert!(d.contains(needle), "browser_screenshot description must name {needle:?}: {d}");
+        let d = shot["description"]
+            .as_str()
+            .expect("browser_screenshot description");
+        assert!(
+            d.contains(needle),
+            "browser_screenshot description must name {needle:?}: {d}"
+        );
     }
     let snap = tool(tools, "browser_snapshot")["description"]
         .as_str()
         .expect("browser_snapshot description");
-    assert!(snap.contains("selector"), "browser_snapshot description must name selector: {snap}");
+    assert!(
+        snap.contains("selector"),
+        "browser_snapshot description must name selector: {snap}"
+    );
     let run = tool(tools, "browser_run")["description"]
         .as_str()
         .expect("browser_run description");
     for needle in ["result_mode", "out"] {
-        assert!(run.contains(needle), "browser_run description must name {needle:?}: {run}");
+        assert!(
+            run.contains(needle),
+            "browser_run description must name {needle:?}: {run}"
+        );
     }
 
     // Without minProperties, {} runs no condition and returns ok:true.
