@@ -4236,7 +4236,15 @@ mod tests {
         assert!(v("save", None, false, true, None).is_ok());
         assert!(v("save", None, false, false, Some("F1")).is_ok());
         assert!(v("compare", Some("#demo-canvas"), false, false, Some("F1")).is_ok());
-        let cases: Vec<(&str, Option<&str>, bool, bool, Option<&str>, &str)> = vec![
+        type Case = (
+            &'static str,
+            Option<&'static str>,
+            bool,
+            bool,
+            Option<&'static str>,
+            &'static str,
+        );
+        let cases: Vec<Case> = vec![
             ("save", Some("#demo-canvas"), true, false, None, "clip"),
             ("save", Some("#demo-canvas"), false, true, None, "fullPage"),
             ("compare", None, true, true, None, "fullPage"),

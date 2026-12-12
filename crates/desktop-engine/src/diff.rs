@@ -768,7 +768,7 @@ mod tests {
         let masked = changed_pixels(&base, &next, 0, &[[9, 5, 11, 7]]);
         let (regions2, count2, _) = compute_regions(&masked, 12, 8);
         assert_eq!(count2, 3, "masked component excluded: {regions2:?}");
-        let (empty, empty_count, empty_trunc) = compute_regions(&vec![false; 96], 12, 8);
+        let (empty, empty_count, empty_trunc) = compute_regions(&[false; 96], 12, 8);
         assert!(empty.is_empty() && empty_count == 0 && !empty_trunc);
     }
 

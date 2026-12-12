@@ -40,7 +40,8 @@ const UNSUPPORTED_CLIPBOARD_TYPE: &str = "unsupported_clipboard_type";
 /// install) stop a fresh engine after close/relaunch hitting a stale
 /// legacy entry. Named-context entries are pruned at grant time once
 /// their context id leaves the excluded-context registry.
-static GRANTED_PERMISSIONS: LazyLock<Mutex<HashSet<(u64, u64, String, String, &'static str)>>> =
+type GrantKey = (u64, u64, String, String, &'static str);
+static GRANTED_PERMISSIONS: LazyLock<Mutex<HashSet<GrantKey>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// The wire code the desktop engine uses for its ungated clipboard_set
@@ -284,7 +285,7 @@ fn unsupported_image(arg: &str, detail: String) -> ToolErr {
 /// Any longer encoding decodes to more than cap bytes, so rejecting it
 /// pre-decode can never false-reject a payload at exactly cap.
 fn max_encoded_image_len() -> usize {
-    (CLIPBOARD_IMAGE_CAP_BYTES + 2) / 3 * 4
+    CLIPBOARD_IMAGE_CAP_BYTES.div_ceil(3) * 4
 }
 
 fn decode_image_base64(raw: &str) -> Result<Vec<u8>, ToolErr> {
@@ -1171,7 +1172,7 @@ mod tests {
         assert_eq!(ctx_a_write.4, "write");
         assert_eq!(
             max_encoded_image_len(),
-            (CLIPBOARD_IMAGE_CAP_BYTES + 2) / 3 * 4
+            4 * CLIPBOARD_IMAGE_CAP_BYTES.div_ceil(3)
         );
         let over = "A".repeat(max_encoded_image_len() + 1);
         assert!(decode_image_base64(&over).is_err());

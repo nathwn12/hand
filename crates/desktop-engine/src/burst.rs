@@ -907,7 +907,7 @@ unsafe fn clipboard_snapshot_open(attempts: u32) -> Result<ClipboardPrevious, Cl
             return Err(clip_last_error("GetClipboardData", attempts));
         }
         let bytes = GlobalSize(h) as usize;
-        if bytes >= 40 && bytes <= MAX_CLIP_IMAGE_BYTES {
+        if (40..=MAX_CLIP_IMAGE_BYTES).contains(&bytes) {
             let p = GlobalLock(h);
             if p.is_null() {
                 return Err(clip_last_error("GlobalLock", attempts));
@@ -1097,7 +1097,7 @@ fn dib_layout(dib: &[u8]) -> Result<DibLayout, String> {
     }
     let height = raw_height.abs();
     check_clip_image_dims(width, height)?;
-    let row_bytes = (((width as usize) * (bits as usize) / 8) + 3) / 4 * 4;
+    let row_bytes = ((width as usize) * (bits as usize) / 8).div_ceil(4) * 4;
     let pixel_offset = header_size
         .checked_add(clr_used.saturating_mul(4))
         .ok_or_else(|| bad("dib palette offset overflow".to_string()))?;
@@ -1184,6 +1184,7 @@ fn rgba_to_dib(img: &crate::cap::RgbaImg) -> Result<Vec<u8>, String> {
     Ok(dib)
 }
 
+#[cfg(test)]
 fn dib_to_img(dib: &[u8]) -> Result<crate::cap::Img, String> {
     let layout = dib_layout(dib)?;
     let w = layout.width as usize;
@@ -1208,6 +1209,7 @@ fn dib_to_img(dib: &[u8]) -> Result<crate::cap::Img, String> {
     })
 }
 
+#[cfg(test)]
 fn img_to_dib(img: &crate::cap::Img) -> Result<Vec<u8>, String> {
     let bad = |m: String| format!("bad_image_format: {m}");
     let width = img.w as i64;
@@ -1272,7 +1274,7 @@ fn parse_clip_image_file(bytes: &[u8]) -> Result<ClipImageFile, String> {
     };
     if bytes.len() >= 8 && bytes[0..8] == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] {
         let _ = png_dimensions(bytes)?;
-        let img = crate::cap::decode_png_rgba(bytes).map_err(|e| bad(e))?;
+        let img = crate::cap::decode_png_rgba(bytes).map_err(&bad)?;
         let dib = rgba_to_dib(&img)?;
         return Ok(done(dib, img.w as i64, img.h as i64, "png"));
     }
@@ -3232,7 +3234,7 @@ fn match_element(
         }
     };
     let mut hits: Vec<Map<String, Value>> = if kind == "role" {
-        entries.iter().cloned().collect()
+        entries.to_vec()
     } else if kind == "path" {
         entries
             .iter()
@@ -6403,7 +6405,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         st.marked.clear();
                     }
                     let sel = py_str(ad.get("element").unwrap_or(&Value::Null));
-                    let (model, (entry, merr, mcands)) =
+                    let (_, (entry, merr, mcands)) =
                         resolve_model_entry(tgt, resolve_depth, ad.get("element"), ad.get("index"));
                     if let Some(me) = merr {
                         let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));

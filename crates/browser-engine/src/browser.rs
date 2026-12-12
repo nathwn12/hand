@@ -4939,9 +4939,44 @@ fn verify_obscura_siblings(dir: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn obscura_file_key(file: &std::fs::File) -> u128 {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    #[allow(non_snake_case, dead_code)]
+    struct ByHandleFileInformation {
+        dwFileAttributes: u32,
+        ftCreationTime: [u32; 2],
+        ftLastAccessTime: [u32; 2],
+        ftLastWriteTime: [u32; 2],
+        dwVolumeSerialNumber: u32,
+        nFileSizeHigh: u32,
+        nFileSizeLow: u32,
+        nNumberOfLinks: u32,
+        nFileIndexHigh: u32,
+        nFileIndexLow: u32,
+    }
+    #[allow(non_snake_case)]
+    extern "system" {
+        fn GetFileInformationByHandle(
+            handle: *mut std::ffi::c_void,
+            info: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+    let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::uninit();
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
+    if ok == 0 {
+        return 0;
+    }
+    let info = unsafe { info.assume_init() };
+    ((info.dwVolumeSerialNumber as u128) << 64)
+        | ((info.nFileIndexHigh as u128) << 32)
+        | info.nFileIndexLow as u128
+}
+
 /// File identity captured through a held handle at verification time:
 /// size, SHA-256, modification time, and the platform file identifier
-/// where std exposes one (Unix dev+ino; Windows creation time).
+/// where std exposes one (Unix dev+ino; Windows volume serial + file index).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ObscuraFileIdentity {
     size: u64,
@@ -4953,6 +4988,8 @@ struct ObscuraFileIdentity {
     ino: u64,
     #[cfg(windows)]
     creation_time: u64,
+    #[cfg(windows)]
+    file_key: u128,
 }
 
 fn obscura_identity_from(
@@ -4999,10 +5036,12 @@ fn obscura_identity_from(
     {
         use std::os::windows::fs::MetadataExt;
         identity.creation_time = md.creation_time();
+        identity.file_key = obscura_file_key(file);
     }
     Ok(identity)
 }
 
+#[cfg(test)]
 fn capture_obscura_identity(
     file: &mut std::fs::File,
     path: &std::path::Path,
@@ -5319,6 +5358,7 @@ fn find_verified_obscura() -> Result<VerifiedObscuraExe, String> {
 
 /// Resolution-only wrapper: verifies exactly like
 /// `find_verified_obscura` and returns just the path.
+#[cfg(test)]
 pub(crate) fn find_obscura() -> Result<std::path::PathBuf, String> {
     Ok(find_verified_obscura()?.path)
 }

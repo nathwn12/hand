@@ -681,14 +681,14 @@ fn call_assert_layout(args: &Map<String, Value>) -> String {
                         None => None,
                     }
                 } else {
-                    match entries[i].get("hwnd").and_then(Value::as_i64) {
-                        Some(ch) => Some(unsafe {
+                    entries[i]
+                        .get("hwnd")
+                        .and_then(Value::as_i64)
+                        .map(|ch| unsafe {
                             windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(
                                 ch as windows_sys::Win32::Foundation::HWND,
                             ) != 0
-                        }),
-                        None => None,
-                    }
+                        })
                 };
                 entries[i].insert(
                     "enabled".to_string(),
@@ -721,14 +721,8 @@ fn call_assert_layout(args: &Map<String, Value>) -> String {
         } => {
             payload.insert("ok".to_string(), Value::from(true));
             payload.insert("pass".to_string(), Value::from(pass));
-            payload.insert(
-                "checks".to_string(),
-                Value::from(cs.iter().cloned().collect::<Vec<_>>()),
-            );
-            payload.insert(
-                "targets".to_string(),
-                Value::from(ts.iter().cloned().collect::<Vec<_>>()),
-            );
+            payload.insert("checks".to_string(), Value::from(cs.to_vec()));
+            payload.insert("targets".to_string(), Value::from(ts.to_vec()));
             payload.insert("backend".to_string(), Value::from(backend));
             payload.insert("truncated".to_string(), Value::from(truncated));
             payload.insert("depth_capped".to_string(), Value::from(depth_capped));
@@ -1142,7 +1136,7 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
         if purpose_v == "view" && max_px.as_ref().is_some_and(|m| m.is_none()) {
             Some(1024)
         } else {
-            max_px.clone().unwrap()
+            max_px.unwrap()
         };
     dispatch_screenshot_with_frame_overwrite(
         &ShotArgs {
@@ -2002,7 +1996,6 @@ pub fn monitor_count() -> i64 {
 
 /// hand integration: the tool catalog body, unchanged from Puppet's own
 /// `tools/list` result.
-
 fn patch_tool_schemas(v: &mut Value) {
     let Some(tools) = v.get_mut("tools").and_then(Value::as_array_mut) else {
         return;
