@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 
 
+## [0.7.4] - 2026-12-12
+
+### Fixed
+
+- `desktop_matrix` click-postcondition check is ignored on headless runners (PR #80, ff0471d) after the v0.7.3 publish run failed the required `desktop_matrix` rows; the registry stayed at 0.6.10, so 0.7.3 is re-released as 0.7.4.
+
 ## [0.7.3] - 2026-12-12
 
 ### Changed
