@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 
 
+## [0.7.6] - 2026-12-12
+
+### Fixed
+
+- Headless scroll blank-frame base capture no longer fails on the private-desk runner; live-desktop blank check preserved (PR #84).
+
 ## [0.7.5] - 2026-12-12
 
 ### Fixed
