@@ -3,6 +3,14 @@
 All notable changes to this project will be documented in this file.
 
 
+## [0.7.7] - 2026-12-12
+
+### Changed
+
+- Windows crates aligned to 0.101.0 (windows, windows-core, windows-sys) with vision.rs HSTRING lossy conversion (PR #86).
+- serde_json 1.0.157 and sha2 0.11.3 dependency updates (#79).
+- Code comments purged across src and crates; no behavior change (PR #87).
+
 ## [0.7.6] - 2026-12-12
 
 ### Fixed
