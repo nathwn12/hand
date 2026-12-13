@@ -1405,6 +1405,7 @@ extern "system" {
     fn EmptyClipboard() -> i32;
     fn GetClipboardData(fmt: u32) -> *mut ConfVoid;
     fn SetClipboardData(fmt: u32, data: *mut ConfVoid) -> *mut ConfVoid;
+    fn IsClipboardFormatAvailable(fmt: u32) -> i32;
 }
 #[link(name = "kernel32")]
 extern "system" {
@@ -1412,6 +1413,7 @@ extern "system" {
     fn GlobalLock(h: *mut ConfVoid) -> *mut c_void;
     fn GlobalUnlock(h: *mut ConfVoid) -> i32;
     fn GlobalSize(h: *mut ConfVoid) -> usize;
+    fn GetLastError() -> u32;
 }
 
 const CONF_APP: &str = "#![windows_subsystem = \"windows\"]\n//! Cooperating ground-truth target for the conformance matrix.\n//! Compiled with plain rustc (no crates) and run either by the test on the\n//! owner desktop or by desktop_do on a hidden one. Its journal is what the\n//! target itself received, never what hand claims it sent.\n\nuse std::ffi::c_void;\nuse std::io::Write;\nuse std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};\nuse std::sync::{Mutex, OnceLock};\n\ntype H = *mut c_void;\n\n#[repr(C)] struct Pt { x: i32, y: i32 }\n#[repr(C)] struct Rc { left: i32, top: i32, right: i32, bottom: i32 }\n#[repr(C)] struct Mg { hwnd: H, message: u32, w: usize, l: isize, time: u32, pt: Pt, private: u32 }\n#[repr(C)] struct Wc { style: u32, proc: Option<unsafe extern \"system\" fn(H, u32, usize, isize) -> isize>, cls_extra: i32, wnd_extra: i32, instance: H, icon: H, cursor: H, background: H, menu: *const u16, class_name: *const u16 }\n#[repr(C)] struct Ps { hdc: H, erase: i32, rc: Rc, restore: i32, inc: i32, reserved: [u8; 32] }\n\n#[link(name = \"user32\")]\nunsafe extern \"system\" {\n    fn RegisterClassW(c: *const Wc) -> u16;\n    fn CreateWindowExW(ex: u32, cls: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: H, menu: H, inst: H, param: *const c_void) -> H;\n    fn ShowWindow(h: H, cmd: i32) -> i32;\n    fn GetMessageW(m: *mut Mg, h: H, min: u32, max: u32) -> i32;\n    fn TranslateMessage(m: *const Mg) -> i32;\n    fn DispatchMessageW(m: *const Mg) -> isize;\n    fn DefWindowProcW(h: H, msg: u32, w: usize, l: isize) -> isize;\n    fn DestroyWindow(h: H) -> i32;\n    fn PostQuitMessage(code: i32);\n    fn SetWindowLongPtrW(h: H, idx: i32, val: isize) -> isize;\n    fn CallWindowProcW(proc: usize, h: H, msg: u32, w: usize, l: isize) -> isize;\n    fn SetWindowTextW(h: H, text: *const u16) -> i32;\n    fn GetWindowRect(h: H, rc: *mut Rc) -> i32;\n    fn GetClientRect(h: H, rc: *mut Rc) -> i32;\n    fn ScreenToClient(h: H, pt: *mut Pt) -> i32;\n    fn InvalidateRect(h: H, rc: *const Rc, erase: i32) -> i32;\n    fn LoadCursorW(inst: H, name: *const u16) -> H;\n    fn GetTickCount64() -> u64;\n    fn OpenClipboard(h: H) -> i32;\n    fn CloseClipboard() -> i32;\n    fn EmptyClipboard() -> i32;\n    fn GetClipboardData(fmt: u32) -> H;\n    fn SetClipboardData(fmt: u32, data: H) -> H;\n}\n#[link(name = \"gdi32\")]\nunsafe extern \"system\" {\n    fn BeginPaint(h: H, ps: *mut Ps) -> H;\n    fn EndPaint(h: H, ps: *const Ps) -> i32;\n    fn FillRect(dc: H, rc: *const Rc, brush: H) -> i32;\n    fn CreateSolidBrush(color: u32) -> H;\n    fn DeleteObject(obj: H) -> i32;\n}\n#[link(name = \"kernel32\")]\nunsafe extern \"system\" {\n    fn GlobalAlloc(flags: u32, bytes: usize) -> H;\n    fn GlobalLock(h: H) -> *mut c_void;\n    fn GlobalUnlock(h: H) -> i32;\n    fn GlobalSize(h: H) -> usize;\n}\n\nconst WS_POPUP: u32 = 0x8000_0000;\nconst WS_CHILD: u32 = 0x4000_0000;\nconst WS_VISIBLE: u32 = 0x1000_0000;\nconst WS_BORDER: u32 = 0x0080_0000;\nconst ES_MULTILINE: u32 = 0x0004;\nconst ES_AUTOHSCROLL: u32 = 0x0080;\nconst SW_SHOWNOACTIVATE: i32 = 4;\nconst IDC_ARROW: usize = 32512;\nconst COLOR_WINDOW: usize = 5;\nconst GWLP_WNDPROC: i32 = -4;\nconst WM_DESTROY: u32 = 0x0002;\nconst WM_MOVE: u32 = 0x0003;\nconst WM_SIZE: u32 = 0x0005;\nconst WM_ACTIVATE: u32 = 0x0006;\nconst WM_CLOSE: u32 = 0x0010;\nconst WM_PAINT: u32 = 0x000F;\nconst WM_ERASEBKGND: u32 = 0x0014;\nconst WM_KEYDOWN: u32 = 0x0100;\nconst WM_KEYUP: u32 = 0x0101;\nconst WM_CHAR: u32 = 0x0102;\nconst WM_LBUTTONDOWN: u32 = 0x0201;\nconst WM_RBUTTONDOWN: u32 = 0x0204;\nconst WM_MBUTTONDOWN: u32 = 0x0207;\nconst WM_LBUTTONDBLCLK: u32 = 0x0203;\nconst WM_RBUTTONDBLCLK: u32 = 0x0206;\nconst WM_MBUTTONDBLCLK: u32 = 0x0209;\nconst WM_MOUSEMOVE: u32 = 0x0200;\nconst WM_MOUSEWHEEL: u32 = 0x020A;\nconst WM_MOUSEHWHEEL: u32 = 0x020E;\nconst SIZE_MINIMIZED: usize = 0;\nconst VK_CONTROL: usize = 0x11;\nconst VK_A: usize = 0x41;\nconst VK_C: usize = 0x43;\nconst VK_V: usize = 0x56;\nconst CF_UNICODETEXT: u32 = 13;\nconst GMEM_MOVEABLE: u32 = 0x0002;\nconst EDIT_ID: i32 = 100;\nconst BUTTON_ID: i32 = 101;\nconst RO_ID: i32 = 102;\nconst SCROLL_ID: i32 = 103;\nconst CLASS: &str = \"HandConformanceFixture\";\nconst SCROLL_CLASS: &str = \"HandConformanceScroll\";\nconst W: i32 = 300;\nconst H: i32 = 280;\n\nstatic JOURNAL: OnceLock<String> = OnceLock::new();\nstatic SCROLL_H: AtomicUsize = AtomicUsize::new(0);\nstatic OLD_EDIT: AtomicUsize = AtomicUsize::new(0);\nstatic CTRL: AtomicBool = AtomicBool::new(false);\nstatic OFFSET: AtomicIsize = AtomicIsize::new(0);\nstatic TEXT: Mutex<Vec<u16>> = Mutex::new(Vec::new());\nstatic SEL: Mutex<(usize, usize)> = Mutex::new((0, 0));\n\nfn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }\nfn hex(units: &[u16]) -> String {\n    let mut s = String::with_capacity(units.len() * 4);\n    for u in units { s.push_str(&format!(\"{u:04x}\")); }\n    s\n}\nfn journal(line: &str) {\n    let Some(p) = JOURNAL.get() else { return };\n    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {\n        let _ = writeln!(f, \"{line}\");\n        let _ = f.flush();\n    }\n}\nfn hit(x: i32, y: i32) -> (&'static str, i32) {\n    if x >= 10 && x < 250 && y >= 10 && y < 36 { return (\"edit\", EDIT_ID); }\n    if x >= 10 && x < 250 && y >= 44 && y < 70 { return (\"edit_ro\", RO_ID); }\n    if x >= 10 && x < 100 && y >= 80 && y < 108 { return (\"button\", BUTTON_ID); }\n    if x >= 10 && x < 250 && y >= 120 && y < 260 { return (\"scroll\", SCROLL_ID); }\n    (\"frame\", 0)\n}\nfn lparam_pt(l: isize) -> Pt {\n    Pt { x: (l as u16 as i16) as i32, y: ((l >> 16) as u16 as i16) as i32 }\n}\nunsafe fn clip_read() -> Vec<u16> {\n    if OpenClipboard(std::ptr::null_mut()) == 0 { return Vec::new(); }\n    let h = GetClipboardData(CF_UNICODETEXT);\n    if h.is_null() { CloseClipboard(); return Vec::new(); }\n    let p = GlobalLock(h) as *const u16;\n    let cap = GlobalSize(h) / 2;\n    let mut out = Vec::new();\n    if !p.is_null() {\n        for i in 0..cap { let u = *p.add(i); if u == 0 { break; } out.push(u); }\n        GlobalUnlock(h);\n    }\n    CloseClipboard();\n    out\n}\nunsafe fn clip_write(units: &[u16]) {\n    if OpenClipboard(std::ptr::null_mut()) == 0 { return; }\n    EmptyClipboard();\n    let h = GlobalAlloc(GMEM_MOVEABLE, (units.len() + 1) * 2);\n    if !h.is_null() {\n        let p = GlobalLock(h) as *mut u16;\n        if !p.is_null() {\n            std::ptr::copy_nonoverlapping(units.as_ptr(), p, units.len());\n            *p.add(units.len()) = 0;\n            GlobalUnlock(h);\n            SetClipboardData(CF_UNICODETEXT, h);\n        }\n    }\n    CloseClipboard();\n}\n\nunsafe extern \"system\" fn scroll_proc(h: H, msg: u32, w: usize, l: isize) -> isize {\n    match msg {\n        WM_PAINT => {\n            let mut ps: Ps = std::mem::zeroed();\n            let dc = BeginPaint(h, &mut ps);\n            let mut rc: Rc = std::mem::zeroed();\n            GetClientRect(h, &mut rc);\n            let base = CreateSolidBrush(0x0030_30_30);\n            FillRect(dc, &rc, base);\n            DeleteObject(base);\n            let mark = CreateSolidBrush(0x0000_C8_00);\n            let y = (OFFSET.load(Ordering::SeqCst).rem_euclid(8) * 12) as i32;\n            let bar = Rc { left: 10, top: y, right: rc.right - 10, bottom: y + 8 };\n            FillRect(dc, &bar, mark);\n            DeleteObject(mark);\n            EndPaint(h, &ps);\n            0\n        }\n        WM_ERASEBKGND => 1,\n        WM_DESTROY => 0,\n        _ => DefWindowProcW(h, msg, w, l),\n    }\n}\n\nunsafe extern \"system\" fn edit_proc(h: H, msg: u32, w: usize, l: isize) -> isize {\n    match msg {\n        WM_CHAR => {\n            let u = w as u16;\n            let mut t = TEXT.lock().unwrap_or_else(|e| e.into_inner());\n            t.push(u);\n            let value: Vec<u16> = t.iter().copied().chain(std::iter::once(0)).collect();\n            SetWindowTextW(h, value.as_ptr());\n            journal(&format!(\"edit_hex={}\", hex(&t)));\n            return 0;\n        }\n        WM_KEYDOWN | WM_KEYUP => {\n            let vk = w as u32 as usize;\n            let up = msg == WM_KEYUP;\n            if vk == VK_CONTROL { CTRL.store(!up, Ordering::SeqCst); }\n            if !up && CTRL.load(Ordering::SeqCst) {\n                match vk {\n                    VK_A => {\n                        let len = TEXT.lock().unwrap_or_else(|e| e.into_inner()).len();\n                        *SEL.lock().unwrap_or_else(|e| e.into_inner()) = (0, len);\n                        journal(&format!(\"selection=0,{len}\"));\n                        return 0;\n                    }\n                    VK_C => {\n                        let t = TEXT.lock().unwrap_or_else(|e| e.into_inner());\n                        let (a, b) = *SEL.lock().unwrap_or_else(|e| e.into_inner());\n                        let sel = t.get(a..b.min(t.len())).unwrap_or(&[]).to_vec();\n                        journal(&format!(\"copy_hex={}\", hex(&sel)));\n                        clip_write(&sel);\n                        return 0;\n                    }\n                    VK_V => {\n                        let value = clip_read();\n                        let (a, b) = *SEL.lock().unwrap_or_else(|e| e.into_inner());\n                        let mut t = TEXT.lock().unwrap_or_else(|e| e.into_inner());\n                        let end = b.min(t.len());\n                        let start = a.min(end);\n                        t.splice(start..end, value.iter().copied());\n                        let wide_value: Vec<u16> = t.iter().copied().chain(std::iter::once(0)).collect();\n                        SetWindowTextW(h, wide_value.as_ptr());\n                        *SEL.lock().unwrap_or_else(|e| e.into_inner()) = (start + value.len(), start + value.len());\n                        journal(&format!(\"edit_hex={}\", hex(&t)));\n                        journal(&format!(\"paste_hex={}\", hex(&value)));\n                        return 0;\n                    }\n                    _ => {}\n                }\n            }\n        }\n        _ => {}\n    }\n    let old = OLD_EDIT.load(Ordering::SeqCst);\n    CallWindowProcW(old, h, msg, w, l)\n}\n\nunsafe extern \"system\" fn top_proc(h: H, msg: u32, w: usize, l: isize) -> isize {\n    match msg {\n        WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK => {\n            let p = lparam_pt(l);\n            let (name, id) = hit(p.x, p.y);\n            let button = match msg { WM_RBUTTONDBLCLK => \"right\", WM_MBUTTONDBLCLK => \"middle\", _ => \"left\" };\n            journal(&format!(\"dblclick button={button} x={} y={} control={name} id={id}\", p.x, p.y));\n            return 0;\n        }\n        WM_MOUSEMOVE => {\n            let p = lparam_pt(l);\n            journal(&format!(\"mousemove x={} y={}\", p.x, p.y));\n            return 0;\n        }\n        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {\n            let p = lparam_pt(l);\n            let (name, id) = hit(p.x, p.y);\n            let button = match msg {\n                WM_RBUTTONDOWN => \"right\",\n                WM_MBUTTONDOWN => \"middle\",\n                _ => \"left\",\n            };\n            journal(&format!(\"click button={button} x={} y={} control={name} id={id}\", p.x, p.y));\n            return 0;\n        }\n        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {\n            let delta = ((w >> 16) as u16 as i16) as i32; // WHEEL_DELTA is HIWORD(wParam)\n            let mut p = lparam_pt(l);\n            ScreenToClient(h, &mut p);\n            let (name, id) = hit(p.x, p.y);\n            if id == SCROLL_ID {\n                let step = if delta > 0 { 1 } else { -1 };\n                let off = OFFSET.fetch_add(step, Ordering::SeqCst) + step;\n                let sh = SCROLL_H.load(Ordering::SeqCst) as H;\n                if !sh.is_null() { InvalidateRect(sh, std::ptr::null(), 1); }\n                journal(&format!(\"wheel delta={delta} x={} y={} control={name} id={id} offset={off}\", p.x, p.y));\n            } else {\n                journal(&format!(\"wheel delta={delta} x={} y={} control={name} id={id}\", p.x, p.y));\n            }\n            return 0;\n        }\n        WM_ACTIVATE => {\n            let active = (w as u16) != 0;\n            journal(&format!(\"activate active={} tick={}\", u8::from(active), GetTickCount64()));\n        }\n        WM_SIZE | WM_MOVE => {\n            if msg == WM_SIZE && w == SIZE_MINIMIZED { journal(\"minimized=1\"); }\n            let mut rc: Rc = std::mem::zeroed();\n            if GetWindowRect(h, &mut rc) != 0 {\n                journal(&format!(\"rect={},{},{},{}\", rc.left, rc.top, rc.right, rc.bottom));\n            }\n        }\n        WM_CLOSE => { journal(\"close=1\"); DestroyWindow(h); return 0; }\n        WM_DESTROY => { PostQuitMessage(0); return 0; }\n        _ => {}\n    }\n    DefWindowProcW(h, msg, w, l)\n}\n\nunsafe fn child(parent: H, cls: &str, text: Option<&str>, style: u32, id: i32, r: (i32, i32, i32, i32)) -> H {\n    let c = wide(cls);\n    let t = text.map(wide);\n    CreateWindowExW(0, c.as_ptr(), t.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),\n        WS_CHILD | WS_VISIBLE | style, r.0, r.1, r.2, r.3, parent,\n        id as isize as H, std::ptr::null_mut(), std::ptr::null())\n}\n\nfn main() {\n    let Some(path) = std::env::args().nth(1) else { std::process::exit(2) };\n    let _ = JOURNAL.set(path);\n    let cls = wide(CLASS);\n    let scroll_cls = wide(SCROLL_CLASS);\n    let title = wide(&format!(\"{CLASS}-{}\", std::process::id()));\n    unsafe {\n        let mut wc: Wc = std::mem::zeroed();\n        wc.proc = Some(top_proc);\n        wc.cursor = LoadCursorW(std::ptr::null_mut(), IDC_ARROW as *const u16);\n        wc.background = COLOR_WINDOW as H;\n        wc.class_name = cls.as_ptr();\n        if RegisterClassW(&wc) == 0 { journal(\"error=register\"); std::process::exit(3); }\n        let mut sc: Wc = std::mem::zeroed();\n        sc.proc = Some(scroll_proc);\n        sc.cursor = LoadCursorW(std::ptr::null_mut(), IDC_ARROW as *const u16);\n        sc.class_name = scroll_cls.as_ptr();\n        if RegisterClassW(&sc) == 0 { journal(\"error=register_scroll\"); std::process::exit(3); }\n        let hwnd = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), WS_POPUP, 200, 200, W, H,\n            std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());\n        if hwnd.is_null() { journal(\"error=create\"); std::process::exit(4); }\n        let edit = child(hwnd, \"EDIT\", None, WS_BORDER | ES_MULTILINE | ES_AUTOHSCROLL, EDIT_ID, (10, 10, 240, 26));\n        let ro = child(hwnd, \"EDIT\", Some(\"idle\"), WS_BORDER | 0x0800, RO_ID, (10, 44, 240, 26));\n        let button = child(hwnd, \"BUTTON\", Some(\"OK\"), 0, BUTTON_ID, (10, 80, 90, 28));\n        let scroll = child(hwnd, SCROLL_CLASS, None, 0, SCROLL_ID, (10, 120, 240, 140));\n        if edit.is_null() || ro.is_null() || button.is_null() || scroll.is_null() {\n            journal(\"error=children\"); std::process::exit(5);\n        }\n        SCROLL_H.store(scroll as usize, Ordering::SeqCst);\n        let old = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as usize as isize);\n        OLD_EDIT.store(old as usize, Ordering::SeqCst);\n        ShowWindow(hwnd, SW_SHOWNOACTIVATE);\n        journal(&format!(\"ready pid={} hwnd={} class={CLASS}\", std::process::id(), hwnd as isize));\n        let mut msg: Mg = std::mem::zeroed();\n        loop {\n            let r = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);\n            if r == 0 || r == -1 { break; }\n            DispatchMessageW(&msg); // no TranslateMessage: posted WM_KEYDOWN must not invent WM_CHAR\n        }\n    }\n}\n";
@@ -1602,6 +1604,9 @@ impl Drop for ConfApp {
     }
 }
 
+const CONF_CLIP_ATTEMPTS: u32 = 20;
+const CONF_CLIP_BACKOFF_MS: u64 = 5;
+
 struct ConfClipboard {
     original: String,
 }
@@ -1614,59 +1619,82 @@ impl ConfClipboard {
         guard
     }
     fn read(&self) -> String {
-        for _ in 0..30 {
-            unsafe {
+        unsafe {
+            // An empty or non-text clipboard is a valid state and needs no open.
+            if IsClipboardFormatAvailable(13) == 0 {
+                return String::new();
+            }
+            for attempt in 1..=CONF_CLIP_ATTEMPTS {
                 if OpenClipboard(std::ptr::null_mut()) == 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                    continue;
+                    let code = GetLastError();
+                    if attempt < CONF_CLIP_ATTEMPTS {
+                        std::thread::sleep(std::time::Duration::from_millis(CONF_CLIP_BACKOFF_MS));
+                        continue;
+                    }
+                    panic!("clipboard_unavailable: stage=OpenClipboard win32_error={code} attempts={attempt}");
                 }
                 let h = GetClipboardData(13);
-                let mut out = String::new();
-                if !h.is_null() {
-                    let p = GlobalLock(h) as *const u16;
-                    let cap = GlobalSize(h) / 2;
-                    if !p.is_null() {
-                        let mut units = Vec::new();
-                        for i in 0..cap {
-                            let u = *p.add(i);
-                            if u == 0 {
-                                break;
-                            }
-                            units.push(u);
-                        }
-                        GlobalUnlock(h);
-                        out = String::from_utf16_lossy(&units);
-                    }
+                if h.is_null() {
+                    let code = GetLastError();
+                    CloseClipboard();
+                    panic!("clipboard_unavailable: stage=GetClipboardData win32_error={code} attempts={attempt}");
                 }
+                let p = GlobalLock(h) as *const u16;
+                if p.is_null() {
+                    let code = GetLastError();
+                    GlobalUnlock(h);
+                    CloseClipboard();
+                    panic!("clipboard_unavailable: stage=GlobalLock win32_error={code} attempts={attempt}");
+                }
+                let cap = GlobalSize(h) / 2;
+                let mut units = Vec::new();
+                for i in 0..cap {
+                    let u = *p.add(i);
+                    if u == 0 {
+                        break;
+                    }
+                    units.push(u);
+                }
+                GlobalUnlock(h);
                 CloseClipboard();
-                return out;
+                return String::from_utf16_lossy(&units);
             }
+            unreachable!("the retry loop either returns or panics")
         }
-        String::new()
     }
     fn write(&self, text: &str) {
         let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-        for _ in 0..30 {
+        for attempt in 1..=CONF_CLIP_ATTEMPTS {
             unsafe {
                 if OpenClipboard(std::ptr::null_mut()) == 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                    continue;
+                    let code = GetLastError();
+                    if attempt < CONF_CLIP_ATTEMPTS {
+                        std::thread::sleep(std::time::Duration::from_millis(CONF_CLIP_BACKOFF_MS));
+                        continue;
+                    }
+                    panic!("clipboard_unavailable: stage=OpenClipboard win32_error={code} attempts={attempt}");
                 }
                 EmptyClipboard();
                 let h = GlobalAlloc(0x0002, units.len() * 2);
-                if !h.is_null() {
-                    let p = GlobalLock(h) as *mut u16;
-                    if !p.is_null() {
-                        std::ptr::copy_nonoverlapping(units.as_ptr(), p, units.len());
-                        GlobalUnlock(h);
-                        SetClipboardData(13, h);
-                    }
+                if h.is_null() {
+                    let code = GetLastError();
+                    CloseClipboard();
+                    panic!("clipboard_unavailable: stage=GlobalAlloc win32_error={code} attempts={attempt}");
                 }
+                let p = GlobalLock(h) as *mut u16;
+                if p.is_null() {
+                    let code = GetLastError();
+                    CloseClipboard();
+                    panic!("clipboard_unavailable: stage=GlobalLock win32_error={code} attempts={attempt}");
+                }
+                std::ptr::copy_nonoverlapping(units.as_ptr(), p, units.len());
+                GlobalUnlock(h);
+                SetClipboardData(13, h);
                 CloseClipboard();
                 return;
             }
         }
-        panic!("could not restore the owner's clipboard");
+        unreachable!("the retry loop either returns or panics")
     }
 }
 impl Drop for ConfClipboard {
@@ -1695,12 +1723,11 @@ fn conf_hidden(
     conf_call(s, "desktop_do", args)
 }
 
-// DEFECT (headless runner): desktop_do's click postcondition waits for the
-// hidden target window to settle; without an interactive desktop it returns
-// effect_unverified (delivery none) even though the click is posted. The click
-// lands on the named control and foreground input is unchanged, but this
-// private-desktop proof cannot be confirmed on the release runner.
-#[ignore = "click postcondition cannot settle on a private desktop"]
+// The envelope cannot promote a posted click's effect on this private desktop:
+// auto_postcondition:false skips the stable-settle wait, so each result keeps
+// effect:"unverified" with delivery posted. The cooperating app's journal is
+// the proof: it records the control, id and client point that received each
+// posted message. No vacuous ok assertion stands in for delivery.
 #[test]
 fn click_lands_on_the_named_control() {
     let _g = conf_serial();
@@ -1712,6 +1739,7 @@ fn click_lands_on_the_named_control() {
         "do",
         serde_json::json!({
             "target": {"hwnd": app.hwnd},
+            "auto_postcondition": false,
             "actions": [
                 {"type": "click", "x": 40, "y": 22},
                 {"type": "click", "x": 40, "y": 94},
@@ -1720,6 +1748,27 @@ fn click_lands_on_the_named_control() {
         }),
     );
     assert_eq!(r["ok"], serde_json::Value::from(true), "{r}");
+    let results = r["results"].as_array().expect("results array");
+    assert_eq!(results.len(), 3, "{r}");
+    for result in results {
+        assert_eq!(
+            result["delivered"],
+            serde_json::Value::from("posted"),
+            "{r}"
+        );
+        assert!(result["posted"].as_i64().unwrap_or(0) >= 1, "{r}");
+        // Honest envelope limitation: a raw x/y click is delivered but its
+        // effect is never promoted from delivery on a private desktop.
+        assert_eq!(
+            result["effect"],
+            serde_json::Value::from("unverified"),
+            "{r}"
+        );
+        assert!(
+            result["code"].is_null(),
+            "a hard code disproved delivery: {r}"
+        );
+    }
     let clicks: Vec<String> = app
         .lines()
         .into_iter()
@@ -2041,20 +2090,44 @@ fn hover_verb_posts_one_mousemove() {
 #[test]
 fn double_click_posts_one_dblclk() {
     let _g = conf_serial();
-    let app = ConfApp::build();
-    let mut s = common::Session::spawn();
-    let r = conf_hidden(
-        &mut s,
-        &app,
-        serde_json::json!([
-            {"type": "click", "x": 40, "y": 22, "count": 2},
-            {"type": "wait", "ms": 150},
-        ]),
-        serde_json::Value::Null,
+    let guard = OwnerDeskGuard::start();
+    let desk = PrivateDesk::start().expect("private desk");
+    let app = ConfApp::build().launch_on(&desk);
+    let _scope = DeskScope::enter(&desk);
+    // Target-scoped client coordinates: with a locked hwnd, x/y are client
+    // pixels of that target, never hidden-screen pixels resolved elsewhere.
+    // auto_postcondition:false drops the settle wait this runner cannot satisfy;
+    // the journal, not the envelope effect, proves which control was hit.
+    let r = conf_call_local(
+        "do",
+        serde_json::json!({
+            "target": {"hwnd": app.hwnd},
+            "auto_postcondition": false,
+            "actions": [
+                {"type": "click", "x": 40, "y": 22, "count": 2},
+                {"type": "wait", "ms": 150},
+            ],
+        }),
     );
     assert_eq!(r["ok"], serde_json::Value::from(true), "{r}");
+    let click = &r["results"][0];
+    assert_eq!(click["delivered"], serde_json::Value::from("posted"), "{r}");
+    assert!(click["posted"].as_i64().unwrap_or(0) >= 2, "{r}");
+    assert!(
+        click["code"].is_null(),
+        "double click carried a hard code: {r}"
+    );
     let line = app.last(|l| l.starts_with("dblclick "), "the double-click event");
     assert!(line.contains("button=left"), "{line}");
+    for field in ["control=edit", "id=100", "x=40", "y=22"] {
+        assert!(line.contains(field), "dblclick missed {field}: {line}");
+    }
+    let dbl = app
+        .lines()
+        .into_iter()
+        .filter(|l| l.starts_with("dblclick "))
+        .count();
+    assert_eq!(dbl, 1, "exactly one dblclk: {:?}", app.lines());
     let clicks = app
         .lines()
         .iter()
@@ -2066,16 +2139,26 @@ fn double_click_posts_one_dblclk() {
         "second click is DBLCLK, not a second down: {:?}",
         app.lines()
     );
+    drop(app);
+    let proof = desk.close();
+    assert!(proof.proven, "{proof:?}");
+    let change = guard.end();
+    report_owner_guard("DBLCLK", &change);
 }
 
-// DEFECT (environment/OS policy): desktop_do focus_window with allow_foreground:true
-// cannot activate the target from the background MCP server. Windows refuses
-// SetForegroundWindow when the caller owns neither the foreground nor the last
-// input ("SetForegroundWindow was refused by Windows; no other window was changed");
-// AllowSetForegroundWindow from the test process cannot grant it either. The
-// engine reports the refusal and leaves the foreground untouched, but the target
-// observes no WM_ACTIVATE, so the activation half of this case is unverifiable here.
-#[ignore = "foreground activation is unverifiable on a private desktop"]
+// UNPROVABLE LIVE CASE (narrow): desktop_do focus_window with
+// allow_foreground:true must activate a private-desktop target, but Windows
+// refuses SetForegroundWindow from a caller that owns neither the foreground
+// nor the last input ("SetForegroundWindow was refused by Windows; no other
+// window was changed"). AllowSetForegroundWindow from the test process cannot
+// grant it. With --include-ignored on this candidate the case produced no
+// terminal test result (focus_repro.txt records only the test start); the run
+// was stopped rather than allowed to finish. The target
+// journals no WM_ACTIVATE, so activation and the focus_guard restore half
+// cannot be observed without fabricating a foreground owner. Ignored only for
+// that activation half; the no-steal/focus_guard behaviour is proven by the
+// desktop_do_focus_guard assertion in scripts/acceptance/live.mjs.
+#[ignore = "foreground activation unprovable on a private desktop; no terminal result on this runner"]
 #[test]
 fn focus_is_restored() {
     let _g = conf_serial();
