@@ -21,10 +21,12 @@
 # target (it keys on the Cargo.lock hash internally and restores the
 # registry, git db, and build artifacts in one strong cache); replacing it
 # with a manual actions/cache of target/ would re-upload the whole target
-# tree on every run. sccache (GitHub Actions cache backend) is added on the
-# cargo test legs only: it shares compiled dependency artifacts across legs
-# and runs, and it is deliberately not put on the clippy leg, where the
-# clippy driver is not a plain rustc invocation. A paths: trigger filter
+# tree on every run. sccache was tried on the cargo test legs and removed
+# on evidence: with RUSTC_WRAPPER=sccache and the GitHub Actions backend
+# enabled, the desktop-engine leg compile went from 48s to 70s (only 10 of
+# 20 compile requests were cacheable executions; the windows-* proc-macro
+# stack is not sccache-cacheable) and the run slowed from 186s to 202s.
+# A paths: trigger filter
 # is deliberately not added: it would remove the required checks entirely
 # on docs-only PRs, while the in-job scope steps already skip the work and
 # keep the checks present and green.
@@ -241,14 +243,6 @@ jobs:
           key: ci-test-stable
           shared-key: hand-test
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.primary == 'true' }}
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        if: matrix.rust == 'true' && steps.scope.outputs.code == 'true'
-      - name: Enable sccache for cargo
-        if: matrix.rust == 'true' && steps.scope.outputs.code == 'true'
-        shell: bash
-        run: |
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
       - name: ${{ matrix.name }}
         if: ${{ (matrix.when == 'full' && steps.scope.outputs.full == 'true') || (matrix.when == 'desktop-or-full' && (steps.scope.outputs.desktop == 'true' || steps.scope.outputs.full == 'true')) }}
         run: ${{ matrix.cmd }}
@@ -359,14 +353,6 @@ jobs:
           key: ci-test-stable
           shared-key: hand-test
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.primary == 'true' }}
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        if: steps.scope.outputs.code == 'true'
-      - name: Enable sccache for cargo
-        if: steps.scope.outputs.code == 'true'
-        shell: bash
-        run: |
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
-          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
       # hand pins chrome-headless-shell (chrome-headless-shell-win64/
       # chrome-headless-shell.exe). The pin and its integrity root
       # are crates/browser-engine/scripts/chromium-manifest.json; the cache is
