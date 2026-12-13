@@ -93,7 +93,7 @@ test("the floor itself passes the real CLI, exit 0", () => {
   );
   const cli = runCli(candidate);
   assert.equal(cli.status, 0, cli.stdout + cli.stderr);
-  assert.match(cli.stdout, /^PASS hand baseline: 32 baseline tools vs 32 candidate tools/m);
+  assert.match(cli.stdout, /^PASS hand baseline: 11 baseline tools vs 11 candidate tools/m);
   assert.match(cli.stdout, /metadata {3}0 title\/description difference\(s\) \(strict: on\)/);
   assert.match(cli.stdout, /rewrites {3}0 property description rewrite\(s\) applied/);
   assert.doesNotMatch(cli.stdout, /declared/, "no declared group means no declared line: {cli.stdout}");
@@ -124,57 +124,57 @@ test("every declared addition is required, not merely permitted", () => {
 
 test("an undeclared addition fails: red on properties.bogus", () => {
   const candidate = greenCandidate();
-  const click = candidate.tools.find((entry) => entry.name === "browser_click");
-  setPath(click.inputSchema, "properties.bogus", { type: "string" });
+  const act = candidate.tools.find((entry) => entry.name === "browser_act");
+  setPath(act.inputSchema, "properties.bogus", { type: "string" });
 
   const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
   assert.equal(report.ok, false);
-  const mismatch = report.schemaMismatches.find((entry) => entry.tool === "browser_click");
+  const mismatch = report.schemaMismatches.find((entry) => entry.tool === "browser_act");
   assert.ok(mismatch);
   assert.equal(mismatch.kind, "inputSchema");
   assert.ok(mismatch.diffs.some((diff) => diff.path === "properties.bogus" && diff.kind === "missing-left"));
 
   const cli = runCli(candidate);
   assert.equal(cli.status, 1, cli.stdout + cli.stderr);
-  assert.match(cli.stdout, /MISMATCH {3}browser_click inputSchema/);
+  assert.match(cli.stdout, /MISMATCH {3}browser_act inputSchema/);
   assert.match(cli.stdout, /properties\.bogus: missing-left/);
 });
 
 test("a deleted property fails, so the gate is not vacuous", () => {
   const candidate = greenCandidate();
-  const click = candidate.tools.find((entry) => entry.name === "browser_click");
-  deletePath(click.inputSchema, "properties.element");
+  const act = candidate.tools.find((entry) => entry.name === "browser_act");
+  deletePath(act.inputSchema, "properties.element");
   const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
   assert.equal(report.ok, false);
-  assert.ok(report.schemaMismatches.some((entry) => entry.tool === "browser_click" && entry.kind === "inputSchema"));
+  assert.ok(report.schemaMismatches.some((entry) => entry.tool === "browser_act" && entry.kind === "inputSchema"));
 });
 
 test("a rewritten tool description fails through the real CLI", () => {
   const candidate = greenCandidate();
-  const navigate = candidate.tools.find((entry) => entry.name === "browser_navigate");
-  navigate.description = "Go somewhere";
+  const observe = candidate.tools.find((entry) => entry.name === "browser_observe");
+  observe.description = "Go somewhere";
   const cli = runCli(candidate);
   assert.equal(cli.status, 1, cli.stdout + cli.stderr);
   assert.match(cli.stdout, /metadata {3}1 title\/description difference\(s\) \(strict: on\)/);
-  assert.match(cli.stdout, /browser_navigate description/);
+  assert.match(cli.stdout, /browser_observe description/);
 });
 
 test("a rewritten property description fails", () => {
   const candidate = greenCandidate();
-  const click = candidate.tools.find((entry) => entry.name === "browser_click");
-  click.inputSchema.properties.element.description = "Rewritten";
+  const act = candidate.tools.find((entry) => entry.name === "browser_act");
+  act.inputSchema.properties.element.description = "Rewritten";
   const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
   assert.equal(report.ok, false);
-  assert.ok(report.schemaMismatches.some((entry) => entry.tool === "browser_click" && entry.kind === "inputSchema"));
+  assert.ok(report.schemaMismatches.some((entry) => entry.tool === "browser_act" && entry.kind === "inputSchema"));
 });
 
 test("a title difference fails even where a description would be pinned", () => {
   const candidate = greenCandidate();
-  const click = candidate.tools.find((entry) => entry.name === "browser_click");
-  click.title = "Browser click";
+  const act = candidate.tools.find((entry) => entry.name === "browser_act");
+  act.title = "Browser act";
   const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
   assert.equal(report.ok, false);
-  assert.deepEqual(report.metadataDrift.map((entry) => `${entry.tool} ${entry.kind}`), ["browser_click title"]);
+  assert.deepEqual(report.metadataDrift.map((entry) => `${entry.tool} ${entry.kind}`), ["browser_act title"]);
 });
 
 test("the legacy profile never grows even though hand allows extra tools", () => {
