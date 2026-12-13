@@ -23,6 +23,7 @@ macro_rules! err_eprintln {
 
 mod catalog;
 mod server;
+mod surface;
 
 fn main() {
     desktop_engine::enable_per_monitor_dpi_v2();
@@ -160,7 +161,7 @@ fn doctor_report() -> serde_json::Value {
         "browser": browser,
         "desktop": desktop,
         "catalog": match catalog::validate() {
-            Ok(()) => serde_json::json!({"valid": true, "count": names.len()}),
+            Ok(()) => serde_json::json!({"valid": true, "count": names.len(), "aliases": surface::ALIASES.len()}),
             Err(e) => serde_json::json!({"valid": false, "error": e}),
         },
     });
@@ -237,6 +238,13 @@ mod tests {
         assert_eq!(report["catalog"]["count"], serde_json::json!(names.len()));
         assert_eq!(report["browser"]["toolCount"], serde_json::json!(browser));
         assert_eq!(report["desktop"]["toolCount"], serde_json::json!(desktop));
-        assert_eq!(browser + desktop, names.len());
+        assert_eq!(browser, 5);
+        assert_eq!(desktop, 5);
+        assert_eq!(names.len(), surface::NEW_TOOLS.len());
+        assert_eq!(browser + desktop + 1, names.len());
+        assert_eq!(
+            report["catalog"]["aliases"],
+            serde_json::json!(surface::ALIASES.len())
+        );
     }
 }

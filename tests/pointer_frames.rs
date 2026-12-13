@@ -176,7 +176,9 @@ fn right_click_opens_the_pages_menu_and_snapshot_reports_it() {
     let snap = s.call("browser_snapshot", json!({}));
     let snap_text = text_of(&snap);
     assert!(
-        snap_text.contains("role=\"menu\"") || snap_text.contains("- menu "),
+        snap_text
+            .lines()
+            .any(|line| line.split_whitespace().nth(1) == Some("menu")),
         "snapshot must report the opened menu node: {snap_text}"
     );
     assert!(

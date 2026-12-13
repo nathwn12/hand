@@ -3,6 +3,15 @@
 All notable changes to this project will be documented in this file.
 
 
+## [0.8.0] - 2026-12-13
+
+### Changed
+
+- Surface reduced from 46 tools to 11: `browser_observe`, `browser_act`, `browser_wait`, `browser_shot`, `browser_session`, `desktop_observe`, `desktop_act`, `desktop_wait`, `desktop_shot`, `desktop_session`, `hand_status`. The 46 old names remain as deprecated aliases for one release; each alias routes to its new tool and answers with `deprecated:true`, the alias, and the replacement name.
+- Observe replies lead with pseudo-eye compact ref lines (`e<N> role "name"` with value and state flags) for the browser AX tree and the desktop UIA tree; `format:"json"` keeps the structured entries.
+- `browser_session` gains `launch` and CDP `attach` (with `endpoint` and `confirm:true`); `desktop_act` documents the Invoke-first pattern ladder; `desktop_wait` promotes the burst `wait_for` verb; `hand_status` reports backend, provisioning, env presence, and tool counts without launching anything.
+- Chromium discovery falls back to the profile AppData Local folder when the LOCALAPPDATA environment variable is unset, so sanitized MCP launcher environments still find the pinned browser. Obscura via `GLADIUS_OBSCURA_EXE` stays an opt-in variant behind the Chromium headless-shell default.
+
 ## [0.7.7] - 2026-12-12
 
 ### Changed

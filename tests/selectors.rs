@@ -921,13 +921,8 @@ fn resolved_is_declared_in_every_element_tools_schema() {
     require_engine();
     let mut s = Session::spawn();
     let tools = s.list_tools();
-    for name in [
-        "browser_click",
-        "browser_type",
-        "browser_hover",
-        "browser_upload",
-        "browser_select",
-    ] {
+    let name = "browser_act";
+    {
         let entry = common::tool(&tools, name);
         let description = entry["description"].as_str().unwrap_or("");
         assert!(

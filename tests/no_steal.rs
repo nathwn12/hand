@@ -376,12 +376,7 @@ fn tool<'a>(tools: &'a [Value], name: &str) -> &'a serde_json::Map<String, Value
 fn every_acting_tool_declares_target_and_the_gate_flags() {
     let mut s = Session::spawn();
     let tools = s.list_tools();
-    for name in [
-        "desktop_screenshot",
-        "desktop_elements",
-        "desktop_window",
-        "desktop_do",
-    ] {
+    for name in ["desktop_shot", "desktop_observe", "desktop_act"] {
         let schema = tool(&tools, name)["inputSchema"].clone();
         let props = schema["properties"].as_object().expect("properties");
         assert!(
@@ -390,7 +385,8 @@ fn every_acting_tool_declares_target_and_the_gate_flags() {
             props.keys().collect::<Vec<_>>()
         );
     }
-    for name in ["desktop_window", "desktop_do"] {
+    let name = "desktop_act";
+    {
         let props = tool(&tools, name)["inputSchema"]["properties"]
             .as_object()
             .expect("properties");
@@ -399,7 +395,7 @@ fn every_acting_tool_declares_target_and_the_gate_flags() {
             "{name} must declare allow_foreground"
         );
     }
-    let props = tool(&tools, "desktop_do")["inputSchema"]["properties"]
+    let props = tool(&tools, "desktop_act")["inputSchema"]["properties"]
         .as_object()
         .expect("properties");
     assert!(
@@ -428,7 +424,7 @@ fn every_acting_tool_declares_target_and_the_gate_flags() {
             "{flag} must be a boolean, got: {value}"
         );
     }
-    let description = tool(&tools, "desktop_do")["description"]
+    let description = tool(&tools, "desktop_act")["description"]
         .as_str()
         .unwrap_or("");
     for phrase in [
@@ -440,17 +436,17 @@ fn every_acting_tool_declares_target_and_the_gate_flags() {
     ] {
         assert!(
             description.contains(phrase),
-            "desktop_do description must name {phrase}: {description}"
+            "desktop_act description must name {phrase}: {description}"
         );
     }
-    let lw = tool(&tools, "desktop_list_windows")["inputSchema"]["properties"]
+    let observe_props = tool(&tools, "desktop_observe")["inputSchema"]["properties"]
         .as_object()
         .expect("properties");
     assert!(
-        !lw.contains_key("target"),
-        "list_windows stays argument-free"
+        observe_props.contains_key("mode"),
+        "desktop_observe selects its reads by mode, windows included"
     );
-    println!("NO_STEAL_SCHEMA_OK target=4-tools flags=window,do");
+    println!("NO_STEAL_SCHEMA_OK");
 }
 
 /// The typed error text is inside the MCP tool error block.

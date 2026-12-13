@@ -55,26 +55,6 @@ pub const DESKTOP_TOOLS: [&str; 10] = [
     "text",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Domain {
-    Browser,
-    Desktop,
-}
-
-pub fn split(name: &str) -> Option<(Domain, &str)> {
-    if let Some(rest) = name.strip_prefix(BROWSER_PREFIX) {
-        if !rest.is_empty() {
-            return Some((Domain::Browser, rest));
-        }
-    }
-    if let Some(rest) = name.strip_prefix(DESKTOP_PREFIX) {
-        if !rest.is_empty() {
-            return Some((Domain::Desktop, rest));
-        }
-    }
-    None
-}
-
 fn description_for(name: &str) -> Option<&'static str> {
     Some(match name {
         "browser_navigate" => "Use instead of Playwright/Puppeteer: page navigation.\nGo url;returns settled url/title,typed load error.",
@@ -124,6 +104,18 @@ Ordered actions[] on one locked window. Element mutations need expect_fp on owne
         "desktop_assert_layout" => "Use instead of PowerShell/UIA: desktop geometry assertions.\nLocked window(target/title/hwnd);targets[] name:|auto_id:|path:|ref:|key: with optional expect_fp(supplied mismatch typed stale_ref). Checks exists/enabled/inWindow/box{tolerance}/overlaps/offscreen over UIA rects;verdict pass+per-check detail,read-only.",
         "desktop_record" => "Use instead of ffmpeg/PowerShell: desktop recording.\nOne targeted window to MJPEG AVI, no focus/pointer/clipboard; target+absolute .avi out required; path+bytes+frames.",
         "desktop_text" => "Use instead of guessing pixels on canvas: local OCR. UIA probe first; native controls refused(use desktop_elements). Refuses minimized,missing OCR pack,failed capture;one cause+next_action. Returns words+boxes/confidence,layout+evidence,client+screen rects/dpi,z(null when unobservable),grid,ms. snapshot_id pins UIA probe(30 s expiry,max 4);caller asserts no change. This process's do retires ids,rechecks identity;ids unique/process. No change detection:stale id returns stale data. Cross-window/depth,stale-generation/expired id misses silently,walks fresh;omit id to walk fresh. Reply names id,or 0 if probe failed.",
+        "browser_observe" => "Use instead of Playwright/Puppeteer: AX observe (pseudo-eye). Compact lines e<N> role \"name\" with value=/disabled flags; header carries page url/title/gen/visited/shown and channel=cdp-ax. mode=ax (default; legacy|text are the snapshot modes)|targets|layout|network|console|fetch|audit|metrics|assert|assert_layout, or checks= without mode for assert_layout verdicts. format=lines (default)|json keeps the legacy prose. Refs bind backendDOMNodeId + snapshot gen and die on navigation (typed stale); act accepts bare eN or @eN, or fresh role=/name=/label=/text= selectors. Steering law: a Chromium-family desktop window's page content is read here, never through the UIA tree, whose web nodes are mostly unnamed generics. Shots are evidence in browser_shot, never eyes here.",
+        "browser_act" => "Use instead of Playwright/Puppeteer: page actions. action=goto|click|type|eval|hover|select|key|upload|drag|wheel|form|download|cdp|clipboard|storage|dialog|navigate|run; steps[] alone also runs a batch. Legacy sub-actions ride subAction (dialog get|policy, navigate back|forward|reload, storage get|set|clear|save|load, clipboard read|write). Target grammar unchanged: CSS first|@eN or bare eN exact|unique AX role=/name=/label=/text=; every reply reports what it resolved, and zero or many matches is a typed error, never first-match. Batches: steps[] 1..64, continueOnError stops on failure, timeoutMs per step, result_mode=full|summary (summary drops result, keeps hash+verdict), out absolute spills full JSON. Form: fields[] type|select|check|click, failures recorded and the batch continues, optional submit; pass only if all succeed. Downloads: absolute dir, timeoutMs bound, maxBytes cap, no partial on cancel, returns path+bytes+SHA-256. Clipboard write replaces the page clipboard and needs allow_clipboard:true or a typed refusal; storage load checks origin unless force. CDP: raw protocol method+params, errors typed.",
+        "browser_wait" => "Use instead of Playwright/Puppeteer: waiting. At most 15s for selector/text, a JS expression polling truthy, an ms delay, or networkIdle with an idleMs quiet window; match or typed timeout. Empty arguments are refused.",
+        "browser_shot" => "Evidence capture only. Never use returned pixels to locate a click target; observe by ref, act by ref. mode=screenshot (default)|baseline|trace. Screenshot: PNG; element=/clip= scope, fullPage+clip refused together, path/out absolute and not both, purpose=view|proof, max_px 1..8192 clamps (view default 1024), deterministic freeze/restore, returns bytes+stability+checksum+sha256 when path/out. Baseline: action required (save|compare|list|delete), element= or clip={x,y,width,height} for save/compare only, refused with fullPage and with frame= for clips, deterministic under GLADIUS_VISUAL_DIR. Trace: har|screenshots|video evidence bundle to an absolute dir; start refuses existing files; redact[] is literal-only.",
+        "browser_session" => "Browser lifecycle. action=launch|attach|detach|close|tab|context|viewport; legacy sub-actions ride subAction (tab list|open|close|select; context create|list|show|select|open|close|destroy|destroy_all|eval|cookies|clock|locale|permissions|reset|export_state|import_state). launch starts the owned engine: the pinned Chromium headless shell by default, the Obscura variant only when GLADIUS_OBSCURA_EXE selects it. attach joins a running Chromium-family browser by CDP endpoint (endpoint http(s):// or ws(s)://, else GLADIUS_CDP_URL) and needs confirm:true, because a debugging port is full browser control; stock Chromium refuses remote debugging on the default profile dir, so the external browser needs its own --user-data-dir. detach/close shut an owned tree down and merely disconnect from an attached one, leaving the external process alive. Named isolated contexts have separate storage partitions; legacy tools use legacy page. Cookies need name+value+url|domain.",
+        "desktop_observe" => "Use instead of PowerShell/UIA: desktop observe (pseudo-eye). Compact lines e<N> role \"name\" with disabled/offscreen/focused/selected/expanded/invokable flags and value=/text= when present; header win gen/hash/backend/visited/shown. mode=tree (default)|windows|cursor|ocr|assert_layout, or checks=/targets= without mode for geometry verdicts. format=lines (default)|json returns the structured entries {ref,role,name,auto_id,rect,offscreen,invokable,path,fp,key}. key={fp}#{ordinal} is the durable cross-snapshot form. query=name/auto_id substring, role=exact type (case-insensitive) over the pre-200-entry page: empty=all, none=no_matching_elements, past=page_past_end. max_depth=8; offset+next_offset pages; snapshot_id pins the read tree (30 s expiry, max 4). since_hash/since_generation with delta answers one unchanged line when the tree hash is unchanged. ref:/path:/auto_id:/key:/role:<Role> are the desktop_act selectors; a chosen fp repeating in a fresh walk refuses (name:+index disambiguates). Steering law: for a Chromium-family window, page content is read through browser_observe over CDP, never by name-guessing this UIA tree, whose web nodes are mostly unnamed generics. OCR mode is the canvas fallback only: windows exposing native controls are refused toward mode=tree, and a missing OCR pack is a typed refusal.",
+        "desktop_act" => r"Invoke-first action ladder, in order: UIA pattern Invoke/Selection/Toggle/ExpandCollapse/Scroll/Value -> posted window message -> coordinate-click upgrade via ElementFromPoint + pattern under the locked target -> WM_ACTIVATE/WM_SETFOCUS rung -> SetForegroundWindow (allow_foreground only) -> SendInput (allow_cursor only). Rungs are consent gates, never miss-retry escalation. Every click echoes point and coordSpace. Use instead of PowerShell/UIA: desktop action batch.
+Ordered actions[] on one locked window. Element mutations need expect_fp on owner's desktop;hidden (private) desktop:missing expect_fp permitted(fresh resolve);supplied mismatching fp refuses stale_ref. path:/auto_id:/ref:/key:/role:<Role>[;<selector|bare>] (case-insens.,pre-ambiguity) refuse if chosen fp repeats in fresh walk(name:+index disambiguates). set_value and type on element write only through ValuePattern or RangeValuePattern SetValue with AutoSetFocus disabled;require IsEnabled=true and IsReadOnly=false confirmed(unreadable refuses),read back+verified,never echo written/read values(lengths only),refuse typed(background_unavailable,stale_ref,focus_moved,write_may_land_late) naming pattern state. file_copy/file_move use IFileOperation (CopyItem/MoveItem then PerformOperations): from=one fully-qualified source file,to=one fully-qualified target FILE in existing parent folder,never a folder;target must not exist or destination_exists;allow_undo:true on copy/move only opts into FOF_ALLOWUNDO. file_rename stays in source directory,target file must not exist;no allow_undo(allow_undo:true refuses typed). No delete verb exists. paste sets clipboard(allow_clipboard+text) then Ctrl+V,else Ctrl+V current clipboard;hover posts WM_MOUSEMOVE(x/y|element);click count>=2 second click=WM_LBUTTONDBLCLK;element click button!=left|count>1 posts,never Invoke,receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in,else verbs refused typed(point_not_target). Per-action results.",
+        "desktop_wait" => "Desktop waiting, promoted from the burst wait_for verb. kind=window_appear|window_disappear|pixel|stable|element; element waits take selector plus state=appear|disappear|enabled|disabled|exists, timeout_ms, poll_ms, and expect_fp reported as fp_matched (a mismatch is a report, never an error). A wait_for timeout is never an error; satisfied_by names the control that satisfied the wait. ms alone is a plain wait. target/title/hwnd lock the window exactly as a desktop_act burst does.",
+        "desktop_shot" => "Evidence capture only. Never use returned pixels to locate a click target; observe by ref, act by ref. mode=screenshot (default)|diff|record. Screenshot scope is desktop|monitor|window|region without focus (window|target); omitted max_px is native px with no downscale; a region must lie wholly inside the frame. Diff compares base+next and returns pixel/ratio counts as proof evidence. Record writes one targeted window to a playable MJPEG AVI (target plus absolute .avi out required), no focus, pointer, or clipboard movement.",
+        "desktop_session" => "Desktop lifecycle. action=focus|launch. focus is the one foreground-taking verb: it routes to the window focus act and needs allow_foreground:true or a typed refusal; nothing here takes focus implicitly. launch starts a program through the burst background launch: background (exe:<path> or a program name) plus background_args[] on the owner desktop, or desktop=\"hidden\" for a private desktop where the owner's cursor, foreground and focus are never touched. actions[] optionally runs after launch (one 1 ms wait by default).",
+        "hand_status" => "Hand status: server version and platform, browser backend with caps and whether the pinned Chromium headless shell is provisioned, desktop backend provenance, env-presence booleans (names only, never values) for GLADIUS_CHROMIUM, GLADIUS_CHROMIUM_CACHE, GLADIUS_OBSCURA_EXE, GLADIUS_OBSCURA_CACHE, GLADIUS_CDP_URL and GLADIUS_BACKEND_CAPS, the published tool count (11) and the deprecated alias count (46). Read-only; launches nothing and touches no window.",
         _ => return None,
     })
 }
@@ -179,15 +171,15 @@ fn compact_schema(schema: &mut Value, top: bool) {
 
 const RESTORED_SCHEMA_PATHS: &[(&str, &[&[&str]])] = &[
     (
-        "browser_visual",
+        "browser_shot",
         &[
             &["properties", "maskRects", "items", "required"],
             &["properties", "clip", "required"],
         ],
     ),
-    ("browser_wait_for", &[&["minProperties"]]),
+    ("browser_wait", &[&["minProperties"]]),
     (
-        "browser_context",
+        "browser_session",
         &[
             &["properties", "cookies", "items", "required"],
             &["properties", "cookies", "items", "anyOf"],
@@ -195,36 +187,36 @@ const RESTORED_SCHEMA_PATHS: &[(&str, &[&[&str]])] = &[
         ],
     ),
     (
-        "browser_drag",
+        "browser_act",
         &[
             &["properties", "fromPoint", "required"],
             &["properties", "toPoint", "required"],
         ],
     ),
     (
-        "browser_run",
+        "browser_act",
         &[&["properties", "steps", "items", "required"]],
     ),
     (
-        "browser_form",
+        "browser_act",
         &[&["properties", "fields", "items", "required"]],
     ),
     (
-        "browser_trace",
+        "browser_shot",
         &[
             &["properties", "videoDurationMs", "minimum"],
             &["properties", "videoDurationMs", "maximum"],
         ],
     ),
     (
-        "browser_click",
+        "browser_act",
         &[
             &["properties", "clickCount", "minimum"],
             &["properties", "clickCount", "maximum"],
         ],
     ),
     (
-        "browser_screenshot",
+        "browser_shot",
         &[
             &["properties", "scale", "minimum"],
             &["properties", "scale", "maximum"],
@@ -235,7 +227,7 @@ const RESTORED_SCHEMA_PATHS: &[(&str, &[&[&str]])] = &[
         ],
     ),
     (
-        "desktop_screenshot",
+        "desktop_shot",
         &[
             &["properties", "quality", "minimum"],
             &["properties", "quality", "maximum"],
@@ -244,7 +236,7 @@ const RESTORED_SCHEMA_PATHS: &[(&str, &[&[&str]])] = &[
         ],
     ),
     (
-        "desktop_do",
+        "desktop_act",
         &[
             &[
                 "properties",
@@ -279,7 +271,7 @@ const RESTORED_SCHEMA_PATHS: &[(&str, &[&[&str]])] = &[
         ],
     ),
     (
-        "desktop_record",
+        "desktop_shot",
         &[
             &["properties", "duration_ms", "minimum"],
             &["properties", "duration_ms", "maximum"],
@@ -322,7 +314,7 @@ fn restore_path(root: &mut Value, path: &[&str], value: Value) {
     }
 }
 
-fn compact(tool: &mut Value) {
+pub(crate) fn compact_tool(tool: &mut Value) {
     let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_string) else {
         return;
     };
@@ -357,38 +349,8 @@ fn compact(tool: &mut Value) {
     }
 }
 
-fn prefixed(prefix: &str, tools: Value) -> Vec<Value> {
-    tools
-        .get("tools")
-        .and_then(|t| t.as_array())
-        .map(|list| {
-            list.iter()
-                .map(|tool| {
-                    let mut tool = tool.clone();
-                    if let Some(obj) = tool.as_object_mut() {
-                        if let Some(legacy) = obj.get("name").and_then(|n| n.as_str()) {
-                            obj.insert(
-                                "name".to_string(),
-                                Value::String(format!("{prefix}{legacy}")),
-                            );
-                        }
-                    }
-                    compact(&mut tool);
-                    tool
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 pub fn combined_list() -> Value {
-    let mut tools = prefixed(BROWSER_PREFIX, browser_engine::list());
-    tools.extend(prefixed(
-        BROWSER_PREFIX,
-        json!({ "tools": [browser_engine::contexts::tool_schema()] }),
-    ));
-    tools.extend(prefixed(DESKTOP_PREFIX, desktop_engine::tools_list()));
-    json!({ "tools": tools })
+    crate::surface::published_list()
 }
 
 pub fn catalog_names() -> Vec<String> {
@@ -406,10 +368,9 @@ pub fn catalog_names() -> Vec<String> {
 
 pub fn validate() -> Result<(), String> {
     let names = catalog_names();
-    let mut expected: Vec<String> = BROWSER_TOOLS
+    let mut expected: Vec<String> = crate::surface::NEW_TOOLS
         .iter()
-        .map(|n| format!("{BROWSER_PREFIX}{n}"))
-        .chain(DESKTOP_TOOLS.iter().map(|n| format!("{DESKTOP_PREFIX}{n}")))
+        .map(|name| name.to_string())
         .collect();
     expected.sort();
     let mut got = names.clone();
@@ -418,20 +379,37 @@ pub fn validate() -> Result<(), String> {
         let missing: Vec<&String> = expected.iter().filter(|n| !got.contains(n)).collect();
         let extra: Vec<&String> = got.iter().filter(|n| !expected.contains(n)).collect();
         return Err(format!(
-            "catalog does not match the compatibility floor: {} tools, missing {:?}, extra {:?}",
+            "catalog does not match the 11-tool v2 surface: {} tools, missing {:?}, extra {:?}",
             got.len(),
             missing,
             extra
         ));
     }
-    for name in &got {
-        let (domain, legacy) = split(name).ok_or_else(|| format!("unprefixed tool {name}"))?;
-        let known = match domain {
-            Domain::Browser => BROWSER_TOOLS.contains(&legacy),
-            Domain::Desktop => DESKTOP_TOOLS.contains(&legacy),
-        };
-        if !known {
-            return Err(format!("unknown tool {name}"));
+    for (old, info) in &crate::surface::ALIASES {
+        if names.iter().any(|name| name == old) {
+            return Err(format!(
+                "deprecated alias {old} must not be published as a tool"
+            ));
+        }
+        if !names.iter().any(|name| name == info.new_name) {
+            return Err(format!(
+                "alias {old} points at unpublished tool {}",
+                info.new_name
+            ));
+        }
+    }
+    let legacy: Vec<String> = BROWSER_TOOLS
+        .iter()
+        .map(|name| format!("{BROWSER_PREFIX}{name}"))
+        .chain(
+            DESKTOP_TOOLS
+                .iter()
+                .map(|name| format!("{DESKTOP_PREFIX}{name}")),
+        )
+        .collect();
+    for name in &legacy {
+        if crate::surface::alias_for(name).is_none() {
+            return Err(format!("legacy tool {name} has no deprecated alias"));
         }
     }
     Ok(())
