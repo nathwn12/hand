@@ -6,8 +6,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { canonicalHash } from "../scripts/lib/canonical.mjs";
-import { applyHand020Extensions, applyHand030SelectorAlias, DECLARED_ADDITIONS, SPEC_REQUIRED, compareCatalogs, validateHandCatalog } from "../scripts/lib/catalog.mjs";
-import { buildFromDisk, validateLive } from "../scripts/build-hand-catalog.mjs";
+import { applyHand020Extensions, applyHand030SelectorAlias, DECLARED_ADDITIONS, SPEC_REQUIRED, compareCatalogs, handName, schemaHash, validateHandCatalog } from "../scripts/lib/catalog.mjs";
+import { validateLive } from "../scripts/build-hand-catalog.mjs";
 import { captureCatalog } from "../scripts/capture-mcp-catalog.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -80,24 +80,41 @@ test("committed catalogues match the pinned canonical hashes", () => {
   }
 });
 
-test("captured names are exactly the spec's 25 browser and 7 desktop tools", () => {
-  assert.deepEqual(gladiusTools.map((tool) => tool.name).sort(), [...SPEC_REQUIRED.browser].sort());
-  assert.deepEqual(puppetTools.map((tool) => tool.name).sort(), [...SPEC_REQUIRED.desktop].sort());
+test("pinned legacy captures are the alias surface the 11 tools answer for", () => {
+  for (const [key, tools] of [["gladius", gladiusTools], ["puppet", puppetTools]]) {
+    const source = pins.sources[key];
+    assert.equal(tools.length, source.expectedToolCount, `${key} tool count`);
+    for (const tool of tools) {
+      assert.ok(
+        handCatalog.provenance.aliases[source.domain].includes(handName(source.domain, tool.name)),
+        `${key} ${tool.name} must be a declared alias`,
+      );
+    }
+  }
 });
 
-test("hand-catalog.json is exactly what the generator derives, not a hand edit", () => {
-  const derived = buildFromDisk({ root: ROOT }).hand;
-  assert.deepEqual(withoutLive(handCatalog), derived);
-  assert.equal(handCatalog.tools.length, 32);
+test("hand-catalog.json is exactly the surface the generator exports require, not a hand edit", () => {
+  const required = Object.values(SPEC_REQUIRED).flat();
+  assert.deepEqual(handCatalog.tools.map((tool) => tool.name).sort(), [...required].sort());
+  assert.equal(handCatalog.tools.length, 11);
   assert.deepEqual(handCatalog.counts, {
-    total: 32,
-    browser: 25,
-    desktop: 7,
+    total: 11,
+    browser: 5,
+    desktop: 5,
+    hand: 1,
     live: handCatalog.live.toolCount,
   });
+  for (const tool of handCatalog.tools) {
+    const domain = Object.entries(SPEC_REQUIRED).find(([, names]) => names.includes(tool.name))[0];
+    assert.equal(tool.domain, domain, `${tool.name} domain`);
+    assert.equal(tool.name, handName(domain, tool.legacyName), `${tool.name} name`);
+    assert.equal(tool.source, "hand", `${tool.name} source`);
+    assert.deepEqual(tool.schemaHash, schemaHash(tool), `${tool.name} schemaHash`);
+    assert.ok(tool.inputSchema, `${tool.name} inputSchema`);
+  }
 });
 
-test("the live block records the server's own tools/list beside the 32-name floor", () => {
+test("the live block records the server's own tools/list beside the 11-name floor", () => {
   const live = handCatalog.live;
   assert.equal(live.toolCount, handCatalog.tools.length + live.extra.length, "the live count is the floor plus its extras");
   assert.equal(live.toolCount, live.names.length);
@@ -108,22 +125,7 @@ test("the live block records the server's own tools/list beside the 32-name floo
   const floor = handCatalog.tools.map((tool) => tool.name);
   assert.deepEqual(live.names.filter((name) => !floor.includes(name)), [...live.extra]);
 
-  assert.deepEqual(live.extra, [
-    "browser_assert",
-    "browser_audit",
-    "browser_clipboard",
-    "browser_context",
-    "browser_download",
-    "browser_drag",
-    "browser_form",
-    "browser_metrics",
-    "browser_run",
-    "browser_trace",
-    "browser_wheel",
-    "desktop_assert_layout",
-    "desktop_record",
-    "desktop_text",
-  ]);
+  assert.deepEqual(live.extra, []);
 
   assert.deepEqual(Object.keys(live.capture).sort(), ["executable", "executableSha256", "reportedVersion"]);
   assert.match(live.capture.executableSha256, /^sha256:[0-9a-f]{64}$/);
@@ -135,14 +137,14 @@ test("the live block records the server's own tools/list beside the 32-name floo
 
 test("a live block that contradicts the floor is rejected, so the check is not vacuous", () => {
   const omitFloorTool = JSON.parse(JSON.stringify(handCatalog));
-  omitFloorTool.live.names = omitFloorTool.live.names.filter((name) => name !== "desktop_do");
+  omitFloorTool.live.names = omitFloorTool.live.names.filter((name) => name !== "desktop_act");
   omitFloorTool.live.toolCount = omitFloorTool.live.names.length;
   omitFloorTool.counts.live = omitFloorTool.live.toolCount;
   const omitted = validateLive(omitFloorTool).map((issue) => issue.code);
   assert.ok(omitted.includes("live-omits-floor-tool"), omitted.join(", "));
 
   const misfiledExtra = JSON.parse(JSON.stringify(handCatalog));
-  misfiledExtra.live.extra = [];
+  misfiledExtra.live.extra = ["bogus_extra"];
   const extra = validateLive(misfiledExtra).map((issue) => issue.code);
   assert.deepEqual(extra, ["live-extra-mismatch"]);
 
@@ -165,7 +167,7 @@ test("hand catalogue validates against the required surface", () => {
 test("the floor plus its declared allowances passes the hand comparison with no metadata drift", () => {
   const report = compareCatalogs({ baseline: handCatalog, candidate: prefixed(), profile: "hand" });
   assert.equal(report.ok, true, JSON.stringify({ mismatches: report.schemaMismatches, missing: report.declaredMissing }, null, 2));
-  assert.equal(report.counts.compared, 32);
+  assert.equal(report.counts.compared, 11);
   assert.deepEqual(report.missing, []);
   assert.deepEqual(report.extra, []);
   assert.deepEqual(report.metadataDrift, []);
@@ -194,38 +196,38 @@ test("legacy profile compares the raw catalogue with every field as contract", (
 
 test("a relaxed input schema is rejected", () => {
   const candidate = prefixed();
-  const type = candidate.tools.find((tool) => tool.name === "browser_type");
-  delete type.inputSchema.required;
+  const session = candidate.tools.find((tool) => tool.name === "browser_session");
+  delete session.inputSchema.required;
   const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
   assert.equal(report.ok, false);
-  const mismatch = report.schemaMismatches.find((entry) => entry.tool === "browser_type");
-  assert.ok(mismatch, "browser_type must be named");
+  const mismatch = report.schemaMismatches.find((entry) => entry.tool === "browser_session");
+  assert.ok(mismatch, "browser_session must be named");
   assert.equal(mismatch.kind, "inputSchema");
   assert.ok(mismatch.diffs.some((diff) => diff.path === "required" && diff.kind === "missing-right"));
 });
 
 test("a changed output schema is rejected", () => {
   const candidate = prefixed();
-  const navigate = candidate.tools.find((tool) => tool.name === "browser_navigate");
-  navigate.outputSchema = { type: "object", properties: {}, additionalProperties: true };
+  const observe = candidate.tools.find((tool) => tool.name === "browser_observe");
+  observe.outputSchema = { type: "object", properties: {}, additionalProperties: true };
   const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
   assert.equal(report.ok, false);
-  assert.equal(report.schemaMismatches[0].tool, "browser_navigate");
+  assert.equal(report.schemaMismatches[0].tool, "browser_observe");
 });
 
 test("a missing required tool is rejected by name", () => {
   const candidate = prefixed();
-  candidate.tools = candidate.tools.filter((tool) => tool.name !== "desktop_do");
+  candidate.tools = candidate.tools.filter((tool) => tool.name !== "desktop_act");
   const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
   assert.equal(report.ok, false);
-  assert.deepEqual(report.missing, ["desktop_do"]);
+  assert.deepEqual(report.missing, ["desktop_act"]);
 });
 
 test("an unprefixed legacy name is a missing tool, not a match", () => {
   const candidate = { tools: [...gladiusTools, ...puppetTools] };
   const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
   assert.equal(report.ok, false);
-  assert.equal(report.missing.length, 32);
+  assert.equal(report.missing.length, 11);
   assert.equal(report.extra.length, 31);
   assert.deepEqual(report.duplicateNames.candidate, ["screenshot"]);
 });
@@ -236,7 +238,7 @@ test("the legacy suites collide on one tool name, so the prefix is not cosmetic"
   assert.deepEqual(shared, ["screenshot"]);
   const handNames = handCatalog.tools.map((tool) => tool.name);
   assert.equal(new Set(handNames).size, handNames.length, "prefixed names are unique");
-  assert.equal(handNames.filter((name) => name.endsWith("_screenshot")).length, 2);
+  assert.deepEqual(handNames.filter((name) => name.endsWith("_shot")).sort(), ["browser_shot", "desktop_shot"]);
 });
 
 test("hand permits additional tools while reporting them", () => {
@@ -265,14 +267,14 @@ test("a duplicate tool name is rejected", () => {
 
 test("an undeclared description rewrite is drift; declared rewrites are allowances", () => {
   const candidate = prefixed();
-  const navigate = candidate.tools.find((tool) => tool.name === "browser_navigate");
-  navigate.description = "Go somewhere";
+  const observe = candidate.tools.find((tool) => tool.name === "browser_observe");
+  observe.description = "Go somewhere";
   const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
   assert.equal(report.ok, false, "a description is pinned unless its rewrite is declared");
-  assert.deepEqual(report.metadataDrift.map((entry) => `${entry.tool} ${entry.kind}`), ["browser_navigate description"]);
+  assert.deepEqual(report.metadataDrift.map((entry) => `${entry.tool} ${entry.kind}`), ["browser_observe description"]);
   assert.ok(
-    !DECLARED_ADDITIONS.metadata.description.includes("browser_navigate"),
-    "browser_navigate must stay undeclared for this negative case",
+    !DECLARED_ADDITIONS.metadata.description.includes("browser_observe"),
+    "browser_observe must stay undeclared for this negative case",
   );
   assert.deepEqual(
     report.declaredAdditions.filter((entry) => entry.kind === "metadata.description").map((entry) => entry.tool).sort(),
@@ -283,11 +285,11 @@ test("an undeclared description rewrite is drift; declared rewrites are allowanc
 
 test("a title difference is always a failure", () => {
   const candidate = prefixed();
-  const navigate = candidate.tools.find((tool) => tool.name === "browser_navigate");
-  navigate.title = "Browser navigate";
+  const observe = candidate.tools.find((tool) => tool.name === "browser_observe");
+  observe.title = "Browser observe";
   const report = compareCatalogs({ baseline: handCatalog, candidate, profile: "hand" });
   assert.equal(report.ok, false);
-  assert.deepEqual(report.metadataDrift.map((entry) => `${entry.tool} ${entry.kind}`), ["browser_navigate title"]);
+  assert.deepEqual(report.metadataDrift.map((entry) => `${entry.tool} ${entry.kind}`), ["browser_observe title"]);
 });
 
 test("the legacy profile treats a description change as a failure", () => {

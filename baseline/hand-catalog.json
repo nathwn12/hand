@@ -1,92 +1,94 @@
 {
-  "$comment": "Derived baseline for hand. Names, parameter names and types, top-level and nested required, value bounds, annotations and result bodies are the pinned legacy catalogues with the browser_/desktop_ prefix; descriptions are compacted, outputSchema and title are not published, and additionalProperties is published at the top level of inputSchema only. The capture (catalog/hand-token-compact.tools.json) records exactly what the built server publishes. Regenerate with: node baseline/scripts/build-hand-catalog.mjs --serve <hand.exe>",
+  "$comment": "Derived baseline for hand. Tools are the 11 served surface tools (browser_observe, browser_act, browser_wait, browser_shot, browser_session, desktop_observe, desktop_act, desktop_wait, desktop_shot, desktop_session, hand_status) captured from the hand binary's tools/list; deprecated legacy names answer as aliases through the surface router and are recorded under provenance.aliases, not as required tools. Regenerate by capturing tools/list from the built hand binary and rebuilding the tools array with buildHandCatalog in baseline/scripts/lib/catalog.mjs.",
   "blockers": [],
   "counts": {
-    "browser": 25,
-    "desktop": 7,
-    "live": 46,
-    "total": 32
+    "browser": 5,
+    "desktop": 5,
+    "hand": 1,
+    "live": 11,
+    "total": 11
   },
   "live": {
     "capture": {
-      "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\test-suite-0.7.0\\target\\pristine-candidate-r6\\release\\hand.exe",
-      "executableSha256": "sha256:0b57c074f66572c79a2064e63e91706634b89d08f4f4f385e2d73b98f3cec256",
-      "reportedVersion": "hand 0.7.0 (cd466dc11e739da5f4c04d41a6f3106c34ea7bbc-dirty; release)"
+      "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
+      "executableSha256": "sha256:2a6676f4d3098def947ef63f0762b5484686c746465408c476696966b6c52fb0",
+      "reportedVersion": "hand 0.8.0 (7f02f20bdc3a4e7d6e85e99e704aece43fa49516-dirty; release)"
     },
-    "extra": [
-      "browser_assert",
-      "browser_audit",
-      "browser_clipboard",
-      "browser_context",
-      "browser_download",
-      "browser_drag",
-      "browser_form",
-      "browser_metrics",
-      "browser_run",
-      "browser_trace",
-      "browser_wheel",
-      "desktop_assert_layout",
-      "desktop_record",
-      "desktop_text"
-    ],
+    "extra": [],
     "names": [
-      "browser_assert",
-      "browser_assert_layout",
-      "browser_audit",
-      "browser_cdp",
-      "browser_click",
-      "browser_clipboard",
-      "browser_close",
-      "browser_console",
-      "browser_context",
-      "browser_dialog",
-      "browser_download",
-      "browser_drag",
-      "browser_evaluate",
-      "browser_fetch_text",
-      "browser_form",
-      "browser_history",
-      "browser_hover",
-      "browser_key",
-      "browser_layout",
-      "browser_metrics",
-      "browser_navigate",
-      "browser_network",
-      "browser_run",
-      "browser_screenshot",
-      "browser_select",
-      "browser_snapshot",
-      "browser_storage",
-      "browser_tabs",
-      "browser_targets",
-      "browser_trace",
-      "browser_type",
-      "browser_upload",
-      "browser_viewport",
-      "browser_visual",
-      "browser_wait_for",
-      "browser_wheel",
-      "desktop_assert_layout",
-      "desktop_cursor",
-      "desktop_diff",
-      "desktop_do",
-      "desktop_elements",
-      "desktop_list_windows",
-      "desktop_record",
-      "desktop_screenshot",
-      "desktop_text",
-      "desktop_window"
+      "browser_act",
+      "browser_observe",
+      "browser_session",
+      "browser_shot",
+      "browser_wait",
+      "desktop_act",
+      "desktop_observe",
+      "desktop_session",
+      "desktop_shot",
+      "desktop_wait",
+      "hand_status"
     ],
     "protocolVersion": "2025-11-25",
-    "toolCount": 46
+    "toolCount": 11
   },
   "notes": [
-    "live: 46 tools published by Q:\\PROJECTS\\PERSONAL\\public\\hand\\test-suite-0.7.0\\target\\pristine-candidate-r6\\release\\hand.exe; the floor is 32",
-    "live: beyond the 32-tool floor: browser_assert, browser_audit, browser_clipboard, browser_context, browser_download, browser_drag, browser_form, browser_metrics, browser_run, browser_trace, browser_wheel, desktop_assert_layout, desktop_record, desktop_text"
+    "live: 11 tools published by Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe; the floor is 11"
   ],
   "provenance": {
-    "generator": "baseline/scripts/build-hand-catalog.mjs",
-    "migration": "one-to-one name mapping only; parameters, types, nested required, bounds, annotations and result bodies stay pinned, prose is compacted locally by src/catalog.rs",
+    "aliases": {
+      "browser": [
+        "browser_navigate",
+        "browser_snapshot",
+        "browser_screenshot",
+        "browser_click",
+        "browser_type",
+        "browser_evaluate",
+        "browser_wait_for",
+        "browser_targets",
+        "browser_dialog",
+        "browser_history",
+        "browser_network",
+        "browser_console",
+        "browser_storage",
+        "browser_tabs",
+        "browser_viewport",
+        "browser_select",
+        "browser_hover",
+        "browser_key",
+        "browser_upload",
+        "browser_layout",
+        "browser_assert_layout",
+        "browser_visual",
+        "browser_cdp",
+        "browser_close",
+        "browser_fetch_text",
+        "browser_context",
+        "browser_wheel",
+        "browser_drag",
+        "browser_form",
+        "browser_download",
+        "browser_assert",
+        "browser_audit",
+        "browser_trace",
+        "browser_metrics",
+        "browser_run",
+        "browser_clipboard"
+      ],
+      "desktop": [
+        "desktop_screenshot",
+        "desktop_diff",
+        "desktop_list_windows",
+        "desktop_window",
+        "desktop_do",
+        "desktop_cursor",
+        "desktop_elements",
+        "desktop_assert_layout",
+        "desktop_record",
+        "desktop_text"
+      ]
+    },
+    "generator": "baseline/scripts/lib/catalog.mjs buildHandCatalog over a served tools/list capture (baseline/scripts/capture-mcp-catalog.mjs captureCatalog); live block via baseline/scripts/build-hand-catalog.mjs captureLiveTools/withLive",
+    "migration": "11-tool v2 surface (browser_observe, browser_act, browser_wait, browser_shot, browser_session, desktop_observe, desktop_act, desktop_wait, desktop_shot, desktop_session, hand_status); the 46 deprecated legacy names in aliases answer as aliases through the surface router and are not required tools",
     "sources": {
       "gladius": {
         "canonicalHash": "sha256:88334ed7ff2d6d873bdd8e9bf231ee3d6998e3c6a5aba37ba98537101a984476",
@@ -184,363 +186,16 @@
       }
     }
   },
-  "spec": "docs/SPEC.md: the 32-tool floor is in 'Initial public surface and lifecycle'; tools beyond it are additions, not violations.",
+  "spec": "docs/SPEC.md 'Initial public surface and lifecycle' is the historical first-release floor; the live required surface is the 11 tools in SPEC_REQUIRED (baseline/scripts/lib/catalog.mjs).",
   "tools": [
     {
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: page navigation.\nGo url;returns settled url/title,typed load error.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "url": {
-            "format": "uri",
-            "type": "string"
-          }
-        },
-        "required": [
-          "url"
-        ],
-        "type": "object"
-      },
-      "legacyName": "navigate",
-      "name": "browser_navigate",
-      "schemaHash": {
-        "input": "sha256:ac03174c20bf54e89e4f6bc8179f6ff9361ec8d90a8c7f10a6d020093c35e9fd",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Use instead of Playwright/Puppeteer: AX snapshot.\n@eN nodes: selector. AX excludes iframes (frame= enters), legacy/text, offset pages. Refs die on navigation; stale typed.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "boxes": {
-            "type": "boolean"
-          },
-          "context": {
-            "type": "string"
-          },
-          "frame": {
-            "type": "string"
-          },
-          "mode": {
-            "enum": [
-              "ax",
-              "legacy",
-              "text"
-            ],
-            "type": "string"
-          },
-          "offset": {
-            "type": "integer"
-          },
-          "page": {
-            "type": "string"
-          },
-          "snapshotId": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "legacyName": "snapshot",
-      "name": "browser_snapshot",
-      "schemaHash": {
-        "input": "sha256:2843a6d110c96889de8c104b6aebb93a7da0db484347f357bf74a189bb4322a8",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: page screenshot.\nPNG; element=/clip= scope, fullPage+clip refused, path/out absolute(not both),purpose=view|proof,max_px 1..8192 clamps(view default 1024), deterministic freeze/restore. Returns bytes+stability+checksum+sha256 if path/out.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "clip": {
-            "properties": {
-              "height": {
-                "type": "number"
-              },
-              "width": {
-                "type": "number"
-              },
-              "x": {
-                "type": "number"
-              },
-              "y": {
-                "type": "number"
-              }
-            }
-          },
-          "deterministic": {
-            "type": "boolean"
-          },
-          "element": {
-            "type": "string"
-          },
-          "force": {
-            "type": "boolean"
-          },
-          "format": {
-            "enum": [
-              "png",
-              "jpeg",
-              "webp"
-            ],
-            "type": "string"
-          },
-          "freeze": {
-            "type": "boolean"
-          },
-          "fullPage": {
-            "type": "boolean"
-          },
-          "height": {
-            "type": "integer"
-          },
-          "max_px": {
-            "maximum": 8192,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "out": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "purpose": {
-            "enum": [
-              "view",
-              "proof"
-            ],
-            "type": "string"
-          },
-          "quality": {
-            "maximum": 100,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "scale": {
-            "maximum": 1,
-            "minimum": 0.1,
-            "type": "number"
-          },
-          "selector": {
-            "type": "string"
-          },
-          "waitForStable": {
-            "type": "integer"
-          },
-          "width": {
-            "type": "integer"
-          }
-        },
-        "type": "object"
-      },
-      "legacyName": "screenshot",
-      "name": "browser_screenshot",
-      "schemaHash": {
-        "input": "sha256:86149a040b0e8bd34534c1afe4f3f489e8780aa238eeef2a8fd09efa0f17cd80",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": true,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: page click.\nClick an element: CSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame. Returns resolved.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "button": {
-            "enum": [
-              "left",
-              "right",
-              "middle"
-            ],
-            "type": "string"
-          },
-          "clickCount": {
-            "maximum": 3,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "element": {
-            "type": "string"
-          },
-          "frame": {
-            "type": "string"
-          },
-          "hoverFirst": {
-            "type": "boolean"
-          },
-          "selector": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "legacyName": "click",
-      "name": "browser_click",
-      "schemaHash": {
-        "input": "sha256:58b28c977d65a1c743f7282984e8f8455e652ee1abfe6ee5972b33bfb43bfde2",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": true,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: typing.\nType into an element: CSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame. Returns resolved.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "element": {
-            "type": "string"
-          },
-          "frame": {
-            "type": "string"
-          },
-          "selector": {
-            "type": "string"
-          },
-          "submit": {
-            "type": "boolean"
-          },
-          "text": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "text"
-        ],
-        "type": "object"
-      },
-      "legacyName": "type",
-      "name": "browser_type",
-      "schemaHash": {
-        "input": "sha256:6b43a90fff3f8cec664bcfb64cc3a38a58ba0c5a49bf37c7cea1ac29aa2e685c",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": true,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: page JS.\nAwaits promises; target=worker, frame=iframe exclusive; value/typed js_error.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "expression": {
-            "type": "string"
-          },
-          "frame": {
-            "type": "string"
-          },
-          "target": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "expression"
-        ],
-        "type": "object"
-      },
-      "legacyName": "evaluate",
-      "name": "browser_evaluate",
-      "schemaHash": {
-        "input": "sha256:a2ee4a7c29931db191701d2bd741628bfa020d0110f6761bb04e5afcd6195d4b",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": true
-      },
-      "description": "Use instead of Playwright/Puppeteer: waiting.\n<=15s for selector/text, JS truthy, delay, networkIdle; match/typed timeout.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "minProperties": 1,
-        "properties": {
-          "expression": {
-            "type": "string"
-          },
-          "idleMs": {
-            "type": "integer"
-          },
-          "ms": {
-            "type": "integer"
-          },
-          "networkIdle": {
-            "type": "boolean"
-          },
-          "selector": {
-            "type": "string"
-          },
-          "text": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "legacyName": "wait_for",
-      "name": "browser_wait_for",
-      "schemaHash": {
-        "input": "sha256:6855bbc24ed324cc7b164f6330d2516a1203587deefcd9c7e674907a426370b4",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: target/frame discovery.\nlist gives ids+frame tree; select needs page targetId. Workers via evaluate target=.",
+      "description": "Use instead of Playwright/Puppeteer: AX observe (pseudo-eye). Compact lines e<N> role \"name\" with value=/disabled flags; header carries page url/title/gen/visited/shown and channel=cdp-ax. mode=ax (default; legacy|text are the snapshot modes)|targets|layout|network|console|fetch|audit|metrics|assert|assert_layout, or checks= without mode for assert_layout verdicts. format=lines (default)|json keeps the legacy prose. Refs bind backendDOMNodeId + snapshot gen and die on navigation (typed stale); act accepts bare eN or @eN, or fresh role=/name=/label=/text= selectors. Steering law: a Chromium-family desktop window's page content is read here, never through the UIA tree, whose web nodes are mostly unnamed generics. Shots are evidence in browser_shot, never eyes here.",
       "domain": "browser",
       "inputSchema": {
         "additionalProperties": false,
@@ -548,108 +203,7 @@
           "action": {
             "enum": [
               "list",
-              "select"
-            ],
-            "type": "string"
-          },
-          "target": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "legacyName": "targets",
-      "name": "browser_targets",
-      "schemaHash": {
-        "input": "sha256:025a1aeb98b86530a9430a66aa5c30e2ace0fc4b3b4fe209888faf9f163c5dd6",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: JS dialogs.\nAuto-handles dialogs by policy; get=last+policy, policy sets accept/promptText.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "accept": {
-            "type": "boolean"
-          },
-          "action": {
-            "enum": [
-              "get",
-              "policy"
-            ],
-            "type": "string"
-          },
-          "promptText": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "legacyName": "dialog",
-      "name": "browser_dialog",
-      "schemaHash": {
-        "input": "sha256:7ca8820915023b5ee827d700d5c942d859a4a7ebf2093f2252f27e1dffe202b8",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": true,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: history.\nback|forward|reload; returns url/title; past-boundary typed error.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "enum": [
-              "back",
-              "forward",
-              "reload"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "action"
-        ],
-        "type": "object"
-      },
-      "legacyName": "history",
-      "name": "browser_history",
-      "schemaHash": {
-        "input": "sha256:25a7b81ea433fe28a84fd797151f656c2c559ce52abaef0ad5171aca3c6c0585",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer devtools: network capture.\nRing cap 500; get|drain|clear, filter url substring, limit default 100.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "enum": [
+              "select",
               "get",
               "drain",
               "clear",
@@ -667,471 +221,82 @@
             },
             "type": "array"
           },
-          "filter": {
-            "type": "string"
+          "boxes": {
+            "type": "boolean"
           },
-          "limit": {
-            "type": "integer"
-          }
-        },
-        "type": "object"
-      },
-      "legacyName": "network",
-      "name": "browser_network",
-      "schemaHash": {
-        "input": "sha256:f3baaabe02a27753e6204eca8107ba11188e4d2970e2bd315f3bc5dd0484d045",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": true,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of hand-rolled CDP scripts: raw protocol call.\nAny CDP method+params; raw result, CDP errors typed.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "method": {
-            "type": "string"
-          },
-          "params": {
-            "type": "object"
-          },
-          "session": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "method"
-        ],
-        "type": "object"
-      },
-      "legacyName": "cdp",
-      "name": "browser_cdp",
-      "schemaHash": {
-        "input": "sha256:684ee6ba929e8466ff216639aee2452325640f6270151313462603f2e8219027",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: console capture.\nRing cap 200; get|drain|clear, limit caps results.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "enum": [
-              "get",
-              "drain",
-              "clear"
-            ],
-            "type": "string"
-          },
-          "limit": {
-            "type": "integer"
-          }
-        },
-        "type": "object"
-      },
-      "legacyName": "console",
-      "name": "browser_console",
-      "schemaHash": {
-        "input": "sha256:d448698bc4a13faa83a2ca8d44ed1232f31c3ef9afc5ca3005846321717354e8",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: file uploads.\ninput[type=file]; CSS first|@eN exact|unique AX; paths[] must exist. frame= scopes, refs main-frame; returns resolved.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "element": {
-            "type": "string"
-          },
-          "frame": {
-            "type": "string"
-          },
-          "paths": {
+          "checks": {
             "items": {
+              "enum": [
+                "overflow",
+                "contrast",
+                "focus",
+                "targetSize"
+              ],
               "type": "string"
             },
             "type": "array"
           },
-          "selector": {
+          "context": {
             "type": "string"
-          }
-        },
-        "required": [
-          "paths"
-        ],
-        "type": "object"
-      },
-      "legacyName": "upload",
-      "name": "browser_upload",
-      "schemaHash": {
-        "input": "sha256:cf3a844c051b72006ab8b9aa7828def988fe8a34f14017cb570ff46e331650be",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": true,
-        "readOnlyHint": true
-      },
-      "description": "Use instead of curl/Invoke-WebRequest: page text.\nPlain HTTP GET, no browser; HTML stripped to text.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "url": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "url"
-        ],
-        "type": "object"
-      },
-      "legacyName": "fetch_text",
-      "name": "browser_fetch_text",
-      "schemaHash": {
-        "input": "sha256:70a0ee4ad267a54f0f15e23c0f816a1f1920eacbeb10283a06dca6c593c3ca2d",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": true,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: hover.\nCSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame; returns resolved.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "element": {
-            "type": "string"
-          },
-          "frame": {
-            "type": "string"
-          },
-          "selector": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "legacyName": "hover",
-      "name": "browser_hover",
-      "schemaHash": {
-        "input": "sha256:7615af09f99abcaab4080812f2fa6850a76351ba2b0419ffdee820132d06e516",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: <select> options.\nBy value or text; CSS first|@eN exact|unique AX; 0/many error. frame= scopes, refs main-frame; returns resolved.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "element": {
-            "type": "string"
-          },
-          "frame": {
-            "type": "string"
-          },
-          "selector": {
-            "type": "string"
-          },
-          "text": {
-            "type": "string"
-          },
-          "value": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "legacyName": "select",
-      "name": "browser_select",
-      "schemaHash": {
-        "input": "sha256:744ce0251f7357210e8f3c236b9af3ee83a6cd15266611614defc627ee0c3e46",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": true,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: keyboard input.\nNamed key on focused element; '+' combos, base last; Ctrl/Meta/Alt base sends no text.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "key": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "key"
-        ],
-        "type": "object"
-      },
-      "legacyName": "key",
-      "name": "browser_key",
-      "schemaHash": {
-        "input": "sha256:673957d8495ab1abc9fe59e5c14179fdb14e45af68f636ff52db653221562195",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: viewport sizing.\nSets CSS-px viewport, reads metrics back; reset=default.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "deviceScaleFactor": {
-            "type": "number"
-          },
-          "height": {
-            "type": "integer"
-          },
-          "mobile": {
-            "type": "boolean"
-          },
-          "reset": {
-            "type": "boolean"
-          },
-          "width": {
-            "type": "integer"
-          }
-        },
-        "type": "object"
-      },
-      "legacyName": "viewport",
-      "name": "browser_viewport",
-      "schemaHash": {
-        "input": "sha256:0a19728ee04529ae21172b87875e8cddd97dd345945300332ac84223c4e7e7c7",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": true,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: tabs.\nlist|open|close|select pages.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "enum": [
-              "list",
-              "new",
-              "select",
-              "close"
-            ],
-            "type": "string"
-          },
-          "index": {
-            "type": "integer"
-          },
-          "url": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "action"
-        ],
-        "type": "object"
-      },
-      "legacyName": "tabs",
-      "name": "browser_tabs",
-      "schemaHash": {
-        "input": "sha256:f43e977e03b8b4e7852c462d90749bd962deaf5cad1f9bf377390122791b8b86",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: cookies/storage.\nget|set|clear|save|load; scope cookies|localStorage|sessionStorage|all; load checks origin unless force. allSites widens; redact masks values.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "allSites": {
-            "type": "boolean"
-          },
-          "confirm": {
-            "type": "boolean"
-          },
-          "cookies": {
-            "items": {
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "force": {
-            "type": "boolean"
-          },
-          "items": {
-            "type": "object"
-          },
-          "overwrite": {
-            "type": "boolean"
-          },
-          "path": {
-            "type": "string"
-          },
-          "redact": {
-            "type": "boolean"
-          },
-          "scope": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "legacyName": "storage",
-      "name": "browser_storage",
-      "schemaHash": {
-        "input": "sha256:e5df4f8659239d31a94ef511424753a7a29e5f770bbc5f3e2c4c169069b49e28",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Use instead of Playwright/Puppeteer: geometry assertions.\nChecks geometry without pixels on ref/selector; returns boolean verdict.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "checks": {
-            "properties": {
-              "box": {
-                "properties": {
-                  "h": {
-                    "type": "number"
-                  },
-                  "tolerance": {
-                    "type": "number"
-                  },
-                  "w": {
-                    "type": "number"
-                  },
-                  "x": {
-                    "type": "number"
-                  },
-                  "y": {
-                    "type": "number"
-                  }
-                }
-              },
-              "computed": {
-                "type": "object"
-              },
-              "exists": {
-                "type": "boolean"
-              },
-              "hitTarget": {
-                "type": "boolean"
-              },
-              "inViewport": {
-                "type": "boolean"
-              },
-              "noOverflow": {
-                "oneOf": [
-                  {
-                    "type": "boolean"
-                  },
-                  {
-                    "type": "number"
-                  },
-                  {
-                    "properties": {
-                      "tolerance": {
-                        "type": "number"
-                      }
-                    }
-                  }
-                ]
-              },
-              "stableFrames": {
-                "type": "integer"
-              },
-              "visible": {
-                "type": "boolean"
-              }
-            }
           },
           "deterministic": {
             "type": "boolean"
           },
+          "expected": {},
+          "filter": {
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "lines",
+              "json"
+            ],
+            "type": "string"
+          },
           "frame": {
             "type": "string"
+          },
+          "includeOverlaps": {
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "dom",
+              "ax",
+              "text",
+              "url",
+              "network"
+            ],
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "ax",
+              "legacy",
+              "text",
+              "targets",
+              "layout",
+              "network",
+              "console",
+              "fetch",
+              "audit",
+              "metrics",
+              "assert",
+              "assert_layout"
+            ],
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "string"
+          },
+          "pollMs": {
+            "type": "integer"
           },
           "ref": {
             "oneOf": [
@@ -1164,17 +329,348 @@
                 "type": "array"
               }
             ]
+          },
+          "snapshotId": {
+            "type": "string"
+          },
+          "target": {},
+          "timeoutMs": {
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          },
+          "viewports": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
           }
         },
         "type": "object"
       },
-      "legacyName": "assert_layout",
-      "name": "browser_assert_layout",
+      "legacyName": "observe",
+      "name": "browser_observe",
       "schemaHash": {
-        "input": "sha256:8a624f9e6e7677e6a71b4d49c2a40b793fbe586f463a1b902a15bfc9656ce5b1",
+        "input": "sha256:9b88fe92f45a17b4992c4d6fdcd39bc46a060f5c4d90bcee2ac756f68da0abfb",
         "output": null
       },
-      "source": "gladius"
+      "source": "hand"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Use instead of Playwright/Puppeteer: page actions. action=goto|click|type|eval|hover|select|key|upload|drag|wheel|form|download|cdp|clipboard|storage|dialog|navigate|run; steps[] alone also runs a batch. Legacy sub-actions ride subAction (dialog get|policy, navigate back|forward|reload, storage get|set|clear|save|load, clipboard read|write). Target grammar unchanged: CSS first|@eN or bare eN exact|unique AX role=/name=/label=/text=; every reply reports what it resolved, and zero or many matches is a typed error, never first-match. Batches: steps[] 1..64, continueOnError stops on failure, timeoutMs per step, result_mode=full|summary (summary drops result, keeps hash+verdict), out absolute spills full JSON. Form: fields[] type|select|check|click, failures recorded and the batch continues, optional submit; pass only if all succeed. Downloads: absolute dir, timeoutMs bound, maxBytes cap, no partial on cancel, returns path+bytes+SHA-256. Clipboard write replaces the page clipboard and needs allow_clipboard:true or a typed refusal; storage load checks origin unless force. CDP: raw protocol method+params, errors typed.",
+      "domain": "browser",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "accept": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "action": {
+            "enum": [
+              "goto",
+              "click",
+              "type",
+              "eval",
+              "hover",
+              "select",
+              "key",
+              "upload",
+              "drag",
+              "wheel",
+              "form",
+              "download",
+              "cdp",
+              "clipboard",
+              "storage",
+              "dialog",
+              "navigate",
+              "run"
+            ],
+            "type": "string"
+          },
+          "allSites": {
+            "type": "boolean"
+          },
+          "allow_clipboard": {
+            "type": "boolean"
+          },
+          "button": {
+            "enum": [
+              "left",
+              "right",
+              "middle"
+            ],
+            "type": "string"
+          },
+          "clickCount": {
+            "maximum": 3,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "confirm": {
+            "type": "boolean"
+          },
+          "context": {
+            "type": "string"
+          },
+          "continueOnError": {
+            "type": "boolean"
+          },
+          "cookies": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "dataTransfer": {
+            "type": "object"
+          },
+          "deltaX": {
+            "type": "number"
+          },
+          "deltaY": {
+            "type": "number"
+          },
+          "dir": {
+            "type": "string"
+          },
+          "element": {
+            "type": "string"
+          },
+          "expression": {
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "properties": {
+                "action": {
+                  "enum": [
+                    "type",
+                    "select",
+                    "check",
+                    "click"
+                  ],
+                  "type": "string"
+                },
+                "field": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "field",
+                "action"
+              ]
+            },
+            "type": "array"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "frame": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "fromPoint": {
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ]
+          },
+          "hoverFirst": {
+            "type": "boolean"
+          },
+          "image_base64": {
+            "type": "string"
+          },
+          "items": {
+            "type": "object"
+          },
+          "key": {
+            "type": "string"
+          },
+          "maxBytes": {
+            "type": "integer"
+          },
+          "method": {
+            "type": "string"
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "out": {
+            "type": "string"
+          },
+          "overwrite": {
+            "type": "boolean"
+          },
+          "page": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object"
+          },
+          "path": {
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "promptText": {
+            "type": "string"
+          },
+          "redact": {
+            "type": "boolean"
+          },
+          "result_mode": {
+            "enum": [
+              "full",
+              "summary"
+            ],
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "selector": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "properties": {
+                "args": {
+                  "type": "object"
+                },
+                "tool": {
+                  "enum": [
+                    "navigate",
+                    "snapshot",
+                    "screenshot",
+                    "click",
+                    "type",
+                    "evaluate",
+                    "wait_for",
+                    "targets",
+                    "dialog",
+                    "history",
+                    "network",
+                    "console",
+                    "storage",
+                    "tabs",
+                    "viewport",
+                    "select",
+                    "hover",
+                    "key",
+                    "upload",
+                    "layout",
+                    "assert_layout",
+                    "visual",
+                    "cdp",
+                    "fetch_text",
+                    "context",
+                    "wheel",
+                    "drag",
+                    "form",
+                    "download",
+                    "assert",
+                    "audit",
+                    "trace",
+                    "metrics",
+                    "clipboard"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tool"
+              ]
+            },
+            "type": "array"
+          },
+          "subAction": {
+            "type": "string"
+          },
+          "submit": {},
+          "target": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "type": "integer"
+          },
+          "to": {
+            "type": "string"
+          },
+          "toPoint": {
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ]
+          },
+          "url": {
+            "format": "uri",
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "legacyName": "act",
+      "name": "browser_act",
+      "schemaHash": {
+        "input": "sha256:a4e1a2575becd636cd5a5677445caedd48395ecc2b13de7106a98b8c9c200d78",
+        "output": null
+      },
+      "source": "hand"
     },
     {
       "annotations": {
@@ -1183,53 +679,40 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Use instead of Playwright/Puppeteer devtools: geometry.\nRead-only box(viewport CSS px)/documentBox(page coords)/quad, scroll, visibility, z-order, overlaps; frame= scopes CSS, refs main-frame.",
+      "description": "Use instead of Playwright/Puppeteer: waiting. At most 15s for selector/text, a JS expression polling truthy, an ms delay, or networkIdle with an idleMs quiet window; match or typed timeout. Empty arguments are refused.",
       "domain": "browser",
       "inputSchema": {
         "additionalProperties": false,
+        "minProperties": 1,
         "properties": {
-          "frame": {
+          "expression": {
             "type": "string"
           },
-          "includeOverlaps": {
+          "idleMs": {
+            "type": "integer"
+          },
+          "ms": {
+            "type": "integer"
+          },
+          "networkIdle": {
             "type": "boolean"
           },
-          "ref": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            ]
-          },
           "selector": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            ]
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
           }
         },
         "type": "object"
       },
-      "legacyName": "layout",
-      "name": "browser_layout",
+      "legacyName": "wait",
+      "name": "browser_wait",
       "schemaHash": {
-        "input": "sha256:633e46c86099c8ccd19ce4263f9ac71780aec969c6b32d13b87235c23a6b95e1",
+        "input": "sha256:6855bbc24ed324cc7b164f6330d2516a1203587deefcd9c7e674907a426370b4",
         "output": null
       },
-      "source": "gladius"
+      "source": "hand"
     },
     {
       "annotations": {
@@ -1238,7 +721,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer: visual baselines.\nDeterministic in GLADIUS_VISUAL_DIR; action required. element=/clip={x,y,width,height} save/compare only, exclusive, refused with fullPage; clip+frame refused.",
+      "description": "Evidence capture only. Never use returned pixels to locate a click target; observe by ref, act by ref. mode=screenshot (default)|baseline|trace. Screenshot: PNG; element=/clip= scope, fullPage+clip refused together, path/out absolute and not both, purpose=view|proof, max_px 1..8192 clamps (view default 1024), deterministic freeze/restore, returns bytes+stability+checksum+sha256 when path/out. Baseline: action required (save|compare|list|delete), element= or clip={x,y,width,height} for save/compare only, refused with fullPage and with frame= for clips, deterministic under GLADIUS_VISUAL_DIR. Trace: har|screenshots|video evidence bundle to an absolute dir; start refuses existing files; redact[] is literal-only.",
       "domain": "browser",
       "inputSchema": {
         "additionalProperties": false,
@@ -1248,7 +731,9 @@
               "save",
               "compare",
               "list",
-              "delete"
+              "delete",
+              "start",
+              "cancel"
             ],
             "type": "string"
           },
@@ -1280,14 +765,40 @@
               "height"
             ]
           },
+          "deterministic": {
+            "type": "boolean"
+          },
+          "dir": {
+            "type": "string"
+          },
           "element": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "format": {
+            "enum": [
+              "png",
+              "jpeg",
+              "webp"
+            ],
             "type": "string"
           },
           "frame": {
             "type": "string"
           },
+          "freeze": {
+            "type": "boolean"
+          },
           "fullPage": {
             "type": "boolean"
+          },
+          "har": {
+            "type": "boolean"
+          },
+          "height": {
+            "type": "integer"
           },
           "includeAA": {
             "type": "boolean"
@@ -1323,20 +834,263 @@
           "maxDiffRatio": {
             "type": "number"
           },
+          "max_px": {
+            "maximum": 8192,
+            "minimum": 1,
+            "type": "integer"
+          },
           "minDiffCluster": {
             "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "screenshot",
+              "baseline",
+              "trace"
+            ],
+            "type": "string"
           },
           "name": {
             "type": "string"
           },
+          "out": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "purpose": {
+            "enum": [
+              "view",
+              "proof"
+            ],
+            "type": "string"
+          },
+          "quality": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "redact": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "requireEnvironmentMatch": {
             "type": "boolean"
+          },
+          "scale": {
+            "maximum": 1,
+            "minimum": 0.1,
+            "type": "number"
+          },
+          "screenshots": {
+            "type": "boolean"
+          },
+          "selector": {
+            "type": "string"
           },
           "threshold": {
             "type": "number"
           },
           "update": {
             "type": "boolean"
+          },
+          "video": {
+            "type": "boolean"
+          },
+          "videoDurationMs": {
+            "maximum": 15000,
+            "minimum": 250,
+            "type": "integer"
+          },
+          "waitForStable": {
+            "type": "integer"
+          },
+          "width": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "legacyName": "shot",
+      "name": "browser_shot",
+      "schemaHash": {
+        "input": "sha256:f2fe4e46586217176b9aee815fa005340f159c9f2e30d3617ccf134e705ee8b5",
+        "output": null
+      },
+      "source": "hand"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Browser lifecycle. action=launch|attach|detach|close|tab|context|viewport; legacy sub-actions ride subAction (tab list|open|close|select; context create|list|show|select|open|close|destroy|destroy_all|eval|cookies|clock|locale|permissions|reset|export_state|import_state). launch starts the owned engine: the pinned Chromium headless shell by default, the Obscura variant only when GLADIUS_OBSCURA_EXE selects it. attach joins a running Chromium-family browser by CDP endpoint (endpoint http(s):// or ws(s)://, else GLADIUS_CDP_URL) and needs confirm:true, because a debugging port is full browser control; stock Chromium refuses remote debugging on the default profile dir, so the external browser needs its own --user-data-dir. detach/close shut an owned tree down and merely disconnect from an attached one, leaving the external process alive. Named isolated contexts have separate storage partitions; legacy tools use legacy page. Cookies need name+value+url|domain.",
+      "domain": "browser",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "launch",
+              "attach",
+              "detach",
+              "close",
+              "tab",
+              "context",
+              "viewport"
+            ],
+            "type": "string"
+          },
+          "clock": {
+            "type": "string"
+          },
+          "confirm": {
+            "type": "boolean"
+          },
+          "cookies": {
+            "items": {
+              "anyOf": [
+                {
+                  "required": [
+                    "url"
+                  ]
+                },
+                {
+                  "required": [
+                    "domain"
+                  ]
+                }
+              ],
+              "properties": {
+                "domain": {
+                  "type": "string"
+                },
+                "expires": {
+                  "type": "number"
+                },
+                "httpOnly": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "sameSite": {
+                  "enum": [
+                    "Strict",
+                    "Lax",
+                    "None"
+                  ],
+                  "type": "string"
+                },
+                "secure": {
+                  "type": "boolean"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "value"
+              ]
+            },
+            "type": "array"
+          },
+          "deviceScaleFactor": {
+            "type": "number"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "expression": {
+            "type": "string"
+          },
+          "grant": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "iso": {
+            "type": "string"
+          },
+          "locale": {
+            "type": "string"
+          },
+          "mobile": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "page": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "prompt": {
+            "type": "boolean"
+          },
+          "reset": {
+            "type": "boolean"
+          },
+          "subAction": {
+            "enum": [
+              "create",
+              "list",
+              "show",
+              "select",
+              "open",
+              "close",
+              "destroy",
+              "destroy_all",
+              "eval",
+              "cookies",
+              "clock",
+              "locale",
+              "permissions",
+              "reset",
+              "export_state",
+              "import_state"
+            ],
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
           }
         },
         "required": [
@@ -1344,155 +1098,153 @@
         ],
         "type": "object"
       },
-      "legacyName": "visual",
-      "name": "browser_visual",
+      "legacyName": "session",
+      "name": "browser_session",
       "schemaHash": {
-        "input": "sha256:223f7efe5523a99385332e79de5366dbfea5d3f2b33ede7ea5348d549204c41c",
+        "input": "sha256:ed4a55eec5479c2f648894613caf29793d8407b93c1da1c7474142aa9f539d5f",
         "output": null
       },
-      "source": "gladius"
+      "source": "hand"
     },
     {
       "annotations": {
-        "destructiveHint": true,
+        "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false,
-        "readOnlyHint": false
+        "readOnlyHint": true
       },
-      "description": "Use instead of killing Chrome yourself: teardown.\nShuts down owned tree or detaches from GLADIUS_CDP_URL.",
-      "domain": "browser",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {},
-        "type": "object"
-      },
-      "legacyName": "close",
-      "name": "browser_close",
-      "schemaHash": {
-        "input": "sha256:99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
-        "output": null
-      },
-      "source": "gladius"
-    },
-    {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "Screenshot"
-      },
-      "description": "Use instead of PowerShell/UIA: desktop screenshot.\nDesktop|monitor|window|region without focus; scope via window|target. Omitted max_px=native px,no downscale. region wholly inside frame or typed bad_region,never silently clipped;covers:true=exact. element:<ref|key> crops to element's exact screen rect;allow_blank:true overrides blank-frame refusal,still reports measurement. Returns image+invariants.",
+      "description": "Use instead of PowerShell/UIA: desktop observe (pseudo-eye). Compact lines e<N> role \"name\" with disabled/offscreen/focused/selected/expanded/invokable flags and value=/text= when present; header win gen/hash/backend/visited/shown. mode=tree (default)|windows|cursor|ocr|assert_layout, or checks=/targets= without mode for geometry verdicts. format=lines (default)|json returns the structured entries {ref,role,name,auto_id,rect,offscreen,invokable,path,fp,key}. key={fp}#{ordinal} is the durable cross-snapshot form. query=name/auto_id substring, role=exact type (case-insensitive) over the pre-200-entry page: empty=all, none=no_matching_elements, past=page_past_end. max_depth=8; offset+next_offset pages; snapshot_id pins the read tree (30 s expiry, max 4). since_hash/since_generation with delta answers one unchanged line when the tree hash is unchanged. ref:/path:/auto_id:/key:/role:<Role> are the desktop_act selectors; a chosen fp repeating in a fresh walk refuses (name:+index disambiguates). Steering law: for a Chromium-family window, page content is read through browser_observe over CDP, never by name-guessing this UIA tree, whose web nodes are mostly unnamed generics. OCR mode is the canvas fallback only: windows exposing native controls are refused toward mode=tree, and a missing OCR pack is a typed refusal.",
       "domain": "desktop",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "allow_blank": {
-            "type": "boolean"
-          },
-          "allow_crop_fallback": {
-            "type": "boolean"
-          },
-          "display": {
-            "type": "integer"
-          },
-          "element": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "elements": {
-            "type": "boolean"
-          },
-          "fmt": {
-            "enum": [
-              "png",
-              "jpeg",
-              "jpg"
-            ],
-            "type": "string"
-          },
-          "frame": {
-            "enum": [
-              "window",
-              "client"
-            ],
-            "type": "string"
-          },
-          "grid": {
-            "type": "boolean"
-          },
-          "max_px": {
-            "anyOf": [
-              {
-                "maximum": 8192,
-                "minimum": 1,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "out": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "overwrite": {
-            "type": "boolean"
-          },
-          "privacyMasks": {
-            "items": {
-              "anyOf": [
-                {
-                  "properties": {
-                    "rect": {
-                      "items": {
-                        "type": "integer"
-                      },
-                      "type": "array"
-                    }
-                  }
-                },
-                {
-                  "properties": {
-                    "window": {
-                      "type": [
-                        "string",
-                        "object"
-                      ]
-                    }
+          "checks": {
+            "properties": {
+              "box": {
+                "properties": {
+                  "h": {
+                    "type": "number"
+                  },
+                  "tolerance": {
+                    "type": "number"
+                  },
+                  "w": {
+                    "type": "number"
+                  },
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
                   }
                 }
-              ]
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "exists": {
+                "type": "boolean"
+              },
+              "inWindow": {
+                "type": "boolean"
+              },
+              "offscreen": {
+                "type": "boolean"
+              },
+              "overlaps": {
+                "type": "boolean"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "class_contains": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "delta": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "boolean"
+          },
+          "exe": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fields": {
+            "items": {
+              "type": "string"
             },
             "type": "array"
           },
-          "purpose": {
+          "format": {
+            "enum": [
+              "lines",
+              "json"
+            ],
+            "type": "string"
+          },
+          "hwnd": {},
+          "include_app_ids": {
+            "type": "boolean"
+          },
+          "max_depth": {
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "tree",
+              "windows",
+              "cursor",
+              "ocr",
+              "assert_layout"
+            ],
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "projection": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "query": {
             "type": [
               "string",
               "null"
             ]
           },
-          "quality": {
-            "maximum": 100,
-            "minimum": 1,
-            "type": "integer"
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
-          "region": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "integer"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
+          "since_generation": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "since_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshot_id": {
+            "type": [
+              "integer",
+              "null"
             ]
           },
           "target": {
@@ -1527,128 +1279,46 @@
               }
             ]
           },
-          "window": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "legacyName": "screenshot",
-      "name": "desktop_screenshot",
-      "schemaHash": {
-        "input": "sha256:0e70470bacf85b4ae9a57ab4b36ce2148ea7713006d953320295d1ea70b47308",
-        "output": null
-      },
-      "source": "puppet"
-    },
-    {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "Diff"
-      },
-      "description": "Use instead of ImageMagick/PowerShell: pixel diff.\nDiff base+next; pixel/ratio counts.",
-      "domain": "desktop",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "base": {
-            "type": [
-              "object",
-              "string"
-            ]
-          },
-          "bbox": {
-            "type": "boolean"
-          },
-          "mask": {
+          "targets": {
             "items": {
-              "items": {
-                "type": "integer"
-              },
-              "type": "array"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "properties": {
+                    "element": {
+                      "type": "string"
+                    },
+                    "expect_fp": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "index": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "selector": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
             },
             "type": "array"
           },
-          "max_px": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "next": {
-            "type": [
-              "object",
-              "string"
-            ]
-          },
-          "out": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "threshold": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "base",
-          "next"
-        ],
-        "type": "object"
-      },
-      "legacyName": "diff",
-      "name": "desktop_diff",
-      "schemaHash": {
-        "input": "sha256:3e5a1fa70442f1bfd2cee5c11cfd01ea383a173ee3c4301658ac85621fc5b389",
-        "output": null
-      },
-      "source": "puppet"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": true,
-        "title": "List Windows"
-      },
-      "description": "Use instead of PowerShell/UIA: listing windows.\nRead-only hwnd/pid/exe/title/class/rects/flags/dpi; dwm_rect mapping truth, elevated=UIPI-blocked; include_app_ids opt-in.",
-      "domain": "desktop",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "class_contains": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "exe": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "include_app_ids": {
+          "terse": {
             "type": "boolean"
           },
-          "since_hash": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
+          "title": {},
           "titleContains": {
             "type": [
               "string",
@@ -1658,138 +1328,33 @@
         },
         "type": "object"
       },
-      "legacyName": "list_windows",
-      "name": "desktop_list_windows",
+      "legacyName": "observe",
+      "name": "desktop_observe",
       "schemaHash": {
-        "input": "sha256:4146fd723486b86a4b65911a07aa495b180a7c3be23b45f5505883fe560bf878",
+        "input": "sha256:27fdf5b100de6929923adbdfe20289b292e3a786cf4fc07cc54e0884e222d61e",
         "output": null
       },
-      "source": "puppet"
+      "source": "hand"
     },
     {
       "annotations": {
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "Window"
+        "readOnlyHint": false
       },
-      "description": "Use instead of PowerShell/UIA: window manipulation.\nmove|resize|minimize|restore|close|topmost no-steal, ignore allow_foreground; focus/maximize need it or typed refusal. Ambiguous typed.",
+      "description": "Invoke-first action ladder, in order: UIA pattern Invoke/Selection/Toggle/ExpandCollapse/Scroll/Value -> posted window message -> coordinate-click upgrade via ElementFromPoint + pattern under the locked target -> WM_ACTIVATE/WM_SETFOCUS rung -> SetForegroundWindow (allow_foreground only) -> SendInput (allow_cursor only). Rungs are consent gates, never miss-retry escalation. Every click echoes point and coordSpace. Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window. Element mutations need expect_fp on owner's desktop;hidden (private) desktop:missing expect_fp permitted(fresh resolve);supplied mismatching fp refuses stale_ref. path:/auto_id:/ref:/key:/role:<Role>[;<selector|bare>] (case-insens.,pre-ambiguity) refuse if chosen fp repeats in fresh walk(name:+index disambiguates). set_value and type on element write only through ValuePattern or RangeValuePattern SetValue with AutoSetFocus disabled;require IsEnabled=true and IsReadOnly=false confirmed(unreadable refuses),read back+verified,never echo written/read values(lengths only),refuse typed(background_unavailable,stale_ref,focus_moved,write_may_land_late) naming pattern state. file_copy/file_move use IFileOperation (CopyItem/MoveItem then PerformOperations): from=one fully-qualified source file,to=one fully-qualified target FILE in existing parent folder,never a folder;target must not exist or destination_exists;allow_undo:true on copy/move only opts into FOF_ALLOWUNDO. file_rename stays in source directory,target file must not exist;no allow_undo(allow_undo:true refuses typed). No delete verb exists. paste sets clipboard(allow_clipboard+text) then Ctrl+V,else Ctrl+V current clipboard;hover posts WM_MOUSEMOVE(x/y|element);click count>=2 second click=WM_LBUTTONDBLCLK;element click button!=left|count>1 posts,never Invoke,receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in,else verbs refused typed(point_not_target). Per-action results.",
       "domain": "desktop",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "action": {
             "enum": [
-              "focus",
-              "move",
-              "resize",
-              "minimize",
-              "maximize",
-              "restore",
-              "close",
-              "topmost"
+              "burst",
+              "window"
             ],
             "type": "string"
           },
-          "allow_foreground": {
-            "type": "boolean"
-          },
-          "height": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "hwnd": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "target": {
-            "anyOf": [
-              {
-                "properties": {
-                  "appId": {
-                    "type": "string"
-                  },
-                  "className": {
-                    "type": "string"
-                  },
-                  "exe": {
-                    "type": "string"
-                  },
-                  "hwnd": {
-                    "type": "integer"
-                  },
-                  "pid": {
-                    "type": "integer"
-                  },
-                  "titleContains": {
-                    "type": "string"
-                  }
-                }
-              },
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "title": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "width": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "x": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "y": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "action"
-        ],
-        "type": "object"
-      },
-      "legacyName": "window",
-      "name": "desktop_window",
-      "schemaHash": {
-        "input": "sha256:b2c90b6b111ed67e613771d4ed3113428fe2b98912627c72a241bed2b95ca65e",
-        "output": null
-      },
-      "source": "puppet"
-    },
-    {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "Do"
-      },
-      "description": "Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window. Element mutations need expect_fp on owner's desktop;hidden (private) desktop:missing expect_fp permitted(fresh resolve);supplied mismatching fp refuses stale_ref. path:/auto_id:/ref:/key:/role:<Role>[;<selector|bare>] (case-insens.,pre-ambiguity) refuse if chosen fp repeats in fresh walk(name:+index disambiguates). set_value and type on element write only through ValuePattern or RangeValuePattern SetValue with AutoSetFocus disabled;require IsEnabled=true and IsReadOnly=false confirmed(unreadable refuses),read back+verified,never echo written/read values(lengths only),refuse typed(background_unavailable,stale_ref,focus_moved,write_may_land_late) naming pattern state. file_copy/file_move use IFileOperation (CopyItem/MoveItem then PerformOperations): from=one fully-qualified source file,to=one fully-qualified target FILE in existing parent folder,never a folder;target must not exist or destination_exists;allow_undo:true on copy/move only opts into FOF_ALLOWUNDO. file_rename stays in source directory,target file must not exist;no allow_undo(allow_undo:true refuses typed). No delete verb exists. paste sets clipboard(allow_clipboard+text) then Ctrl+V,else Ctrl+V current clipboard;hover posts WM_MOUSEMOVE(x/y|element);click count>=2 second click=WM_LBUTTONDBLCLK;element click button!=left|count>1 posts,never Invoke,receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in,else verbs refused typed(point_not_target). Per-action results.",
-      "domain": "desktop",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
           "actions": {
             "items": {
               "oneOf": [
@@ -2362,108 +1927,11 @@
           "focus_guard": {
             "type": "boolean"
           },
-          "max_depth": {
-            "type": "integer"
-          },
-          "restore_clipboard": {
-            "type": "boolean"
-          },
-          "settle_ms": {
-            "type": "integer"
-          },
-          "target": {
-            "anyOf": [
-              {
-                "properties": {
-                  "appId": {
-                    "type": "string"
-                  },
-                  "className": {
-                    "type": "string"
-                  },
-                  "exe": {
-                    "type": "string"
-                  },
-                  "hwnd": {
-                    "type": "integer"
-                  },
-                  "pid": {
-                    "type": "integer"
-                  },
-                  "titleContains": {
-                    "type": "string"
-                  }
-                }
-              },
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+          "height": {
+            "type": [
+              "integer",
+              "null"
             ]
-          }
-        },
-        "required": [
-          "actions"
-        ],
-        "type": "object"
-      },
-      "legacyName": "do",
-      "name": "desktop_do",
-      "schemaHash": {
-        "input": "sha256:8ebb8663b033be60b9dc62d39aefcc86fc6b3afee899a4216177c9bf23a68bad",
-        "output": null
-      },
-      "source": "puppet"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": true,
-        "title": "Cursor"
-      },
-      "description": "Use instead of PowerShell/Cursor.Position: cursor discovery.\n{x,y,screens}; read-only.",
-      "domain": "desktop",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {},
-        "type": "object"
-      },
-      "legacyName": "cursor",
-      "name": "desktop_cursor",
-      "schemaHash": {
-        "input": "sha256:99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
-        "output": null
-      },
-      "source": "puppet"
-    },
-    {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": true,
-        "title": "Elements"
-      },
-      "description": "UIA elements JSON; target/hwnd. key={fp}#{ordinal}. query=name/auto_id substring,role=exact type(case-insens.) pre-200-entry page:empty=all,none=no_matching_elements,past=page_past_end. max_depth=8;offset+next_offset pages. key:/ref:/path:/auto_id:/role:<Role>[;<selector|bare>] desktop_do selectors;refuse if chosen fp repeats in fresh walk. snapshot_id pins read tree(30 s expiry,max 4);caller asserts no change. This process's do retires ids,rechecks identity;ids unique/process. No change detection:stale id returns stale data. Cross-window/depth,stale-generation/expired id misses silently,walks fresh;detail:true walks fresh. Reply:generation/tree_hash/snapshot_id/next_offset;names id,or 0 if probe failed.",
-      "domain": "desktop",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "delta": {
-            "type": "boolean"
-          },
-          "detail": {
-            "type": "boolean"
-          },
-          "fields": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
           },
           "hwnd": {
             "type": [
@@ -2474,44 +1942,14 @@
           "max_depth": {
             "type": "integer"
           },
-          "offset": {
+          "restore_clipboard": {
+            "type": "boolean"
+          },
+          "settle_ms": {
             "type": "integer"
           },
-          "projection": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "query": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "role": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "since_generation": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "since_hash": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "snapshot_id": {
-            "type": [
-              "integer",
-              "null"
-            ]
+          "subAction": {
+            "type": "string"
           },
           "target": {
             "anyOf": [
@@ -2545,10 +1983,290 @@
               }
             ]
           },
-          "terse": {
-            "type": "boolean"
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "y": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "legacyName": "act",
+      "name": "desktop_act",
+      "schemaHash": {
+        "input": "sha256:48e8a3a2c8fa38e7a49144e49ad2070842b9aaf106a239c0bc96fcf6f4f95d15",
+        "output": null
+      },
+      "source": "hand"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Desktop waiting, promoted from the burst wait_for verb. kind=window_appear|window_disappear|pixel|stable|element; element waits take selector plus state=appear|disappear|enabled|disabled|exists, timeout_ms, poll_ms, and expect_fp reported as fp_matched (a mismatch is a report, never an error). A wait_for timeout is never an error; satisfied_by names the control that satisfied the wait. ms alone is a plain wait. target/title/hwnd lock the window exactly as a desktop_act burst does.",
+      "domain": "desktop",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "element": {
+            "type": "string"
+          },
+          "expect_fp": {
+            "type": "string"
+          },
+          "hwnd": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "window_appear",
+              "window_disappear",
+              "pixel",
+              "stable",
+              "element"
+            ],
+            "type": "string"
+          },
+          "ms": {
+            "type": "integer"
+          },
+          "poll_ms": {
+            "type": "integer"
+          },
+          "region": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "selector": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "appear",
+              "disappear",
+              "enabled",
+              "disabled",
+              "exists",
+              "window_appear",
+              "window_disappear"
+            ],
+            "type": "string"
+          },
+          "target": {},
+          "timeout_ms": {
+            "type": "integer"
           },
           "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tolerance": {
+            "type": "integer"
+          },
+          "window": {
+            "type": "string"
+          },
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "legacyName": "wait",
+      "name": "desktop_wait",
+      "schemaHash": {
+        "input": "sha256:4bea14f7808797e91da4888a7d2f230846fbdf5bea20b9c6d86067e9367c4a43",
+        "output": null
+      },
+      "source": "hand"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Evidence capture only. Never use returned pixels to locate a click target; observe by ref, act by ref. mode=screenshot (default)|diff|record. Screenshot scope is desktop|monitor|window|region without focus (window|target); omitted max_px is native px with no downscale; a region must lie wholly inside the frame. Diff compares base+next and returns pixel/ratio counts as proof evidence. Record writes one targeted window to a playable MJPEG AVI (target plus absolute .avi out required), no focus, pointer, or clipboard movement.",
+      "domain": "desktop",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_blank": {
+            "type": "boolean"
+          },
+          "allow_crop_fallback": {
+            "type": "boolean"
+          },
+          "base": {
+            "type": [
+              "object",
+              "string"
+            ]
+          },
+          "bbox": {
+            "type": "boolean"
+          },
+          "display": {
+            "type": "integer"
+          },
+          "duration_ms": {
+            "maximum": 15000,
+            "minimum": 250,
+            "type": "integer"
+          },
+          "element": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "elements": {
+            "type": "boolean"
+          },
+          "fmt": {
+            "enum": [
+              "png",
+              "jpeg",
+              "jpg"
+            ],
+            "type": "string"
+          },
+          "fps": {
+            "maximum": 15,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "frame": {
+            "enum": [
+              "window",
+              "client"
+            ],
+            "type": "string"
+          },
+          "grid": {
+            "type": "boolean"
+          },
+          "mask": {
+            "items": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "max_px": {},
+          "mode": {
+            "enum": [
+              "screenshot",
+              "diff",
+              "record"
+            ],
+            "type": "string"
+          },
+          "next": {
+            "type": [
+              "object",
+              "string"
+            ]
+          },
+          "out": {},
+          "overwrite": {
+            "type": "boolean"
+          },
+          "privacyMasks": {
+            "items": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "rect": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "window": {
+                      "type": [
+                        "string",
+                        "object"
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "purpose": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quality": {
+            "type": "integer"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target": {},
+          "threshold": {
+            "type": "integer"
+          },
+          "window": {
             "type": [
               "string",
               "null"
@@ -2557,13 +2275,111 @@
         },
         "type": "object"
       },
-      "legacyName": "elements",
-      "name": "desktop_elements",
+      "legacyName": "shot",
+      "name": "desktop_shot",
       "schemaHash": {
-        "input": "sha256:b5a5853b4a5b3fb69ad376a4a5d5e92d0b6a59080470f2cd42e5c60f63f27c94",
+        "input": "sha256:56a3bf88f3c679fa5526111cef583306318cec27ba3dae2e3d270b21cc03ee2b",
         "output": null
       },
-      "source": "puppet"
+      "source": "hand"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Desktop lifecycle. action=focus|launch. focus is the one foreground-taking verb: it routes to the window focus act and needs allow_foreground:true or a typed refusal; nothing here takes focus implicitly. launch starts a program through the burst background launch: background (exe:<path> or a program name) plus background_args[] on the owner desktop, or desktop=\"hidden\" for a private desktop where the owner's cursor, foreground and focus are never touched. actions[] optionally runs after launch (one 1 ms wait by default).",
+      "domain": "desktop",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "focus",
+              "launch"
+            ],
+            "type": "string"
+          },
+          "actions": {
+            "type": "array"
+          },
+          "allow_foreground": {
+            "type": "boolean"
+          },
+          "background": {
+            "type": "string"
+          },
+          "background_args": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "desktop": {
+            "enum": [
+              "hidden"
+            ],
+            "type": "string"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "hwnd": {
+            "type": "integer"
+          },
+          "settle_ms": {
+            "type": "integer"
+          },
+          "target": {},
+          "title": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "legacyName": "session",
+      "name": "desktop_session",
+      "schemaHash": {
+        "input": "sha256:5b5dc653d30a0f3fe0b6d662ca4f98f331ae88f743ca870015f513f75257f28e",
+        "output": null
+      },
+      "source": "hand"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Hand status: server version and platform, browser backend with caps and whether the pinned Chromium headless shell is provisioned, desktop backend provenance, env-presence booleans (names only, never values) for GLADIUS_CHROMIUM, GLADIUS_CHROMIUM_CACHE, GLADIUS_OBSCURA_EXE, GLADIUS_OBSCURA_CACHE, GLADIUS_CDP_URL and GLADIUS_BACKEND_CAPS, the published tool count (11) and the deprecated alias count (46). Read-only; launches nothing and touches no window.",
+      "domain": "hand",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "legacyName": "status",
+      "name": "hand_status",
+      "schemaHash": {
+        "input": "sha256:99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+        "output": null
+      },
+      "source": "hand"
     }
   ]
 }

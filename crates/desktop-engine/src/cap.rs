@@ -536,6 +536,16 @@ pub fn detector_verdict(img: &Img) -> Verdict {
         var += *c as f64 * d * d;
     }
     var /= nf;
+    if hi < BLANK_THRESHOLD {
+        return Verdict {
+            rejected: true,
+            reason: Some("all-black".to_string()),
+            mean: py_round_n(mean, 2),
+            var: py_round_n(var, 2),
+            black_ratio: 1.0,
+            max_channel: hi,
+        };
+    }
     let thumb = pillow_resample(img, 64, 64, ResF::Bicubic);
     let mut black = 0u32;
     for i in 0..64 * 64 {
@@ -543,25 +553,14 @@ pub fn detector_verdict(img: &Img) -> Verdict {
             black += 1;
         }
     }
-    let stats = Verdict {
+    Verdict {
         rejected: false,
         reason: None,
         mean: py_round_n(mean, 2),
         var: py_round_n(var, 2),
         black_ratio: py_round_n(black as f64 / 4096.0, 4),
         max_channel: hi,
-    };
-    if hi < BLANK_THRESHOLD {
-        return Verdict {
-            rejected: true,
-            reason: Some("all-black".to_string()),
-            mean: stats.mean,
-            var: stats.var,
-            black_ratio: stats.black_ratio,
-            max_channel: hi,
-        };
     }
-    stats
 }
 
 pub fn detector_json(v: &Verdict) -> Map<String, Value> {
@@ -924,6 +923,8 @@ pub fn encode_png(img: &Img) -> Result<Vec<u8>, String> {
     let mut enc = png::Encoder::new(&mut buf, img.w as u32, img.h as u32);
     enc.set_color(png::ColorType::Rgb);
     enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Fast);
+    enc.set_filter(png::Filter::Up);
     let mut w = enc.write_header().map_err(|e| format!("{e}"))?;
     w.write_image_data(&img.px).map_err(|e| format!("{e}"))?;
     drop(w);

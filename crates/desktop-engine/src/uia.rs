@@ -4,18 +4,22 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 use windows_sys::core::{GUID, HRESULT};
-use windows_sys::Win32::Foundation::{SysAllocStringLen, SysFreeString, HWND, RECT};
+use windows_sys::Win32::Foundation::{SysAllocStringLen, SysFreeString, HWND, POINT, RECT};
 use windows_sys::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
+use windows_sys::Win32::System::StationsAndDesktops::{
+    GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
+};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::{
     CUIAutomation, CUIAutomation8, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
     UIA_RangeValuePatternId, UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TextPatternId,
     UIA_TogglePatternId, UIA_ValuePatternId,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, IsChild, IsWindow,
-    GUITHREADINFO,
+    GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, IsChild,
+    IsWindow, GA_ROOT, GUITHREADINFO,
 };
 
 pub static WALK_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -39,7 +43,9 @@ const IDX_QI: usize = 0;
 const IDX_ADDREF: usize = 1;
 const IDX_RELEASE: usize = 2;
 const IDX_ELEMENT_FROM_HANDLE: usize = 6;
+const IDX_ELEMENT_FROM_POINT: usize = 7;
 const IDX_RAW_VIEW_WALKER: usize = 16;
+const IDX_PARENT: usize = 3;
 const IDX_FIRST_CHILD: usize = 4;
 const IDX_NEXT_SIBLING: usize = 6;
 const IDX_GET_PATTERN: usize = 16;
@@ -47,6 +53,7 @@ const IDX_CONTROL_TYPE: usize = 21;
 const IDX_NAME: usize = 23;
 const IDX_AUTOMATION_ID: usize = 29;
 const IDX_BOUNDING_RECT: usize = 43;
+const IDX_NATIVE_WINDOW_HANDLE: usize = 36;
 const IDX_PATTERN_FIRE: usize = 3;
 const IDX_VALUE_SET: usize = 3;
 const IDX_VALUE_CURRENT: usize = 4;
@@ -226,6 +233,145 @@ fn element_from_handle(auto: &Iface, hwnd: HWND) -> Result<Iface, HRESULT> {
         let mut out: *mut c_void = std::ptr::null_mut();
         let hr = f(auto.0, hwnd, &mut out);
         adopt_out(out, hr)
+    }
+}
+
+fn element_from_point(auto: &Iface, point: POINT) -> Result<Iface, HRESULT> {
+    unsafe {
+        type Efp = unsafe extern "system" fn(*mut c_void, POINT, *mut *mut c_void) -> HRESULT;
+        let f: Efp = auto.slot(IDX_ELEMENT_FROM_POINT);
+        let mut out: *mut c_void = std::ptr::null_mut();
+        let hr = f(auto.0, point, &mut out);
+        adopt_out(out, hr)
+    }
+}
+
+fn el_native_hwnd(el: &Iface) -> i64 {
+    unsafe {
+        type Gh = unsafe extern "system" fn(*mut c_void, *mut HWND) -> HRESULT;
+        let f: Gh = el.slot(IDX_NATIVE_WINDOW_HANDLE);
+        let mut h: HWND = std::ptr::null_mut();
+        if f(el.0, &mut h) != 0 {
+            0
+        } else {
+            h as usize as i64
+        }
+    }
+}
+
+fn el_root_hwnd(walker: &Iface, el: &Iface) -> i64 {
+    let mut cur = el.clone();
+    for _ in 0..128 {
+        let h = el_native_hwnd(&cur);
+        if h != 0 {
+            return unsafe { GetAncestor(h as HWND, GA_ROOT) as usize as i64 };
+        }
+        match walker_child(walker, IDX_PARENT, &cur) {
+            Ok(parent) => cur = parent,
+            Err(_) => return 0,
+        }
+    }
+    0
+}
+
+fn fire_invokable(el: &Iface) -> Option<&'static str> {
+    for (pattern_id, iid, via) in [
+        (UIA_InvokePatternId, &IID_INVOKE_PATTERN, "uia-invoke"),
+        (
+            UIA_SelectionItemPatternId,
+            &IID_SELECTIONITEM_PATTERN,
+            "uia-select",
+        ),
+        (UIA_TogglePatternId, &IID_TOGGLE_PATTERN, "uia-toggle"),
+    ] {
+        if let Ok(unk) = el_get_pattern(el, pattern_id) {
+            return match unsafe { unk.query(iid) } {
+                Ok(pat) if fire_pattern(&pat) == 0 => Some(via),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SnapOutcome {
+    Miss,
+    Mismatch(i64),
+    Fired(String),
+    Uncertain,
+}
+
+pub(crate) fn uia_snap_activate_from_point(sx: i64, sy: i64, expected_root: i64) -> SnapOutcome {
+    match crate::deadline::bound(
+        crate::deadline::Family::Uia,
+        "uia_snap_activate_from_point",
+        move || uia_snap_activate_inner(sx, sy, expected_root),
+    ) {
+        Ok(outcome) => outcome,
+        Err(_) => SnapOutcome::Uncertain,
+    }
+}
+
+fn current_desktop_name() -> Option<String> {
+    unsafe {
+        let hdesk = GetThreadDesktop(GetCurrentThreadId());
+        if hdesk.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 256];
+        let mut needed: u32 = 0;
+        let ok = GetUserObjectInformationW(
+            hdesk as *mut _,
+            UOI_NAME,
+            buf.as_mut_ptr() as *mut _,
+            (buf.len() * 2) as u32,
+            &mut needed,
+        );
+        if ok == 0 {
+            return None;
+        }
+        let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..n]))
+    }
+}
+
+fn uia_snap_activate_inner(sx: i64, sy: i64, expected_root: i64) -> SnapOutcome {
+    match (
+        crate::window_desktop_name(expected_root as HWND),
+        current_desktop_name(),
+    ) {
+        (Some(target), Some(current)) if target == current => {}
+        _ => return SnapOutcome::Miss,
+    }
+    if !(i32::MIN as i64..=i32::MAX as i64).contains(&sx)
+        || !(i32::MIN as i64..=i32::MAX as i64).contains(&sy)
+    {
+        return SnapOutcome::Miss;
+    }
+    let Ok(auto) = automation() else {
+        return SnapOutcome::Miss;
+    };
+    let point = POINT {
+        x: sx as i32,
+        y: sy as i32,
+    };
+    let Ok(el) = element_from_point(&auto, point) else {
+        return SnapOutcome::Miss;
+    };
+    let Ok(walker) = raw_view_walker(&auto) else {
+        return SnapOutcome::Miss;
+    };
+    let root = el_root_hwnd(&walker, &el);
+    if root == 0 {
+        return SnapOutcome::Miss;
+    }
+    if root != expected_root {
+        return SnapOutcome::Mismatch(root);
+    }
+    match fire_invokable(&el) {
+        Some(via) => SnapOutcome::Fired(via.to_string()),
+        None => SnapOutcome::Miss,
     }
 }
 
@@ -1819,20 +1965,25 @@ fn resolve_path_el(walker: &Iface, mut el: Iface, path: &str) -> Result<Iface, S
     if !path.is_empty() {
         for seg in path.split('.') {
             PATH_WALK_COUNT.fetch_add(1, Ordering::Relaxed);
-            let kids = raw_children(walker, &el);
             let idx: i64 = match seg.trim().parse() {
                 Ok(n) => n,
                 Err(e) => return Err(format!("UIA resolve failed: {e}")),
             };
-            if idx < 0 || idx >= kids.len() as i64 {
-                return Err(format!(
+            let stale = || {
+                format!(
                     "UIA path {} went stale (child {seg} missing)",
                     crate::py_repr_str(path)
-                ));
+                )
+            };
+            if !(0..100000).contains(&idx) {
+                return Err(stale());
             }
-            let next = kids[idx as usize].clone();
+            let mut cur = walker_child(walker, IDX_FIRST_CHILD, &el).map_err(|_| stale())?;
+            for _ in 1..=idx {
+                cur = walker_child(walker, IDX_NEXT_SIBLING, &cur).map_err(|_| stale())?;
+            }
             drop(el);
-            el = next;
+            el = cur;
         }
     }
     Ok(el)
@@ -1888,7 +2039,6 @@ fn uia_activate_inner(hwnd: i64, path: &str) -> (bool, String, Option<String>) {
             Ok(pat) => {
                 let hr = fire_pattern(&pat);
                 if hr == 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
                     return (true, "uia-invoke".to_string(), None);
                 }
                 return (
@@ -1917,7 +2067,6 @@ fn uia_activate_inner(hwnd: i64, path: &str) -> (bool, String, Option<String>) {
             Ok(pat) => {
                 let hr = fire_pattern(&pat);
                 if hr == 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
                     return (true, "uia-select".to_string(), None);
                 }
                 return (
@@ -1946,7 +2095,6 @@ fn uia_activate_inner(hwnd: i64, path: &str) -> (bool, String, Option<String>) {
             Ok(pat) => {
                 let hr = fire_pattern(&pat);
                 if hr == 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
                     return (true, "uia-toggle".to_string(), None);
                 }
                 return (
@@ -2062,7 +2210,6 @@ fn uia_expand_collapse_inner(
     };
     let hr = expand_fire(&pat, expand);
     if hr == 0 {
-        std::thread::sleep(std::time::Duration::from_millis(200));
         (true, via.to_string(), None)
     } else {
         (
@@ -2256,7 +2403,6 @@ fn uia_scroll_inner(hwnd: i64, path: &str, h: i32, v: i32) -> (bool, String, Opt
     };
     let hr = scroll_fire(&pat, h, v);
     if hr == 0 {
-        std::thread::sleep(std::time::Duration::from_millis(200));
         (true, "uia-scroll".to_string(), None)
     } else {
         (
@@ -2295,6 +2441,68 @@ fn uia_element_text_inner(hwnd: i64, path: &str) -> Result<String, String> {
     text_range_get_text(&range)
         .map_err(|hr| format!("uia text read failed: {}", crate::hr_text(hr)))
 }
+pub struct UiaStateSnapshot {
+    pub expand: Option<i32>,
+    pub value: Option<String>,
+    pub range: Option<f64>,
+    pub text: Option<String>,
+    pub enabled: Option<bool>,
+    pub toggle: Option<i32>,
+    pub selected: Option<bool>,
+}
+
+pub fn uia_state_snapshot(hwnd: i64, path: &str) -> Option<UiaStateSnapshot> {
+    let p = path.to_string();
+    crate::deadline::bound(
+        crate::deadline::Family::Uia,
+        "uia_state_snapshot",
+        move || uia_state_snapshot_inner(hwnd, &p),
+    )
+    .ok()
+    .flatten()
+}
+
+fn uia_state_snapshot_inner(hwnd: i64, path: &str) -> Option<UiaStateSnapshot> {
+    let auto = automation().ok()?;
+    let el = element_from_handle(&auto, hwnd as HWND).ok()?;
+    let walker = raw_view_walker(&auto).ok()?;
+    let el = resolve_path_el(&walker, el, path).ok()?;
+    let expand = el_get_pattern(&el, UIA_ExpandCollapsePatternId)
+        .ok()
+        .and_then(|unk| unsafe { unk.query(&IID_EXPANDCOLLAPSE_PATTERN) }.ok())
+        .and_then(|pat| expand_state_raw(&pat).ok());
+    let value = el_get_pattern(&el, UIA_ValuePatternId)
+        .ok()
+        .and_then(|unk| unsafe { unk.query(&IID_VALUE_PATTERN) }.ok())
+        .and_then(|pat| value_current(&pat).ok());
+    let range = el_get_pattern(&el, UIA_RangeValuePatternId)
+        .ok()
+        .and_then(|unk| unsafe { unk.query(&IID_RANGEVALUE_PATTERN) }.ok())
+        .and_then(|pat| range_f64(&pat, IDX_RANGE_VALUE).ok());
+    let text = el_get_pattern(&el, UIA_TextPatternId)
+        .ok()
+        .and_then(|unk| unsafe { unk.query(&IID_TEXT_PATTERN) }.ok())
+        .and_then(|pat| text_document_range(&pat).ok())
+        .and_then(|r| text_range_get_text(&r).ok());
+    let toggle = el_get_pattern(&el, UIA_TogglePatternId)
+        .ok()
+        .and_then(|unk| unsafe { unk.query(&IID_TOGGLE_PATTERN) }.ok())
+        .and_then(|pat| toggle_state_raw(&pat).ok());
+    let selected = el_get_pattern(&el, UIA_SelectionItemPatternId)
+        .ok()
+        .and_then(|unk| unsafe { unk.query(&IID_SELECTIONITEM_PATTERN) }.ok())
+        .and_then(|pat| selection_is_selected(&pat).ok());
+    Some(UiaStateSnapshot {
+        expand,
+        value,
+        range,
+        text,
+        enabled: el_is_enabled(&el),
+        toggle,
+        selected,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExpectedElement {
     pub role: String,
@@ -2558,7 +2766,6 @@ fn uia_set_value_range(el: &Iface, text: &str, hwnd: i64) -> (bool, String, Opti
         }
         Err(_) => return (false, via, Some(mismatch_text(len_of(text), None))),
     }
-    std::thread::sleep(std::time::Duration::from_millis(200));
     match range_f64(&pat, IDX_RANGE_VALUE) {
         Ok(actual) if (actual - v).abs() <= 1e-9 => {}
         Ok(actual) => {
@@ -2773,7 +2980,6 @@ fn uia_set_value_inner(
             return (false, via, Some(mismatch_text(len_of(text), None)));
         }
     }
-    std::thread::sleep(std::time::Duration::from_millis(200));
     match value_current(&pat) {
         Ok(actual) if actual == text => {}
         Ok(actual) => {

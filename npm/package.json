@@ -1,7 +1,7 @@
 {
   "name": "hand-mcp",
   "version": "0.8.0",
-  "description": "The MCP server that sees and touches both the browser and Windows desktop.",
+  "description": "11-tool MCP server for headless Chrome (CDP) and background Windows desktop automation.",
   "keywords": [
     "mcp",
     "mcp-server",
@@ -39,6 +39,11 @@
   "files": [
     "bin/",
     "hand.exe",
+    "obscura.exe",
+    "obscura-worker.exe",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "obscura-manifest.json",
     "chromium-manifest.json",
     "LICENSE",
     "README.md",

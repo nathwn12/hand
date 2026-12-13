@@ -17,7 +17,7 @@ Recorded: 2026-12-04. Sources: the owner request in this session and the clarify
 
 The owner wants a tight loop: act, look at the result locally with few tokens, then act again, escalating to a larger model only when local evidence is insufficient.
 
-- Implemented (verified): the inspect/act/verify primitives exist — `browser_snapshot` (`@eN`, optional `boxes`), `browser_evaluate`, `browser_click`/`browser_type`, `browser_assert`, `browser_visual`, `desktop_elements`, `desktop_text`, `desktop_do` with `verify`, `desktop_screenshot`/`desktop_diff` (README "Browser"/"Desktop"; `docs/CAPABILITIES.md` "Verified").
+- Implemented (verified): the inspect/act/verify primitives exist — `browser_observe` (`@eN`, optional `boxes`), `browser_act` eval/click/type, `browser_observe` assert mode, `browser_shot` baselines, `desktop_observe`, `desktop_observe` ocr mode, `desktop_act` with `verify`, `desktop_shot` screenshot/diff (README "Browser"/"Desktop"; `docs/CAPABILITIES.md` "Verified").
 - Requested gap: orchestrating those primitives into a low-token local verification step plus an explicit model-escalation handoff. No tool or receipt defines "low-token", the escalation trigger or a loop budget.
 - Unverified hypothesis: that the loop is fast enough for routine use end to end. Per-operation timings live in `docs/PERFORMANCE.md`; the loop itself is unmeasured.
 
@@ -25,7 +25,7 @@ The owner wants a tight loop: act, look at the result locally with few tokens, t
 
 The owner wants long workflows to plan in the background, queue actions, checkpoint progress, pause so a human can verify, and resume.
 
-- Implemented (verified): `browser_run` is an ordered batch with per-step verdicts and `continueOnError`; cancellation and bounded work are receipted (`docs/CAPABILITIES.md`). Neither is a plan, queue, checkpoint or pause/resume control.
+- Implemented (verified): `browser_act` run is an ordered batch with per-step verdicts and `continueOnError`; cancellation and bounded work are receipted (`docs/CAPABILITIES.md`). Neither is a plan, queue, checkpoint or pause/resume control.
 - Requested gap: a plan/queue/checkpoint/pause/resume state machine and its wire contract. Durable checkpoints conflict with the stated "no durable action journal" decision in `docs/SPEC.md`, so that needs a decision record before code.
 - Unverified hypothesis: that a resumed flow can safely re-validate every target. The "validate target before every action" rule in `docs/SPEC.md` already applies to batches.
 
@@ -33,7 +33,7 @@ The owner wants long workflows to plan in the background, queue actions, checkpo
 
 The owner wants guarded, opt-in copy/cut/paste logic and clipboard storage for text, images and files, with clipboard preservation and user consent.
 
-- Implemented (verified): text only. `browser_clipboard` reads and writes through the page's `navigator.clipboard` and requires `allow_clipboard:true` to write; `desktop_do` `clipboard_get`/`clipboard_set` handle `CF_UNICODETEXT` under the same opt-in, with `restore_clipboard:true` restoring prior text (`docs/CAPABILITIES.md`, "Desktop opt-ins and clipboard" and "Missing or unverified"). The no-steal contract is `adr/0006-no-steal-contract.yaml`.
+- Implemented (verified): text only. `browser_act` clipboard reads and writes through the page's `navigator.clipboard` and requires `allow_clipboard:true` to write; `desktop_act` `clipboard_get`/`clipboard_set` handle `CF_UNICODETEXT` under the same opt-in, with `restore_clipboard:true` restoring prior text (`docs/CAPABILITIES.md`, "Desktop opt-ins and clipboard" and "Missing or unverified"). The no-steal contract is `adr/0006-no-steal-contract.yaml`.
 - Requested gap: image and file clipboard formats, a store spanning those types, copy/cut/paste verbs, and a consent/preservation policy broader than restoring previous text.
 - Unverified hypothesis: that any non-text clipboard format can be carried without disturbing the owner's clipboard; the current guarantee is text restore only.
 
@@ -49,7 +49,7 @@ The owner wants fast desktop interaction as part of the loop, not as a standalon
 
 The owner describes the goal as a full personal desktop/computer-use assistant: writing and typing, copy/cut/paste logic, clipboard storage of text/images/files, OCR, image storage, visual discovery, and figuring unfamiliar workflows out.
 
-- Implemented (verified): typing/writing primitives (`browser_type`, `desktop_do` type/key), text OCR (`desktop_text`), visual inspection (`desktop_elements`, screenshots, `browser_audit`), and evidence-based verification (`browser_assert`, pixel `verify`), all receipted in `docs/CAPABILITIES.md`.
+- Implemented (verified): typing/writing primitives (`browser_act` type, `desktop_act` type/key), text OCR (`desktop_observe` ocr mode), visual inspection (`desktop_observe`, screenshots, `browser_observe` audit mode), and evidence-based verification (`browser_observe` assert mode, pixel `verify`), all receipted in `docs/CAPABILITIES.md`.
 - Requested gap: image storage as a first-class artifact, copy/cut/paste logic, and a discovery layer that works out an unfamiliar workflow instead of requiring the caller to name every target.
 - Unverified hypothesis: that an unfamiliar workflow can be discovered reliably from UIA/OCR/pixels alone. `docs/SPEC.md` denies universal application compatibility; canvas, elevated and secure-desktop cases are typed blockers there.
 
@@ -71,10 +71,10 @@ Every row needs all four of action / expected / actual / workaround, plus `statu
 
 | ID | Action (exact) | Expected | Actual | Workaround | Status | Source |
 | --- | --- | --- | --- | --- | --- | --- |
-| FR-01 | Agent calls `browser_navigate` to a CAPTCHA-gated page, then `browser_snapshot` | Workflow continues to the target content | Named challenge blocks; Hand returns the blocker rather than bypassing it | Human completes the challenge in their own session; agent resumes against its owned context | external | `docs/SPEC.md`, safety section |
+| FR-01 | Agent calls `browser_act` goto to a CAPTCHA-gated page, then `browser_observe` | Workflow continues to the target content | Named challenge blocks; Hand returns the blocker rather than bypassing it | Human completes the challenge in their own session; agent resumes against its owned context | external | `docs/SPEC.md`, safety section |
 | FR-02 | `desktop_text` against a canvas window on this host | Recognized words with client/screen rects and timings | Typed refusal: no OCR language pack | Install a Windows OCR language pack, then rerun `desktop_text` | unverified | `CHANGELOG.md` 0.6.1 Known limits |
 | FR-03 | `desktop_screenshot` on one hwnd twice at `scale:1` | Identical frame both times | 746x593 then 762x632 | Reuse probe with full-pixel signature inside 2000 ms; any doubt takes the slow path | fixed in 0.6.1 | `CHANGELOG.md` 0.6.1 Changed |
-| FR-04 | `desktop_do` type into the owned fixture | Characters land in the target app | Fixture swallows characters; only `changed:0`/`bbox:null` exercised | Exercise a real target app with opt-in real keyboard and its `verify` pixel diff | unverified | `CHANGELOG.md` 0.6.1 Known limits |
+| FR-04 | `desktop_act` type into the owned fixture | Characters land in the target app | Fixture swallows characters; only `changed:0`/`bbox:null` exercised | Exercise a real target app with opt-in real keyboard and its `verify` pixel diff | unverified | `CHANGELOG.md` 0.6.1 Known limits |
 | FR-05 | Focus-change half of the ten-second lock test via `SetForegroundWindow` | Lock survives a foreground change | `SetForegroundWindow` returned 0 in that session | Run under `HAND_LIVE_DESKTOP=1` on a session with a foreground holder | unverified | `CHANGELOG.md` 0.6.1 Known limits |
 | FR-06 | `node fixtures/run-tasks.mjs` before row B3 landed | Task t13 passes | `PEND` naming `browser_network(action=mock)`; exit 0 | Capability check names the absent tool; the same `fixtures/tasks.json` cells run once the engine lane lands it | fixed | `docs/BROWSER-TASKS.md` |
 

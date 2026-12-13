@@ -3501,6 +3501,11 @@ struct RealInput {
     points: Vec<(i64, i64)>,
     queued: Vec<INPUT>,
     moves: i64,
+    // Coalesced absolute move: only the final screen point is sent (one
+    // SendInput at flush); intermediate moves overwrite this slot.
+    pending_move: Option<(i64, i64)>,
+    // Result indices whose entries await the pending move's flush outcome.
+    pending_move_idx: Vec<usize>,
 }
 
 fn uipi_targets_for_action(typ: &str, a: &Map<String, Value>) -> Vec<i64> {
@@ -3574,16 +3579,27 @@ impl Burst {
         let Some(real) = self.real.as_mut() else {
             return (0.0, None);
         };
-        let inputs = std::mem::take(&mut real.queued);
-        let points = std::mem::take(&mut real.points);
-        if inputs.is_empty() || real.dry_run {
+        let mut inputs = std::mem::take(&mut real.queued);
+        let mut points = std::mem::take(&mut real.points);
+        let pending_move = real.pending_move.take();
+        let pending_idx = std::mem::take(&mut real.pending_move_idx);
+        if real.dry_run {
+            return (0.0, None);
+        }
+        if let Some((px, py)) = pending_move {
+            points.push((px, py));
+            inputs.insert(0, mouse_at(px, py, 0, MOUSEEVENTF_MOVE));
+        }
+        if inputs.is_empty() {
             return (0.0, None);
         }
         for &(x, y) in &points {
             let owner = point_owner_at(real.target, x, y);
             if let Err(e) = point_guard(real.target, "pointer", x, y, &owner) {
                 real.queued.clear();
-                return (0.0, Some(e.text()));
+                let msg = e.text();
+                fail_pending_move(&mut self.results, &pending_idx, &msg);
+                return (0.0, Some(msg));
             }
         }
         let t = Instant::now();
@@ -3600,6 +3616,9 @@ impl Burst {
                 inputs.len()
             ))
         };
+        if let Some(msg) = &err {
+            fail_pending_move(&mut self.results, &pending_idx, msg);
+        }
         (ms, err)
     }
 
@@ -3686,7 +3705,13 @@ fn real_pointer_step(
             } else {
                 let dx = opt_py_int(ad, "dx", 0)?;
                 let dy = opt_py_int(ad, "dy", 0)?;
-                let (cx, cy) = cursor_now();
+                // A coalesced absolute move has not reached the OS cursor
+                // yet; chain the relative delta onto its point instead.
+                let (cx, cy) = st
+                    .real
+                    .as_ref()
+                    .and_then(|r| r.pending_move)
+                    .unwrap_or_else(cursor_now);
                 points.push((cx.saturating_add(dx), cy.saturating_add(dy)));
             }
             move_count = 1;
@@ -3764,7 +3789,11 @@ fn real_pointer_step(
         guarded.push((sx, sy));
     }
     if let Some(real) = st.real.as_mut() {
-        real.points.extend_from_slice(&guarded);
+        // Absolute moves are coalesced into pending_move (guarded again at
+        // flush); only the final point is re-guarded and sent there.
+        if !(verb == "move" && absolute_move) {
+            real.points.extend_from_slice(&guarded);
+        }
     }
 
     let verify = if matches!(verb, "drag" | "scroll") {
@@ -3836,19 +3865,22 @@ fn real_pointer_step(
             d.insert("via".to_string(), Value::from("none"));
             return Ok(d);
         }
-        let ok = pointer_io::set_cursor_pos(sx as i32, sy as i32, PointerMoveKind::Delivery);
-        if !ok {
-            d.insert("ok".to_string(), Value::from(false));
-            d.insert(
-                "error".to_string(),
-                Value::from("SetCursorPos failed: the pointer was not moved".to_string()),
-            );
-            return Ok(d);
-        }
+        // Coalesce: record only the final point; flush sends it in one
+        // SendInput batch and marks this entry if that send fails.
         if let Some(real) = st.real.as_mut() {
             real.moves += move_count;
+            real.pending_move = Some((sx, sy));
+            real.pending_move_idx.push(st.results.len());
         }
     } else {
+        // A non-move pointer verb carries its own leading move in this
+        // batch, so any coalesced move is superseded (dropped, not sent).
+        if verb != "move" {
+            if let Some(real) = st.real.as_mut() {
+                real.pending_move = None;
+                real.pending_move_idx.clear();
+            }
+        }
         for input in inputs {
             st.queue_pointer(input, false);
         }
@@ -3907,18 +3939,19 @@ fn insert_set_value_error(d: &mut Map<String, Value>, e: &str) {
 }
 
 fn element_state(hwnd: i64, path: &str) -> Option<String> {
+    let s = crate::uia::uia_state_snapshot(hwnd, path)?;
     let mut parts: Vec<String> = Vec::new();
-    if let Ok(s) = crate::uia::uia_expand_state(hwnd, path) {
-        parts.push(format!("expand={}", crate::uia::expand_state_name(s)));
+    if let Some(v) = s.expand {
+        parts.push(format!("expand={}", crate::uia::expand_state_name(v)));
     }
-    if let Ok(v) = crate::uia::uia_range_value(hwnd, path) {
+    if let Some(v) = s.range {
         parts.push(redacted_state("value", &v.to_string()));
     }
-    if let Ok(t) = crate::uia::uia_element_text(hwnd, path) {
+    if let Some(t) = s.text {
         let (t, _) = crate::shot::cap_text(&t);
         parts.push(redacted_state("text", &t));
     }
-    if let Ok(e) = crate::uia::uia_is_enabled(hwnd as HWND, path) {
+    if let Some(e) = s.enabled {
         parts.push(format!("enabled={e}"));
     }
     if parts.is_empty() {
@@ -3958,21 +3991,22 @@ fn redacted_state(label: &str, v: &str) -> String {
 }
 
 fn action_state(hwnd: i64, path: &str) -> Option<String> {
+    let s = crate::uia::uia_state_snapshot(hwnd, path)?;
     let mut parts: Vec<String> = Vec::new();
-    if let Ok(s) = crate::uia::uia_expand_state(hwnd, path) {
-        parts.push(format!("expand={}", crate::uia::expand_state_name(s)));
+    if let Some(v) = s.expand {
+        parts.push(format!("expand={}", crate::uia::expand_state_name(v)));
     }
-    if let Ok(v) = crate::uia::uia_value(hwnd, path) {
+    if let Some(v) = s.value {
         parts.push(redacted_state("value", &v));
     }
-    if let Ok(v) = crate::uia::uia_range_value(hwnd, path) {
+    if let Some(v) = s.range {
         parts.push(redacted_state("range", &v.to_string()));
     }
-    if let Ok(s) = crate::uia::uia_toggle_state(hwnd, path) {
-        parts.push(format!("toggle={s}"));
+    if let Some(v) = s.toggle {
+        parts.push(format!("toggle={v}"));
     }
-    if let Ok(s) = crate::uia::uia_is_selected(hwnd, path) {
-        parts.push(format!("selected={s}"));
+    if let Some(v) = s.selected {
+        parts.push(format!("selected={v}"));
     }
     if parts.is_empty() {
         None
@@ -4014,6 +4048,41 @@ fn mark_unchanged(d: &mut Map<String, Value>, before: &str) {
             "background_unavailable: the UIA pattern was accepted but the control's readable state did not change ({before}); nothing was verified"
         )),
     );
+}
+
+fn fail_pending_move(results: &mut [Map<String, Value>], idx: &[usize], msg: &str) {
+    for &i in idx {
+        if let Some(r) = results.get_mut(i) {
+            if r.get("ok") != Some(&Value::from(false)) {
+                r.insert("ok".to_string(), Value::from(false));
+                r.insert("error".to_string(), Value::from(msg.to_string()));
+            }
+        }
+    }
+}
+
+// Coalesced posted hover: (hwnd, client x, client y, final result index).
+type PendingHover = (i64, i64, i64, usize);
+
+fn flush_pending_hover(
+    pending: &mut Option<PendingHover>,
+    results: &mut [Map<String, Value>],
+    posted_total: &mut i64,
+) {
+    let Some((hwnd, cx, cy, idx)) = pending.take() else {
+        return;
+    };
+    if bg_post(hwnd, 0x0200, 0, bg_lparam(cx, cy)) {
+        *posted_total += 1;
+        if let Some(r) = results.get_mut(idx) {
+            r.insert("posted".to_string(), Value::from(1));
+        }
+    } else if let Some(r) = results.get_mut(idx) {
+        if r.get("ok") != Some(&Value::from(false)) {
+            r.insert("ok".to_string(), Value::from(false));
+            r.insert("error".to_string(), Value::from(BG_POST_FAILED.to_string()));
+        }
+    }
 }
 
 fn fail_since_flush(
@@ -4324,8 +4393,13 @@ pub fn do_burst(args: &DoArgs) -> String {
             points: Vec::new(),
             queued: Vec::new(),
             moves: 0,
+            pending_move: None,
+            pending_move_idx: Vec::new(),
         }),
     };
+
+    // Coalesced posted hover awaiting its single WM_MOUSEMOVE post.
+    let mut pending_hover: Option<PendingHover> = None;
 
     for (i, a) in actions.iter().enumerate() {
         if t_all.elapsed() >= budget {
@@ -4578,6 +4652,18 @@ pub fn do_burst(args: &DoArgs) -> String {
         };
 
         let step: Result<Option<Map<String, Value>>, String> = (|| {
+            // Flush a coalesced hover before any action that is not itself
+            // a deferrable hover x/y post, so posts keep burst order.
+            let defer_hover = typ == "hover" && !has_element && is_bg_postable && !dry_run;
+            if !defer_hover {
+                flush_pending_hover(&mut pending_hover, &mut st.results, &mut posted_total);
+                if matches!(typ, "retarget" | "focus_window") {
+                    let (_, ferr) = st.flush();
+                    if let Some(fe) = ferr {
+                        fail_since_flush(&mut st.results, &mut st.marked, &fe, st.flush_uipi);
+                    }
+                }
+            }
             if gate_delivery == crate::gate::Delivery::Cursor {
                 return Ok(Some(real_pointer_step(
                     i,
@@ -4666,8 +4752,117 @@ pub fn do_burst(args: &DoArgs) -> String {
                     Ok(b) => b,
                     Err(m) => return Ok(Some(m)),
                 };
-                let (ok_b, err_b, n_b) =
-                    bg_execute(target, ad, target_lock.is_some(), private_desktop);
+                if typ == "click"
+                    && target != 0
+                    && !element_click_needs_posted(ad)
+                    && !matches!(ad.get("hover"), Some(v) if py_truthy(v))
+                {
+                    if let Ok((cx, cy)) = bg_point(target, ad, target_lock.is_some()) {
+                        if let Some((sx, sy)) =
+                            crate::target::client_point_to_screen(target, cx, cy)
+                        {
+                            match crate::uia::uia_snap_activate_from_point(sx, sy, target) {
+                                crate::uia::SnapOutcome::Fired(via) => {
+                                    let mut m = base_entry(i, &typ_v, true, elapsed_ms(&t0));
+                                    m.insert("mode".to_string(), Value::from("background"));
+                                    m.insert(
+                                        "bg_hwnd".to_string(),
+                                        bg_hwnd.map(Value::from).unwrap_or(Value::Null),
+                                    );
+                                    m.insert("posted".to_string(), Value::from(0));
+                                    m.insert("note".to_string(), Value::from(BG_NOTE));
+                                    m.insert("delivered".to_string(), Value::from("uia"));
+                                    m.insert("via".to_string(), Value::from(via));
+                                    m.insert("click_path".to_string(), Value::from("pattern"));
+                                    m.insert("effect".to_string(), Value::from("pattern-returned"));
+                                    echo_point(&mut m, (cx, cy));
+                                    if let Some(before) = &before {
+                                        apply_pixel_verify(&mut m, target, before);
+                                    }
+                                    run_click_postcondition(
+                                        &mut m,
+                                        target,
+                                        ad,
+                                        args.auto_postcondition && !dry_run,
+                                    );
+                                    return Ok(Some(m));
+                                }
+                                crate::uia::SnapOutcome::Mismatch(root) => {
+                                    let owner = point_owner_at(target, sx, sy);
+                                    if point_guard(target, "click", sx, sy, &owner).is_ok()
+                                        || unsafe { IsWindowVisible(target as HWND) } == 0
+                                    {
+                                        {}
+                                    } else {
+                                        let actual = describe_window(root);
+                                        let e =
+                                            crate::gate::point_not_target("click", sx, sy, &actual);
+                                        let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                                        m.insert("mode".to_string(), Value::from("background"));
+                                        m.insert(
+                                            "bg_hwnd".to_string(),
+                                            bg_hwnd.map(Value::from).unwrap_or(Value::Null),
+                                        );
+                                        m.insert("posted".to_string(), Value::from(0));
+                                        m.insert("note".to_string(), Value::from(BG_NOTE));
+                                        m.insert("code".to_string(), Value::from(e.code));
+                                        m.insert("error".to_string(), Value::from(e.text()));
+                                        m.insert("delivered".to_string(), Value::from("none"));
+                                        m.insert("via".to_string(), Value::from("none"));
+                                        m.insert("click_path".to_string(), Value::from("none"));
+                                        m.insert("effect".to_string(), Value::from("unverified"));
+                                        echo_point(&mut m, (cx, cy));
+                                        m.insert("actualWindow".to_string(), Value::from(actual));
+                                        return Ok(Some(m));
+                                    }
+                                }
+                                crate::uia::SnapOutcome::Uncertain => {
+                                    let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                                    m.insert("mode".to_string(), Value::from("background"));
+                                    m.insert(
+                                        "bg_hwnd".to_string(),
+                                        bg_hwnd.map(Value::from).unwrap_or(Value::Null),
+                                    );
+                                    m.insert("posted".to_string(), Value::from(0));
+                                    m.insert("note".to_string(), Value::from(BG_NOTE));
+                                    m.insert(
+                                        "code".to_string(),
+                                        Value::from(crate::gate::BACKGROUND_UNAVAILABLE),
+                                    );
+                                    m.insert(
+                                        "error".to_string(),
+                                        Value::from(
+                                            "background_unavailable: snapped pattern \
+                                             activation did not return within its deadline; \
+                                             the pattern may still fire and its effect is \
+                                             unverified. No posted click was sent.",
+                                        ),
+                                    );
+                                    m.insert("delivered".to_string(), Value::from("uia"));
+                                    m.insert("via".to_string(), Value::from("uia-pattern"));
+                                    m.insert("click_path".to_string(), Value::from("pattern"));
+                                    m.insert("effect".to_string(), Value::from("unverified"));
+                                    echo_point(&mut m, (cx, cy));
+                                    return Ok(Some(m));
+                                }
+                                crate::uia::SnapOutcome::Miss => {}
+                            }
+                        }
+                    }
+                }
+                let (ok_b, err_b, n_b) = if defer_hover {
+                    // Coalesce consecutive hovers: validate the point now,
+                    // post only the final one (see flush_pending_hover).
+                    match bg_point(target, ad, target_lock.is_some()) {
+                        Ok((cx, cy)) => {
+                            pending_hover = Some((target, cx, cy, st.results.len()));
+                            (true, None, 0)
+                        }
+                        Err(e) => (false, Some(e), 0),
+                    }
+                } else {
+                    bg_execute(target, ad, target_lock.is_some(), private_desktop)
+                };
                 posted_total += n_b;
                 let mut m = base_entry(i, &typ_v, ok_b, elapsed_ms(&t0));
                 m.insert("mode".to_string(), Value::from("background"));
@@ -7248,6 +7443,7 @@ pub fn do_burst(args: &DoArgs) -> String {
         }
     }
 
+    flush_pending_hover(&mut pending_hover, &mut st.results, &mut posted_total);
     let (_, ferr) = st.flush();
     if let Some(fe) = ferr {
         fail_since_flush(&mut st.results, &mut st.marked, &fe, st.flush_uipi);
@@ -7959,6 +8155,8 @@ mod tests {
                 points: vec![(1, 2)],
                 queued: vec![mouse_at(1, 2, 0, 0)],
                 moves: 0,
+                pending_move: None,
+                pending_move_idx: Vec::new(),
             }),
         };
         let (_, err) = st.flush();
@@ -7969,6 +8167,71 @@ mod tests {
         );
         assert_eq!(st.calls, 0, "no SendInput call");
         assert_eq!(st.events, 0, "no event injected");
+    }
+
+    #[test]
+    fn flush_marks_every_coalesced_move_entry_when_the_guard_refuses() {
+        let mut st = Burst {
+            pending: Vec::new(),
+            marked: Vec::new(),
+            results: vec![
+                base_entry(0, &Value::from("move"), true, 0.0),
+                base_entry(1, &Value::from("move"), true, 0.0),
+            ],
+            calls: 0,
+            events: 0,
+            sendinput_ms: 0.0,
+            flush_uipi: false,
+            real: Some(RealInput {
+                dry_run: false,
+                target: 0,
+                points: Vec::new(),
+                queued: Vec::new(),
+                moves: 2,
+                pending_move: Some((1, 2)),
+                pending_move_idx: vec![0, 1],
+            }),
+        };
+        let (_, err) = st.flush();
+        assert!(
+            err.as_ref()
+                .is_some_and(|e| e.starts_with(crate::gate::POINT_NOT_TARGET)),
+            "a stale lock must refuse the coalesced move: {err:?}"
+        );
+        assert_eq!(st.calls, 0, "no SendInput call");
+        for r in &st.results {
+            assert_eq!(r["ok"], Value::from(false), "{r:?}");
+            assert!(
+                r["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("point_not_target") || e.contains("point guard")),
+                "{r:?}"
+            );
+        }
+        assert_eq!(st.real.as_ref().unwrap().pending_move, None);
+    }
+
+    #[test]
+    fn flush_pending_hover_failure_marks_only_the_final_entry() {
+        let mut results = vec![
+            base_entry(0, &Value::from("hover"), true, 0.0),
+            base_entry(1, &Value::from("hover"), true, 0.0),
+        ];
+        results[0].insert("posted".to_string(), Value::from(0));
+        results[1].insert("posted".to_string(), Value::from(0));
+        // An unallocated handle value: PostMessageW must refuse it (hwnd 0
+        // would broadcast WM_MOUSEMOVE and report success).
+        let mut pending: Option<PendingHover> = Some((123_456_789, 5, 5, 1));
+        let mut posted_total = 0i64;
+        flush_pending_hover(&mut pending, &mut results, &mut posted_total);
+        assert_eq!(posted_total, 0, "a post to an invalid hwnd must not count");
+        assert_eq!(results[1]["ok"], Value::from(false), "{results:?}");
+        assert_eq!(
+            results[0]["ok"],
+            Value::from(true),
+            "superseded hover stays ok"
+        );
+        assert!(pending.is_none());
     }
 
     fn owner(hit: i64, root: i64, inside: bool, descendant: bool) -> PointOwner {

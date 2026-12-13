@@ -350,6 +350,37 @@ fn call_elements(args: &Map<String, Value>) -> String {
         payload.insert("error".to_string(), Value::from(e));
         return wrapped_text(&py_dumps(&Value::Object(payload)));
     }
+    if let Some(sh) = &since_hash_v {
+        if d || sid.is_none() {
+            if let Some((cached, snap_id)) =
+                crate::shot::peek_cached_model_and_snapshot_id(hwnd_r.unwrap(), md)
+            {
+                let cur_hash = cached
+                    .detail
+                    .get("tree_hash")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let cur_gen = cached
+                    .detail
+                    .get("generation")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let gen_ok = since_gen_v.is_none_or(|g| g == cur_gen);
+                if gen_ok && cur_hash.as_deref() == Some(sh.as_str()) {
+                    let mut tiny = Map::new();
+                    tiny.insert("ok".to_string(), Value::from(true));
+                    tiny.insert("unchanged".to_string(), Value::from(true));
+                    tiny.insert(
+                        "tree_hash".to_string(),
+                        Value::from(cur_hash.unwrap_or_default()),
+                    );
+                    tiny.insert("generation".to_string(), Value::from(cur_gen));
+                    tiny.insert("snapshot_id".to_string(), Value::from(snap_id));
+                    return wrapped_text(&py_dumps(&Value::Object(tiny)));
+                }
+            }
+        }
+    }
     let (mut model, snapshot_out, _lease) = crate::shot::read_model(
         hwnd_r.unwrap(),
         md,
@@ -1385,7 +1416,7 @@ fn call_do(args: &Map<String, Value>) -> String {
         auto_postcondition: auto_postcondition.unwrap(),
         max_depth: max_depth.unwrap(),
     });
-    if !burst_retargeted(&out, dry_run.unwrap_or(false)) {
+    if !dry_run.unwrap_or(false) && !burst_retargeted(&out, dry_run.unwrap_or(false)) {
         crate::shot::retire_snapshots();
     }
     out

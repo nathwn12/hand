@@ -117,6 +117,8 @@ jobs:
       # The release contract is the packed artifact: this starts the MCP from
       # the tarball and proves tools/list plus a data: URL navigation.
       - run: node npm/release.mjs --check
+        env:
+          HAND_BUNDLE_OBSCURA: "1"
       - run: node baseline/scripts/compare-catalog.mjs --serve target\release\hand.exe
       - run: node docs-check.mjs --strict
   publish:
@@ -139,4 +141,6 @@ jobs:
         with:
           lookup-only: true
       - id: publish
+        env:
+          HAND_BUNDLE_OBSCURA: "1"
         run: node npm/release.mjs --publish --ci

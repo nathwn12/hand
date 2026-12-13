@@ -166,6 +166,7 @@ struct Shared {
     net_inflight: AsyncMutex<HashSet<String>>,
     net_notify: tokio::sync::Notify,
     net_enabled: AsyncMutex<HashSet<String>>,
+    ax_enabled: AsyncMutex<HashSet<String>>,
     viewport: AsyncMutex<Option<Value>>,
     net_log: AsyncMutex<VecDeque<NetEntry>>,
     screencast_frames: AsyncMutex<VecDeque<ScreencastFrame>>,
@@ -293,6 +294,7 @@ fn new_shared(sink: WsSink, excluded_contexts: Arc<Mutex<HashMap<String, String>
         net_inflight: AsyncMutex::new(HashSet::new()),
         net_notify: tokio::sync::Notify::new(),
         net_enabled: AsyncMutex::new(HashSet::new()),
+        ax_enabled: AsyncMutex::new(HashSet::new()),
         viewport: AsyncMutex::new(None),
         net_log: AsyncMutex::new(VecDeque::new()),
         screencast_frames: AsyncMutex::new(VecDeque::new()),
@@ -393,6 +395,16 @@ pub struct SnapshotCache {
     pub title: String,
     pub nodes: Vec<Value>,
     pub start: usize,
+    pub ref_lo: String,
+    pub ref_hi: String,
+    pub viewport: Option<Value>,
+}
+
+#[derive(Clone)]
+pub struct AxHashState {
+    pub key: String,
+    pub hash: u64,
+    pub generation: u64,
 }
 
 pub struct ContextPage {
@@ -450,6 +462,7 @@ pub struct Browser {
     ref_seq: std::sync::atomic::AtomicUsize,
     snap_seq: std::sync::atomic::AtomicUsize,
     snap_cache: AsyncMutex<Option<SnapshotCache>>,
+    ax_hash: AsyncMutex<Option<AxHashState>>,
     snapshot_lock: AsyncMutex<()>,
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
     generation: AtomicU64,
@@ -497,6 +510,7 @@ impl Browser {
             ref_seq: AtomicUsize::new(0),
             snap_seq: std::sync::atomic::AtomicUsize::new(1),
             snap_cache: AsyncMutex::new(None),
+            ax_hash: AsyncMutex::new(None),
             snapshot_lock: AsyncMutex::new(()),
             excluded_contexts: no_excluded_contexts(),
             generation: AtomicU64::new(0),
@@ -845,6 +859,38 @@ impl Browser {
                     .unwrap_or(u64::MAX)
             })
             .map(|(id, _)| id.clone())
+    }
+
+    pub async fn backend_refs_for(
+        &self,
+        frame: Option<&str>,
+        session: Option<&str>,
+    ) -> HashMap<i64, String> {
+        let refs = self.refs.lock().await;
+        let mut out: HashMap<i64, String> = HashMap::new();
+        for (id, e) in refs.iter() {
+            if e.frame.as_deref() != frame || e.session.as_deref() != session {
+                continue;
+            }
+            let Some(b) = e.backend else { continue };
+            let num = |s: &str| s.trim_start_matches('e').parse::<u64>().unwrap_or(u64::MAX);
+            let better = match out.get(&b) {
+                None => true,
+                Some(cur) => num(id) < num(cur),
+            };
+            if better {
+                out.insert(b, id.clone());
+            }
+        }
+        out
+    }
+
+    pub async fn ax_hash_state(&self) -> Option<AxHashState> {
+        self.ax_hash.lock().await.clone()
+    }
+
+    pub async fn store_ax_hash_state(&self, state: AxHashState) {
+        *self.ax_hash.lock().await = Some(state);
     }
 
     pub async fn store_snapshot(&self, cache: SnapshotCache) {
@@ -2391,7 +2437,18 @@ impl Browser {
 
     pub async fn ax_tree(&self, frame_id: Option<&str>) -> Result<Value, String> {
         let shared = self.shared().await?;
-        let (session, _) = send_session(&shared, "Accessibility.enable", json!({})).await?;
+        let cached = match shared.session.lock().await.clone() {
+            Some(s) if shared.ax_enabled.lock().await.contains(&s) => Some(s),
+            _ => None,
+        };
+        let session = match cached {
+            Some(s) => s,
+            None => {
+                let (s, _) = send_session(&shared, "Accessibility.enable", json!({})).await?;
+                shared.ax_enabled.lock().await.insert(s.clone());
+                s
+            }
+        };
         let mut params = json!({});
         if let Some(fid) = frame_id {
             params["frameId"] = json!(fid);
@@ -2412,13 +2469,18 @@ impl Browser {
     ) -> Result<Value, String> {
         let shared = self.shared().await?;
         let sid = session.to_string();
-        let _ = send_raw(
-            &shared,
-            "Accessibility.enable",
-            json!({}),
-            Some(sid.clone()),
-        )
-        .await;
+        if !shared.ax_enabled.lock().await.contains(&sid)
+            && send_raw(
+                &shared,
+                "Accessibility.enable",
+                json!({}),
+                Some(sid.clone()),
+            )
+            .await
+            .is_ok()
+        {
+            shared.ax_enabled.lock().await.insert(sid.clone());
+        }
         let mut params = json!({});
         if let Some(fid) = frame_id {
             params["frameId"] = json!(fid);
@@ -3096,7 +3158,10 @@ pub(crate) fn is_session_death(error: &str) -> bool {
 }
 
 async fn invalidate_session(shared: &Arc<Shared>) {
-    *shared.session.lock().await = None;
+    let old = shared.session.lock().await.take();
+    if let Some(s) = old {
+        shared.ax_enabled.lock().await.remove(&s);
+    }
     *shared.target.lock().await = None;
 }
 
@@ -5666,6 +5731,7 @@ mod tests {
             ref_seq: AtomicUsize::new(0),
             snap_seq: AtomicUsize::new(1),
             snap_cache: AsyncMutex::new(None),
+            ax_hash: AsyncMutex::new(None),
             snapshot_lock: AsyncMutex::new(()),
             excluded_contexts: no_excluded_contexts(),
             generation: AtomicU64::new(0),
@@ -5798,6 +5864,7 @@ mod tests {
             ref_seq: AtomicUsize::new(0),
             snap_seq: AtomicUsize::new(1),
             snap_cache: AsyncMutex::new(None),
+            ax_hash: AsyncMutex::new(None),
             snapshot_lock: AsyncMutex::new(()),
             excluded_contexts: no_excluded_contexts(),
             generation: AtomicU64::new(0),
@@ -6795,6 +6862,7 @@ mod tests {
             ref_seq: AtomicUsize::new(0),
             snap_seq: AtomicUsize::new(1),
             snap_cache: AsyncMutex::new(None),
+            ax_hash: AsyncMutex::new(None),
             snapshot_lock: AsyncMutex::new(()),
             excluded_contexts: no_excluded_contexts(),
             generation: AtomicU64::new(0),

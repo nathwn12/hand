@@ -47,7 +47,7 @@ hand drives headless Chrome over CDP through its browser tools. Extension loadin
 - Clipboard reads return text. Do not put secrets on the clipboard before a read. Blind clipboard and file transfer are goals, not current behavior.
 - hand has no credential tool, payment tool, or UAC bypass. Do not pass credentials or payment data in tool arguments. Named challenges and consent steps are not bypassed. Elevated windows are not escalated. Secure-desktop capture is unverified.
 - hand has no anti-cheat detection or bypass. Desktop input is posted by default, and real foreground input needs `allow_foreground`.
-- hand has no telemetry or upload path. Outbound traffic comes from caller-named URLs, the pinned Chrome download, and an optional external CDP endpoint named by `GLADIUS_CDP_URL`. The host agent decides what to send to a model provider.
+- hand has no telemetry or upload path. Outbound traffic comes from caller-named URLs, the pinned Chrome download (only when Chromium is forced; the bundled Obscura default downloads nothing), and an optional external CDP endpoint named by `GLADIUS_CDP_URL`. The host agent decides what to send to a model provider.
 - hand does not detect secrets in page content or screenshots. Supply `redact[]` literals and mask rects yourself.
 - One process serves both domains. Crash isolation between domains does not exist.
 - macOS and Linux are not supported. Global install is not supported. The server belongs in the client's process tree.
@@ -166,7 +166,7 @@ Set `type` to `stdio` for a command in this host format.
 > We verified these config shapes against the official docs for each host. We did not test hand on those hosts.
 > hand runs on Windows 10 and 11 x64 only.
 > Environment variable syntax differs by host. Use the `env` shape that the host documents.
-> The first `mcp` start downloads the pinned Chrome for Testing, about 205 MB, then verifies its SHA-256 and caches it.
+> The first `mcp` start uses the bundled Obscura browser and downloads nothing. The pinned Chrome for Testing downloads only when Chromium is forced, then verifies its SHA-256 and caches it.
 > No telemetry or external upload happens by default. Privacy details are in [PRIVACY.md](PRIVACY.md). The current repo states the rule in `docs/SPEC.md`.
 
 Hosts not verified here: Cursor, Windsurf, Cline, Zed, Continue, and JetBrains AI Assistant. Their config is unknown for this pass. Check each host's own docs before you copy a block into it.
@@ -179,16 +179,17 @@ Hosts not verified here: Cursor, Windsurf, Cline, Zed, Continue, and JetBrains A
 | --- | --- | --- |
 | `GLADIUS_CDP_URL` | unset | Attach to an engine you already run. hand does not launch, kill, or sweep it. hand closes only pages it created. |
 | `GLADIUS_CHROMIUM` | unset | Use an existing `chrome-headless-shell.exe` instead of the pinned cache copy. |
+| `HAND_BROWSER` | unset | Set to `chromium` to force Chrome for Testing instead of the bundled Obscura default. |
 | `HAND_SKIP_PROVISION` | unset | Skip launcher auto-provisioning. Set it to `1` only when a browser is already present. |
 | `HAND_DEBUG` | unset | Print engine diagnostics to stderr. Off by default. A healthy run is silent. |
 
-Without an override, the owned browser is the pinned Chrome for Testing `chrome-headless-shell` build, version 158.0.8127.36, at `chrome-headless-shell-win64/chrome-headless-shell.exe`. The launcher downloads it on first use and verifies SHA-256. Full Chrome for Testing is an opt-in fallback through `GLADIUS_CHROMIUM`.
+By default the owned browser is the paired Obscura browser bundled inside the npm tarball beside `hand.exe`; the first `mcp` start uses it and downloads nothing, and the server verifies every bundled file against `obscura-manifest.json` before launch. Set `HAND_BROWSER=chromium` to force the pinned Chrome for Testing `chrome-headless-shell` build (version 158.0.8127.36, at `chrome-headless-shell-win64/chrome-headless-shell.exe`); the launcher then downloads it on first use and verifies SHA-256. Full Chrome for Testing is also an opt-in fallback through `GLADIUS_CHROMIUM`.
 
-## Optional non-Chromium backend
+## Browser backends
 
-Chromium is the default. Obscura is an optional non-Chromium backend, off unless you opt in: set `GLADIUS_OBSCURA_EXE` to a user-supplied executable, or `GLADIUS_OBSCURA_CACHE` to a user-supplied cache. hand does not bundle the Obscura engine. `initialize` names the backend it selected.
+Obscura is the default when the bundled files are present, which is every normal install: the tarball ships the paired Obscura browser beside `hand.exe`, so the first start needs zero downloads. Set `HAND_BROWSER=chromium` to force Chrome for Testing instead. You can still supply your own Obscura with `GLADIUS_OBSCURA_EXE` or a cache with `GLADIUS_OBSCURA_CACHE`; the launcher points `GLADIUS_OBSCURA_EXE` at the bundled `obscura.exe` only when none of `GLADIUS_OBSCURA_EXE`, `GLADIUS_OBSCURA_CACHE`, or `GLADIUS_CHROMIUM` is set and `HAND_BROWSER` is not `chromium`. `GLADIUS_CDP_URL` still wins over both. `initialize` names the backend it selected.
 
-Measured Obscura limits: private-IP navigation is blocked, context destruction reports a still-tracked leak until the engine exits, and mute is unverified. The pinned artifact is authenticated by the GitHub release asset digest, not a publisher signature, and no publisher signature is available. Chromium stays the default until parity gates pass.
+Measured Obscura limits: private-IP navigation is blocked, context destruction reports a still-tracked leak until the engine exits, and mute is unverified. The pinned artifact is authenticated by the GitHub release asset digest, not a publisher signature, and no publisher signature is available. Chromium stays available as the forced fallback.
 
 ## Evidence and verification
 
@@ -214,7 +215,7 @@ Read [PRIVACY.md](PRIVACY.md) for the data list, local storage paths, recipients
 ## Compatibility, limits, and releasing
 
 - Windows 10 or 11, x64. Node 22.14 or newer runs the launcher. Rust 1.95 builds the source.
-- The first browser start downloads the pinned Chrome for Testing, about 205 MB, from Google storage and verifies its SHA-256. Provisioning stages to a unique path under a lock the installer owns, re-verifies every cached file on reuse, and rolls back a failed placement.
+- The first browser start uses the bundled Obscura browser and downloads nothing. Only when Chromium is forced does the first start download the pinned Chrome for Testing from Google storage and verify its SHA-256; provisioning stages to a unique path under a lock the installer owns, re-verifies every cached file on reuse, and rolls back a failed placement.
 - There is no self-update path. hand has no trust root for an in-place upgrade; a version change is a reviewed change to the pins.
 - WebP screenshot `size` parsing is implemented but has not been checked against a live capture. Screenshot byte size has no fixed target.
 - Attached external browsers survive a clean detach. A restore cut at the EOF drain bound is unverified.

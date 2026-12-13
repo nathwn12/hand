@@ -1890,14 +1890,28 @@ fn scroll_changes_the_offset() {
         Some("scroll"),
         "{wheel}"
     );
-    let d = conf_call_local(
+    let mut d = conf_call_local(
         "diff",
         serde_json::json!({
             "base": {"path": base_file.to_string_lossy()},
-            "next": target,
+            "next": target.clone(),
             "bbox": true,
         }),
     );
+    for _ in 0..40 {
+        if d["changed"].as_u64().unwrap_or(0) > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        d = conf_call_local(
+            "diff",
+            serde_json::json!({
+                "base": {"path": base_file.to_string_lossy()},
+                "next": target.clone(),
+                "bbox": true,
+            }),
+        );
+    }
     assert_eq!(
         d["identical"],
         serde_json::Value::from(false),

@@ -5,7 +5,7 @@ description: Route work between hand's browser and desktop domains and avoid dam
 
 # routing
 
-hand exposes two domains over one stdio MCP connection: browser_*(headless Chrome over CDP) and desktop_* (Windows apps through UI Automation). Pick by where the target lives, not by convenience.
+hand exposes eleven tools over one stdio MCP connection: five browser tools (headless Chrome over CDP), five desktop tools (Windows apps through UI Automation, background-first), and `hand_status`. Pick by where the target lives, not by convenience.
 
 ## Choose the domain
 
@@ -15,8 +15,8 @@ hand exposes two domains over one stdio MCP connection: browser_*(headless Chrom
 
 ## Sessions and scoping
 
-- One MCP connection owns one browser engine and one desktop session. Named browser contexts (browser_context) give separate cookie/storage jars; a context does not share tabs with the legacy page.
-- browser_snapshot, browser_assert, and browser_evaluate read the legacy page unless context: (and page: when the context holds several) is passed. An unknown context or page is refused typed; there is no fallback to the legacy page.
+- One MCP connection owns one browser engine and one desktop session. Named browser contexts (`browser_session` context action) give separate cookie/storage jars; a context does not share tabs with the legacy page.
+- `browser_observe` ax and assert modes and `browser_act` eval read the legacy page unless context: (and page: when the context holds several) is passed. An unknown context or page is refused typed; there is no fallback to the legacy page.
 - Desktop actions always name a target window (hwnd or titleContains); a dead target returns a typed refusal. A window handle is never assumed to survive a close or relaunch.
 - Cancellation or budget expiry answers outcome: unknown, retry: unsafe. Do not retry unless you can verify state or the call is read-only.
 
@@ -24,9 +24,9 @@ hand exposes two domains over one stdio MCP connection: browser_*(headless Chrom
 
 - Never touch the foreground window, the physical pointer, or the clipboard unless the call opts in explicitly.
 - Default desktop actions post to the chosen window without focus, pointer movement, or clipboard writes.
-- desktop_do with allow_cursor:true moves the real pointer (point guard, then restored); allow_clipboard:true writes the real clipboard (optional restore); allow_foreground:true focuses a window.
-- desktop_window needs allow_foreground:true for focus or maximize.
-- browser_clipboard writes replace the owner's clipboard text and need allow_clipboard:true.
+- `desktop_act` with allow_cursor:true moves the real pointer (point guard, then restored); allow_clipboard:true writes the real clipboard (optional restore); allow_foreground:true focuses a window.
+- `desktop_act` window action and `desktop_session` focus need allow_foreground:true for focus or maximize.
+- `browser_act` clipboard writes replace the owner's clipboard text and need allow_clipboard:true.
 - Do not pass these flags "just in case". Pass them only when the task requires it and the consequence is understood.
 
 ## Cleanup
