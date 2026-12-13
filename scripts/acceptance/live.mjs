@@ -641,17 +641,31 @@ try {
   await run("desktop_clipboard_roundtrip", async () => {
     need(client, "MCP child process");
     const readText = async () => {
-      const r = await callRaw(client, "desktop_do", { actions: [{ type: "clipboard_get" }] });
-      const a = (r.sc.results || [])[0] || {};
-      if (a.ok === true && typeof a.text === "string") return a.text;
-      const why = String(a.error || a.code || r.text || "");
-      // All three engines' "no text" signals are a valid starting state. A
-      // real failure (OpenClipboard/GlobalLock or a retry that never landed)
-      // stays a FAIL and names its stage.
-      const hardStage = /stage=(OpenClipboard|GlobalLock)/i.test(why);
-      const noText = !hardStage && /no CF_UNICODETEXT|no_text_format|non.?text|stage=IsClipboardFormatAvailable/i.test(why);
-      if (noText) return null;
-      throw new Error("clipboard_get failed: " + tidy(why));
+      // Bounded contention handling for a transient OpenClipboard lock only.
+      // The engine already retries inside one call; this small fixed retry
+      // absorbs another owner briefly holding the global clipboard lock.
+      // GlobalLock/GetClipboardData and a stage that never lands still FAIL.
+      const MAX_OPEN_RETRIES = 3;
+      const BACKOFF_MS = 10;
+      let lastWhy = "";
+      for (let attempt = 0; attempt <= MAX_OPEN_RETRIES; attempt++) {
+        if (attempt > 0) await new Promise((done) => setTimeout(done, attempt * BACKOFF_MS));
+        const r = await callRaw(client, "desktop_do", { actions: [{ type: "clipboard_get" }] });
+        const a = (r.sc.results || [])[0] || {};
+        if (a.ok === true && typeof a.text === "string") return a.text;
+        const why = String(a.error || a.code || r.text || "");
+        const openStage = /stage=OpenClipboard\b/i.test(why);
+        const otherHardStage = /stage=(GlobalLock|GetClipboardData|GlobalSize|clip_read_u16)/i.test(why);
+        // All three engines' "no text" signals are a valid starting state.
+        const noText = !openStage && !otherHardStage &&
+          /no CF_UNICODETEXT|no_text_format|non.?text|stage=IsClipboardFormatAvailable/i.test(why);
+        if (noText) return null;
+        lastWhy = why;
+        if (openStage && !otherHardStage && attempt < MAX_OPEN_RETRIES) continue;
+        throw new Error("clipboard_get failed after " + (attempt + 1) +
+          " bounded attempt(s): " + tidy(why));
+      }
+      throw new Error("clipboard_get failed after bounded retries: " + tidy(lastWhy));
     };
     // Evidence never carries clipboard content: only lengths and verdicts.
     const shape = (v) => v === null ? "none" : "len=" + String(v).length;
