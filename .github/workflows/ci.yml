@@ -9,6 +9,27 @@
 # AtomicU32::try_update (stable since 1.95), so nothing older compiles.
 # No rust-toolchain.toml is added here: CI and publish both follow stable,
 # which is always at or above that floor.
+#
+# Speed pass (ci/speed-pass): the suites that used to run one after another
+# inside `static`, `test`, and `env-suites` now run as parallel matrix legs
+# (`static (clippy)`, `test (desktop-engine)`, ...). The aggregator jobs
+# keep the exact historical check names `static`, `test`, and `env-suites`,
+# so the contract above is unchanged; the legs only add new check names.
+# Wall time becomes the slowest leg instead of the sum of the steps.
+# Cargo caching stays on Swatinem/rust-cache, which is the superset of a
+# hand-rolled actions/cache over ~/.cargo/registry, ~/.cargo/git, and
+# target (it keys on the Cargo.lock hash internally and restores the
+# registry, git db, and build artifacts in one strong cache); replacing it
+# with a manual actions/cache of target/ would re-upload the whole target
+# tree on every run. sccache was tried on the cargo test legs and removed
+# on evidence: with RUSTC_WRAPPER=sccache and the GitHub Actions backend
+# enabled, the desktop-engine leg compile went from 48s to 70s (only 10 of
+# 20 compile requests were cacheable executions; the windows-* proc-macro
+# stack is not sccache-cacheable) and the run slowed from 186s to 202s.
+# A paths: trigger filter
+# is deliberately not added: it would remove the required checks entirely
+# on docs-only PRs, while the in-job scope steps already skip the work and
+# keep the checks present and green.
 name: ci
 
 on:
@@ -30,9 +51,29 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  static:
+  static-legs:
+    name: static (${{ matrix.name }})
     runs-on: windows-2022
     timeout-minutes: 10
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: fmt
+            cmd: cargo fmt --all --check
+            rust: 'true'
+            node: 'false'
+            primary: 'false'
+          - name: clippy
+            cmd: cargo clippy --workspace --all-targets --locked -- -D warnings
+            rust: 'true'
+            node: 'false'
+            primary: 'true'
+          - name: docs-check
+            cmd: node docs-check.mjs --strict
+            rust: 'false'
+            node: 'true'
+            primary: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -63,40 +104,84 @@ jobs:
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        if: steps.scope.outputs.code == 'true'
+        if: matrix.rust == 'true' && steps.scope.outputs.code == 'true'
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: steps.scope.outputs.code == 'true'
+        if: matrix.rust == 'true' && steps.scope.outputs.code == 'true'
         with:
           key: ci-static-stable
           shared-key: hand-static
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.primary == 'true' }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        if: steps.scope.outputs.code == 'true'
+        if: matrix.node == 'true' && steps.scope.outputs.code == 'true'
         with:
           node-version: 22
-      - name: fmt
-        if: steps.scope.outputs.code == 'true'
-        run: cargo fmt --all --check
       # The tracked lint debt is zero: the same workspace-wide, all-targets,
-      # deny-warnings gate as the rust profile runs here.
-      - name: clippy
+      # deny-warnings gate as the rust profile runs here (clippy leg above).
+      - name: ${{ matrix.name }}
         if: steps.scope.outputs.code == 'true'
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: docs-check
-        if: steps.scope.outputs.code == 'true'
-        run: node docs-check.mjs --strict
-      - name: Scope
-        if: always()
+        run: ${{ matrix.cmd }}
+
+  static:
+    needs: [static-legs]
+    if: always()
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - name: Aggregate leg results
         shell: bash
         run: |
-          echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - static gate ran' || 'docs-only - static skipped, check stays green' }}"
+          result="${{ needs['static-legs'].result }}"
+          echo "static legs result: $result"
+          if [ "$result" = "failure" ] || [ "$result" = "cancelled" ]; then
+            echo "static legs failed or were cancelled"
+            exit 1
+          fi
 
-  test:
-    # Temporary experiment: separate runner-image policy from a code defect in the loopback navigation abort.
+  test-legs:
+    name: test (${{ matrix.name }})
     runs-on: windows-2022
     timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: mjpeg-avi
+            cmd: cargo test --locked -p mjpeg-avi
+            rust: 'true'
+            when: full
+            primary: 'false'
+          - name: desktop-engine
+            cmd: cargo test --locked -p desktop-engine -- --skip live_
+            rust: 'true'
+            when: desktop-or-full
+            primary: 'true'
+          - name: discovery
+            cmd: cargo test --locked -p hand --test discovery
+            rust: 'true'
+            when: full
+            primary: 'false'
+          - name: no_steal
+            cmd: cargo test --locked -p hand --test no_steal
+            rust: 'true'
+            when: full
+            primary: 'false'
+          - name: skills
+            cmd: cargo test --locked -p hand --test skills
+            rust: 'true'
+            when: full
+            primary: 'false'
+          - name: baseline-catalog
+            cmd: $env:HAND_BASELINE_SKIP_LIVE = '1'; node --test baseline/test/*.test.mjs
+            rust: 'false'
+            when: full
+            primary: 'false'
+          - name: installed-package
+            cmd: node --test scripts/tests/verify-installed.test.mjs
+            rust: 'false'
+            when: full
+            primary: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -149,54 +234,64 @@ jobs:
             echo "full=$full"
           } >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        if: steps.scope.outputs.code == 'true'
+        if: matrix.rust == 'true' && steps.scope.outputs.code == 'true'
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: steps.scope.outputs.code == 'true'
+        if: matrix.rust == 'true' && steps.scope.outputs.code == 'true'
         with:
           key: ci-test-stable
           shared-key: hand-test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: mjpeg-avi
-        if: steps.scope.outputs.full == 'true'
-        run: cargo test --locked -p mjpeg-avi
-      - name: desktop-engine
-        if: steps.scope.outputs.desktop == 'true' || steps.scope.outputs.full == 'true'
-        run: cargo test --locked -p desktop-engine -- --skip live_
-      - name: discovery
-        if: steps.scope.outputs.full == 'true'
-        run: cargo test --locked -p hand --test discovery
-      - name: no_steal
-        if: steps.scope.outputs.full == 'true'
-        run: cargo test --locked -p hand --test no_steal
-      - name: skills
-        if: steps.scope.outputs.full == 'true'
-        run: cargo test --locked -p hand --test skills
-      - name: baseline catalog
-        if: steps.scope.outputs.full == 'true'
-        shell: pwsh
-        run: |
-          $env:HAND_BASELINE_SKIP_LIVE = '1'
-          node --test baseline/test/*.test.mjs
-      - name: installed-package verification fixtures
-        if: steps.scope.outputs.full == 'true'
-        run: node --test scripts/tests/verify-installed.test.mjs
-      - name: Scope
-        if: always()
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.primary == 'true' }}
+      - name: ${{ matrix.name }}
+        if: ${{ (matrix.when == 'full' && steps.scope.outputs.full == 'true') || (matrix.when == 'desktop-or-full' && (steps.scope.outputs.desktop == 'true' || steps.scope.outputs.full == 'true')) }}
+        run: ${{ matrix.cmd }}
+
+  test:
+    needs: [test-legs]
+    if: always()
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - name: Aggregate leg results
         shell: bash
         run: |
-          echo "scope: ${{ steps.scope.outputs.full == 'true' && 'full suite ran' || (steps.scope.outputs.browser == 'true' && 'browser slice ran' || (steps.scope.outputs.desktop == 'true' && 'desktop slice ran' || 'docs-only - test skipped, check stays green')) }}"
+          result="${{ needs['test-legs'].result }}"
+          echo "test legs result: $result"
+          if [ "$result" = "failure" ] || [ "$result" = "cancelled" ]; then
+            echo "test legs failed or were cancelled"
+            exit 1
+          fi
 
   # Advisory: the failures observed here are net::ERR_ABORTED on loopback
   # navigation and an empty clipboard on a runner without an interactive
   # session; neither is reproducible on a developer machine, and both are
   # tracked for a real fix. This job must still run and report, but it must
   # not block a pull request.
-  env-suites:
+  env-suites-legs:
+    name: env-suites (${{ matrix.name }})
     continue-on-error: true
     runs-on: windows-2022
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: browser-engine
+            cmd: cargo test --locked -p browser-engine -- --test-threads=1
+            when: browser-or-full
+            browser: 'true'
+            primary: 'true'
+          - name: browser_rows
+            cmd: cargo test --locked -p hand --test browser_rows -- --test-threads=1
+            when: full
+            browser: 'true'
+            primary: 'false'
+          - name: desktop_matrix
+            cmd: cargo test --locked -p hand --test desktop_matrix -- --test-threads=1
+            when: full
+            browser: 'false'
+            primary: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -257,7 +352,7 @@ jobs:
         with:
           key: ci-test-stable
           shared-key: hand-test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.primary == 'true' }}
       # hand pins chrome-headless-shell (chrome-headless-shell-win64/
       # chrome-headless-shell.exe). The pin and its integrity root
       # are crates/browser-engine/scripts/chromium-manifest.json; the cache is
@@ -265,49 +360,42 @@ jobs:
       # re-verifies every file hash on reuse, so a restored tree cannot smuggle
       # in a wrong browser.
       - name: Restore pinned browser cache
-        if: steps.scope.outputs.browser == 'true' || steps.scope.outputs.full == 'true'
+        if: ${{ matrix.browser == 'true' && ((matrix.when == 'full' && steps.scope.outputs.full == 'true') || (matrix.when == 'browser-or-full' && (steps.scope.outputs.browser == 'true' || steps.scope.outputs.full == 'true'))) }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~\AppData\Local\gladius\chromium
           key: chromium-shell-win64-158.0.8127.36-${{ hashFiles('crates/browser-engine/scripts/chromium-manifest.json') }}
       - name: Provision pinned browser
-        if: steps.scope.outputs.browser == 'true' || steps.scope.outputs.full == 'true'
+        if: ${{ matrix.browser == 'true' && ((matrix.when == 'full' && steps.scope.outputs.full == 'true') || (matrix.when == 'browser-or-full' && (steps.scope.outputs.browser == 'true' || steps.scope.outputs.full == 'true'))) }}
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File crates\browser-engine\scripts\fetch-chromium.ps1
-      - name: browser-engine
-        id: browser_engine
-        if: steps.scope.outputs.browser == 'true' || steps.scope.outputs.full == 'true'
-        # One test thread: each test launches a real Chromium, and concurrent
-        # launches abort each other's first navigation with net::ERR_ABORTED.
-        run: cargo test --locked -p browser-engine -- --test-threads=1
-      - name: browser_rows
-        id: browser_rows
-        if: steps.scope.outputs.full == 'true'
-        run: cargo test --locked -p hand --test browser_rows -- --test-threads=1
-      - name: desktop_matrix
-        id: desktop_matrix
-        if: steps.scope.outputs.full == 'true'
-        run: cargo test --locked -p hand --test desktop_matrix -- --test-threads=1
+      - name: ${{ matrix.name }}
+        id: runleg
+        if: ${{ (matrix.when == 'full' && steps.scope.outputs.full == 'true') || (matrix.when == 'browser-or-full' && (steps.scope.outputs.browser == 'true' || steps.scope.outputs.full == 'true')) }}
+        # browser-engine and browser_rows use one test thread: each test
+        # launches a real Chromium, and concurrent launches abort each
+        # other's first navigation with net::ERR_ABORTED.
+        run: ${{ matrix.cmd }}
       - name: env-suite summary
         if: always()
         shell: bash
         run: |
-          failed=""
-          skipped=""
-          if [ '${{ steps.browser_engine.outcome }}' = 'failure' ]; then failed="$failed browser-engine"; fi
-          if [ '${{ steps.browser_engine.outcome }}' = 'skipped' ]; then skipped="$skipped browser-engine"; fi
-          if [ '${{ steps.browser_rows.outcome }}' = 'failure' ]; then failed="$failed browser_rows"; fi
-          if [ '${{ steps.browser_rows.outcome }}' = 'skipped' ]; then skipped="$skipped browser_rows"; fi
-          if [ '${{ steps.desktop_matrix.outcome }}' = 'failure' ]; then failed="$failed desktop_matrix"; fi
-          if [ '${{ steps.desktop_matrix.outcome }}' = 'skipped' ]; then skipped="$skipped desktop_matrix"; fi
+          echo "env-suite ${{ matrix.name }}: outcome=${{ steps.runleg.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+
+  env-suites:
+    needs: [env-suites-legs]
+    if: always()
+    continue-on-error: true
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - name: env-suite summary
+        shell: bash
+        run: |
+          result="${{ needs['env-suites-legs'].result }}"
           {
             echo "## Advisory environment suites"
             echo
-            if [ -n "$failed" ]; then
-              echo "Failed advisory suites:$failed. These need a real browser or an interactive desktop, which this runner does not provide; the failures are tracked for a real fix and do not block this pull request."
-            elif [ -n "$skipped" ]; then
-              echo "Advisory suites skipped (no in-scope code changes):$skipped. When they run they need a real browser or an interactive desktop, which this runner does not provide; failures are tracked for a real fix and do not block this pull request."
-            else
-              echo "All advisory environment suites passed."
-            fi
+            echo "env-suites legs result: $result. These suites need a real browser or an interactive desktop, which this runner does not provide; failures are tracked for a real fix and do not block this pull request. Per-suite outcomes are in the env-suites leg summaries."
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "env-suites legs result: $result (advisory, non-blocking)"
