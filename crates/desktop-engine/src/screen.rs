@@ -404,6 +404,11 @@ fn element_rect_of(entries: &[Map<String, Value>], selector: &str) -> Result<[i6
 }
 
 fn element_region(hwnd: HWND, selector: &str) -> Result<[i64; 4], String> {
+    if let Some(model) = crate::shot::peek_cached_model(hwnd, crate::UIA_DEPTH_LIMIT) {
+        if let Ok(rect) = element_rect_of(&model.entries, selector) {
+            return Ok(rect);
+        }
+    }
     let model = crate::shot::element_model(hwnd, crate::UIA_DEPTH_LIMIT, 0);
     element_rect_of(&model.entries, selector)
 }

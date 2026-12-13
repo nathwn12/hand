@@ -6,18 +6,12 @@ import { fileURLToPath } from "node:url";
 import { canonicalHash, deepEqual, diffPaths } from "./canonical.mjs";
 
 export const SPEC_REQUIRED = {
-  browser: [
-    "navigate", "snapshot", "evaluate", "console", "network",
-    "fetch_text", "click", "type", "hover", "select", "key", "upload",
-    "wait_for", "assert_layout", "layout", "screenshot", "visual", "viewport",
-    "tabs", "targets", "close", "storage", "dialog", "history", "cdp",
-  ],
-  desktop: [
-    "screenshot", "diff", "list_windows", "window", "do", "cursor", "elements",
-  ],
+  browser: ["browser_observe", "browser_act", "browser_wait", "browser_shot", "browser_session"],
+  desktop: ["desktop_observe", "desktop_act", "desktop_wait", "desktop_shot", "desktop_session"],
+  hand: ["hand_status"],
 };
 
-export const PREFIX = { browser: "browser_", desktop: "desktop_" };
+export const PREFIX = { browser: "browser_", desktop: "desktop_", hand: "hand_" };
 
 export const DECLARED_ADDITIONS_PATH = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -275,37 +269,42 @@ export function applyHand030SelectorAlias(catalog) {
   return catalog;
 }
 
-export function buildHandCatalog({ gladius, puppet, provenance }) {
-  const groups = [
-    { domain: "browser", source: "gladius", captured: gladius },
-    { domain: "desktop", source: "puppet", captured: puppet },
-  ];
-  const tools = [];
-  for (const { domain, source, captured } of groups) {
-    for (const tool of captured.tools) {
-      tools.push({
-        ...project(tool),
-        name: handName(domain, tool.name),
-        legacyName: tool.name,
-        domain,
-        source,
-        schemaHash: schemaHash(tool),
-      });
-    }
+export function buildHandCatalog({ served, provenance }) {
+  if (!Array.isArray(served) || served.length === 0) {
+    throw new Error(
+      "buildHandCatalog requires served tools[] captured from the hand binary; legacy gladius/puppet captures no longer derive the surface",
+    );
   }
-  const catalog = {
+  const required = new Set(Object.values(SPEC_REQUIRED).flat());
+  const tools = [];
+  for (const tool of served) {
+    const split = splitHandName(tool.name);
+    if (!split) throw new Error(`tool name is not a hand surface name: ${tool.name}`);
+    if (!required.has(tool.name)) throw new Error(`served tool is not in the 11-tool surface: ${tool.name}`);
+    tools.push({
+      ...project(tool),
+      name: tool.name,
+      legacyName: split.legacyName,
+      domain: split.domain,
+      source: "hand",
+      schemaHash: schemaHash(tool),
+    });
+  }
+  const servedNames = new Set(tools.map((tool) => tool.name));
+  const missing = [...required].filter((name) => !servedNames.has(name));
+  if (missing.length) throw new Error(`served catalog is missing required surface tools: ${missing.join(", ")}`);
+  const counts = { total: tools.length };
+  for (const domain of Object.keys(SPEC_REQUIRED)) {
+    counts[domain] = tools.filter((tool) => tool.domain === domain).length;
+  }
+  return {
     $comment:
-      "Derived baseline for hand. Tools are the pinned legacy catalogues with the documented browser_/desktop_ prefix; no schema, description, annotation or ordering was changed, except the 0.2.0 browser_network extension (applyHand020Extensions) and the 0.3.0 selector-alias required change (applyHand030SelectorAlias). Regenerate with: node baseline/scripts/build-hand-catalog.mjs",
-    spec: "docs/SPEC.md: the 32-tool floor is in 'Initial public surface and lifecycle'; tools beyond it are additions, not violations.",
+      "Derived baseline for hand. Tools are the 11 served surface tools (browser_observe, browser_act, browser_wait, browser_shot, browser_session, desktop_observe, desktop_act, desktop_wait, desktop_shot, desktop_session, hand_status) captured from the hand binary's tools/list; deprecated legacy names answer as aliases through the surface router and are recorded under provenance.aliases, not as required tools. Regenerate by capturing tools/list from the built hand binary and rebuilding the tools array with buildHandCatalog in baseline/scripts/lib/catalog.mjs.",
+    spec: "docs/SPEC.md 'Initial public surface and lifecycle' is the historical first-release floor; the live required surface is the 11 tools in SPEC_REQUIRED (baseline/scripts/lib/catalog.mjs).",
     provenance,
-    counts: {
-      total: tools.length,
-      browser: tools.filter((tool) => tool.domain === "browser").length,
-      desktop: tools.filter((tool) => tool.domain === "desktop").length,
-    },
+    counts,
     tools,
   };
-  return applyHand030SelectorAlias(applyHand020Extensions(catalog));
 }
 
 export function validateHandCatalog(catalog) {
@@ -313,14 +312,14 @@ export function validateHandCatalog(catalog) {
   const { index, duplicates } = indexTools(catalog.tools);
   for (const name of duplicates) issues.push({ level: "error", code: "duplicate-tool-name", tool: name });
   for (const domain of Object.keys(SPEC_REQUIRED)) {
-    for (const legacyName of SPEC_REQUIRED[domain]) {
-      const name = handName(domain, legacyName);
+    for (const name of SPEC_REQUIRED[domain]) {
       const tool = index.get(name);
       if (!tool) {
         issues.push({ level: "error", code: "missing-required-tool", tool: name });
         continue;
       }
-      if (tool.legacyName !== legacyName) {
+      const split = splitHandName(name);
+      if (tool.legacyName !== split?.legacyName) {
         issues.push({ level: "error", code: "legacy-name-mismatch", tool: name, detail: tool.legacyName });
       }
       if (tool.domain !== domain) issues.push({ level: "error", code: "domain-mismatch", tool: name, detail: tool.domain });

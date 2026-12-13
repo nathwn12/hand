@@ -2883,6 +2883,7 @@ async fn emit_paged_snapshot(
     items: Vec<Value>,
     text: String,
     scope: &SnapScope,
+    viewport: Option<Value>,
 ) -> Result<Value, ToolErr> {
     if offset > 0 && snapshot_id.is_none() {
         return Err(ToolErr::typed(
@@ -2915,6 +2916,25 @@ async fn emit_paged_snapshot(
             }
             lines.push(ln);
         }
+        let mut lo: Option<u64> = None;
+        let mut hi: Option<u64> = None;
+        for it in items.iter() {
+            if let Some(n) = it
+                .get("ref")
+                .and_then(|x| x.as_str())
+                .and_then(|s| s.trim_start_matches('e').parse::<u64>().ok())
+            {
+                lo = Some(lo.map_or(n, |v: u64| v.min(n)));
+                hi = Some(hi.map_or(n, |v: u64| v.max(n)));
+            }
+        }
+        let (ref_lo, ref_hi) = match (lo, hi) {
+            (Some(a), Some(b)) => (format!("e{a}"), format!("e{b}")),
+            _ => (
+                format!("e{}", start + 1),
+                format!("e{}", start + items.len()),
+            ),
+        };
         let c = crate::browser::SnapshotCache {
             id: browser.next_snapshot_id(),
             mode: mode.to_string(),
@@ -2926,6 +2946,9 @@ async fn emit_paged_snapshot(
             title,
             nodes: items.iter().map(node_json).collect(),
             start,
+            ref_lo,
+            ref_hi,
+            viewport,
         };
         browser.store_snapshot(c.clone()).await;
         c
@@ -2991,11 +3014,16 @@ async fn emit_paged_snapshot(
         let last = end >= total_lines;
         let mut footer = if total_nodes == 0 {
             format!("\n[snapshot: {total_nodes} nodes, refs none]")
-        } else {
+        } else if cache.ref_lo.is_empty() {
             format!(
                 "\n[snapshot: {total_nodes} nodes, refs @e{}..@e{}]",
                 cache.start + 1,
                 cache.start + total_nodes
+            )
+        } else {
+            format!(
+                "\n[snapshot: {total_nodes} nodes, refs @{}..@{}]",
+                cache.ref_lo, cache.ref_hi
             )
         };
         if last {
@@ -3073,6 +3101,9 @@ async fn emit_paged_snapshot(
         if let (Some(ctx), Some(tgt)) = (&scope.context, &scope.target) {
             obj.insert("context".to_string(), json!(ctx));
             obj.insert("target".to_string(), json!(tgt));
+        }
+        if let Some(vp) = &cache.viewport {
+            obj.insert("viewport".to_string(), vp.clone());
         }
     }
     Ok(ok_snapshot(full, structured))
@@ -3207,6 +3238,7 @@ async fn tool_snapshot(
                 Vec::new(),
                 String::new(),
                 &scope,
+                None,
             )
             .await
         }
@@ -3223,6 +3255,7 @@ async fn tool_snapshot(
                 Vec::new(),
                 String::new(),
                 &scope,
+                None,
             )
             .await
         }
@@ -3245,6 +3278,13 @@ async fn tool_snapshot(
     };
     let result = result?;
     if page_ctx.is_some() {
+        return Ok(result);
+    }
+    if result
+        .get("structuredContent")
+        .and_then(|v| v.get("viewport"))
+        .is_some()
+    {
         return Ok(result);
     }
     if let Ok((w, h, _)) = browser.viewport_readback().await {
@@ -3335,7 +3375,7 @@ async fn tool_snapshot_legacy(
     items.push({ref: ref, role: role, name: name, value: value, selector: cssPath(el),
                 tag: (el.tagName || "").toLowerCase(), disabled: !!el.disabled});
   }
-  return {url: location.href, title: document.title, items: items};
+  return {url: location.href, title: document.title, items: items, text: ((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000), vw: window.innerWidth, vh: window.innerHeight};
 })()"#;
     let expr = raw_js.replace("__REF_BASE__", &start.to_string());
     let v = match frame {
@@ -3375,25 +3415,22 @@ async fn tool_snapshot_legacy(
     browser.store_refs(url.clone(), table).await;
     let total = items.len();
     browser.ref_advance(total);
-    let tv = match frame {
-        Some(fid) => {
-            browser
-                .eval_in_frame(
-                    fid,
-                    "((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000)",
-                )
-                .await
+    let raw = v
+        .get("text")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let viewport = if frame.is_none() {
+        match (
+            v.get("vw").and_then(|x| x.as_f64()),
+            v.get("vh").and_then(|x| x.as_f64()),
+        ) {
+            (Some(w), Some(h)) => Some(json!({"width": w as i64, "height": h as i64})),
+            _ => None,
         }
-        None => {
-            browser
-                .eval("((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000)")
-                .await
-        }
+    } else {
+        None
     };
-    let raw = tv
-        .ok()
-        .and_then(|x| x.as_str().map(|s| s.to_string()))
-        .unwrap_or_default();
     let mut text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if !text.is_empty() {
         text = format!("text: {text}");
@@ -3411,6 +3448,7 @@ async fn tool_snapshot_legacy(
         items_owned,
         text,
         &SnapScope::default(),
+        viewport,
     )
     .await
 }
@@ -4135,9 +4173,10 @@ mod tests {
             .expect("paged nodes");
         assert!(!second_nodes.is_empty(), "second page has nodes");
         assert!(
-            second_nodes
-                .iter()
-                .all(|n| n["selector"].as_str().is_some_and(|s| !s.is_empty())),
+            second_nodes.iter().all(|n| {
+                n["role"].as_str() == Some("generic")
+                    || n["selector"].as_str().is_some_and(|s| !s.is_empty())
+            }),
             "paged nodes keep selector paths: {second_nodes:?}"
         );
         let typed = super::call(
@@ -4399,6 +4438,158 @@ mod tests {
             assert_eq!(env["structuredContent"]["verdict"], "pass", "{env}");
         });
     }
+
+    #[test]
+    fn ax_tree_hash_tracks_backend_role_name_value_disabled_in_order() {
+        let rows: Vec<(i64, &str, &str, &str, bool)> = vec![
+            (11, "button", "Save", "", false),
+            (12, "textbox", "Name", "Ada", false),
+        ];
+        let base = super::ax_tree_hash(rows.iter().copied());
+        assert_eq!(base, super::ax_tree_hash(rows.iter().copied()));
+        let mut changed_value = rows.clone();
+        changed_value[1].3 = "Grace";
+        assert_ne!(base, super::ax_tree_hash(changed_value.iter().copied()));
+        let mut changed_disabled = rows.clone();
+        changed_disabled[0].4 = true;
+        assert_ne!(base, super::ax_tree_hash(changed_disabled.iter().copied()));
+        let mut reordered = rows.clone();
+        reordered.reverse();
+        assert_ne!(base, super::ax_tree_hash(reordered.iter().copied()));
+        let mut changed_backend = rows.clone();
+        changed_backend[0].0 = 99;
+        assert_ne!(base, super::ax_tree_hash(changed_backend.iter().copied()));
+        assert_ne!(
+            super::ax_tree_hash([].iter().copied()),
+            super::ax_tree_hash(rows.iter().copied())
+        );
+    }
+
+    #[tokio::test]
+    async fn backend_refs_for_keeps_stable_refs_scoped_by_frame_and_session() {
+        let browser = crate::browser::Browser::new();
+        let mut table: std::collections::HashMap<String, crate::browser::RefEntry> =
+            std::collections::HashMap::new();
+        let mut put = |id: &str, backend: i64, frame: Option<&str>, session: Option<&str>| {
+            table.insert(
+                id.to_string(),
+                crate::browser::RefEntry {
+                    label: format!("button {backend}"),
+                    backend: Some(backend),
+                    frame: frame.map(str::to_string),
+                    session: session.map(str::to_string),
+                },
+            );
+        };
+        put("e9", 42, None, None);
+        put("e3", 42, None, None);
+        put("e5", 42, Some("f1"), None);
+        put("e7", 43, None, Some("s1"));
+        browser.store_refs("about:blank".to_string(), table).await;
+        let main = browser.backend_refs_for(None, None).await;
+        assert_eq!(main.get(&42).map(String::as_str), Some("e3"));
+        assert!(!main.contains_key(&43));
+        let framed = browser.backend_refs_for(Some("f1"), None).await;
+        assert_eq!(framed.get(&42).map(String::as_str), Some("e5"));
+        let sessioned = browser.backend_refs_for(None, Some("s1")).await;
+        assert_eq!(sessioned.get(&43).map(String::as_str), Some("e7"));
+    }
+
+    #[tokio::test]
+    async fn snapshot_second_identical_plain_snapshot_is_unchanged_and_refs_still_resolve() {
+        let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
+        let browser = crate::metrics::launch_and_navigate(
+            "data:text/html,<!doctype html><body style=\"margin:0\">\
+             <button id=\"btn\" onclick=\"document.body.dataset.clicked='yes'\">Push</button></body>",
+        )
+        .await;
+        let first = super::call("snapshot", &json!({}), &browser).await;
+        assert!(first.get("isError").is_none(), "{first}");
+        let nodes = first["structuredContent"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .clone();
+        let push = nodes
+            .iter()
+            .find(|n| n["name"] == "Push")
+            .expect("push node")
+            .clone();
+        let at_ref = push["ref"].as_str().expect("push ref").to_string();
+        let sid = first["structuredContent"]["snapshotId"]
+            .as_str()
+            .expect("snapshotId")
+            .to_string();
+        let second = super::call("snapshot", &json!({}), &browser).await;
+        assert!(second.get("isError").is_none(), "{second}");
+        let sc2 = &second["structuredContent"];
+        assert_eq!(sc2["unchanged"], true, "{second}");
+        assert_eq!(sc2["snapshotId"], sid, "{second}");
+        assert_eq!(sc2["nodes"].as_array().expect("nodes").len(), 0, "{second}");
+        let text_line = second["content"][0]["text"].as_str().expect("text");
+        assert!(text_line.starts_with("unchanged gen="), "{second}");
+        let paged = super::call(
+            "snapshot",
+            &json!({"snapshotId": sid, "offset": 1}),
+            &browser,
+        )
+        .await;
+        assert!(paged.get("isError").is_none(), "{paged}");
+        assert!(
+            !paged["structuredContent"]["nodes"]
+                .as_array()
+                .expect("nodes")
+                .is_empty(),
+            "{paged}"
+        );
+        let click = super::call("click", &json!({"element": format!("@{at_ref}")}), &browser).await;
+        assert!(
+            click.get("isError").is_none(),
+            "retained ref resolves: {click}"
+        );
+        let boxed = super::call("snapshot", &json!({"boxes": true}), &browser).await;
+        assert!(boxed.get("isError").is_none(), "{boxed}");
+        assert_eq!(
+            boxed["structuredContent"]["unchanged"],
+            serde_json::Value::Null,
+            "{boxed}"
+        );
+        let boxed_nodes = boxed["structuredContent"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .clone();
+        assert!(!boxed_nodes.is_empty(), "{boxed}");
+        let boxed_push = boxed_nodes
+            .iter()
+            .find(|n| n["name"] == "Push")
+            .expect("push node boxed");
+        assert_eq!(
+            boxed_push["ref"].as_str().expect("push ref boxed"),
+            at_ref,
+            "stable ref across snapshots: {boxed_push}"
+        );
+        let _ = browser.close().await;
+    }
+}
+
+fn ax_tree_hash<'a>(rows: impl Iterator<Item = (i64, &'a str, &'a str, &'a str, bool)>) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+    };
+    for (backend, role, name, value, disabled) in rows {
+        mix(&backend.to_le_bytes());
+        mix(&[0xff]);
+        mix(role.as_bytes());
+        mix(&[0xfe]);
+        mix(name.as_bytes());
+        mix(&[0xfe]);
+        mix(value.as_bytes());
+        mix(&[u8::from(disabled), 0xff]);
+    }
+    h
 }
 
 async fn tool_snapshot_ax(
@@ -4496,60 +4687,189 @@ async fn tool_snapshot_ax(
             ax_disabled: disabled,
         });
     }
-    if page.is_none() {
-        browser.command("DOM.enable", json!({}), true).await?;
-    }
-    let mut resolves = Vec::with_capacity(cands.len());
-    for c in cands.iter() {
-        let backend = c.backend;
-        let sid = frame_session.clone();
-        resolves.push(async move {
-            match sid.as_deref() {
-                Some(s) => browser.resolve_node_in_session(s, backend).await,
-                None => {
-                    browser
-                        .command("DOM.resolveNode", json!({"backendNodeId": backend}), true)
-                        .await
+    let scope_label = match page {
+        Some(cp) => format!("context:{}#{}", cp.context, cp.target),
+        None => String::new(),
+    };
+    let hash_key = format!(
+        "{}|{}|{}",
+        frame.unwrap_or(""),
+        frame_session.as_deref().unwrap_or(""),
+        scope_label
+    );
+    let tree_hash = ax_tree_hash(cands.iter().map(|c| {
+        (
+            c.backend,
+            c.role.as_str(),
+            c.name.as_str(),
+            c.ax_value.as_str(),
+            c.ax_disabled,
+        )
+    }));
+    let generation = browser.generation();
+    let prev_hit = match browser.ax_hash_state().await {
+        Some(p) => p.key == hash_key && p.hash == tree_hash && p.generation == generation,
+        None => false,
+    };
+    if page.is_none() && !boxes && offset == 0 && snapshot_id.is_none() && prev_hit {
+        match browser.cached_snapshot().await {
+            Some(cache)
+                if cache.mode == "ax"
+                    && cache.frame == frame.unwrap_or("")
+                    && cache.scope == scope_label =>
+            {
+                let known = browser
+                    .backend_refs_for(frame, frame_session.as_deref())
+                    .await;
+                if cands.iter().all(|c| known.contains_key(&c.backend)) {
+                    let mut structured = json!({
+                        "unchanged": true,
+                        "generation": generation,
+                        "url": cache.url.clone(),
+                        "title": cache.title.clone(),
+                        "truncated": false,
+                        "nodes": [],
+                        "snapshotId": cache.id.clone(),
+                        "offset": 0,
+                        "totalLines": cache.lines.len(),
+                        "nextOffset": Value::Null,
+                        "nodeCount": cache.nodes.len(),
+                        "hash": format!("{tree_hash:016x}"),
+                    });
+                    if let (Some(vp), Some(obj)) = (&cache.viewport, structured.as_object_mut()) {
+                        obj.insert("viewport".to_string(), vp.clone());
+                    }
+                    return Ok(ok_snapshot(
+                        format!("unchanged gen={generation}"),
+                        structured,
+                    ));
                 }
             }
-        });
+            _ => {}
+        }
     }
-    let resolved = futures_util::future::join_all(resolves).await;
+    let needs_enrich = |role: &str| {
+        matches!(
+            role,
+            "textbox"
+                | "searchbox"
+                | "combobox"
+                | "listbox"
+                | "checkbox"
+                | "radio"
+                | "spinbutton"
+                | "slider"
+                | "button"
+                | "link"
+                | "switch"
+                | "tab"
+                | "menuitem"
+                | "menuitemcheckbox"
+                | "menuitemradio"
+                | "option"
+                | "treeitem"
+        )
+    };
+    let mut reuse = browser
+        .backend_refs_for(frame, frame_session.as_deref())
+        .await;
+    let mut minted_new: usize = 0;
     let mut items: Vec<Value> = Vec::new();
-    let mut object_ids: Vec<String> = Vec::new();
-    let mut n_ok: usize = 0;
-    for (cand, got) in cands.iter().zip(resolved) {
-        let oid = got.ok().and_then(|v| {
-            v.get("object")
-                .and_then(|o| o.get("objectId"))
-                .and_then(|x| x.as_str())
-                .map(|s| s.to_string())
-        });
-        let Some(oid) = oid else { continue };
-        n_ok += 1;
+    let mut enriched_flags: Vec<bool> = Vec::new();
+    let mut resolve_idx: Vec<usize> = Vec::new();
+    for cand in cands.iter() {
+        let ref_id = match reuse.get(&cand.backend) {
+            Some(r) => r.clone(),
+            None => {
+                minted_new += 1;
+                let r = format!("e{}", start + minted_new);
+                reuse.insert(cand.backend, r.clone());
+                r
+            }
+        };
+        let idx = items.len();
+        let enrich = needs_enrich(&cand.role);
         items.push(json!({
-            "ref": format!("e{}", start + n_ok), "role": cand.role,
+            "ref": ref_id, "role": cand.role,
             "name": cand.name, "value": cand.ax_value, "tag": "", "selector": "",
             "disabled": cand.ax_disabled, "backend": cand.backend,
         }));
-        object_ids.push(oid);
+        enriched_flags.push(enrich);
+        if enrich || boxes {
+            resolve_idx.push(idx);
+        }
+    }
+    if page.is_none() && !resolve_idx.is_empty() {
+        browser.command("DOM.enable", json!({}), true).await?;
+    }
+    let mut oid_by_idx: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+    if !resolve_idx.is_empty() {
+        let resolves: Vec<_> = resolve_idx
+            .iter()
+            .map(|&idx| {
+                let backend = items[idx]
+                    .get("backend")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or_default();
+                let sid = frame_session.clone();
+                async move {
+                    match sid.as_deref() {
+                        Some(s) => browser.resolve_node_in_session(s, backend).await,
+                        None => {
+                            browser
+                                .command("DOM.resolveNode", json!({"backendNodeId": backend}), true)
+                                .await
+                        }
+                    }
+                }
+            })
+            .collect();
+        let resolved = futures_util::future::join_all(resolves).await;
+        for (&idx, got) in resolve_idx.iter().zip(resolved) {
+            if let Some(oid) = got.ok().and_then(|v| {
+                v.get("object")
+                    .and_then(|o| o.get("objectId"))
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string())
+            }) {
+                oid_by_idx.insert(idx, oid);
+            }
+        }
+    }
+    let mut remap: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut kept_items: Vec<Value> = Vec::new();
+    let mut kept_flags: Vec<bool> = Vec::new();
+    for (idx, it) in items.into_iter().enumerate() {
+        if !enriched_flags[idx] || oid_by_idx.contains_key(&idx) {
+            remap.insert(idx, kept_items.len());
+            kept_items.push(it);
+            kept_flags.push(enriched_flags[idx]);
+        }
+    }
+    items = kept_items;
+    enriched_flags = kept_flags;
+    let oid_by_idx: std::collections::HashMap<usize, String> = oid_by_idx
+        .into_iter()
+        .filter_map(|(old, oid)| remap.get(&old).map(|&n| (n, oid)))
+        .collect();
+    let mut enrich_idx: Vec<usize> = Vec::new();
+    let mut enrich_ids: Vec<String> = Vec::new();
+    for (idx, &enrich) in enriched_flags.iter().enumerate() {
+        if enrich {
+            if let Some(oid) = oid_by_idx.get(&idx) {
+                enrich_idx.push(idx);
+                enrich_ids.push(oid.clone());
+            }
+        }
     }
     let enrich_vals: Vec<Value> =
-        enrich_objects_in(browser, frame_session.as_deref(), &object_ids).await;
-    let enrich_map: serde_json::Map<String, Value> = items
-        .iter()
-        .zip(enrich_vals)
-        .filter_map(|(it, v)| {
-            let r = it.get("ref").and_then(|x| x.as_str())?.to_string();
-            Some((r, v))
-        })
-        .collect();
-    for it in items.iter_mut() {
-        let r = it
-            .get("ref")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .to_string();
+        enrich_objects_in(browser, frame_session.as_deref(), &enrich_ids).await;
+    let mut enrich_by_idx: std::collections::HashMap<usize, Value> =
+        std::collections::HashMap::new();
+    for (idx, v) in enrich_idx.into_iter().zip(enrich_vals) {
+        enrich_by_idx.insert(idx, v);
+    }
+    for (idx, it) in items.iter_mut().enumerate() {
         let ax_value = it
             .get("value")
             .and_then(|x| x.as_str())
@@ -4559,7 +4879,7 @@ async fn tool_snapshot_ax(
             .get("disabled")
             .and_then(|x| x.as_bool())
             .unwrap_or(false);
-        match enrich_map.get(&r) {
+        match enrich_by_idx.get(&idx) {
             Some(Value::Null) | None => {
                 it["tag"] = json!("");
                 let role = it.get("role").and_then(|x| x.as_str()).unwrap_or("");
@@ -4609,100 +4929,126 @@ async fn tool_snapshot_ax(
         }
     }
     if boxes {
-        let measured =
-            viewport_boxes_in(browser, frame_session.as_deref(), &object_ids, BOX_FN).await;
-        for (it, got) in items.iter_mut().zip(measured) {
+        let mut box_idx: Vec<usize> = Vec::new();
+        let mut box_ids: Vec<String> = Vec::new();
+        for (idx, _) in items.iter().enumerate() {
+            if let Some(oid) = oid_by_idx.get(&idx) {
+                box_idx.push(idx);
+                box_ids.push(oid.clone());
+            }
+        }
+        let measured = viewport_boxes_in(browser, frame_session.as_deref(), &box_ids, BOX_FN).await;
+        for (idx, got) in box_idx.into_iter().zip(measured) {
             if let Some((x, y, w, h)) = got {
-                it["box"] = json!({"x": x, "y": y, "w": w, "h": h});
+                items[idx]["box"] = json!({"x": x, "y": y, "w": w, "h": h});
             }
         }
     }
-    let (url, title, text) = match (page, frame) {
+    let (url, title, text, mut viewport): (String, String, String, Option<Value>) = match (
+        page, frame,
+    ) {
         (Some(cp), _) => {
-            let pair = browser
-                .eval_in_session(&cp.session, "[window.location.href, document.title]")
-                .await
-                .ok();
-            let u = pair
+            let folded = browser
+                    .eval_in_session(
+                        &cp.session,
+                        "[window.location.href, document.title, ((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000)]",
+                    )
+                    .await
+                    .ok();
+            let u = folded
                 .as_ref()
                 .and_then(|v| v.get(0))
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .unwrap_or_else(|| cp.url.clone());
-            let t = pair
+            let t = folded
                 .as_ref()
                 .and_then(|v| v.get(1))
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .unwrap_or_else(|| cp.title.clone());
-            let tx = browser
-                .eval_in_session(
-                    &cp.session,
-                    "((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000)",
-                )
-                .await
-                .ok()
-                .and_then(|x| x.as_str().map(|s| s.to_string()))
-                .unwrap_or_default()
+            let tx = folded
+                .as_ref()
+                .and_then(|v| v.get(2))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            (u, t, tx)
+            (u, t, tx, None)
         }
         (None, Some(fid)) => {
-            let pair = frame_realm_eval(
-                browser,
-                "snapshot",
-                fid,
-                "[window.location.href, document.title]",
-            )
-            .await
-            .ok();
-            let u = pair
+            let folded = frame_realm_eval(
+                    browser,
+                    "snapshot",
+                    fid,
+                    "[window.location.href, document.title, ((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000)]",
+                )
+                .await
+                .ok();
+            let u = folded
                 .as_ref()
                 .and_then(|v| v.get(0))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let t = pair
+            let t = folded
                 .as_ref()
                 .and_then(|v| v.get(1))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let tv = frame_realm_eval(
-                browser,
-                "snapshot",
-                fid,
-                "((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000)",
-            )
-            .await
-            .ok()
-            .and_then(|x| x.as_str().map(|s| s.to_string()))
-            .unwrap_or_default();
-            let tx = tv.split_whitespace().collect::<Vec<_>>().join(" ");
-            (u, t, tx)
+            let tx = folded
+                .as_ref()
+                .and_then(|v| v.get(2))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            (u, t, tx, None)
         }
         (None, None) => {
-            let uv = browser.eval("window.location.href").await.ok();
-            let u = uv
-                .and_then(|x| x.as_str().map(|s| s.to_string()))
-                .unwrap_or_default();
-            let tv2 = browser.eval("document.title").await.ok();
-            let t = tv2
-                .and_then(|x| x.as_str().map(|s| s.to_string()))
-                .unwrap_or_default();
-            let tv = browser
-                .eval("((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000)")
-                .await;
-            let raw = tv
-                .ok()
-                .and_then(|x| x.as_str().map(|s| s.to_string()))
-                .unwrap_or_default();
-            let tx = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-            (u, t, tx)
+            let folded = browser
+                    .eval("[window.location.href, document.title, ((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000), window.innerWidth, window.innerHeight]")
+                    .await
+                    .ok();
+            let u = folded
+                .as_ref()
+                .and_then(|v| v.get(0))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let t = folded
+                .as_ref()
+                .and_then(|v| v.get(1))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let tx = folded
+                .as_ref()
+                .and_then(|v| v.get(2))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let vp = match (
+                folded
+                    .as_ref()
+                    .and_then(|v| v.get(3))
+                    .and_then(|x| x.as_f64()),
+                folded
+                    .as_ref()
+                    .and_then(|v| v.get(4))
+                    .and_then(|x| x.as_f64()),
+            ) {
+                (Some(w), Some(h)) => Some(json!({"width": w as i64, "height": h as i64})),
+                _ => None,
+            };
+            (u, t, tx, vp)
         }
     };
     let mut table = std::collections::HashMap::new();
@@ -4725,7 +5071,7 @@ async fn tool_snapshot_ax(
     }
     let scope = match page {
         Some(cp) => SnapScope {
-            label: format!("context:{}#{}", cp.context, cp.target),
+            label: scope_label.clone(),
             context: Some(cp.context.clone()),
             target: Some(cp.target.clone()),
         },
@@ -4733,18 +5079,43 @@ async fn tool_snapshot_ax(
     };
     if page.is_none() {
         let snap_url = match frame {
-            Some(_) => browser
-                .eval("window.location.href")
-                .await
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_default(),
+            Some(_) => {
+                let folded = browser
+                    .eval("[window.location.href, window.innerWidth, window.innerHeight]")
+                    .await
+                    .ok();
+                if viewport.is_none() {
+                    viewport = match (
+                        folded
+                            .as_ref()
+                            .and_then(|v| v.get(1))
+                            .and_then(|x| x.as_f64()),
+                        folded
+                            .as_ref()
+                            .and_then(|v| v.get(2))
+                            .and_then(|x| x.as_f64()),
+                    ) {
+                        (Some(w), Some(h)) => Some(json!({"width": w as i64, "height": h as i64})),
+                        _ => None,
+                    };
+                }
+                folded
+                    .and_then(|v| v.get(0).cloned())
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default()
+            }
             None => url.clone(),
         };
         browser.store_refs(snap_url, table).await;
     }
-    let total = items.len();
-    browser.ref_advance(total);
+    browser.ref_advance(minted_new);
+    browser
+        .store_ax_hash_state(crate::browser::AxHashState {
+            key: hash_key,
+            hash: tree_hash,
+            generation,
+        })
+        .await;
     let mut text = text;
     if !text.is_empty() {
         text = format!("text: {text}");
@@ -4761,6 +5132,7 @@ async fn tool_snapshot_ax(
         items,
         text,
         &scope,
+        viewport,
     )
     .await
 }
@@ -4770,13 +5142,24 @@ async fn tool_snapshot_text_frame(
     frame: Option<&str>,
     page: Option<&crate::browser::ContextPage>,
 ) -> Result<Value, ToolErr> {
-    const TEXT_JS: &str = "((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000)";
+    const TEXT_JS: &str = "[((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000), window.innerWidth, window.innerHeight]";
     let v = match (page, frame) {
         (Some(cp), _) => browser.eval_in_session(&cp.session, TEXT_JS).await?,
         (None, Some(fid)) => browser.eval_in_frame(fid, TEXT_JS).await?,
         (None, None) => browser.eval(TEXT_JS).await?,
     };
-    let raw = v.as_str().unwrap_or("").to_string();
+    let raw = v.get(0).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let viewport = if page.is_none() && frame.is_none() {
+        match (
+            v.get(1).and_then(|x| x.as_f64()),
+            v.get(2).and_then(|x| x.as_f64()),
+        ) {
+            (Some(w), Some(h)) => Some(json!({"width": w as i64, "height": h as i64})),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let lines = raw.lines().count().max(1);
     let suffix = format!("\n[text-only snapshot: {lines} lines, no element refs]");
@@ -4791,6 +5174,9 @@ async fn tool_snapshot_text_frame(
     if let (Some(cp), Some(obj)) = (page, structured.as_object_mut()) {
         obj.insert("context".to_string(), json!(cp.context));
         obj.insert("target".to_string(), json!(cp.target));
+    }
+    if let (Some(vp), Some(obj)) = (&viewport, structured.as_object_mut()) {
+        obj.insert("viewport".to_string(), vp.clone());
     }
     Ok(json!({"content": [{"type": "text", "text": prose.clone()}],
               "structuredContent": structured}))
@@ -7371,6 +7757,7 @@ async fn click_settle(browser: &Browser, state: &str) {
         120
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(window_ms);
+    let mut reused = true;
     loop {
         if browser.last_dialog().await.is_some() {
             browser
@@ -7378,7 +7765,9 @@ async fn click_settle(browser: &Browser, state: &str) {
                 .await;
             return;
         }
-        if let Ok(v) = browser.eval("[location.href, document.readyState]").await {
+        if reused {
+            reused = false;
+        } else if let Ok(v) = browser.eval("[location.href, document.readyState]").await {
             let href = v.get(0).and_then(|x| x.as_str()).unwrap_or(h0);
             let cur = v.get(1).and_then(|x| x.as_str()).unwrap_or("complete");
             if href != h0 || cur != "complete" {

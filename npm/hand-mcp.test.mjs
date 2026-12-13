@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { acquireLock, cleanupProvision, provision, provisionLockPath, recoverStaleLock, releaseLock, tryAcquireLock, verifyCache } from './bin/hand-mcp.js';
+import { acquireLock, bundledObscuraExe, cleanupProvision, provision, provisionLockPath, recoverStaleLock, releaseLock, tryAcquireLock, verifyCache } from './bin/hand-mcp.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TAR = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
@@ -534,4 +534,15 @@ test('provision does not report success when lock cleanup fails after a foreign 
   assert.equal(swapped, true);
   assert.equal(readFileSync(lockPath, 'utf8'), foreign);
   assert.equal(existsSync(join(versioned, 'chrome-headless-shell-win64', 'chrome-headless-shell.exe')), true);
+});
+
+test('bundledObscuraExe selects the bundled browser only when the caller chose nothing', () => {
+  assert.match(bundledObscuraExe({}, true), /obscura\.exe$/);
+  assert.match(bundledObscuraExe({ GLADIUS_CDP_URL: 'ws://127.0.0.1:9/' }, true), /obscura\.exe$/);
+  assert.equal(bundledObscuraExe({}, false), null);
+  assert.equal(bundledObscuraExe({ HAND_BROWSER: 'chromium' }, true), null);
+  assert.equal(bundledObscuraExe({ HAND_BROWSER: ' Chromium ' }, true), null);
+  assert.equal(bundledObscuraExe({ GLADIUS_CHROMIUM: 'chrome.exe' }, true), null);
+  assert.equal(bundledObscuraExe({ GLADIUS_OBSCURA_EXE: 'obscura.exe' }, true), null);
+  assert.equal(bundledObscuraExe({ GLADIUS_OBSCURA_CACHE: 'cache' }, true), null);
 });

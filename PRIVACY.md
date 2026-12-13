@@ -50,7 +50,7 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 
 - hand sends tool replies to the MCP client on stdio. That client is the recipient.
 - hand operates no collection server. No third party receives data from hand by default.
-- Three outbound paths are caller-driven: a page URL in `browser_navigate`, `browser_fetch_text`, `browser_tabs` `open`, `browser_context` `open`, or a raw `browser_cdp` call; the pinned Chrome download from Google storage; and an external CDP endpoint named by `GLADIUS_CDP_URL`.
+- Three outbound paths are caller-driven: a page URL in `browser_navigate`, `browser_fetch_text`, `browser_tabs` `open`, `browser_context` `open`, or a raw `browser_cdp` call; the pinned Chrome download from Google storage, only when Chromium is forced with `HAND_BROWSER=chromium` or `GLADIUS_CHROMIUM` (the bundled Obscura default downloads nothing); and an external CDP endpoint named by `GLADIUS_CDP_URL`.
 - Use `GLADIUS_CDP_URL` only with a trusted endpoint. Its browser state can be exposed.
 - The host agent may send tool output to a model provider. hand does not control that step. **OWNER-CONFIRM:** name the model providers, state what they receive, and link their notices.
 
@@ -77,13 +77,13 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 
 ## 8. Transfers
 
-- The launcher downloads one pinned Chrome for Testing archive from `storage.googleapis.com`. It checks size and SHA-256.
+- When Chromium is forced, the launcher downloads one pinned Chrome for Testing archive from `storage.googleapis.com`. It checks size and SHA-256. The bundled Obscura default downloads nothing.
 - Caller-named URLs receive browser traffic. The caller decides each destination.
 - An optional external CDP URL receives a connection when the caller sets `GLADIUS_CDP_URL`.
 - No other hand-operated transfer appears in the reviewed sources.
 
 ## 9. Changes
 
-This file is versioned with the repository. The owner publishes changes with a release. This draft was written for hand 0.6.6.
+This file is versioned with the repository. The owner publishes changes with a release. This draft was written for hand 0.6.6 and aligned to hand 0.8.0.
 
 **OWNER-CONFIRM before publication:** controller, contact address, host and model-provider disclosure, and legal review. Remove this status line only after those items are settled.

@@ -11,11 +11,26 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const exe = join(here, '..', 'hand.exe');
 const manifestPath = join(here, '..', 'chromium-manifest.json');
+const bundledObscuraDir = join(here, '..');
+const BUNDLED_OBSCURA_FILES = ['obscura.exe', 'obscura-worker.exe', 'vcruntime140.dll', 'vcruntime140_1.dll'];
 const defaultLog = (message) => console.error(`hand-mcp: ${message}`);
 
 function fail(message) {
   console.error(`hand-mcp: ${message}`);
   process.exit(1);
+}
+
+export function bundledObscuraReady(dir = bundledObscuraDir) {
+  return BUNDLED_OBSCURA_FILES.every((name) => existsSync(join(dir, name)));
+}
+
+export function bundledObscuraExe(env = process.env, ready = bundledObscuraReady()) {
+  if (!ready) return null;
+  if ((env.HAND_BROWSER || '').trim().toLowerCase() === 'chromium') return null;
+  if ((env.GLADIUS_CHROMIUM || '').trim()) return null;
+  if ((env.GLADIUS_OBSCURA_EXE || '').trim()) return null;
+  if ((env.GLADIUS_OBSCURA_CACHE || '').trim()) return null;
+  return join(bundledObscuraDir, 'obscura.exe');
 }
 
 export function cacheRoot(override) {
@@ -562,7 +577,9 @@ async function main() {
   }
 
   const mcpMode = !args.length || args[0] === 'mcp';
-  if (mcpMode && !(process.env.GLADIUS_CHROMIUM || '').trim() && process.env.HAND_SKIP_PROVISION !== '1') {
+  const bundledObscura = mcpMode ? bundledObscuraExe() : null;
+  if (bundledObscura) process.env.GLADIUS_OBSCURA_EXE = bundledObscura;
+  if (mcpMode && !bundledObscura && !(process.env.GLADIUS_CHROMIUM || '').trim() && process.env.HAND_SKIP_PROVISION !== '1') {
     try {
       await provision();
     } catch (error) {

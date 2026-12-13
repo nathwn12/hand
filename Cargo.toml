@@ -39,4 +39,6 @@ inherits = "dev"
 
 [profile.release]
 codegen-units = 1
+lto = "fat"
 opt-level = "s"
+strip = true

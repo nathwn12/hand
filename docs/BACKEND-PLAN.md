@@ -193,7 +193,7 @@ Steps:
 3. Update docs/CAPABILITIES.md: checked only where exercised on this machine.
 4. File the harness JSON report path in the run record. Do not edit the report.
 5. Presence proof on the real artifact: add a browser_presence_default check to scripts/acceptance/live.mjs. Sample each surface before and after a default launch and run:
-   - Visible windows: enumerate with desktop_list_windows and require the same window set, with no new visible window and no taskbar entry.
+   - Visible windows: enumerate with `desktop_observe` mode `windows` and require the same window set, with no new visible window and no taskbar entry.
    - Foreground: sample the foreground window handle (GetForegroundWindow) and require it unchanged.
    - Clipboard: sample a read-only sequence number or content hash and require it unchanged.
    - Audio: record the muted launch argv as intent. If no audio-session enumeration exists, mark audible output UNVERIFIED and forbid a muted claim in release copy; never gate on an unmeasured absence.

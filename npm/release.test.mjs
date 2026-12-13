@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { releaseTagFromRef, statusConflicts, tagReleaseDecision } from "./release.mjs";
+import { obscuraBundleFailures, obscuraPinFileProblems, releaseTagFromRef, statusConflicts, tagReleaseDecision } from "./release.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = dirname(HERE);
@@ -181,4 +181,17 @@ test("a Windows command shim is refused before the launcher is spawned", () => {
   assert.match(fails[0], /^FAIL check:/);
   assert.match(fails[0], /hand\.exe/, "name the native executable beside the shim");
   assert.match(fails[0], /bin[\\/]hand-mcp\.js/, "name the packaged JS launcher");
+});
+
+test("obscuraBundleFailures names pinned files missing from the tarball", () => {
+  assert.deepEqual(obscuraBundleFailures(["package/bin/hand-mcp.js"], ["obscura.exe"]), ["obscura.exe"]);
+  assert.deepEqual(obscuraBundleFailures(["package/obscura.exe"], ["obscura.exe"]), []);
+});
+
+test("obscuraPinFileProblems reports size and hash drift by name", () => {
+  const pins = [{ name: "obscura.exe", sha256: "a".repeat(64), size: 10 }];
+  assert.deepEqual(obscuraPinFileProblems([{ name: "obscura.exe", sha256: "a".repeat(64), size: 10 }], pins), []);
+  assert.match(obscuraPinFileProblems([{ name: "obscura.exe", sha256: "b".repeat(64), size: 10 }], pins)[0], /sha256/);
+  assert.match(obscuraPinFileProblems([{ name: "obscura.exe", sha256: "a".repeat(64), size: 9 }], pins)[0], /size/);
+  assert.match(obscuraPinFileProblems([], pins)[0], /missing/);
 });

@@ -473,10 +473,32 @@ export function binTargetDecision(target) {
   return { action: 'proceed' };
 }
 
+export function obscuraBundleFailures(fileList, pinNames) {
+  const present = new Set((fileList ?? []).map((name) => String(name).replace(/^package\//, '')));
+  return (pinNames ?? []).filter((name) => !present.has(name));
+}
+
+export function obscuraPinFileProblems(entries, pins) {
+  const byName = new Map((entries ?? []).map((entry) => [entry.name, entry]));
+  const problems = [];
+  for (const pin of pins ?? []) {
+    const got = byName.get(pin.name);
+    if (!got) {
+      problems.push(`${pin.name}: missing`);
+    } else if (got.size !== Number(pin.size)) {
+      problems.push(`${pin.name}: size ${got.size} != pinned ${pin.size}`);
+    } else if (String(got.sha256).toLowerCase() !== String(pin.sha256).toLowerCase()) {
+      problems.push(`${pin.name}: sha256 mismatch`);
+    }
+  }
+  return problems;
+}
+
 // One pack-and-prove path shared by --publish and --check. Nothing here
 // logs in, publishes, tags or writes to the registry.
 async function packAndVerify(head, noBuild = false, binLauncher = null) {
   let work, tarballName, tarball, launcher, version, bytes, sha256, files;
+  const bundleObscura = (process.env.HAND_BUNDLE_OBSCURA || '').trim() !== '0';
   if (binLauncher) {
     // The installed artifact is the subject: its own version identity is the
     // fixture, so build, pack, extract and the HEAD-vs-version proof are skipped.
@@ -489,7 +511,7 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
     }
     work = mkdtempSync(join(tmpdir(), 'hand-release-'));
     tarballName = step('pack', () => {
-      const out = npmOut(['pack', '--pack-destination', work], { cwd: here });
+      const out = npmOut(['pack', '--pack-destination', work], { cwd: here, env: { ...process.env, HAND_BUNDLE_OBSCURA: bundleObscura ? '1' : '0' } });
       return out.split(/\r?\n/).filter(Boolean).pop();
     });
     tarball = join(work, tarballName);
@@ -659,24 +681,18 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
     send(steps[0]);
   });
   await new Promise((ok) => fixture.close(ok));
-  // The 35-name compatibility floor, in catalog order. Additions raise the
-  // count; nothing in this list may be dropped.
   const BASELINE_TOOLS = [
-    'browser_navigate', 'browser_snapshot', 'browser_screenshot', 'browser_click',
-    'browser_type', 'browser_evaluate', 'browser_wait_for', 'browser_targets',
-    'browser_dialog', 'browser_history', 'browser_network', 'browser_console',
-    'browser_storage', 'browser_tabs', 'browser_viewport', 'browser_select',
-    'browser_hover', 'browser_key', 'browser_upload', 'browser_layout',
-    'browser_assert_layout', 'browser_visual', 'browser_cdp', 'browser_close',
-    'browser_fetch_text', 'browser_context', 'browser_wheel', 'browser_drag',
-    'desktop_screenshot', 'desktop_diff', 'desktop_list_windows', 'desktop_window',
-    'desktop_do', 'desktop_cursor', 'desktop_elements',
+    'browser_observe', 'browser_act', 'browser_wait', 'browser_shot',
+    'browser_session', 'desktop_observe', 'desktop_act', 'desktop_wait',
+    'desktop_shot', 'desktop_session', 'hand_status',
   ];
   if (handshake.code !== 0) fail('handshake', `exit ${handshake.code}`);
   if (!handshake.protocol) fail('initialize', 'packaged launcher did not answer initialize');
-  if (handshake.tools < BASELINE_TOOLS.length) fail('tools/list', `expected at least ${BASELINE_TOOLS.length} tools, got ${handshake.tools}`);
   const missing = BASELINE_TOOLS.filter((name) => !handshake.names.includes(name));
-  if (missing.length) fail('tools/list', `baseline tools missing: ${missing.join(', ')}`);
+  const extra = handshake.names.filter((name) => !BASELINE_TOOLS.includes(name));
+  if (missing.length || extra.length || handshake.names.length !== BASELINE_TOOLS.length) {
+    fail('tools/list', `expected exactly ${BASELINE_TOOLS.length} tools (${BASELINE_TOOLS.join(', ')}), got ${handshake.tools} (${handshake.names.join(', ')}); missing: ${missing.join(', ') || 'none'}; extra: ${extra.join(', ') || 'none'}`);
+  }
   if (handshake.dataError || typeof handshake.dataUrl !== 'string'
     || !handshake.dataUrl.startsWith('data:text/html,') || !handshake.dataUrl.includes(DATA_MARKER)) {
     fail('data', 'packaged launcher did not navigate the data: URL: isError=' + handshake.dataError
@@ -733,6 +749,29 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
     bytes = statSync(tarball).size;
     sha256 = createHash('sha256').update(readFileSync(tarball)).digest('hex');
     files = step('pack-list', () => run('tar', ['-tzf', tarball], { cwd: work })).split(/\r?\n/).filter(Boolean);
+    if (bundleObscura) {
+      const pins = step('obscura-pins', () => {
+        let manifest;
+        try {
+          manifest = JSON.parse(readFileSync(join(work, 'package', 'obscura-manifest.json'), 'utf8'));
+        } catch (e) {
+          throw new Error(`packed obscura-manifest.json unreadable: ${e.message}`);
+        }
+        const pinList = Array.isArray(manifest.files) ? manifest.files : [];
+        if (!pinList.length) throw new Error('packed obscura-manifest.json lists no pinned files; refusing to prove an unverified bundle');
+        const entries = pinList.map((pin) => {
+          const path = join(work, 'package', pin.name);
+          if (!existsSync(path)) return { name: pin.name, size: -1, sha256: '' };
+          return { name: pin.name, size: statSync(path).size, sha256: createHash('sha256').update(readFileSync(path)).digest('hex') };
+        });
+        const problems = obscuraPinFileProblems(entries, pinList);
+        if (problems.length) throw new Error(`packed obscura pins failed: ${problems.join('; ')}`);
+        return pinList;
+      });
+      const missing = obscuraBundleFailures(files, pins.map((pin) => pin.name));
+      if (missing.length) fail('pack', `bundled obscura missing from tarball: ${missing.join(', ')}; packing runs the prepack stage with HAND_BUNDLE_OBSCURA on unless it is set to 0`);
+      console.log(`pack: bundled obscura verified (${pins.length} pinned files)`);
+    }
   }
   return { work, tarballName, tarball, version, handshake, bytes, sha256, files };
 }

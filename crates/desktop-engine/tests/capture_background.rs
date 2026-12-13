@@ -302,6 +302,7 @@ fn occluded_target_matches_uncovered_without_touching_the_owner() {
     let covered = capture_to(lower.hwnd, &covered_path);
     assert_eq!(covered["foregroundUnchanged"], json!(true), "{covered}");
     assert_eq!(covered["cursorUnchanged"], json!(true), "{covered}");
+    let z_covered = unsafe { GetWindow(lower.hwnd as *mut c_void, GW_HWNDPREV) as i64 };
 
     desk.hide(upper.hwnd).expect("hide upper fixture");
     assert_eq!(
@@ -310,6 +311,7 @@ fn occluded_target_matches_uncovered_without_touching_the_owner() {
         "hiding the cover must uncover the lower window"
     );
     std::thread::sleep(Duration::from_millis(2200));
+    let z_pre_clear = unsafe { GetWindow(lower.hwnd as *mut c_void, GW_HWNDPREV) as i64 };
     let clear_path = out_path();
     let clear = capture_to(lower.hwnd, &clear_path);
     assert_eq!(clear["capture"]["reused"], json!(false), "{clear}");
@@ -317,7 +319,14 @@ fn occluded_target_matches_uncovered_without_touching_the_owner() {
     let z_after = unsafe { GetWindow(lower.hwnd as *mut c_void, GW_HWNDPREV) as i64 };
     let private_fg_after = foreground();
     desk.leave().expect("leave private desktop");
-    assert_eq!(z_after, z_before, "no z-order change");
+    assert_eq!(
+        z_covered, z_before,
+        "covered capture did not change the z order"
+    );
+    assert_eq!(
+        z_after, z_pre_clear,
+        "clear capture did not change the z order"
+    );
     assert_eq!(private_fg_after, private_fg, "no activation");
     assert_eq!(covered["cursorUnchanged"], json!(true), "{covered}");
     assert_eq!(clear["cursorUnchanged"], json!(true), "{clear}");

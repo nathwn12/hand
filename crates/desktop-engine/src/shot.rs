@@ -104,11 +104,29 @@ pub const REUSE_WINDOW_MS: u64 = 2000;
 const PROBE_ROWS: usize = 8;
 const PROBE_COLS: usize = 24;
 
-#[derive(Clone, Copy)]
+const REUSE_MAX_PX_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone)]
 struct ReuseMemo {
     probe: u64,
     rect: [i32; 4],
     at: Instant,
+    frame: CaptureFrame,
+    title: String,
+    sig_hash: Option<u64>,
+    pixels: Option<Arc<Img>>,
+    detector: Map<String, Value>,
+    blank_check: Map<String, Value>,
+    verdict_rejected: bool,
+    backend: String,
+    print_flags: Option<i64>,
+    rect_source: String,
+    rect_delta: [i32; 4],
+    dwm: [i32; 4],
+    client_rect: [i32; 4],
+    exe: String,
+    pid: u32,
+    note: Option<String>,
 }
 
 static REUSE: LazyLock<Mutex<HashMap<i64, ReuseMemo>>> =
@@ -290,6 +308,80 @@ unsafe fn capture_window_inner(
             return Err("error: capture_unavailable: the window is excluded from capture (WDA_EXCLUDEFROMCAPTURE)".to_string());
         }
     }
+    {
+        let visible = unsafe { IsWindowVisible(hwnd) != 0 };
+        let hit = REUSE
+            .lock()
+            .unwrap()
+            .get(&h)
+            .filter(|m| {
+                visible
+                    && m.pixels.is_some()
+                    && m.frame == frame
+                    && m.rect == frame_rect
+                    && m.at.elapsed() <= Duration::from_millis(REUSE_WINDOW_MS)
+                    && (!m.verdict_rejected || allow_blank)
+            })
+            .cloned();
+        if let Some(m) = hit {
+            if let Some(stored) = m.pixels.as_ref() {
+                let t_probe = Instant::now();
+                let stored_probe = probe_of(stored);
+                let probe_ms = t_probe.elapsed().as_secs_f64() * 1000.0;
+                if stored_probe == m.probe {
+                    let (post_v, _post_fb) = dwm_rect(hwnd);
+                    let post = [post_v[0], post_v[1], post_v[2], post_v[3]];
+                    let post_ok = post == m.dwm
+                        && frame_rect_of(hwnd, frame, &post).is_ok_and(|r| r == m.rect);
+                    if post_ok {
+                        if let Some(hash) = m.sig_hash {
+                            let mut st = STALE.lock().unwrap();
+                            if st.len() > 64 {
+                                st.clear();
+                            }
+                            st.insert(
+                                h,
+                                (
+                                    m.title.clone(),
+                                    (m.dwm[0], m.dwm[1], m.dwm[2], m.dwm[3]),
+                                    hash,
+                                ),
+                            );
+                        }
+                        return Ok(CapOk {
+                            frame,
+                            frame_rect: m.rect,
+                            client_rect: m.client_rect,
+                            img: Img {
+                                w: stored.w,
+                                h: stored.h,
+                                px: stored.px.clone(),
+                            },
+                            backend: m.backend.clone(),
+                            ms: t0.elapsed().as_secs_f64() * 1000.0,
+                            print_flags: m.print_flags,
+                            rect_source: m.rect_source.clone(),
+                            rect_delta: m.rect_delta,
+                            detector: m.detector.clone(),
+                            blank_check: m.blank_check.clone(),
+                            stale: false,
+                            reused: true,
+                            probe_ms,
+                            moved_during_capture: false,
+                            dwm: m.dwm,
+                            hwnd: h,
+                            pid: m.pid,
+                            exe: m.exe.clone(),
+                            title,
+                            cloaked: cloak,
+                            occluded: occlusion,
+                            note: m.note.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
     let mut img: Option<Img> = None;
     let mut print_flags: Option<u32> = None;
     let mut last_err = String::from("PrintWindow refused");
@@ -321,11 +413,11 @@ unsafe fn capture_window_inner(
             ));
         }
         let mut stale = false;
-        let mut sig = frame_sig(&im, &title, &dwm);
         let t_probe = Instant::now();
         let first_probe = probe_of(&im);
         let probe_ms = t_probe.elapsed().as_secs_f64() * 1000.0;
-        let memo_ok = REUSE.lock().unwrap().get(&h).is_some_and(|m| {
+        let memo_entry = REUSE.lock().unwrap().get(&h).cloned();
+        let memo_ok = memo_entry.as_ref().is_some_and(|m| {
             m.probe == first_probe
                 && m.rect == frame_rect
                 && m.at.elapsed() <= Duration::from_millis(REUSE_WINDOW_MS)
@@ -333,8 +425,24 @@ unsafe fn capture_window_inner(
         let mut img = im;
         let prev = STALE.lock().unwrap().get(&h).cloned();
         let mut reused = false;
+        let mut known_hash: Option<u64> = None;
         if let Some(p) = prev {
-            if p == sig {
+            let same_fast = memo_entry.as_ref().is_some_and(|m| {
+                m.probe == first_probe
+                    && m.rect == frame_rect
+                    && p.0 == title
+                    && p.1 == (dwm[0], dwm[1], dwm[2], dwm[3])
+                    && m.sig_hash == Some(p.2)
+            });
+            let same = if same_fast {
+                known_hash = Some(p.2);
+                true
+            } else {
+                let s = frame_sig(&img, &title, &dwm);
+                known_hash = Some(s.2);
+                s == p
+            };
+            if same {
                 if memo_ok {
                     reused = true;
                 } else {
@@ -351,8 +459,9 @@ unsafe fn capture_window_inner(
                                 ));
                             }
                             img = im2;
-                            sig = frame_sig(&img, &title, &dwm);
-                            stale = sig == p;
+                            let s2 = frame_sig(&img, &title, &dwm);
+                            stale = s2 == p;
+                            known_hash = Some(s2.2);
                         }
                         Err(e) => {
                             return Err(format!(
@@ -381,6 +490,7 @@ unsafe fn capture_window_inner(
                             && (!detector_verdict(&im2).rejected || allow_blank)
                         {
                             img = im2;
+                            known_hash = None;
                             print_flags = Some(pf2);
                             let mut rect = post;
                             let mut source =
@@ -415,13 +525,29 @@ unsafe fn capture_window_inner(
         }
         let rect_delta = [dwm[0] - gl, dwm[1] - gt, dwm[2] - gr, dwm[3] - gb];
         frame_rect = frame_rect_of(hwnd, frame, &dwm).unwrap_or(frame_rect);
-        sig = frame_sig(&img, &title, &dwm);
+        let sig = match known_hash {
+            Some(kh) => (title.clone(), (dwm[0], dwm[1], dwm[2], dwm[3]), kh),
+            None => frame_sig(&img, &title, &dwm),
+        };
+        let pid = pid_of(hwnd);
+        let exe = exe_of_pid(pid);
+        let note = Some({
+            let base = match translation_note {
+                Some(n) => format!("{n} {MODE_B_NOTE}"),
+                None => MODE_B_NOTE.to_string(),
+            };
+            if allow_blank && verdict.rejected {
+                format!("blank_frame override: allow_blank:true returned a frame the detector rejected; blank_check reports the measurement. {base}")
+            } else {
+                base
+            }
+        });
         {
             let mut st = STALE.lock().unwrap();
             if st.len() > 64 {
                 st.clear();
             }
-            st.insert(h, sig);
+            st.insert(h, sig.clone());
         }
         {
             let mut m = REUSE.lock().unwrap();
@@ -434,11 +560,32 @@ unsafe fn capture_window_inner(
                     probe: probe_of(&img),
                     rect: frame_rect,
                     at: Instant::now(),
+                    frame,
+                    title: title.clone(),
+                    sig_hash: Some(sig.2),
+                    pixels: (img.px.len() <= REUSE_MAX_PX_BYTES).then(|| {
+                        Arc::new(Img {
+                            w: img.w,
+                            h: img.h,
+                            px: img.px.clone(),
+                        })
+                    }),
+                    detector: detector_json(&verdict),
+                    blank_check: blank_check_json(verdict.max_channel),
+                    verdict_rejected: verdict.rejected,
+                    backend: "printwindow".to_string(),
+                    print_flags: print_flags.map(|f| f as i64),
+                    rect_source: rect_source.clone(),
+                    rect_delta,
+                    dwm,
+                    client_rect,
+                    exe: exe.clone(),
+                    pid,
+                    note: note.clone(),
                 },
             );
         }
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let pid = pid_of(hwnd);
         let _fg = unsafe { GetForegroundWindow() == hwnd };
         return Ok(CapOk {
             frame,
@@ -459,21 +606,11 @@ unsafe fn capture_window_inner(
             dwm,
             hwnd: h,
             pid,
-            exe: exe_of_pid(pid),
+            exe,
             title,
             cloaked: cloak,
             occluded: occlusion,
-            note: Some({
-                let base = match translation_note {
-                    Some(n) => format!("{n} {MODE_B_NOTE}"),
-                    None => MODE_B_NOTE.to_string(),
-                };
-                if allow_blank && verdict.rejected {
-                    format!("blank_frame override: allow_blank:true returned a frame the detector rejected; blank_check reports the measurement. {base}")
-                } else {
-                    base
-                }
-            }),
+            note,
         });
     }
     let fg = unsafe { GetForegroundWindow() == hwnd };
@@ -1095,7 +1232,6 @@ pub fn retire_snapshots() {
     MUTATION_GENERATION.fetch_add(1, Ordering::Relaxed);
     ELEMENT_GENERATION.fetch_add(1, Ordering::Relaxed);
     memo_lock().clear();
-    walk_cache_lock().clear();
 }
 
 struct WalkCacheEntry {
@@ -1154,6 +1290,41 @@ pub fn cached_model(hwnd: HWND, max_depth: i64) -> Arc<ElementModel> {
         });
     }
     model
+}
+
+pub fn peek_cached_model(hwnd: HWND, max_depth: i64) -> Option<Arc<ElementModel>> {
+    let key_mutation = MUTATION_GENERATION.load(Ordering::Relaxed);
+    let key_geom = window_geometry_generation();
+    let mut cache = walk_cache_lock();
+    cache.retain(|e| e.stored.elapsed() < memo_evict_after());
+    let pos = cache.iter().position(|e| {
+        e.hwnd == hwnd as i64
+            && e.max_depth == max_depth
+            && e.mutation == key_mutation
+            && e.geom == key_geom
+    })?;
+    cache[pos].stored = Instant::now();
+    let hit = cache.remove(pos).expect("position came from iter");
+    let model = Arc::clone(&hit.model);
+    cache.push_back(hit);
+    Some(model)
+}
+
+pub fn peek_cached_model_and_snapshot_id(
+    hwnd: HWND,
+    max_depth: i64,
+) -> Option<(Arc<ElementModel>, u64)> {
+    let model = peek_cached_model(hwnd, max_depth)?;
+    let generation = MUTATION_GENERATION.load(Ordering::Relaxed);
+    let mut memo = memo_lock();
+    memo.retain(|s| s.stored.elapsed() < memo_evict_after());
+    let id = memo
+        .iter()
+        .rev()
+        .find(|s| s.hwnd == hwnd as i64 && s.max_depth == max_depth && s.generation == generation)
+        .map(|s| s.id)
+        .unwrap_or(0);
+    Some((model, id))
 }
 
 pub fn fresh_model(hwnd: HWND, max_depth: i64) -> ElementModel {

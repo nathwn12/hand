@@ -66,16 +66,15 @@ tree at the same revision also contains vendored components and embedded
 font assets (for example the upstream `vendor/` directories and the font
 assets under `crates/obscura-render/assets`), Obscura transitive
 dependencies, and the archive `vcruntime140.dll` and `vcruntime140_1.dll`
-files. The Obscura archive is not redistributed by npm/hand: the
-provisioning script is verify-only
-(`crates/browser-engine/scripts/fetch-obscura.ps1` `-VerifyOnly`) and the
-engine is user-supplied. The transitive, font, vendored-component, and
-`vcruntime140*.dll` license obligations noted above therefore apply only
-if someone redistributes the pinned archive. The license obligations of
-those components are not inventoried or reproduced in this entry and are
-not cleared by it; they remain open for separate review before
-redistribution of the pinned archive. This entry does not state that
-they are satisfied or waived.
+files. The Obscura 0.2.7 binaries are redistributed inside the npm
+tarball under Apache-2.0; the full license text is reproduced below
+under "Obscura license (Apache-2.0)" (pinned source above). The
+transitive, font, vendored-component, and `vcruntime140*.dll` license
+obligations noted above therefore apply to this redistribution. The
+license obligations of those components are not inventoried or
+reproduced in this entry and are not cleared by it; they remain open
+for separate review. This entry does not state that they are satisfied
+or waived.
 
 ### Obscura license (Apache-2.0)
 
