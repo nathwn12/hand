@@ -633,7 +633,7 @@ test("delayed visibility resolves through authoritative reads but strands the ca
 // injected), so it is RED at the old 18-attempt bound and GREEN once the
 // read-back window is widened. The identity checks are unchanged.
 test("a slow replica visible past the old 90s bound verifies in one run", async () => {
-  const VISIBLE_AT_READ = 24; // ~115s of 5s reads: beyond 90s, inside 180s
+  const VISIBLE_AT_READ = 24; // ~115s of 5s reads: beyond 90s, inside 360s
   let reads = 0;
   const verdict = await release.waitForPublishedVersion({
     read: async () => {
@@ -656,7 +656,7 @@ test("a slow replica visible past the old 90s bound verifies in one run", async 
   });
   assert.equal(neverVisible.kind, "pending");
   assert.ok(neverVisible.reads > 18, "the default read budget must exceed the old 18 attempts");
-  assert.match(neverVisible.reason, /180s/, "the default window must be 180s, not the old 90s");
+  assert.match(neverVisible.reason, /360s/, "the default window must be 360s, not the old 90s");
 });
 
 test("a published version from another commit is a conflict, never a tag", async () => {
@@ -731,7 +731,7 @@ test("a pending publish resumes on retry with a skip at the verified gitHead", a
 // The decision is a human-owned v* tag. A merge to main never starts this lane;
 // the workflow only publishes the tag that was already pushed.
 test("the workflow publishes only a human-owned v* tag, never a merge to main", async () => {
-  const workflow = await readFile(join(REPO_ROOT, ".github", "workflows", "publish.yml"), "utf8");
+  const workflow = await readFile(join(REPO_ROOT, ".github", "workflows", "npm-release.yml"), "utf8");
   const published = {
     version: "9.9.9",
     head: SOURCE,
@@ -742,14 +742,17 @@ test("the workflow publishes only a human-owned v* tag, never a merge to main", 
   const jobBlock = (name) => {
     const lines = workflow.split(/\r?\n/);
     const start = lines.findIndex((line) => line === `  ${name}:`);
-    assert.notEqual(start, -1, `job ${name} exists in publish.yml`);
+    assert.notEqual(start, -1, `job ${name} exists in npm-release.yml`);
     const end = lines.findIndex((line, index) => index > start && /^  [a-z][a-z0-9_-]*:$/.test(line));
     return lines.slice(start, end < 0 ? undefined : end).join("\n");
   };
 
-  // The decide job is the only gate before the expensive build.
-  assert.match(jobBlock("decide"), /node npm\/release\.mjs --decide/);
-  assert.match(jobBlock("decide"), /node npm\/release\.mjs --status/);
+  // The solo release job gates on CI check-runs and the registry/tag identity
+  // before the expensive build; it never reruns the CI suite.
+  assert.match(jobBlock("release"), /node npm\/release\.mjs --decide/);
+  assert.match(jobBlock("release"), /node npm\/release\.mjs --status/);
+  assert.match(jobBlock("release"), /check-runs/, "CI-green is proven by check-runs for the SHA");
+  assert.match(workflow, /skip_ci_gate/, "the only gate override is the dispatch input");
   assert.match(workflow, /tags: \['v\*\x27\]/, "only a pushed v* tag triggers the lane");
   assert.match(workflow, /workflow_dispatch:/, "a stated rerun is still available");
   assert.doesNotMatch(workflow, /branches: \[main\]/, "a merge to main never publishes");
@@ -776,10 +779,11 @@ test("the workflow publishes only a human-owned v* tag, never a merge to main", 
   assert.equal(release.tagReleaseDecision({ ...facts, cargoVersion: "9.9.10" }).action, "fail", "a version mismatch refuses");
   assert.equal(release.tagReleaseDecision({ ...facts, lockVersion: "9.9.10" }).action, "fail", "a lockfile version mismatch refuses");
 
-  // Real job graph: no tag job and no second publish after a skip.
-  assert.match(jobBlock("ci"), /if: needs\.decide\.outputs\.should_publish == 'true'/);
-  assert.match(jobBlock("publish"), /needs: \[ci\]/);
-  assert.match(jobBlock("publish"), /node npm\/release\.mjs --publish --ci/);
-  assert.doesNotMatch(jobBlock("publish"), /contents: write/, "publishing no longer writes git refs");
+  // Solo job graph: no CI rerun, no needs, and no second publish after a skip.
+  assert.doesNotMatch(workflow, /needs:/, "the npm lane never needs a CI job");
+  assert.doesNotMatch(workflow, /^  (ci|decide|publish):/m, "no coupled decide/ci/publish jobs remain");
+  assert.match(jobBlock("release"), /node npm\/release\.mjs --publish --ci/);
+  assert.match(jobBlock("release"), /id-token: write/, "OIDC trusted publishing");
+  assert.doesNotMatch(jobBlock("release"), /contents: write/, "publishing writes no git refs and creates no GitHub Release");
   assert.doesNotMatch(workflow, /git tag v/, "tag creation has one home, not a second copy in YAML");
 });

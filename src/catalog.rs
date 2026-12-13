@@ -353,6 +353,17 @@ pub fn combined_list() -> Value {
     crate::surface::published_list()
 }
 
+/// Legacy peers keep the tolerant published shapes byte for byte. A modern
+/// (2026-07-28) peer additionally gets the strict per-discriminator
+/// requirements the engines enforce at dispatch time.
+pub fn combined_list_for(modern: bool) -> Value {
+    if modern {
+        crate::surface::published_list_modern()
+    } else {
+        combined_list()
+    }
+}
+
 pub fn catalog_names() -> Vec<String> {
     combined_list()
         .get("tools")

@@ -13,11 +13,12 @@ use crate::surface;
 
 include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 
+const LEGACY_0: &str = "2024-11-05";
 const LEGACY_1: &str = "2025-06-18";
 const LEGACY_2: &str = "2025-11-25";
 const LATEST_LEGACY: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
-const SUPPORTED: [&str; 3] = [LEGACY_1, LEGACY_2, MODERN];
+const SUPPORTED: [&str; 4] = [LEGACY_0, LEGACY_1, LEGACY_2, MODERN];
 
 const MAX_BROWSER_CALLS: usize = 4;
 const MAX_DESKTOP_CALLS: usize = 8;
@@ -822,7 +823,7 @@ async fn handle_frame(value: Value, state: &Arc<State>, tx: &mpsc::UnboundedSend
             let _ = tx.send(result_frame(&id, add_result_type(json!({}), true)));
         }
         "tools/list" => {
-            let mut result = catalog::combined_list();
+            let mut result = catalog::combined_list_for(modern);
             if modern {
                 add_cache_hints(&mut result, 3600000);
             }

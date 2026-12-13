@@ -525,7 +525,8 @@ fn modern_peer_gets_result_type_and_a_bad_version_is_refused_before_dispatch() {
     let supported = refused["error"]["data"]["supported"]
         .as_array()
         .expect("supported versions");
-    assert_eq!(supported.len(), 3);
+    assert_eq!(supported.len(), 4);
+    assert!(supported.contains(&json!("2024-11-05")));
     assert_eq!(
         refused["error"]["data"]["requested"].as_str(),
         Some("1999-01-01")
@@ -584,6 +585,91 @@ fn modern_tools_list_and_discover_carry_cache_hints_and_legacy_does_not() {
     );
 }
 
+/// A 2024-11-05 peer gets its own version echoed (not the latest legacy),
+/// the tolerant eleven-tool list with no modern markers, and its old tool
+/// names still route through the deprecated aliases.
+#[test]
+fn legacy_2024_peer_is_echoed_and_keeps_tolerant_shapes_and_aliases() {
+    let mut s = Session::spawn();
+    let init = s.request(
+        "initialize",
+        json!({"protocolVersion": "2024-11-05", "capabilities": {},
+               "clientInfo": {"name": "probe", "version": "0"}}),
+    );
+    let result = init.get("result").expect("2024 initialize result");
+    assert_eq!(
+        result.get("protocolVersion").and_then(|v| v.as_str()),
+        Some("2024-11-05")
+    );
+    assert!(
+        result.get("resultType").is_none(),
+        "a 2024 initialize must not carry modern markers: {result}"
+    );
+
+    let tools = s.list_tools();
+    assert_eq!(tools.len(), NEW_TOOLS.len());
+    for t in &tools {
+        assert!(
+            t["inputSchema"].get("anyOf").is_none() && t["inputSchema"].get("allOf").is_none(),
+            "a legacy tools/list must stay tolerant: {}",
+            t["name"]
+        );
+    }
+
+    let alias = s.call("browser_snapshot", json!({}));
+    assert!(
+        alias.get("result").is_some(),
+        "the browser_snapshot alias must still route for a 2024 peer: {alias}"
+    );
+    assert_eq!(
+        alias["result"]["structuredContent"]["deprecated"],
+        json!(true),
+        "alias reply must name its deprecation: {alias}"
+    );
+}
+
+/// A 2026-07-28 peer gets strict per-discriminator required branches in its
+/// tools/list; the same session's legacy list (no modern marker) does not.
+#[test]
+fn modern_tools_list_carries_strict_discriminators_legacy_list_does_not() {
+    let mut s = Session::spawn();
+    let legacy = s.request("tools/list", json!({}));
+    let legacy_tools = legacy["result"]["tools"].as_array().expect("legacy tools");
+    let legacy_act = tool(legacy_tools, "browser_act");
+    assert!(
+        legacy_act["inputSchema"].get("anyOf").is_none(),
+        "{legacy_act:?}"
+    );
+
+    let modern = s.request(
+        "tools/list",
+        json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}),
+    );
+    let modern_tools = modern["result"]["tools"].as_array().expect("modern tools");
+    assert_eq!(modern_tools.len(), NEW_TOOLS.len());
+    let branches = tool(modern_tools, "browser_act")["inputSchema"]["anyOf"]
+        .as_array()
+        .expect("browser_act modern anyOf");
+    let required_sets: Vec<Vec<&str>> = branches
+        .iter()
+        .filter_map(|b| {
+            b["required"]
+                .as_array()
+                .map(|keys| keys.iter().filter_map(Value::as_str).collect())
+        })
+        .collect();
+    assert!(
+        required_sets.contains(&vec!["action"]) && required_sets.contains(&vec!["steps"]),
+        "browser_act branches must require action or steps: {branches:?}"
+    );
+    let session = tool(modern_tools, "browser_session");
+    assert_eq!(
+        session["inputSchema"]["allOf"][0]["then"]["required"],
+        json!(["confirm"]),
+        "attach must require confirm in the modern schema: {session:?}"
+    );
+}
+
 #[test]
 fn discovery_reports_supported_versions_and_the_same_identity() {
     let mut s = Session::spawn();
@@ -594,6 +680,7 @@ fn discovery_reports_supported_versions_and_the_same_identity() {
     let versions = result["supportedVersions"]
         .as_array()
         .expect("supported versions");
-    assert_eq!(versions.len(), 3);
+    assert_eq!(versions.len(), 4);
+    assert!(versions.contains(&json!("2024-11-05")));
     assert!(versions.contains(&json!("2026-07-28")));
 }
