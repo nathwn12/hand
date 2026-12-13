@@ -1486,6 +1486,82 @@ pub fn published_list() -> Value {
     json!({"tools": tools})
 }
 
+fn required_branch(keys: &[&str]) -> Value {
+    json!({"required": keys})
+}
+
+fn conditional_required(key: &str, value: &str, required: &[&str]) -> Value {
+    json!([{
+        "if": {"properties": {key: {"const": value}}, "required": [key]},
+        "then": {"required": required},
+    }])
+}
+
+/// Strict-correct schemas for a 2026-07-28 peer. Each added branch mirrors a
+/// dispatch-time requirement the route functions below already enforce with a
+/// typed error: `browser_act` without action or steps, `desktop_act` without
+/// action or actions, a wait without any trigger field, `mode=fetch` without
+/// a url, and `action=attach` without confirm. Legacy peers never see these,
+/// so their tolerant shapes and alias calls are unchanged.
+pub fn published_list_modern() -> Value {
+    let mut list = published_list();
+    let Some(tools) = list.get_mut("tools").and_then(Value::as_array_mut) else {
+        return list;
+    };
+    for tool in tools.iter_mut() {
+        let name = tool["name"].as_str().unwrap_or("").to_string();
+        let Some(schema) = tool.get_mut("inputSchema").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        match name.as_str() {
+            "browser_act" => {
+                schema.insert(
+                    "anyOf".to_string(),
+                    json!([required_branch(&["action"]), required_branch(&["steps"])]),
+                );
+            }
+            "desktop_act" => {
+                schema.insert(
+                    "anyOf".to_string(),
+                    json!([required_branch(&["action"]), required_branch(&["actions"])]),
+                );
+            }
+            "browser_wait" => {
+                schema.insert(
+                    "anyOf".to_string(),
+                    json!([
+                        required_branch(&["selector"]),
+                        required_branch(&["text"]),
+                        required_branch(&["expression"]),
+                        required_branch(&["ms"]),
+                        required_branch(&["networkIdle"]),
+                    ]),
+                );
+            }
+            "desktop_wait" => {
+                schema.insert(
+                    "anyOf".to_string(),
+                    json!([required_branch(&["kind"]), required_branch(&["ms"])]),
+                );
+            }
+            "browser_observe" => {
+                schema.insert(
+                    "allOf".to_string(),
+                    conditional_required("mode", "fetch", &["url"]),
+                );
+            }
+            "browser_session" => {
+                schema.insert(
+                    "allOf".to_string(),
+                    conditional_required("action", "attach", &["confirm"]),
+                );
+            }
+            _ => {}
+        }
+    }
+    list
+}
+
 #[cfg(test)]
 pub fn legacy_engine_tools() -> (Vec<Value>, Vec<Value>) {
     let mut browser_tools: Vec<Value> = browser_engine::list()["tools"]
@@ -1904,6 +1980,85 @@ mod tests {
             assert!(NEW_TOOLS.contains(&info.new_name), "{old} target");
             assert!(!NEW_TOOLS.contains(old), "{old} must not shadow a new tool");
         }
+    }
+
+    #[test]
+    fn modern_list_carries_discriminator_requirements_legacy_list_does_not() {
+        fn schema_of<'a>(list: &'a Value, name: &str) -> &'a Value {
+            &list["tools"]
+                .as_array()
+                .expect("tools array")
+                .iter()
+                .find(|t| t["name"].as_str() == Some(name))
+                .expect("tool published")["inputSchema"]
+        }
+        let modern = published_list_modern();
+        let legacy = published_list();
+        for (name, discriminator, alternate) in [
+            ("browser_act", "action", "steps"),
+            ("desktop_act", "action", "actions"),
+            ("desktop_wait", "kind", "ms"),
+        ] {
+            let branches = schema_of(&modern, name)["anyOf"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name} modern anyOf"));
+            let required_sets: Vec<Vec<&str>> = branches
+                .iter()
+                .filter_map(|b| {
+                    b["required"]
+                        .as_array()
+                        .map(|keys| keys.iter().filter_map(Value::as_str).collect())
+                })
+                .collect();
+            assert!(
+                required_sets.contains(&vec![discriminator])
+                    && required_sets.contains(&vec![alternate]),
+                "{name} modern branches must require {discriminator} or {alternate}: {branches:?}"
+            );
+            assert!(
+                schema_of(&legacy, name).get("anyOf").is_none(),
+                "{name} legacy schema must stay tolerant (no anyOf)"
+            );
+        }
+        let wait_branches = schema_of(&modern, "browser_wait")["anyOf"]
+            .as_array()
+            .expect("browser_wait modern anyOf");
+        assert_eq!(wait_branches.len(), 5, "one branch per wait trigger field");
+        assert!(
+            schema_of(&legacy, "browser_wait").get("anyOf").is_none(),
+            "browser_wait legacy schema must stay tolerant (no anyOf)"
+        );
+
+        let observe_allof = schema_of(&modern, "browser_observe")["allOf"].clone();
+        assert_eq!(
+            observe_allof[0]["if"]["properties"]["mode"]["const"],
+            json!("fetch")
+        );
+        assert_eq!(observe_allof[0]["then"]["required"], json!(["url"]));
+        assert!(schema_of(&legacy, "browser_observe").get("allOf").is_none());
+
+        let session_allof = schema_of(&modern, "browser_session")["allOf"].clone();
+        assert_eq!(
+            session_allof[0]["if"]["properties"]["action"]["const"],
+            json!("attach")
+        );
+        assert_eq!(session_allof[0]["then"]["required"], json!(["confirm"]));
+        assert!(schema_of(&legacy, "browser_session").get("allOf").is_none());
+
+        // The modern list is the legacy list plus these branches: same names.
+        fn names_of(list: &Value) -> Vec<String> {
+            list["tools"]
+                .as_array()
+                .expect("tools array")
+                .iter()
+                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                .collect()
+        }
+        assert_eq!(names_of(&modern), names_of(&legacy));
+        assert_eq!(
+            names_of(&modern),
+            NEW_TOOLS.iter().map(|n| n.to_string()).collect::<Vec<_>>()
+        );
     }
 
     #[test]
