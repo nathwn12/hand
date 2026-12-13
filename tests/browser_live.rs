@@ -593,13 +593,8 @@ fn run_refuses_a_freezing_screenshot_step() {
 fn element_tools_publish_selector_alias_in_their_schema() {
     let mut s = Session::spawn();
     let tools = s.list_tools();
-    for name in [
-        "browser_click",
-        "browser_type",
-        "browser_select",
-        "browser_hover",
-        "browser_upload",
-    ] {
+    let name = "browser_act";
+    {
         let schema = &tool(&tools, name)["inputSchema"];
         assert!(
             schema["properties"]["selector"].is_object(),
@@ -624,7 +619,7 @@ fn element_tools_publish_selector_alias_in_their_schema() {
     }
     // Screenshot's element target was always optional; it keeps both property
     // names but has no anyOf and no required target.
-    let shot = &tool(&tools, "browser_screenshot")["inputSchema"];
+    let shot = &tool(&tools, "browser_shot")["inputSchema"];
     assert!(
         shot["properties"]["selector"].is_object(),
         "screenshot selector"

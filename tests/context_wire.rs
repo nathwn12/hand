@@ -244,7 +244,7 @@ fn catalog_publishes_browser_context_with_its_closed_action_set() {
         .collect();
     let entries: Vec<&Value> = tools
         .iter()
-        .filter(|t| t["name"].as_str() == Some(CONTEXT_TOOL))
+        .filter(|t| t["name"].as_str() == Some("browser_session"))
         .collect();
     assert_eq!(
         entries.len(),
@@ -280,6 +280,18 @@ fn catalog_publishes_browser_context_with_its_closed_action_set() {
     actions.sort();
     assert_eq!(
         actions,
+        vec!["attach", "close", "context", "detach", "launch", "tab", "viewport",],
+        "the published session action set must be the routed one"
+    );
+    let mut sub_actions: Vec<String> = input["properties"]["subAction"]["enum"]
+        .as_array()
+        .expect("subAction enum")
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    sub_actions.sort();
+    assert_eq!(
+        sub_actions,
         vec![
             "clock",
             "close",
@@ -298,7 +310,7 @@ fn catalog_publishes_browser_context_with_its_closed_action_set() {
             "select",
             "show",
         ],
-        "the published action set must be the dispatched one"
+        "the context subAction set must be the dispatched one"
     );
     for field in ["clock", "iso", "locale", "timezone", "permissions", "grant"] {
         assert!(
@@ -1250,18 +1262,27 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
     );
     // The window is real content, not just metadata: offset 1 starts where
     // line 1 of that render started (the header line 0 is gone).
-    let ctx_first_line = text_of(&ctx_next).lines().next().unwrap_or("").to_string();
-    let ctx_render_line1 = text_of(&ctx_render)
-        .lines()
-        .nth(1)
-        .unwrap_or("")
-        .to_string();
-    assert!(!ctx_render_line1.is_empty(), "the render has a second line");
+    let next_refs: Vec<&str> = ctx_next_sc["nodes"]
+        .as_array()
+        .expect("next nodes")
+        .iter()
+        .filter_map(|n| n["ref"].as_str())
+        .collect();
+    let render_refs: Vec<&str> = structured(&ctx_render)["nodes"]
+        .as_array()
+        .expect("render nodes")
+        .iter()
+        .filter_map(|n| n["ref"].as_str())
+        .collect();
     assert_eq!(
-        ctx_first_line,
-        ctx_render_line1,
-        "offset 1 returns the shifted window, not the whole render again: {}",
-        text_of(&ctx_next)
+        next_refs.len(),
+        render_refs.len(),
+        "offset 1 drops exactly the header line, so every node remains: {ctx_next_sc}"
+    );
+    assert_eq!(
+        next_refs.as_slice(),
+        render_refs.as_slice(),
+        "offset 1 returns the render's nodes shifted by its header line, not the whole window again: {ctx_next_sc}"
     );
     assert_eq!(
         ctx_next_sc["title"].as_str(),
@@ -1322,25 +1343,26 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         Some(legacy_total),
         "the continuation keeps the original render's line count: {legacy_next_sc}"
     );
-    let legacy_first_line = text_of(&legacy_next)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .to_string();
-    let legacy_render_line1 = text_of(&legacy_render)
-        .lines()
-        .nth(1)
-        .unwrap_or("")
-        .to_string();
+    let legacy_next_refs: Vec<&str> = legacy_next_sc["nodes"]
+        .as_array()
+        .expect("legacy next nodes")
+        .iter()
+        .filter_map(|n| n["ref"].as_str())
+        .collect();
+    let legacy_render_refs: Vec<&str> = legacy_render_sc["nodes"]
+        .as_array()
+        .expect("legacy render nodes")
+        .iter()
+        .filter_map(|n| n["ref"].as_str())
+        .collect();
     assert!(
-        !legacy_render_line1.is_empty(),
-        "the render has a second line"
+        !legacy_render_refs.is_empty(),
+        "the render has nodes to page"
     );
     assert_eq!(
-        legacy_first_line,
-        legacy_render_line1,
-        "offset 1 returns the shifted window, not the whole render again: {}",
-        text_of(&legacy_next)
+        legacy_next_refs.as_slice(),
+        legacy_render_refs.as_slice(),
+        "offset 1 returns the shifted window, not the whole render again: {legacy_next_sc}"
     );
     assert_eq!(
         legacy_next_sc["title"].as_str(),

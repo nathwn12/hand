@@ -505,20 +505,18 @@ fn r2_action_descriptions_name_the_result_contract() {
     let _g = serial();
     let mut s = Session::spawn();
     let tools = s.list_tools();
-    let tool = common::tool(&tools, "browser_screenshot");
+    let tool = common::tool(&tools, "browser_shot");
     let description = tool["description"].as_str().unwrap_or("");
     assert!(
         description.contains("stability"),
         "the compact description must still name the stability result: {description}"
     );
-    for tool_name in ["browser_click", "browser_type", "browser_select"] {
-        let t = common::tool(&tools, tool_name);
-        let text = t["description"].as_str().unwrap_or("");
-        assert!(
-            text.contains("resolved"),
-            "{tool_name} must say what it resolves: {text}"
-        );
-    }
+    let t = common::tool(&tools, "browser_act");
+    let text = t["description"].as_str().unwrap_or("");
+    assert!(
+        text.contains("resolved"),
+        "browser_act must say what it resolves: {text}"
+    );
 }
 
 #[test]

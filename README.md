@@ -9,11 +9,11 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/hand-mcp"><img src="https://img.shields.io/npm/v/hand-mcp" alt="npm version"></a>
   <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64">
-  <img src="https://img.shields.io/badge/tools-46-brightgreen" alt="46 tools">
+  <img src="https://img.shields.io/badge/tools-11-brightgreen" alt="11 tools">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
 </p>
 
-hand is one Rust binary on one stdio connection. It serves 46 tools: 36 browser tools and 10 desktop tools. It runs on Windows 10 or 11, x64.
+hand is one Rust binary on one stdio connection. It serves 11 tools: five browser tools, five desktop tools, and `hand_status`. The 46 pre-v2 names remain as deprecated aliases for one release; each alias routes to its new tool and answers with a `deprecated:true` marker naming the replacement. It runs on Windows 10 or 11, x64.
 
 The browser domain drives headless Chrome over CDP. The desktop domain reads Windows through UI Automation and Win32. Both domains share one MCP session.
 
@@ -21,36 +21,29 @@ The browser domain drives headless Chrome over CDP. The desktop domain reads Win
 
 Every tool below needs a caller. hand does not capture, read, or send anything on a timer.
 
-### Browser: 36 tools
+### Browser: 5 tools
 
-- Navigate and inspect: `browser_navigate`, `browser_snapshot`, `browser_targets`, `browser_tabs`, `browser_viewport`, `browser_dialog`, `browser_history`. Snapshots return stable `@eN` references. References die on navigation. A stale reference fails with a typed error.
-- Act: `browser_click` (left, right, middle, double), `browser_type`, `browser_hover`, `browser_select`, `browser_key`, `browser_upload`, `browser_wheel`, `browser_drag`, `browser_form`. Each action reports what it resolved.
-- Read: `browser_evaluate`, `browser_console`, `browser_fetch_text`, `browser_storage`. `browser_fetch_text` is a plain HTTP GET that the caller names. `browser_storage` reads cookies and web storage when called.
-- Capture network: `browser_network` reads a CDP ring capped at 500 entries with `get`, `drain`, and `clear`. It also intercepts traffic with `route`, `mock`, `abort`, `offline`, and `restore`. Rules are scoped per context and removed at teardown.
-- Prove: `browser_assert_layout`, `browser_layout`, `browser_visual`, `browser_assert`, `browser_audit`, `browser_screenshot`. `browser_assert` covers `dom`, `text`, `url`, `ax`, and `network`. `browser_audit` measures four checks per viewport. It is not a full WCAG audit or a screen-reader verdict. Screenshots cover the whole page, one element, or a clip, in png, jpeg, or webp.
-- Save artifacts: `browser_download` writes to a caller-supplied absolute directory and reports SHA-256 and MIME. `browser_trace` writes a HAR 1.2 bundle, deterministic step PNGs, and an optional MJPEG AVI from a CDP screencast. `redact[]` replaces literal strings and counts each one. It does not detect secrets.
-- Measure and batch: `browser_metrics` reports measured timings and Web Vitals. Missing values stay `null` with a reason. `browser_run` runs an ordered batch with per-step evidence.
-- Isolate and reach the protocol: `browser_context` creates named browser contexts with separate storage jars. `browser_cdp` sends a raw CDP call. `browser_clipboard` reads page clipboard text up to 1 MiB and writes text only with `allow_clipboard:true`. A write replaces the owner's Windows clipboard. hand calls no Windows clipboard API itself.
-- Wait and close: `browser_wait_for`, `browser_close`.
+- Observe by meaning: `browser_observe` reads the page as pseudo-eye compact lines (`e<N>` role and name, with value and disabled flags) and answers by `mode`: `ax`, `targets`, `layout`, `network`, `console`, `fetch`, `audit`, `metrics`, `assert`, `assert_layout`. References die on navigation. A stale reference fails with a typed error. `format:"json"` keeps the structured entries.
+- Act: `browser_act` with `action` set to `goto`, `click` (left, right, middle, double), `type`, `eval`, `hover`, `select`, `key`, `upload`, `drag`, `wheel`, `form`, `download`, `cdp`, `clipboard`, `storage`, `dialog`, or `navigate`. Legacy sub-actions ride `subAction`. Targets accept CSS, bare `e<N>` refs, `@eN` refs, or unique AX selectors; each reply reports what it resolved. `action:"run"` (or `steps[]` alone) runs an ordered batch with per-step evidence. Downloads write to a caller-supplied absolute directory and report SHA-256 and MIME. `fetch` mode is a plain HTTP GET that the caller names, with no browser.
+- Capture network: `browser_observe` mode `network` reads a CDP ring capped at 500 entries with `get`, `drain`, and `clear`. It also intercepts traffic with `route`, `mock`, `abort`, `offline`, and `restore`. Rules are scoped per context and removed at teardown.
+- Prove and shoot evidence: `browser_observe` modes `assert` (`dom`, `text`, `url`, `ax`, and `network`), `assert_layout`, `layout`, and `audit` (four checks per viewport; not a full WCAG audit or a screen-reader verdict) and `metrics` (measured timings and Web Vitals; missing values stay `null` with a reason). `browser_shot` captures evidence only, never to locate a click: `screenshot` covers the whole page, one element, or a clip, in png, jpeg, or webp; `baseline` keeps visual regression baselines; `trace` writes a HAR 1.2 bundle, deterministic step PNGs, and an optional MJPEG AVI from a CDP screencast. `redact[]` replaces literal strings and counts each one. It does not detect secrets.
+- Lifecycle: `browser_session` launches the owned engine, attaches to a running Chromium-family browser by CDP endpoint (needs `confirm:true`), detaches, and carries the `tab`, `context`, and `viewport` actions. Named contexts have separate storage jars. `browser_wait` waits for a selector, text, an expression, a delay, or network idle. `browser_act` action `cdp` sends a raw CDP call, and action `clipboard` reads page clipboard text up to 1 MiB and writes text only with `allow_clipboard:true`. A write replaces the owner's Windows clipboard. hand calls no Windows clipboard API itself.
 
 hand drives headless Chrome over CDP through its browser tools. Extension loading is not a published capability.
 
-### Desktop: 10 tools
+### Desktop: 5 tools
 
-- `desktop_list_windows`: read-only hwnd, pid, exe, title, class, rects, dpi, and flags. An elevated window is flagged as UIPI-blocked.
-- `desktop_elements`: UI Automation tree with stable fingerprints and 200-entry pages.
-- `desktop_text`: local OCR for a window with no native controls. It probes UIA first. It needs a Windows OCR language pack. It returns word boxes, centre points, client and screen rects, dpi, and measured time.
-- `desktop_do`: ordered actions on one locked window. Element mutation needs an expected fingerprint. Real pointer, focus, and clipboard writes need explicit flags.
-- `desktop_window`: move, resize, minimize, restore, topmost, and close. `focus` and `maximize` need `allow_foreground:true`.
-- `desktop_screenshot`, `desktop_diff`: capture and compare windows with blank and stale detection.
-- `desktop_assert_layout`: read-only geometry checks on named elements of a locked window. Checks cover exists, enabled, in-window, box with tolerance, overlaps, and offscreen; the reply gives a verdict and per-check detail.
-- `desktop_cursor`: read-only pointer position.
-- `desktop_record`: record one targeted window to a playable MJPEG AVI. It does not activate the window, move the pointer, or touch the clipboard.
+- `desktop_observe` mode `windows`: read-only hwnd, pid, exe, title, class, rects, dpi, and flags. An elevated window is flagged as UIPI-blocked.
+- `desktop_observe` mode `tree` (the default): the UI Automation tree as pseudo-eye compact lines with stable fingerprints and 200-entry pages, or structured entries with `format:"json"`.
+- `desktop_observe` mode `ocr`: local OCR for a window with no native controls. It probes UIA first. It needs a Windows OCR language pack. It returns word boxes, centre points, client and screen rects, dpi, and measured time. Mode `cursor` reads the pointer position. Mode `assert_layout` (or `checks` without a mode) gives read-only geometry verdicts over named elements of a locked window: exists, enabled, in-window, box with tolerance, overlaps, and offscreen.
+- `desktop_act` action `burst`: ordered actions on one locked window, Invoke-pattern first. Element mutation needs an expected fingerprint. Real pointer, focus, and clipboard writes need explicit flags. Action `window` with `subAction` moves, resizes, minimizes, restores, maximizes, tops, or closes a window; `focus` and `maximize` need `allow_foreground:true`.
+- `desktop_wait`: the burst `wait_for` verb on its own, for a window, a pixel, a stable frame, or an element state.
+- `desktop_shot` is evidence only, never the eyes: `screenshot` and `diff` capture and compare windows with blank and stale detection, and `record` writes one targeted window to a playable MJPEG AVI. It does not activate the window, move the pointer, or touch the clipboard. `desktop_session` focuses a locked window (the one foreground-taking verb, gated by `allow_foreground:true`) or launches a program on the owner desktop or a hidden desktop.
 
 ## Defaults and non-capabilities
 
 - Desktop input is posted by default. hand does not move the pointer, take focus, or write the clipboard without an opt-in.
-- `desktop_do` uses `allow_cursor`, `allow_foreground`, and `allow_clipboard`. `desktop_window` uses `allow_foreground` for focus and maximize. A point outside the locked target is refused as `point_not_target`.
+- `desktop_act` burst uses `allow_cursor`, `allow_foreground`, and `allow_clipboard`. Its `window` action and `desktop_session` focus use `allow_foreground` for focus and maximize. A point outside the locked target is refused as `point_not_target`.
 - Clipboard reads return text. Do not put secrets on the clipboard before a read. Blind clipboard and file transfer are goals, not current behavior.
 - hand has no credential tool, payment tool, or UAC bypass. Do not pass credentials or payment data in tool arguments. Named challenges and consent steps are not bypassed. Elevated windows are not escalated. Secure-desktop capture is unverified.
 - hand has no anti-cheat detection or bypass. Desktop input is posted by default, and real foreground input needs `allow_foreground`.

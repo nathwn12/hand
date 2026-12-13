@@ -39,7 +39,7 @@ property descriptions are compacted locally and pinned in the regenerated
 `additionalProperties:false` are not published by hand, because no runtime
 consumer reads them and `check_unknown` still refuses unknown keys by name.
 The fourteen extras above are hand's own tools, not legacy bodies. The live
-catalog is 46 tools (36 `browser_*`, 10 `desktop_*`) against the same 32-name
+catalog was 46 tools (36 `browser_*`, 10 `desktop_*`) against the same 32-name
 floor: 25 Gladius browser bodies plus 11 hand browser tools, and 7 Puppet
 desktop bodies plus `desktop_record`, `desktop_text` and `desktop_assert_layout`. Any published difference from the
 regenerated floor fails the gate.
@@ -127,8 +127,9 @@ so an attached or capability-restricted engine is described as it really is.
 `engines.browser.toolCount` is the engine's own `list()` (25 pinned plus
 `wheel`, `drag`, `form`, `download`, `assert`, `audit`, `trace`, `metrics`,
 `run` and `clipboard`). `browser_context` is published from the engine's
-context module beside that list, so the wire carries 36 `browser_*` bodies and
-46 tools in total.
+context module beside that list, so the wire carried 36 `browser_*` bodies and
+46 tools in total before the 11-tool v2 surface (the 46 names now answer as
+deprecated aliases and are no longer published).
 
 ## Preserved behavior
 

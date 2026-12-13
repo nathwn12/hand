@@ -1939,6 +1939,20 @@ impl Browser {
         Ok(())
     }
 
+    pub async fn launch_now(&self) -> Result<String, String> {
+        self.close().await?;
+        self.shared().await?;
+        Ok(backend_name())
+    }
+
+    pub async fn attach_endpoint(&self, raw: &str) -> Result<String, String> {
+        let ws_url = resolve_ws_url(raw).await?;
+        let _ = self.close().await;
+        let inner = attach(&ws_url, self.excluded_contexts.clone()).await?;
+        self.install(inner).await;
+        Ok(ws_url)
+    }
+
     pub async fn close(&self) -> Result<(), String> {
         let r = self.teardown().await;
         self.respawn_used.store(false, Ordering::SeqCst);
@@ -4436,17 +4450,41 @@ pub(crate) fn find_chromium() -> Result<std::path::PathBuf, String> {
     }
     let root = match std::env::var(CHROMIUM_CACHE_ENV) {
         Ok(v) if !v.trim().is_empty() => std::path::PathBuf::from(v.trim()),
-        _ => match std::env::var("LOCALAPPDATA") {
-            Ok(local) if !local.trim().is_empty() => {
-                std::path::PathBuf::from(local.trim()).join("gladius/chromium")
+        _ => {
+            let local_app_data = std::env::var("LOCALAPPDATA")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(|v| std::path::PathBuf::from(v.trim()))
+                .or_else(|| {
+                    std::env::var("USERPROFILE")
+                        .ok()
+                        .filter(|v| !v.trim().is_empty())
+                        .map(|v| {
+                            std::path::PathBuf::from(v.trim())
+                                .join("AppData")
+                                .join("Local")
+                        })
+                })
+                .or_else(|| {
+                    std::env::var("HOME")
+                        .ok()
+                        .filter(|v| !v.trim().is_empty())
+                        .map(|v| {
+                            std::path::PathBuf::from(v.trim())
+                                .join("AppData")
+                                .join("Local")
+                        })
+                });
+            match local_app_data {
+                Some(local) => local.join("gladius/chromium"),
+                None => {
+                    return Err("chromium browser not found: LOCALAPPDATA, USERPROFILE and \
+                         HOME are unset and GLADIUS_CHROMIUM_CACHE is unset; set one of them or run \
+                         crates/browser-engine/scripts/fetch-chromium.ps1 to provision the pinned browser"
+                        .to_string());
+                }
             }
-            _ => {
-                return Err("chromium browser not found: LOCALAPPDATA is unset and \
-                     GLADIUS_CHROMIUM_CACHE is unset; set one of them or run \
-                     crates/browser-engine/scripts/fetch-chromium.ps1 to provision the pinned browser"
-                    .to_string());
-            }
-        },
+        }
     };
     let cand = root
         .join(format!("{PINNED_CHROMIUM_VERSION}-{PINNED_ZIP_SHORT8}"))

@@ -214,8 +214,8 @@ fn b11_browser_form_runs_ordered_steps_with_partial_failure() {
 
     let names = s.list_tools();
     assert!(
-        names.iter().any(|t| t["name"] == "browser_form"),
-        "catalog must publish browser_form"
+        names.iter().any(|t| t["name"] == "browser_act"),
+        "catalog must publish browser_act (the form action)"
     );
 
     let r = navigate_with_retry(&mut s, &format!("{}/form", fx.base));
@@ -504,8 +504,8 @@ fn b5_download_writes_file_with_sha256_mime_and_cleans_up() {
 
     let names = s.list_tools();
     assert!(
-        names.iter().any(|t| t["name"] == "browser_download"),
-        "catalog must publish browser_download"
+        names.iter().any(|t| t["name"] == "browser_act"),
+        "catalog must publish browser_act (the download action)"
     );
 
     let dir = download_dir("ok");
@@ -593,8 +593,8 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
 
     let names = s.list_tools();
     assert!(
-        names.iter().any(|t| t["name"] == "browser_assert"),
-        "catalog must publish browser_assert"
+        names.iter().any(|t| t["name"] == "browser_observe"),
+        "catalog must publish browser_observe (the assert mode)"
     );
 
     // Arm the CDP ring before the first request so the network assertion
@@ -823,8 +823,8 @@ fn b7_audit_measures_six_viewports_with_evidence_per_check() {
 
     let names = s.list_tools();
     assert!(
-        names.iter().any(|t| t["name"] == "browser_audit"),
-        "catalog must publish browser_audit"
+        names.iter().any(|t| t["name"] == "browser_observe"),
+        "catalog must publish browser_observe (the audit mode)"
     );
 
     let page = navigate_with_retry(&mut s, &format!("{}/audit", fx.base));
@@ -963,8 +963,8 @@ fn b6_trace_writes_har_with_counted_redaction_and_cancel_cleans_up() {
 
     let tools = s.list_tools();
     assert!(
-        tools.iter().any(|t| t["name"] == "browser_trace"),
-        "catalog must publish browser_trace"
+        tools.iter().any(|t| t["name"] == "browser_shot"),
+        "catalog must publish browser_shot (the trace mode)"
     );
 
     let nanos = std::time::SystemTime::now()

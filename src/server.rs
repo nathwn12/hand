@@ -8,7 +8,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, Mutex, Semaphore};
 use tokio::task::JoinHandle;
 
-use crate::catalog::{self, Domain};
+use crate::catalog::{self};
+use crate::surface;
 
 include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 
@@ -60,14 +61,14 @@ fn server_info() -> Value {
             "browser": browser_engine::engine_info(),
             "desktop": desktop_engine::provenance(),
         },
-        "count": catalog::BROWSER_TOOLS.len() + catalog::DESKTOP_TOOLS.len(),
+        "count": surface::NEW_TOOLS.len(),
         "isolatedContexts": browser_engine::contexts::capability_info()["isolatedContexts"].clone(),
     })
 }
 
 fn instructions() -> String {
     let mut text = String::from(
-        "hand is a standalone MCP server. Browser: start with browser_snapshot for @eN refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Unknown tools return tool-level isError results by design. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: range 2000..600000, default 90000 unless HAND_TOOL_BUDGET_MS (or GLADIUS_TOOL_BUDGET_MS) override set; desktop n/a.\nParameters (required | [optional]):\n",
+        "hand is a standalone MCP server. Browser: start with browser_observe for eN pseudo-eye refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Unknown tools return tool-level isError results by design. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: range 2000..600000, default 90000 unless HAND_TOOL_BUDGET_MS (or GLADIUS_TOOL_BUDGET_MS) override set; desktop n/a.\nParameters (required | [optional]):\n",
     );
     let catalog = catalog::combined_list();
     let Some(tools) = catalog["tools"].as_array() else {
@@ -933,28 +934,133 @@ async fn cancel_call(id: &Value, state: &Arc<State>, tx: &mpsc::UnboundedSender<
     }
 }
 
+fn hand_status_body() -> Value {
+    fn env_present(key: &str) -> bool {
+        std::env::var(key)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+    }
+    let env = json!({
+        "GLADIUS_CHROMIUM": env_present("GLADIUS_CHROMIUM"),
+        "GLADIUS_CHROMIUM_CACHE": env_present("GLADIUS_CHROMIUM_CACHE"),
+        "GLADIUS_OBSCURA_EXE": env_present("GLADIUS_OBSCURA_EXE"),
+        "GLADIUS_OBSCURA_CACHE": env_present("GLADIUS_OBSCURA_CACHE"),
+        "GLADIUS_CDP_URL": env_present("GLADIUS_CDP_URL"),
+        "GLADIUS_BACKEND_CAPS": env_present("GLADIUS_BACKEND_CAPS"),
+        "GLADIUS_VISUAL_DIR": env_present("GLADIUS_VISUAL_DIR"),
+    });
+    let browser = browser_engine::engine_info();
+    let desktop = desktop_engine::provenance();
+    let chromium_provisioned = browser_engine::chromium_path().is_ok();
+    let backend = browser["backend"].as_str().unwrap_or("").to_string();
+    json!({
+        "content": [{"type": "text", "text": format!(
+            "hand {} tools={} aliases={} browser backend={} chromiumProvisioned={}",
+            env!("CARGO_PKG_VERSION"),
+            surface::NEW_TOOLS.len(),
+            surface::ALIASES.len(),
+            backend,
+            chromium_provisioned
+        )}],
+        "structuredContent": {
+            "name": "hand",
+            "version": env!("CARGO_PKG_VERSION"),
+            "platform": platform_name(),
+            "tools": surface::NEW_TOOLS.len(),
+            "aliases": surface::ALIASES.len(),
+            "browser": browser,
+            "desktop": desktop,
+            "chromiumProvisioned": chromium_provisioned,
+            "env": env,
+        },
+    })
+}
+
 async fn dispatch_call(
     id: Value,
     name: String,
-    mut args: Value,
+    args: Value,
     modern: bool,
     state: &Arc<State>,
     tx: &mpsc::UnboundedSender<Value>,
 ) {
-    let Some((domain, legacy)) = catalog::split(&name) else {
+    if name == "hand_status" {
+        let _ = tx.send(tool_result_frame(&id, hand_status_body(), modern));
+        return;
+    }
+    if !surface::is_known(&name) {
         let _ = tx.send(tool_result_frame(&id, unknown_tool_envelope(&name), modern));
         return;
+    }
+    let routed = match surface::resolve(&name, args) {
+        Ok(routed) => routed,
+        Err(prose) => {
+            let envelope = browser_engine::typed_error(
+                &prose,
+                json!({"code": "invalid_args", "reason": "bad_value", "tool": name}),
+            );
+            let _ = tx.send(tool_result_frame(&id, envelope, modern));
+            return;
+        }
     };
-    let legacy = legacy.to_string();
+    let legacy = routed.engine_tool.clone();
+    let new_name = routed.new_name;
+    let alias = routed.alias.clone();
+    let pseudo = routed.pseudo;
+    let special = routed.special;
+    let mut engine_args = routed.engine_args.clone();
 
-    match domain {
-        Domain::Browser => {
-            let budget = match take_budget(&mut args) {
+    match routed.domain {
+        surface::RouteDomain::Browser => {
+            let budget = match take_budget(&mut engine_args) {
                 Ok(b) => b,
                 Err(envelope) => {
                     let _ = tx.send(tool_result_frame(&id, envelope, modern));
                     return;
                 }
+            };
+            let attach_endpoint_value: Option<String> = if special == surface::Special::Attach {
+                let confirm = engine_args
+                    .get("confirm")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !confirm {
+                    let _ = tx.send(tool_result_frame(
+                        &id,
+                        browser_engine::typed_error(
+                            "browser_session attach: confirm:true is required (a debugging port is full browser control)",
+                            json!({"code": "invalid_args", "reason": "confirm_required", "tool": "browser_session", "arg": "confirm"}),
+                        ),
+                        modern,
+                    ));
+                    return;
+                }
+                let endpoint = engine_args
+                    .get("endpoint")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        std::env::var("GLADIUS_CDP_URL")
+                            .ok()
+                            .filter(|s| !s.trim().is_empty())
+                    });
+                match endpoint {
+                    Some(endpoint) => Some(endpoint),
+                    None => {
+                        let _ = tx.send(tool_result_frame(
+                            &id,
+                            browser_engine::typed_error(
+                                "browser_session attach: no CDP endpoint (pass endpoint http(s):// or ws(s)://, or set GLADIUS_CDP_URL); stock Chromium refuses remote debugging on the default profile dir, so the external browser needs its own --user-data-dir",
+                                json!({"code": "invalid_args", "reason": "missing_arg", "tool": "browser_session", "arg": "endpoint"}),
+                            ),
+                            modern,
+                        ));
+                        return;
+                    }
+                }
+            } else {
+                None
             };
             let permit = match state.browser_sem.clone().try_acquire_owned() {
                 Ok(p) => p,
@@ -990,20 +1096,48 @@ async fn dispatch_call(
             let task = tokio::spawn(async move {
                 let _permit = permit;
                 let engine_tool = legacy.clone();
-                let engine_args = args.clone();
+                let engine_args = engine_args.clone();
+                let attach_endpoint_value = attach_endpoint_value.clone();
                 let engine_browser = browser.clone();
                 let engine_contexts = contexts.clone();
                 let mut worker = EngineTask::spawn(async move {
-                    if let Some(body) = browser_engine::contexts::dispatch(
-                        &engine_tool,
-                        &engine_args,
-                        &engine_contexts,
-                    )
-                    .await
-                    {
-                        return body;
+                    match special {
+                        surface::Special::Launch => match engine_browser.launch_now().await {
+                            Ok(backend) => json!({
+                                "content": [{"type": "text", "text": format!("browser_session launch: owned engine live (backend {backend})")}],
+                                "structuredContent": {"ok": true, "action": "launch", "backend": backend, "live": true},
+                            }),
+                            Err(e) => browser_engine::typed_error(
+                                &format!("browser_session launch: {e}"),
+                                json!({"code": "engine_dead", "reason": "launch_failed", "tool": "browser_session"}),
+                            ),
+                        },
+                        surface::Special::Attach => {
+                            let endpoint = attach_endpoint_value.clone().unwrap_or_default();
+                            match engine_browser.attach_endpoint(&endpoint).await {
+                                Ok(ws) => json!({
+                                    "content": [{"type": "text", "text": format!("browser_session attach: attached to {endpoint}")}],
+                                    "structuredContent": {"ok": true, "action": "attach", "endpoint": endpoint, "webSocketDebuggerUrl": ws, "live": true},
+                                }),
+                                Err(e) => browser_engine::typed_error(
+                                    &format!("browser_session attach: {e}"),
+                                    json!({"code": "engine_dead", "reason": "attach_failed", "tool": "browser_session"}),
+                                ),
+                            }
+                        }
+                        surface::Special::None => {
+                            if let Some(body) = browser_engine::contexts::dispatch(
+                                &engine_tool,
+                                &engine_args,
+                                &engine_contexts,
+                            )
+                            .await
+                            {
+                                return body;
+                            }
+                            browser_engine::call(&engine_tool, &engine_args, &engine_browser).await
+                        }
                     }
-                    browser_engine::call(&engine_tool, &engine_args, &engine_browser).await
                 });
 
                 let outcome = tokio::time::timeout(budget, &mut worker.0).await;
@@ -1040,7 +1174,13 @@ async fn dispatch_call(
                     }
                 }
                 if claimed {
-                    if let Some(body) = body {
+                    if let Some(mut body) = body {
+                        if pseudo == surface::Pseudo::BrowserAx {
+                            surface::apply_browser_pseudo(&mut body);
+                        }
+                        if let Some(alias_name) = &alias {
+                            surface::annotate_browser(&mut body, alias_name, new_name);
+                        }
                         let _ = tx.send(tool_result_frame(&id, body, modern));
                     }
                 }
@@ -1062,8 +1202,8 @@ async fn dispatch_call(
             });
             state.track(WorkerKind::Browser, task).await;
         }
-        Domain::Desktop => {
-            if !args.is_null() && !args.is_object() {
+        surface::RouteDomain::Desktop => {
+            if !engine_args.is_null() && !engine_args.is_object() {
                 let _ = tx.send(error_frame(
                     &id,
                     -32602,
@@ -1105,7 +1245,7 @@ async fn dispatch_call(
             };
             desktop_engine::register_call(&key);
             let tool = legacy.clone();
-            let params = json!({"name": legacy, "arguments": args});
+            let params = json!({"name": legacy, "arguments": engine_args});
             let desktop_calls = state.desktop_calls.clone();
             let tx = tx.clone();
             let stuck_ms = test_stuck_desktop_ms();
@@ -1143,7 +1283,13 @@ async fn dispatch_call(
                     return;
                 }
                 match result {
-                    Ok(Some(frame)) => {
+                    Ok(Some(mut frame)) => {
+                        if pseudo == surface::Pseudo::DesktopTree {
+                            surface::apply_desktop_pseudo(&mut frame);
+                        }
+                        if let Some(alias_name) = &alias {
+                            surface::annotate_desktop(&mut frame, alias_name, new_name);
+                        }
                         let _ = tx.send(adapt_desktop_frame(frame, modern));
                     }
                     Ok(None) => {
@@ -1163,6 +1309,9 @@ async fn dispatch_call(
                 }
             });
             state.track(WorkerKind::Desktop, task).await;
+        }
+        surface::RouteDomain::Status => {
+            let _ = tx.send(tool_result_frame(&id, hand_status_body(), modern));
         }
     }
 }
@@ -1494,7 +1643,7 @@ mod tests {
             "instructions must open with hand's identity: {text}"
         );
         assert!(
-            text.contains("browser_click:[element|selector,"),
+            text.contains("browser_act:["),
             "the aliased target must render as one token: {text}"
         );
         assert!(
@@ -1502,14 +1651,11 @@ mod tests {
             "instructions grew to {} bytes",
             text.len()
         );
-        for name in catalog::BROWSER_TOOLS
-            .iter()
-            .chain(catalog::DESKTOP_TOOLS.iter())
-        {
+        for name in surface::NEW_TOOLS.iter() {
             assert!(text.contains(*name), "instructions omit {name:?}: {text}");
         }
         for needle in [
-            "browser_snapshot for @eN refs",
+            "browser_observe for eN pseudo-eye refs",
             "refs die on navigation and stale refs fail typed",
             "select one named window",
             "never the foreground window, activation, pointer or clipboard",

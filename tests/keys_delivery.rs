@@ -63,7 +63,7 @@ fn published_schema_declares_delivery_verify_and_required_key_name() {
     // tools/list carries the compact catalog blurb and a compacted schema;
     // the full contract lives in the published schema constant. Assert both
     // routes exist, then check the published contract itself.
-    let _do_tool = common::tool(&tools, "desktop_do");
+    let _do_tool = common::tool(&tools, "desktop_act");
     let published: Value = serde_json::from_str(desktop_engine::schemas::TOOL_DO).unwrap();
     let desc = published["description"].as_str().unwrap_or_default();
     for phrase in [

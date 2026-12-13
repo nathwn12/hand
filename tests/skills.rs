@@ -203,9 +203,10 @@ fn skills_get_unknown_returns_error() {
 fn every_advertised_tool_schema_has_a_valid_root() {
     let mut s = Session::spawn();
     let tools = s.list_tools();
-    assert!(
-        tools.len() >= 44,
-        "expected the published catalog, got {} tools",
+    assert_eq!(
+        tools.len(),
+        11,
+        "expected the published 11-tool catalog, got {} tools",
         tools.len()
     );
     let forbidden = ["oneOf", "anyOf", "allOf", "enum", "const", "not"];

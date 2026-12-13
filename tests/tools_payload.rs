@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 /// that measurement, 104 bytes left; 39,422 after the browser catalog
 /// deltas (screenshot purpose/out/max_px, run result_mode/out). Limit set
 /// from that measurement, 104 bytes left.
+/// 29,026 at the 11-tool v2 surface (union schemas, one description per
+/// tool). Limit unchanged.
 const PAYLOAD_LIMIT: usize = 39_526;
 
 fn tool<'a>(tools: &'a [Value], name: &str) -> &'a Value {
@@ -39,7 +41,7 @@ fn contains_all(actual: &Value, expected: &[&str]) {
 }
 
 #[test]
-fn tools_list_stays_within_the_measured_budget_with_all_46_tools() {
+fn tools_list_stays_within_the_measured_budget_with_the_eleven_tools() {
     let mut session = Session::spawn();
     let frame = session.request("tools/list", json!({}));
     let tools = frame["result"]["tools"]
@@ -48,8 +50,8 @@ fn tools_list_stays_within_the_measured_budget_with_all_46_tools() {
 
     assert_eq!(
         tools.len(),
-        46,
-        "the published catalog must keep all 46 tools"
+        11,
+        "the published catalog is the 11-tool v2 surface"
     );
 
     let payload = serde_json::to_string(tools).expect("tools serialize");
@@ -69,7 +71,7 @@ fn restored_schema_facts_stay_published() {
 
     // A missing mask coordinate is coerced to zero by the visual engine; without
     // this required[] the mask is silently dropped and compare still succeeds.
-    let visual = tool(tools, "browser_visual");
+    let visual = tool(tools, "browser_shot");
     contains_all(
         &visual["inputSchema"]["properties"]["maskRects"]["items"]["required"],
         &["x", "y", "w", "h"],
@@ -80,18 +82,18 @@ fn restored_schema_facts_stay_published() {
         assert_eq!(
             clip["properties"][field]["type"],
             json!("number"),
-            "browser_visual clip.{field} must stay published"
+            "browser_shot clip.{field} must stay published"
         );
     }
     contains_all(&clip["required"], &["x", "y", "width", "height"]);
     assert_eq!(
         visual["inputSchema"]["properties"]["element"]["type"],
         json!("string"),
-        "browser_visual element must stay published"
+        "browser_shot element must stay published"
     );
     let visual_desc = visual["description"]
         .as_str()
-        .expect("browser_visual description");
+        .expect("browser_shot description");
     for needle in [
         "element=",
         "clip={x,y,width,height}",
@@ -101,11 +103,11 @@ fn restored_schema_facts_stay_published() {
     ] {
         assert!(
             visual_desc.contains(needle),
-            "browser_visual description must name {needle:?}: {visual_desc}"
+            "browser_shot description must name {needle:?}: {visual_desc}"
         );
     }
 
-    let shot = tool(tools, "browser_screenshot");
+    let shot = tool(tools, "browser_shot");
     assert_eq!(
         shot["inputSchema"]["properties"]["max_px"]["minimum"],
         json!(1)
@@ -117,36 +119,36 @@ fn restored_schema_facts_stay_published() {
     for needle in ["purpose", "out", "max_px", "sha256"] {
         let d = shot["description"]
             .as_str()
-            .expect("browser_screenshot description");
+            .expect("browser_shot description");
         assert!(
             d.contains(needle),
-            "browser_screenshot description must name {needle:?}: {d}"
+            "browser_shot description must name {needle:?}: {d}"
         );
     }
-    let snap = tool(tools, "browser_snapshot")["description"]
+    let snap = tool(tools, "browser_observe")["description"]
         .as_str()
-        .expect("browser_snapshot description");
+        .expect("browser_observe description");
     assert!(
         snap.contains("selector"),
-        "browser_snapshot description must name selector: {snap}"
+        "browser_observe description must name selector: {snap}"
     );
-    let run = tool(tools, "browser_run")["description"]
+    let run = tool(tools, "browser_act")["description"]
         .as_str()
-        .expect("browser_run description");
+        .expect("browser_act description");
     for needle in ["result_mode", "out"] {
         assert!(
             run.contains(needle),
-            "browser_run description must name {needle:?}: {run}"
+            "browser_act description must name {needle:?}: {run}"
         );
     }
 
     // Without minProperties, {} runs no condition and returns ok:true.
-    let wait = tool(tools, "browser_wait_for");
+    let wait = tool(tools, "browser_wait");
     assert_eq!(wait["inputSchema"]["minProperties"], json!(1));
 
     // A cookie needs a value and an origin; two empty anyOf branches would make
     // the published origin rule vacuously true.
-    let cookies = &tool(tools, "browser_context")["inputSchema"]["properties"]["cookies"]["items"];
+    let cookies = &tool(tools, "browser_session")["inputSchema"]["properties"]["cookies"]["items"];
     contains_all(&cookies["required"], &["name", "value"]);
     let branches = cookies["anyOf"].as_array().expect("cookie origin anyOf");
     assert_eq!(
@@ -166,22 +168,22 @@ fn restored_schema_facts_stay_published() {
     // Batch items and pointer endpoints must still name their mandatory fields.
     for (name, path, keys) in [
         (
-            "browser_drag",
+            "browser_act",
             &["properties", "fromPoint", "required"][..],
             &["x", "y"][..],
         ),
         (
-            "browser_drag",
+            "browser_act",
             &["properties", "toPoint", "required"][..],
             &["x", "y"][..],
         ),
         (
-            "browser_run",
+            "browser_act",
             &["properties", "steps", "items", "required"][..],
             &["tool"][..],
         ),
         (
-            "browser_form",
+            "browser_act",
             &["properties", "fields", "items", "required"][..],
             &["field", "action"][..],
         ),

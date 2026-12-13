@@ -175,7 +175,7 @@ fn catalog_exposes_the_five_interception_actions_and_block_lists() {
     let _serial = serial();
     let mut s = Session::spawn();
     let tools = s.list_tools();
-    let tool = common::tool(&tools, "browser_network");
+    let tool = common::tool(&tools, "browser_observe");
     let actions = tool["inputSchema"]["properties"]["action"]["enum"]
         .as_array()
         .expect("action enum");
