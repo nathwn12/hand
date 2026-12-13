@@ -243,6 +243,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.primary == 'true' }}
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         if: matrix.rust == 'true' && steps.scope.outputs.code == 'true'
+      - name: Enable sccache for cargo
+        if: matrix.rust == 'true' && steps.scope.outputs.code == 'true'
+        shell: bash
+        run: |
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
       - name: ${{ matrix.name }}
         if: ${{ (matrix.when == 'full' && steps.scope.outputs.full == 'true') || (matrix.when == 'desktop-or-full' && (steps.scope.outputs.desktop == 'true' || steps.scope.outputs.full == 'true')) }}
         run: ${{ matrix.cmd }}
@@ -355,6 +361,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.primary == 'true' }}
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         if: steps.scope.outputs.code == 'true'
+      - name: Enable sccache for cargo
+        if: steps.scope.outputs.code == 'true'
+        shell: bash
+        run: |
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
       # hand pins chrome-headless-shell (chrome-headless-shell-win64/
       # chrome-headless-shell.exe). The pin and its integrity root
       # are crates/browser-engine/scripts/chromium-manifest.json; the cache is
