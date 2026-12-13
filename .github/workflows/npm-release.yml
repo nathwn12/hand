@@ -1,0 +1,66 @@
+# npm trusted publishing is bound to this workflow filename (WORKFLOW in npm/release.mjs).
+name: npm-release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      skip_ci_gate:
+        description: Skip the successful-CI check-run gate for this commit
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm install -g npm@11.21.3 # zizmor: ignore[adhoc-packages] -- pinned release toolchain, not a project dependency
+      - name: Require successful CI check-runs for this commit
+        if: ${{ inputs.skip_ci_gate != true }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          runs="$(gh api "repos/${{ github.repository }}/commits/$SHA/check-runs?per_page=100" --paginate --jq '.check_runs[] | select(.name == "static" or .name == "test") | "\(.name)=\(.conclusion)"')"
+          echo "$runs"
+          for name in static test; do
+            grep -qx "$name=success" <<< "$runs" || { echo "::error::no successful $name check-run for $SHA; wait for CI or dispatch with skip_ci_gate"; exit 1; }
+          done
+      - name: Decide from registry and tag identity
+        id: decide
+        shell: bash
+        run: |
+          set -e
+          node npm/release.mjs --status
+          node npm/release.mjs --decide
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: steps.decide.outputs.should_publish == 'true'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.decide.outputs.should_publish == 'true'
+        with:
+          lookup-only: true
+      - name: Publish to npm
+        if: steps.decide.outputs.should_publish == 'true'
+        env:
+          HAND_BUNDLE_OBSCURA: "1"
+        run: node npm/release.mjs --publish --ci

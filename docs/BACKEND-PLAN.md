@@ -164,7 +164,7 @@ Current state (measured in code):
   `verifyCache` re-hashes every pinned file, checks size and exact file set, and
   refuses a mismatched tree (npm/bin/hand-mcp.js, verifyCache, provision path).
   The per-file re-verification gap is closed.
-- Release is tag-gated and npm-only (.github/workflows/publish.yml:1-14).
+- Release is tag-gated and npm-only (.github/workflows/npm-release.yml).
 Steps:
 5a. Packaged (target default): stage pinned artifact under versioned npm/obscura/** path; add that path to package.json files; verify exact file set at pack time; record tarball bytes and sha256; measure against documented registry limit before choosing this mode.
 5b. Provisioned (fallback): stage npm/obscura-manifest.json; fetch and verify on first use; re-verify on reuse; cache keyed by version and hash prefix; no prompt, no channel.
@@ -225,7 +225,7 @@ test-suite-0.7.0/ is untracked and excluded via the tracked `.gitignore` entry, 
 | npm/obscura-manifest.json | W5 | staged manifest copy |
 | THIRD-PARTY-NOTICES.md | W5 | root notices |
 | npm/THIRD-PARTY-NOTICES.md | W5 | shipped notices |
-| .github/workflows/publish.yml | W5 | release gate |
+| .github/workflows/npm-release.yml | W5 | release gate |
 | docs/COMPATIBILITY.md | W6 | measured evidence update |
 | docs/CAPABILITIES.md | W6 | verified/missing update |
 | benchmarks/engines/run.mjs | W6 | harness report only |
