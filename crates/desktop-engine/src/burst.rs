@@ -2203,6 +2203,53 @@ fn run_click_postcondition(
         .unwrap_or(2000)
         .clamp(100, 10000);
     let (dwm, _fb) = crate::dwm_rect(target as HWND);
+    // The stable wait below BitBlts the calling thread's screen, so it can
+    // never observe a window on another desktop (desktop:"hidden" targets):
+    // it would sample unrelated owner-screen pixels and time out. Poll the
+    // window itself with PrintWindow instead, and if that cannot observe
+    // the window either, leave the click's effect unverified rather than
+    // failing a delivered click on pixels that were never the target's.
+    let cross_desktop = match (
+        crate::thread_desktop_name(),
+        crate::window_desktop_name(target as HWND),
+    ) {
+        (Some(cur), Some(win)) => !cur.eq_ignore_ascii_case(&win),
+        _ => false,
+    };
+    if cross_desktop {
+        let (w, h) = (dwm[2] - dwm[0], dwm[3] - dwm[1]);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let t0 = Instant::now();
+        let mut prev: Option<Vec<u8>> = None;
+        let mut observed = false;
+        let mut satisfied = false;
+        loop {
+            if crate::cancel::cancelled() {
+                break;
+            }
+            match unsafe { crate::cap::printwindow_grab(target as HWND, w, h, 2) } {
+                Ok(img) => {
+                    observed = true;
+                    if prev.as_ref() == Some(&img.px) {
+                        satisfied = true;
+                        break;
+                    }
+                    prev = Some(img.px);
+                }
+                Err(_) => prev = None,
+            }
+            if t0.elapsed().as_millis() >= timeout_ms as u128 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if observed {
+            apply_postcondition(m, satisfied, elapsed_ms(&t0));
+        }
+        return;
+    }
     let mut a = Map::new();
     a.insert("kind".to_string(), Value::from("stable"));
     a.insert(
@@ -8037,10 +8084,12 @@ mod tests {
             "posted click must carry a postcondition: {r}"
         );
         assert_eq!(r["postcondition"]["kind"], Value::from("stable"));
+        // The UIA snap may legitimately fire first (effect pattern-returned);
+        // either way a raw coordinate click is never promoted to verified.
         assert!(
             r["effect"]
                 .as_str()
-                .is_some_and(|e| e.contains("unverified")),
+                .is_some_and(|e| e.contains("unverified") || e == "pattern-returned"),
             "raw click effect is never promoted to verified: {r}"
         );
         println!("POSTCONDITION_OK ok={}", r["ok"]);

@@ -48,9 +48,9 @@ use windows_sys::Win32::System::StationsAndDesktops::{
     GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, OpenThread,
-    QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    THREAD_QUERY_INFORMATION,
+    GetCurrentProcess, GetCurrentThreadId, GetProcessTimes, OpenProcess, OpenProcessToken,
+    OpenThread, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, THREAD_QUERY_INFORMATION,
 };
 use windows_sys::Win32::UI::HiDpi::{
     AreDpiAwarenessContextsEqual, GetAwarenessFromDpiAwarenessContext, GetDpiForWindow,
@@ -1031,9 +1031,15 @@ pub(crate) fn window_desktop_name(hwnd: HWND) -> Option<String> {
         }
         let hdesk = GetThreadDesktop(tid);
         CloseHandle(ht);
-        if hdesk.is_null() {
-            return None;
-        }
+        desktop_name_of(hdesk)
+    }
+}
+
+fn desktop_name_of(hdesk: windows_sys::Win32::System::StationsAndDesktops::HDESK) -> Option<String> {
+    if hdesk.is_null() {
+        return None;
+    }
+    unsafe {
         let mut buf = vec![0u16; 256];
         let mut needed: u32 = 0;
         let ok = GetUserObjectInformationW(
@@ -1049,6 +1055,10 @@ pub(crate) fn window_desktop_name(hwnd: HWND) -> Option<String> {
         let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
         Some(String::from_utf16_lossy(&buf[..n]))
     }
+}
+
+pub(crate) fn thread_desktop_name() -> Option<String> {
+    desktop_name_of(unsafe { GetThreadDesktop(GetCurrentThreadId()) })
 }
 
 pub(crate) fn pid_of(hwnd: HWND) -> u32 {
