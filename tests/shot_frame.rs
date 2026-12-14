@@ -754,31 +754,27 @@ fn client_frame_sources_the_client_rect_and_intersects_the_region_there() {
         client[2] + 40,
         client[3] + 40,
     ];
-    let clipped = structured(&call(
+    let clipped = call(
         "screenshot",
         json!({"target": {"hwnd": f.hwnd}, "frame": "client", "region": wide_region,
                "max_px": null, "fmt": "png"}),
-    ));
-    assert_eq!(
-        shot_rect(&clipped["requested"]),
-        wide_region,
-        "requested keeps the caller's region"
     );
-    assert_eq!(shot_rect(&clipped["source"]), client);
-    assert_eq!(clipped["covers"], json!(false));
-    let clip_reason = clipped["cover_reason"].as_str().expect("clip reason");
-    assert!(clip_reason.contains("clipped to frame"), "{clip_reason}");
+    assert_eq!(clipped["result"]["isError"], json!(true), "{clipped}");
+    let clip_reason = clipped["result"]["content"][0]["text"]
+        .as_str()
+        .expect("error text");
+    assert!(clip_reason.contains("bad_region"), "{clip_reason}");
     assert!(
-        clip_reason.contains(&format!(
-            "{}x{}",
-            client[2] - client[0],
-            client[3] - client[1]
-        )),
+        clip_reason.contains("refusing a silent clip"),
         "{clip_reason}"
     );
     println!(
-        "CLIENT rect={:?} client={:?} region={:?} clipped_requested={} covers={} reason={}",
-        rect, client, region, clipped["requested"], clipped["covers"], clip_reason
+        "CLIENT rect={:?} client={:?} region={:?} wide_region={:?} refusal={}",
+        rect,
+        client,
+        region,
+        wide_region,
+        clip_reason.lines().next().unwrap_or(clip_reason)
     );
     desk_finish(guard, desk);
 }
@@ -811,30 +807,25 @@ fn partly_offscreen_region_reports_the_clip() {
     let row = listed_row(f.hwnd);
     let dwm = edges(&row["dwm_rect"]);
     let region = [dwm[0] - 60, dwm[1] - 40, dwm[2] + 60, dwm[3] + 40];
-    let v = structured(&call(
+    let out = call(
         "screenshot",
         json!({"target": {"hwnd": f.hwnd}, "region": region, "max_px": null, "fmt": "png"}),
-    ));
-    assert_eq!(
-        shot_rect(&v["requested"]),
-        region,
-        "requested keeps the caller region"
     );
-    assert_eq!(
-        shot_rect(&v["source"]),
-        dwm,
-        "source is clipped to the frame"
-    );
-    assert_eq!(v["covers"], json!(false));
-    let reason = v["cover_reason"].as_str().expect("cover_reason text");
-    assert!(reason.contains("clipped to frame"), "{reason}");
+    assert_eq!(out["result"]["isError"], json!(true), "{out}");
     assert!(
-        reason.contains(&format!("{}x{}", dwm[2] - dwm[0], dwm[3] - dwm[1])),
-        "{reason}"
+        out["result"]["structuredContent"]["image"].is_null(),
+        "a refused region must return no image: {out}"
     );
+    let reason = out["result"]["content"][0]["text"]
+        .as_str()
+        .expect("error text");
+    assert!(reason.contains("bad_region"), "{reason}");
+    assert!(reason.contains("refusing a silent clip"), "{reason}");
     println!(
-        "OFFSCREEN_PARTIAL requested={:?} source={:?} reason={}",
-        region, dwm, reason
+        "OFFSCREEN_PARTIAL requested={:?} dwm={:?} reason={}",
+        region,
+        dwm,
+        reason.lines().next().unwrap_or(reason)
     );
     desk_finish(guard, desk);
 }
@@ -850,11 +841,15 @@ fn fully_offscreen_region_refuses_without_an_image() {
         json!({"target": {"hwnd": f.hwnd}, "region": region, "max_px": null, "fmt": "png"}),
     );
     assert_eq!(out["result"]["isError"], json!(true), "{out}");
+    assert!(
+        out["result"]["structuredContent"]["image"].is_null(),
+        "a refused region must return no image: {out}"
+    );
     let text = out["result"]["content"][0]["text"]
         .as_str()
         .expect("error text");
-    assert!(text.contains("empty_crop"), "{text}");
-    assert!(text.contains("no image returned"), "{text}");
+    assert!(text.contains("bad_region"), "{text}");
+    assert!(text.contains("refusing a silent clip"), "{text}");
     println!("OFFSCREEN_FULL {}", text.lines().next().unwrap_or(text));
     desk_finish(guard, desk);
 }
@@ -864,24 +859,39 @@ fn region_clipped_by_screen_edge_reports_the_screen_clip() {
     let _g = serial();
     let (guard, desk) = desk_start();
     let f = fixture(&desk, -40, 300, 200, 150);
+    let row = listed_row(f.hwnd);
+    let dwm = edges(&row["dwm_rect"]);
     let region = [-200, 200, 120, 500];
-    let v = structured(&call(
+    let out = call(
         "screenshot",
         json!({"target": {"hwnd": f.hwnd}, "region": region, "max_px": null, "fmt": "png"}),
-    ));
-    assert_eq!(
-        shot_rect(&v["requested"]),
-        region,
-        "requested keeps the caller region"
     );
-    let source = shot_rect(&v["source"]);
-    assert_eq!(source[0], 0, "the capture starts at the screen edge");
-    assert_eq!(v["covers"], json!(false));
-    let reason = v["cover_reason"].as_str().expect("cover_reason text");
-    assert!(reason.contains("screen clip [0,0,"), "{reason}");
+    assert_eq!(out["result"]["isError"], json!(true), "{out}");
+    assert!(
+        out["result"]["structuredContent"]["image"].is_null(),
+        "a refused region must return no image: {out}"
+    );
+    let reason = out["result"]["content"][0]["text"]
+        .as_str()
+        .expect("error text");
+    assert!(reason.contains("bad_region"), "{reason}");
+    assert!(
+        reason.contains(&format!(
+            "captured frame [{},{},{},{}]",
+            dwm[0], dwm[1], dwm[2], dwm[3]
+        )),
+        "refusal must name the frame box {dwm:?}: {reason}"
+    );
+    assert!(
+        reason.contains("and the screen [0,0,"),
+        "refusal must name the screen box: {reason}"
+    );
+    assert!(reason.contains("refusing a silent clip"), "{reason}");
     println!(
-        "SCREEN_CLIP requested={:?} source={:?} reason={}",
-        region, source, reason
+        "SCREEN_CLIP requested={:?} dwm={:?} reason={}",
+        region,
+        dwm,
+        reason.lines().next().unwrap_or(reason)
     );
     desk_finish(guard, desk);
 }

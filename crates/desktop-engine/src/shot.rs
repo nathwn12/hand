@@ -319,64 +319,75 @@ unsafe fn capture_window_inner(
                     && m.pixels.is_some()
                     && m.frame == frame
                     && m.rect == frame_rect
+                    && m.title == title
+                    && m.pid == pid_of(hwnd)
                     && m.at.elapsed() <= Duration::from_millis(REUSE_WINDOW_MS)
                     && (!m.verdict_rejected || allow_blank)
             })
             .cloned();
         if let Some(m) = hit {
             if let Some(stored) = m.pixels.as_ref() {
-                let t_probe = Instant::now();
-                let stored_probe = probe_of(stored);
-                let probe_ms = t_probe.elapsed().as_secs_f64() * 1000.0;
-                if stored_probe == m.probe {
-                    let (post_v, _post_fb) = dwm_rect(hwnd);
-                    let post = [post_v[0], post_v[1], post_v[2], post_v[3]];
-                    let post_ok = post == m.dwm
-                        && frame_rect_of(hwnd, frame, &post).is_ok_and(|r| r == m.rect);
-                    if post_ok {
-                        if let Some(hash) = m.sig_hash {
-                            let mut st = STALE.lock().unwrap();
-                            if st.len() > 64 {
-                                st.clear();
+                let fresh = printwindow_grab(
+                    hwnd,
+                    stored.w,
+                    stored.h,
+                    m.print_flags.map(|f| f as u32).unwrap_or(2),
+                )
+                .ok();
+                if let Some(fresh) = fresh.filter(|f| f.w == stored.w && f.h == stored.h) {
+                    let t_probe = Instant::now();
+                    let fresh_probe = probe_of(&fresh);
+                    let probe_ms = t_probe.elapsed().as_secs_f64() * 1000.0;
+                    if fresh_probe == m.probe {
+                        let (post_v, _post_fb) = dwm_rect(hwnd);
+                        let post = [post_v[0], post_v[1], post_v[2], post_v[3]];
+                        let post_ok = post == m.dwm
+                            && frame_rect_of(hwnd, frame, &post).is_ok_and(|r| r == m.rect);
+                        if post_ok {
+                            if let Some(hash) = m.sig_hash {
+                                let mut st = STALE.lock().unwrap();
+                                if st.len() > 64 {
+                                    st.clear();
+                                }
+                                st.insert(
+                                    h,
+                                    (
+                                        m.title.clone(),
+                                        (m.dwm[0], m.dwm[1], m.dwm[2], m.dwm[3]),
+                                        hash,
+                                    ),
+                                );
                             }
-                            st.insert(
-                                h,
-                                (
-                                    m.title.clone(),
-                                    (m.dwm[0], m.dwm[1], m.dwm[2], m.dwm[3]),
-                                    hash,
-                                ),
-                            );
+                            return Ok(CapOk {
+                                frame,
+                                frame_rect: m.rect,
+                                client_rect: m.client_rect,
+                                img: Img {
+                                    w: stored.w,
+                                    h: stored.h,
+                                    px: stored.px.clone(),
+                                },
+                                backend: m.backend.clone(),
+                                ms: t0.elapsed().as_secs_f64() * 1000.0,
+                                print_flags: m.print_flags,
+                                rect_source: m.rect_source.clone(),
+                                rect_delta: m.rect_delta,
+                                detector: m.detector.clone(),
+                                blank_check: m.blank_check.clone(),
+                                stale: false,
+                                reused: true,
+                                probe_ms,
+                                moved_during_capture: false,
+                                dwm: m.dwm,
+                                hwnd: h,
+                                pid: m.pid,
+                                exe: m.exe.clone(),
+                                title,
+                                cloaked: cloak,
+                                occluded: occlusion,
+                                note: m.note.clone(),
+                            });
                         }
-                        return Ok(CapOk {
-                            frame,
-                            frame_rect: m.rect,
-                            client_rect: m.client_rect,
-                            img: Img {
-                                w: stored.w,
-                                h: stored.h,
-                                px: stored.px.clone(),
-                            },
-                            backend: m.backend.clone(),
-                            ms: t0.elapsed().as_secs_f64() * 1000.0,
-                            print_flags: m.print_flags,
-                            rect_source: m.rect_source.clone(),
-                            rect_delta: m.rect_delta,
-                            detector: m.detector.clone(),
-                            blank_check: m.blank_check.clone(),
-                            stale: false,
-                            reused: true,
-                            probe_ms,
-                            moved_during_capture: false,
-                            dwm: m.dwm,
-                            hwnd: h,
-                            pid: m.pid,
-                            exe: m.exe.clone(),
-                            title,
-                            cloaked: cloak,
-                            occluded: occlusion,
-                            note: m.note.clone(),
-                        });
                     }
                 }
             }
@@ -1210,10 +1221,22 @@ fn memo_evict_after() -> Duration {
 struct MemoEntry {
     id: u64,
     hwnd: i64,
+    pid: u32,
+    created: u64,
     max_depth: i64,
     generation: u64,
     stored: Instant,
     model: Arc<ElementModel>,
+}
+
+fn window_process_identity(hwnd: HWND) -> (u32, u64) {
+    let pid = pid_of(hwnd);
+    let created = if pid == 0 {
+        0
+    } else {
+        crate::process_created(pid).unwrap_or(0)
+    };
+    (pid, created)
 }
 
 static READ_MEMO: LazyLock<Mutex<VecDeque<MemoEntry>>> =
@@ -1236,6 +1259,8 @@ pub fn retire_snapshots() {
 
 struct WalkCacheEntry {
     hwnd: i64,
+    pid: u32,
+    created: u64,
     max_depth: i64,
     mutation: u64,
     geom: u64,
@@ -1257,11 +1282,16 @@ pub fn invalidate_walk_cache() {
 pub fn cached_model(hwnd: HWND, max_depth: i64) -> Arc<ElementModel> {
     let key_mutation = MUTATION_GENERATION.load(Ordering::Relaxed);
     let key_geom = window_geometry_generation();
+    let (key_pid, key_created) = window_process_identity(hwnd);
     {
         let mut cache = walk_cache_lock();
         cache.retain(|e| e.stored.elapsed() < memo_evict_after());
+        cache
+            .retain(|e| !(e.hwnd == hwnd as i64 && (e.pid != key_pid || e.created != key_created)));
         if let Some(pos) = cache.iter().position(|e| {
             e.hwnd == hwnd as i64
+                && e.pid == key_pid
+                && e.created == key_created
                 && e.max_depth == max_depth
                 && e.mutation == key_mutation
                 && e.geom == key_geom
@@ -1282,6 +1312,8 @@ pub fn cached_model(hwnd: HWND, max_depth: i64) -> Arc<ElementModel> {
         }
         cache.push_back(WalkCacheEntry {
             hwnd: hwnd as i64,
+            pid: key_pid,
+            created: key_created,
             max_depth,
             mutation: key_mutation,
             geom: key_geom,
@@ -1295,10 +1327,14 @@ pub fn cached_model(hwnd: HWND, max_depth: i64) -> Arc<ElementModel> {
 pub fn peek_cached_model(hwnd: HWND, max_depth: i64) -> Option<Arc<ElementModel>> {
     let key_mutation = MUTATION_GENERATION.load(Ordering::Relaxed);
     let key_geom = window_geometry_generation();
+    let (key_pid, key_created) = window_process_identity(hwnd);
     let mut cache = walk_cache_lock();
     cache.retain(|e| e.stored.elapsed() < memo_evict_after());
+    cache.retain(|e| !(e.hwnd == hwnd as i64 && (e.pid != key_pid || e.created != key_created)));
     let pos = cache.iter().position(|e| {
         e.hwnd == hwnd as i64
+            && e.pid == key_pid
+            && e.created == key_created
             && e.max_depth == max_depth
             && e.mutation == key_mutation
             && e.geom == key_geom
@@ -1316,12 +1352,19 @@ pub fn peek_cached_model_and_snapshot_id(
 ) -> Option<(Arc<ElementModel>, u64)> {
     let model = peek_cached_model(hwnd, max_depth)?;
     let generation = MUTATION_GENERATION.load(Ordering::Relaxed);
+    let (key_pid, key_created) = window_process_identity(hwnd);
     let mut memo = memo_lock();
     memo.retain(|s| s.stored.elapsed() < memo_evict_after());
     let id = memo
         .iter()
         .rev()
-        .find(|s| s.hwnd == hwnd as i64 && s.max_depth == max_depth && s.generation == generation)
+        .find(|s| {
+            s.hwnd == hwnd as i64
+                && s.pid == key_pid
+                && s.created == key_created
+                && s.max_depth == max_depth
+                && s.generation == generation
+        })
         .map(|s| s.id)
         .unwrap_or(0);
     Some((model, id))
@@ -1340,10 +1383,17 @@ pub fn refresh_model(hwnd: HWND, max_depth: i64) -> Arc<ElementModel> {
 }
 
 fn memo_lookup(id: u64, hwnd: i64, max_depth: i64, generation: u64) -> Option<Arc<ElementModel>> {
+    let (key_pid, key_created) = window_process_identity(hwnd as HWND);
     let mut memo = memo_lock();
     memo.retain(|s| s.stored.elapsed() < memo_evict_after());
+    memo.retain(|s| !(s.hwnd == hwnd && (s.pid != key_pid || s.created != key_created)));
     let pos = memo.iter().position(|s| {
-        s.id == id && s.hwnd == hwnd && s.max_depth == max_depth && s.generation == generation
+        s.id == id
+            && s.hwnd == hwnd
+            && s.pid == key_pid
+            && s.created == key_created
+            && s.max_depth == max_depth
+            && s.generation == generation
     })?;
     memo[pos].stored = Instant::now();
     let hit = memo.remove(pos).expect("position came from iter");
@@ -1353,8 +1403,10 @@ fn memo_lookup(id: u64, hwnd: i64, max_depth: i64, generation: u64) -> Option<Ar
 }
 
 fn memo_store(hwnd: i64, max_depth: i64, generation: u64, model: Arc<ElementModel>) -> u64 {
+    let (pid, created) = window_process_identity(hwnd as HWND);
     let mut memo = memo_lock();
     memo.retain(|s| s.stored.elapsed() < memo_evict_after());
+    memo.retain(|s| !(s.hwnd == hwnd && (s.pid != pid || s.created != created)));
     while memo.len() >= MEMO_CAP {
         memo.pop_front();
     }
@@ -1362,6 +1414,8 @@ fn memo_store(hwnd: i64, max_depth: i64, generation: u64, model: Arc<ElementMode
     memo.push_back(MemoEntry {
         id,
         hwnd,
+        pid,
+        created,
         max_depth,
         generation,
         stored: Instant::now(),
@@ -1459,14 +1513,32 @@ pub fn read_model(
     role: Option<&str>,
     snapshot_id: Option<u64>,
 ) -> (ElementModel, u64, ReadLease) {
+    read_model_with_detail(hwnd, max_depth, offset, query, role, snapshot_id, false)
+}
+
+pub fn read_model_with_detail(
+    hwnd: HWND,
+    max_depth: i64,
+    offset: usize,
+    query: Option<&str>,
+    role: Option<&str>,
+    snapshot_id: Option<u64>,
+    detail: bool,
+) -> (ElementModel, u64, ReadLease) {
     let lease = ReadLease(REPLY_GATE.read().unwrap_or_else(|e| e.into_inner()));
     let generation = MUTATION_GENERATION.load(Ordering::Relaxed);
-    if let Some(id) = snapshot_id {
-        if let Some(whole) = memo_lookup(id, hwnd as i64, max_depth, generation) {
-            return (view_model(&whole, offset, query, role), id, lease);
+    if !detail {
+        if let Some(id) = snapshot_id {
+            if let Some(whole) = memo_lookup(id, hwnd as i64, max_depth, generation) {
+                return (view_model(&whole, offset, query, role), id, lease);
+            }
         }
     }
-    let whole = cached_model(hwnd, max_depth);
+    let whole = if detail {
+        Arc::new(fresh_model(hwnd, max_depth))
+    } else {
+        cached_model(hwnd, max_depth)
+    };
     let model = view_model(&whole, offset, query, role);
     let id = store_snapshot(hwnd as i64, max_depth, generation, whole);
     (model, id, lease)

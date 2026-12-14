@@ -381,13 +381,14 @@ fn call_elements(args: &Map<String, Value>) -> String {
             }
         }
     }
-    let (mut model, snapshot_out, _lease) = crate::shot::read_model(
+    let (mut model, snapshot_out, _lease) = crate::shot::read_model_with_detail(
         hwnd_r.unwrap(),
         md,
         off as usize,
         q.as_deref(),
         r.as_deref(),
         if d { None } else { sid },
+        d,
     );
     crate::shot::attach_element_keys(&mut model.entries);
     let mut entries: Vec<Value> = if d {

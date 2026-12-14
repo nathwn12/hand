@@ -757,7 +757,7 @@ fn modern_cancel_is_typed_and_never_claims_the_work_stopped() {
         "params": {"requestId": 2001}}),
     );
     let pong = s.request("ping", json!({}));
-    assert_eq!(pong["result"], json!({}));
+    assert_eq!(pong["result"], json!({"resultType": "complete"}));
     let after = s.call("browser_evaluate", json!({"expression": "2 + 3"}));
     assert_eq!(structured(&after)["value"], json!(5));
 }
@@ -849,7 +849,7 @@ fn a_full_browser_pool_answers_a_typed_busy_tool_result() {
             "params": {"name": "browser_wait_for", "arguments": {"ms": 5000}}}));
     }
     let pong = s.request("ping", json!({}));
-    assert_eq!(pong["result"], json!({}));
+    assert_eq!(pong["result"], json!({"resultType": "complete"}));
 
     let busy = s.call_id(3005, "browser_evaluate", json!({"expression": "1"}));
     assert!(
@@ -950,7 +950,7 @@ fn eof_with_a_running_call_exits_cleanly_and_bounded() {
         "params": {"name": "browser_wait_for", "arguments": {"ms": 3000}}}),
     );
     let pong = s.request("ping", json!({}));
-    assert_eq!(pong["result"], json!({}));
+    assert_eq!(pong["result"], json!({"resultType": "complete"}));
     s.close_stdin();
 
     let started = Instant::now();
@@ -983,7 +983,7 @@ fn eof_drain_is_globally_bounded_and_reports_abandoned_work() {
     }
     s.send(&json!({"jsonrpc": "2.0", "id": 10, "method": "ping", "params": {}}));
     let pong = s.recv_for(10, Duration::from_secs(5));
-    assert_eq!(pong["result"], json!({}));
+    assert_eq!(pong["result"], json!({"resultType": "complete"}));
     s.send(&json!({"jsonrpc": "2.0", "id": 15, "method": "tools/call",
         "params": {"name": "browser_evaluate", "arguments": {"expression": "1"}}}));
     let busy = s.recv_for(15, Duration::from_secs(5));
