@@ -820,10 +820,7 @@ fn partly_offscreen_region_reports_the_clip() {
         .as_str()
         .expect("error text");
     assert!(reason.contains("bad_region"), "{reason}");
-    assert!(
-        reason.contains("refusing a silent clip"),
-        "{reason}"
-    );
+    assert!(reason.contains("refusing a silent clip"), "{reason}");
     println!(
         "OFFSCREEN_PARTIAL requested={:?} dwm={:?} reason={}",
         region,
@@ -889,10 +886,7 @@ fn region_clipped_by_screen_edge_reports_the_screen_clip() {
         reason.contains("and the screen [0,0,"),
         "refusal must name the screen box: {reason}"
     );
-    assert!(
-        reason.contains("refusing a silent clip"),
-        "{reason}"
-    );
+    assert!(reason.contains("refusing a silent clip"), "{reason}");
     println!(
         "SCREEN_CLIP requested={:?} dwm={:?} reason={}",
         region,

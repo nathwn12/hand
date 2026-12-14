@@ -1286,9 +1286,8 @@ pub fn cached_model(hwnd: HWND, max_depth: i64) -> Arc<ElementModel> {
     {
         let mut cache = walk_cache_lock();
         cache.retain(|e| e.stored.elapsed() < memo_evict_after());
-        cache.retain(|e| {
-            !(e.hwnd == hwnd as i64 && (e.pid != key_pid || e.created != key_created))
-        });
+        cache
+            .retain(|e| !(e.hwnd == hwnd as i64 && (e.pid != key_pid || e.created != key_created)));
         if let Some(pos) = cache.iter().position(|e| {
             e.hwnd == hwnd as i64
                 && e.pid == key_pid

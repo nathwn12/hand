@@ -49,8 +49,8 @@ use windows_sys::Win32::System::StationsAndDesktops::{
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThreadId, GetProcessTimes, OpenProcess, OpenProcessToken,
-    OpenThread, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, THREAD_QUERY_INFORMATION,
+    OpenThread, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    THREAD_QUERY_INFORMATION,
 };
 use windows_sys::Win32::UI::HiDpi::{
     AreDpiAwarenessContextsEqual, GetAwarenessFromDpiAwarenessContext, GetDpiForWindow,
@@ -1035,7 +1035,9 @@ pub(crate) fn window_desktop_name(hwnd: HWND) -> Option<String> {
     }
 }
 
-fn desktop_name_of(hdesk: windows_sys::Win32::System::StationsAndDesktops::HDESK) -> Option<String> {
+fn desktop_name_of(
+    hdesk: windows_sys::Win32::System::StationsAndDesktops::HDESK,
+) -> Option<String> {
     if hdesk.is_null() {
         return None;
     }
