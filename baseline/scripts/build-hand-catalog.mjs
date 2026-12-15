@@ -78,14 +78,11 @@ export function buildFromDisk({ root = ROOT } = {}) {
     if (!meta.version.stdout.includes(pin.version)) {
       blockers.push(`${key}: binary reports "${meta.version.stdout}", pins.json expects version ${pin.version}`);
     }
-    const required = SPEC_REQUIRED[pin.domain];
+    // The pinned legacy captures are provenance only since the floor
+    // became the hand binary's served 11-tool surface: their tool names
+    // are never required floor members, so no missing/unexpected check
+    // applies to them (count, version and hash pins above still do).
     const captured = [...index.keys()];
-    const missing = required.filter((name) => !index.has(name));
-    const unexpected = captured.filter((name) => !required.includes(name));
-    if (missing.length) blockers.push(`${key}: required tools not in the captured catalogue: ${missing.join(", ")}`);
-    if (unexpected.length) {
-      notes.push(`${key}: captured tools beyond the required floor: ${unexpected.join(", ")}`);
-    }
 
     sources[key] = {
       pin: pin.pin,
@@ -113,15 +110,33 @@ export function buildFromDisk({ root = ROOT } = {}) {
     }
   }
 
-  const hand = applyCompactText(buildHandCatalog({
-    gladius: { tools: JSON.parse(readFileSync(resolve(root, pins.sources.gladius.capture.tools), "utf8")).tools },
-    puppet: { tools: JSON.parse(readFileSync(resolve(root, pins.sources.puppet.capture.tools), "utf8")).tools },
+  // The floor is the hand binary's own served 11-tool surface (captured
+  // by capture-mcp-catalog.mjs into catalog/hand-token-compact.tools.json);
+  // the gladius/puppet captures above only pin provenance. The 46 alias
+  // names are surface facts owned by src/surface.rs; carry them from the
+  // previous floor when one exists (the pinned legacy captures predate
+  // several of them), else fall back to the prefixed capture names.
+  let previousAliases = null;
+  try {
+    previousAliases = JSON.parse(readFileSync(resolve(root, "hand-catalog.json"), "utf8")).provenance?.aliases ?? null;
+  } catch {
+    previousAliases = null;
+  }
+  const browserAliases = previousAliases?.browser?.length
+    ? [...previousAliases.browser]
+    : sources.gladius.names.map((name) => `browser_${name}`);
+  const desktopAliases = previousAliases?.desktop?.length
+    ? [...previousAliases.desktop]
+    : sources.puppet.names.map((name) => `desktop_${name}`);
+  const hand = buildHandCatalog({
+    served: readCompactCapture(root),
     provenance: {
-      generator: "baseline/scripts/build-hand-catalog.mjs",
-      migration: "one-to-one name mapping only: browser_<legacy> / desktop_<legacy>; inputSchema, outputSchema, annotations, title and description are carried over unchanged",
+      generator: "baseline/scripts/lib/catalog.mjs buildHandCatalog over a served tools/list capture (baseline/scripts/capture-mcp-catalog.mjs captureCatalog); live block via baseline/scripts/build-hand-catalog.mjs captureLiveTools/withLive",
+      migration: "11-tool v2 surface (browser_observe, browser_act, browser_wait, browser_shot, browser_session, desktop_observe, desktop_act, desktop_wait, desktop_shot, desktop_session, hand_status); the 46 deprecated legacy names in aliases answer as aliases through the surface router and are not required tools",
+      aliases: { browser: browserAliases, desktop: desktopAliases },
       sources,
     },
-  }), readCompactCapture(root));
+  });
   hand.blockers = blockers;
   hand.notes = notes;
   return { hand, blockers, notes, pins, sources };

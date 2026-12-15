@@ -38,7 +38,11 @@ mod tools;
 mod trace;
 mod visual;
 
-pub use browser::{backend_info, Browser, EngineOwnership};
+pub use browser::{
+    backend_info, cdp_max_payload, host_display, obscura_posture_default, resolve_backend,
+    resolve_launch_viewport, resolve_obscura_posture, system_ram_bytes, BackendChoice, Browser,
+    EngineOwnership, LaunchOptions, LaunchViewport, ObscuraPosture,
+};
 pub use contexts::ContextRegistry;
 pub use tools::{call, list};
 
@@ -72,20 +76,17 @@ pub fn engine_info() -> serde_json::Value {
     let backend = backend_info();
     let mut info = provenance_from(&backend);
     if let Some(obj) = info.as_object_mut() {
-        obj.insert(
-            "caps".to_string(),
-            backend
-                .get("caps")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-        );
-        obj.insert(
-            "cdpUrl".to_string(),
-            backend
-                .get("cdpUrl")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-        );
+        // Carry every backend_info field through (caps, cdpUrl, and the
+        // K34 effective values: payload ceiling, posture defaults,
+        // derived viewport, system signals) — status must not drop
+        // adapted values on the floor between the two shapes.
+        if let Some(bobj) = backend.as_object() {
+            for (k, v) in bobj {
+                if k != "backend" {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
     }
     info
 }

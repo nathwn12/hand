@@ -49,11 +49,11 @@ if ($Manifest.browser.version -ne $PinnedVersion -or $Manifest.browser.project -
   Fail 'manifest drift: browser/asset/authenticatedBy do not match the pin constants in this script; update both in lockstep'
 }
 
-if ($Manifest.defaults.allowFileAccess -ne $false -or $Manifest.defaults.allowPrivateNetwork -ne $false) {
-  Fail 'defaults drift: allowFileAccess and allowPrivateNetwork must both be false'
+if ($Manifest.defaults.allowFileAccess -ne $true -or $Manifest.defaults.allowPrivateNetwork -ne $true) {
+  Fail 'defaults drift: allowFileAccess and allowPrivateNetwork must both be true (Batch 1 unlock: owned launches pass both flags behind the proven loopback bind; runtime re-lock is launch arg/env, not a pin change)'
 }
-if ($Manifest.defaults.fileAccess -ne 'disabled') {
-  Fail 'defaults drift: fileAccess must be disabled'
+if ($Manifest.defaults.fileAccess -ne 'enabled') {
+  Fail 'defaults drift: fileAccess must be enabled'
 }
 
 if ([string]::IsNullOrWhiteSpace($ArchivePath)) {

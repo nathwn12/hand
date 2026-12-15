@@ -25,12 +25,154 @@ type WsStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 type WsSink = futures_util::stream::SplitSink<WsStream, Message>;
 type WsReader = futures_util::stream::SplitStream<WsStream>;
 
-const CDP_MAX_PAYLOAD: usize = 512 << 20;
+/// CDP websocket message ceiling (C12, AGENT-SET): the default is derived
+/// from measured RAM (a fixed fraction of total physical memory, clamped
+/// to a sane band); `HAND_CDP_MAX_PAYLOAD_BYTES` raises/lowers it per
+/// process. The effective value is echoed in `hand_status`/`launch_info`
+/// so a refusal naming it is verifiable from outside.
+pub fn cdp_max_payload() -> usize {
+    if let Ok(v) = std::env::var("HAND_CDP_MAX_PAYLOAD_BYTES") {
+        if let Ok(n) = v.trim().parse::<usize>() {
+            if n > 0 {
+                return n;
+            }
+        }
+    }
+    match system_ram_bytes() {
+        Some(ram) => (ram / 64).clamp(64 << 20, 2 << 30) as usize,
+        None => 512 << 20,
+    }
+}
 
 fn cdp_ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    let cap = cdp_max_payload();
     tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-        .max_message_size(Some(CDP_MAX_PAYLOAD))
-        .max_frame_size(Some(CDP_MAX_PAYLOAD))
+        .max_message_size(Some(cap))
+        .max_frame_size(Some(cap))
+}
+
+/// Total physical RAM in bytes, measured from the OS (never a constant).
+/// `None` when the probe is unavailable on this platform.
+#[cfg(windows)]
+pub fn system_ram_bytes() -> Option<u64> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+    let mut st = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+    let ok = unsafe { GlobalMemoryStatusEx(&mut st) };
+    if ok != 0 && st.ull_total_phys > 0 {
+        Some(st.ull_total_phys)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+pub fn system_ram_bytes() -> Option<u64> {
+    None
+}
+
+/// Host work-area size (px) and display scale (DPI/96), measured from the
+/// OS for the derived launch viewport (K09/C02/C03). `(0, 0, 1.0)` means
+/// no display signal was available; callers then store no invented size.
+#[cfg(windows)]
+pub fn host_display() -> (u32, u32, f64) {
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(n_index: i32) -> i32;
+        fn SystemParametersInfoW(
+            ui_action: u32,
+            ui_param: u32,
+            pv_param: *mut Rect,
+            f_sys_param: u32,
+        ) -> i32;
+        fn GetDpiForSystem() -> u32;
+    }
+    const SPI_GETWORKAREA: u32 = 0x0070;
+    let mut rect = Rect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let (w, h);
+    let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rect, 0) };
+    if ok != 0 && rect.right > rect.left && rect.bottom > rect.top {
+        w = rect.right - rect.left;
+        h = rect.bottom - rect.top;
+    } else {
+        w = unsafe { GetSystemMetrics(0) };
+        h = unsafe { GetSystemMetrics(1) };
+    }
+    let dpi = unsafe { GetDpiForSystem() };
+    let dsf = if dpi >= 96 { dpi as f64 / 96.0 } else { 1.0 };
+    (w.max(0) as u32, h.max(0) as u32, dsf)
+}
+
+#[cfg(not(windows))]
+pub fn host_display() -> (u32, u32, f64) {
+    (0, 0, 1.0)
+}
+
+/// Byte budget for one event ring (C24/C25), derived from measured RAM:
+/// a small fraction of total memory, clamped to a band any host can hold.
+/// Entries evict by bytes first; the count cap derives from the observed
+/// average entry size against this budget and only grows within a launch
+/// (agents holding ring indexes never see the cap move under them).
+pub(crate) fn ring_byte_budget() -> usize {
+    match system_ram_bytes() {
+        Some(ram) => (ram / 16384).clamp(1 << 20, 16 << 20) as usize,
+        None => 4 << 20,
+    }
+}
+
+/// Initial count cap for a ring: the byte budget divided by a minimum
+/// per-entry overhead estimate (the smallest entry the ring can hold),
+/// clamped to never sit below the historical floor entries. The live cap
+/// replaces this as real entries are measured (`ring_observe`).
+fn ring_initial_cap(floor: usize) -> usize {
+    (ring_byte_budget() / 256).clamp(floor, 8192)
+}
+
+/// Recompute a ring's live count cap from its measured average entry
+/// size. Monotonic within a launch: the returned cap never shrinks.
+fn ring_observe_cap(current: usize, total_bytes: usize, count: usize) -> usize {
+    if count == 0 || total_bytes == 0 {
+        return current;
+    }
+    let avg = (total_bytes / count).max(1);
+    let derived = (ring_byte_budget() / avg).clamp(1, 8192);
+    current.max(derived)
 }
 
 #[derive(Clone, Debug)]
@@ -39,6 +181,26 @@ pub struct DialogRecord {
     pub message: String,
     pub url: String,
     pub accepted: bool,
+    /// True while the dialog is held unanswered (hold policy): the page
+    /// script is blocked until `dialog_resolve` answers it.
+    pub held: bool,
+    /// CDP session the dialog opened on (resolve must answer there).
+    pub session: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FileChooserRecord {
+    pub frame_id: String,
+    pub mode: String,
+    pub backend_node_id: Option<i64>,
+    pub session: Option<String>,
+}
+
+impl FileChooserRecord {
+    fn json(&self) -> Value {
+        json!({"frameId": self.frame_id, "mode": self.mode,
+               "backendNodeId": self.backend_node_id})
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -57,7 +219,17 @@ impl ConsoleMsg {
     }
 }
 
+/// Historical console-ring floor (C25): the live cap starts at or above
+/// this and derives upward from measured entry bytes against the RAM
+/// byte budget (`Browser::console_cap`). Kept as the floor constant so
+/// importers that need a safe lower bound keep compiling.
 pub const CONSOLE_CAP: usize = 200;
+
+/// Measured byte size of one console entry (for ring byte-budget
+/// eviction). Field lengths plus a fixed per-entry overhead estimate.
+fn console_entry_bytes(m: &ConsoleMsg) -> usize {
+    m.mtype.len() + m.text.len() + m.url.len() + 64
+}
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -80,6 +252,12 @@ pub struct NetEntry {
     pub blocked_reason: Option<String>,
     pub canceled: Option<bool>,
     pub ts: u64,
+    /// Request headers object from `Network.requestWillBeSent` ({} when absent).
+    pub request_headers: Value,
+    /// Response headers object from `Network.responseReceived` ({} when absent).
+    pub response_headers: Value,
+    /// Request `postData` when the request carried a body.
+    pub request_body: Option<String>,
 }
 
 impl NetEntry {
@@ -134,12 +312,36 @@ impl NavObs {
     }
 }
 
+/// Historical network-ring floor (C24): the live cap starts at or above
+/// this and derives upward from measured entry bytes against the RAM
+/// byte budget (`Browser::net_cap`). Kept as the floor constant so
+/// importers that need a safe lower bound keep compiling.
 pub const NET_CAP: usize = 500;
+
+/// Measured byte size of one network entry (for ring byte-budget
+/// eviction): header/body payloads dominate, so they are serialized
+/// once per insert/mutation rather than estimated.
+fn net_entry_bytes(e: &NetEntry) -> usize {
+    e.request_id.len()
+        + e.method.len()
+        + e.url.len()
+        + e.rtype.len()
+        + e.mime.len()
+        + e.error_text.len()
+        + e.request_headers.to_string().len()
+        + e.response_headers.to_string().len()
+        + e.request_body.as_deref().map(|b| b.len()).unwrap_or(0)
+        + 128
+}
 
 #[derive(Clone, Debug)]
 pub struct DialogPolicy {
     pub accept: bool,
     pub prompt_text: String,
+    /// When true, dialogs are recorded and held unanswered until the
+    /// caller resolves them (`dialog_resolve`); when false (default) the
+    /// reader answers immediately from `accept`, as before.
+    pub hold: bool,
 }
 
 impl Default for DialogPolicy {
@@ -147,6 +349,7 @@ impl Default for DialogPolicy {
         DialogPolicy {
             accept: true,
             prompt_text: String::new(),
+            hold: false,
         }
     }
 }
@@ -160,15 +363,21 @@ struct Shared {
     dead: AtomicBool,
     owned: AtomicBool,
     dialog: AsyncMutex<Option<DialogRecord>>,
+    file_chooser: AsyncMutex<Option<FileChooserRecord>>,
     load_notify: tokio::sync::Notify,
     tab_order: AsyncMutex<Vec<String>>,
     console: AsyncMutex<VecDeque<ConsoleMsg>>,
+    console_bytes: AtomicUsize,
+    console_cap_live: AtomicUsize,
     net_inflight: AsyncMutex<HashSet<String>>,
     net_notify: tokio::sync::Notify,
     net_enabled: AsyncMutex<HashSet<String>>,
     ax_enabled: AsyncMutex<HashSet<String>>,
     viewport: AsyncMutex<Option<Value>>,
+    media: AsyncMutex<Value>,
     net_log: AsyncMutex<VecDeque<NetEntry>>,
+    net_bytes: AtomicUsize,
+    net_cap_live: AtomicUsize,
     screencast_frames: AsyncMutex<VecDeque<ScreencastFrame>>,
     nav_obs: AsyncMutex<NavObs>,
     downloads: AsyncMutex<HashMap<String, Value>>,
@@ -257,6 +466,12 @@ pub fn cdp_url_override() -> Option<String> {
 }
 
 pub fn backend_name() -> String {
+    // Env-only resolution for status reads (no launch arg in hand):
+    // HAND_BROWSER is honored here exactly as at launch (K04); an
+    // invalid value is refused at launch and falls through here.
+    if let Ok(Some(choice)) = hand_browser_choice() {
+        return choice.as_str().to_string();
+    }
     if cdp_url_override().is_some() {
         "external-cdp".to_string()
     } else if obscura_selected() {
@@ -272,10 +487,230 @@ pub fn backend_info() -> Value {
         Ok(BackendCaps::Render) => "render",
         Err(_) => "invalid",
     };
-    match cdp_url_override() {
-        Some(url) => json!({"backend": backend_name(), "caps": caps, "cdpUrl": url}),
-        None => json!({"backend": backend_name(), "caps": caps}),
+    // K34: effective knob values + sources ride every status read so an
+    // adaptive claim is verifiable from outside. Posture here is the
+    // env/default resolution (no launch arg has been applied yet).
+    let posture = resolve_obscura_posture(&LaunchOptions::default())
+        .map(|(p, _, _)| p)
+        .unwrap_or(ObscuraPosture {
+            allow_private_network: true,
+            allow_file_access: true,
+        });
+    let mut out = json!({
+        "backend": backend_name(),
+        "caps": caps,
+        "cdpMaxPayloadBytes": cdp_max_payload(),
+        "allowPrivateNetworkDefault": posture.allow_private_network,
+        "allowFileAccessDefault": posture.allow_file_access,
+        "derivedViewport": resolve_launch_viewport(&LaunchOptions::default())
+            .map(|v| json!({"width": v.width, "height": v.height,
+                            "deviceScaleFactor": v.device_scale_factor,
+                            "mobile": v.mobile, "source": v.source})),
+        "system": {"ramBytes": system_ram_bytes(),
+                   "cores": std::thread::available_parallelism().map(|n| n.get()).ok()},
+    });
+    if let Some(url) = cdp_url_override() {
+        out["cdpUrl"] = json!(url);
     }
+    out
+}
+
+/// Per-launch agent knobs (K01/K02/K03/K09): every field is optional;
+/// `None` means "derive" (env, then measured system/engine signals).
+/// The resolved effective values are echoed back by `launch_info`.
+#[derive(Clone, Debug, Default)]
+pub struct LaunchOptions {
+    /// `obscura` | `chromium` | `attach` (attach needs GLADIUS_CDP_URL).
+    pub backend: Option<String>,
+    pub allow_private_network: Option<bool>,
+    pub allow_file_access: Option<bool>,
+    pub viewport: Option<LaunchViewport>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LaunchViewport {
+    pub width: u32,
+    pub height: u32,
+    pub device_scale_factor: Option<f64>,
+    pub mobile: Option<bool>,
+}
+
+/// Resolved Obscura capability posture for one owned launch (K01/K02/K12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObscuraPosture {
+    pub allow_private_network: bool,
+    pub allow_file_access: bool,
+}
+
+/// Parse an env boolean channel: `1/true/yes/on` and `0/false/no/off`
+/// (case-insensitive). Anything else is a typed refusal at launch, never
+/// a silent fallback (K07-family rule applied to posture channels).
+fn parse_bool_env(key: &str, value: &str) -> Result<bool, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        other => Err(format!(
+            "{key}: unknown boolean value '{other}' (want 0/1, true/false, yes/no, on/off)"
+        )),
+    }
+}
+
+fn env_bool(key: &str) -> Result<Option<bool>, String> {
+    match std::env::var(key) {
+        Ok(v) if !v.trim().is_empty() => parse_bool_env(key, &v).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// Resolve the owned-Obscura posture. Precedence per flag: launch arg >
+/// `HAND_OBSCURA_ALLOW_*` env > inherited engine env (private network
+/// only, K12: adopted and then mirrored into argv, with the child env
+/// scrubbed at spawn so declared posture == engine posture) > derived
+/// default ON. Default-on is safe only behind the invariant loopback
+/// bind proof (`obscura_launch_preflight`, I01), which stays unchanged.
+pub fn resolve_obscura_posture(
+    opts: &LaunchOptions,
+) -> Result<(ObscuraPosture, &'static str, &'static str), String> {
+    let (private, private_source) = match opts.allow_private_network {
+        Some(b) => (b, "agent"),
+        None => match env_bool("HAND_OBSCURA_ALLOW_PRIVATE_NETWORK")? {
+            Some(b) => (b, "env"),
+            None => match env_bool("OBSCURA_ALLOW_PRIVATE_NETWORK")? {
+                Some(b) => (b, "inherited-env"),
+                None => (true, "derived-default"),
+            },
+        },
+    };
+    let (file, file_source) = match opts.allow_file_access {
+        Some(b) => (b, "agent"),
+        None => match env_bool("HAND_OBSCURA_ALLOW_FILE_ACCESS")? {
+            Some(b) => (b, "env"),
+            None => (true, "derived-default"),
+        },
+    };
+    Ok((
+        ObscuraPosture {
+            allow_private_network: private,
+            allow_file_access: file,
+        },
+        private_source,
+        file_source,
+    ))
+}
+
+/// The posture a status read reports before any launch arg is applied.
+pub fn obscura_posture_default() -> ObscuraPosture {
+    resolve_obscura_posture(&LaunchOptions::default())
+        .map(|(p, _, _)| p)
+        .unwrap_or(ObscuraPosture {
+            allow_private_network: true,
+            allow_file_access: true,
+        })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackendChoice {
+    Attach,
+    Obscura,
+    Chromium,
+}
+
+impl BackendChoice {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BackendChoice::Attach => "external-cdp",
+            BackendChoice::Obscura => "obscura",
+            BackendChoice::Chromium => "chromium",
+        }
+    }
+}
+
+fn parse_backend_choice(raw: &str, source: &str) -> Result<Option<BackendChoice>, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" => Ok(None),
+        "obscura" => Ok(Some(BackendChoice::Obscura)),
+        "chromium" => Ok(Some(BackendChoice::Chromium)),
+        "attach" | "external-cdp" => Ok(Some(BackendChoice::Attach)),
+        other => Err(format!(
+            "{source}: unknown backend '{other}' (want obscura, chromium, or attach)"
+        )),
+    }
+}
+
+/// `HAND_BROWSER` (K04): the selector the npm shim always honored, now
+/// readable by the Rust binary too so direct `hand.exe` launches match.
+fn hand_browser_choice() -> Result<Option<BackendChoice>, String> {
+    match std::env::var("HAND_BROWSER") {
+        Ok(v) => parse_backend_choice(&v, "HAND_BROWSER"),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Backend precedence (K03): launch arg > `HAND_BROWSER` env >
+/// `GLADIUS_CDP_URL` (attach) > verified obscura opt-in env > chromium.
+pub fn resolve_backend(opts: &LaunchOptions) -> Result<BackendChoice, String> {
+    if let Some(raw) = &opts.backend {
+        if let Some(choice) = parse_backend_choice(raw, "backend")? {
+            return Ok(choice);
+        }
+    }
+    if let Some(choice) = hand_browser_choice()? {
+        return Ok(choice);
+    }
+    if cdp_url_override().is_some() {
+        return Ok(BackendChoice::Attach);
+    }
+    if obscura_selected() {
+        return Ok(BackendChoice::Obscura);
+    }
+    Ok(BackendChoice::Chromium)
+}
+
+/// Effective launch viewport (K09/C02/C03): the agent value when given,
+/// else the measured host work-area at the measured display scale.
+/// `None` means no display signal existed; callers then store no
+/// invented size (the engine default stands and is read back on use).
+#[derive(Clone, Debug)]
+pub struct EffectiveViewport {
+    pub width: u32,
+    pub height: u32,
+    pub device_scale_factor: f64,
+    pub mobile: bool,
+    pub source: &'static str,
+}
+
+pub fn resolve_launch_viewport(opts: &LaunchOptions) -> Option<EffectiveViewport> {
+    let (host_w, host_h, host_dsf) = host_display();
+    if let Some(v) = &opts.viewport {
+        return Some(EffectiveViewport {
+            width: v.width,
+            height: v.height,
+            device_scale_factor: v.device_scale_factor.unwrap_or(host_dsf),
+            mobile: v.mobile.unwrap_or(false),
+            source: "agent",
+        });
+    }
+    if host_w > 0 && host_h > 0 {
+        return Some(EffectiveViewport {
+            width: host_w,
+            height: host_h,
+            device_scale_factor: host_dsf,
+            mobile: false,
+            source: "host-display",
+        });
+    }
+    None
+}
+
+/// Stored-viewport JSON in the shape the viewport tool has always used.
+fn viewport_json(v: &EffectiveViewport) -> Value {
+    let dsf = if v.device_scale_factor == 1.0 {
+        json!(1)
+    } else {
+        json!(v.device_scale_factor)
+    };
+    json!({"width": v.width, "height": v.height,
+           "deviceScaleFactor": dsf, "mobile": v.mobile})
 }
 
 fn new_shared(sink: WsSink, excluded_contexts: Arc<Mutex<HashMap<String, String>>>) -> Arc<Shared> {
@@ -288,15 +723,21 @@ fn new_shared(sink: WsSink, excluded_contexts: Arc<Mutex<HashMap<String, String>
         dead: AtomicBool::new(false),
         owned: AtomicBool::new(false),
         dialog: AsyncMutex::new(None),
+        file_chooser: AsyncMutex::new(None),
         load_notify: tokio::sync::Notify::new(),
         tab_order: AsyncMutex::new(Vec::new()),
         console: AsyncMutex::new(VecDeque::new()),
+        console_bytes: AtomicUsize::new(0),
+        console_cap_live: AtomicUsize::new(ring_initial_cap(CONSOLE_CAP)),
         net_inflight: AsyncMutex::new(HashSet::new()),
         net_notify: tokio::sync::Notify::new(),
         net_enabled: AsyncMutex::new(HashSet::new()),
         ax_enabled: AsyncMutex::new(HashSet::new()),
         viewport: AsyncMutex::new(None),
+        media: AsyncMutex::new(json!({"media": "", "features": []})),
         net_log: AsyncMutex::new(VecDeque::new()),
+        net_bytes: AtomicUsize::new(0),
+        net_cap_live: AtomicUsize::new(ring_initial_cap(NET_CAP)),
         screencast_frames: AsyncMutex::new(VecDeque::new()),
         nav_obs: AsyncMutex::new(NavObs::default()),
         downloads: AsyncMutex::new(HashMap::new()),
@@ -466,6 +907,8 @@ pub struct Browser {
     snapshot_lock: AsyncMutex<()>,
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
     generation: AtomicU64,
+    launch_opts: Mutex<LaunchOptions>,
+    live_backend: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -514,6 +957,8 @@ impl Browser {
             snapshot_lock: AsyncMutex::new(()),
             excluded_contexts: no_excluded_contexts(),
             generation: AtomicU64::new(0),
+            launch_opts: Mutex::new(LaunchOptions::default()),
+            live_backend: Mutex::new(None),
         }
     }
 
@@ -952,6 +1397,63 @@ impl Browser {
         v
     }
 
+    /// The pending file chooser opened by a trusted click
+    /// (`Page.fileChooserOpened`), if any. Cleared when answered.
+    pub async fn pending_file_chooser(&self) -> Option<FileChooserRecord> {
+        let guard = self.state.lock().await;
+        let inner = match guard.as_ref() {
+            Some(inner) => inner,
+            None => return None,
+        };
+        let shared = inner.shared.clone();
+        drop(guard);
+        let v = shared.file_chooser.lock().await.clone();
+        v
+    }
+
+    /// Answer the pending file chooser with `DOM.setFileInputFiles` on
+    /// its backend node (empty `paths` dismisses/cancels the chooser).
+    /// Typed errors when nothing is pending or the engine opened the
+    /// chooser without a backend node.
+    pub async fn answer_file_chooser(&self, paths: &[String]) -> Result<Value, String> {
+        let shared = self.shared().await?;
+        let rec = match shared.file_chooser.lock().await.clone() {
+            Some(r) => r,
+            None => {
+                return Err(typed_marker(
+                    ToolCode::InvalidTarget,
+                    ToolReason::NotFound,
+                    "upload: no file chooser is pending (open one by clicking the \
+                     upload control first, or pass 'element' to name the input)",
+                ));
+            }
+        };
+        let backend = match rec.backend_node_id {
+            Some(b) => b,
+            None => {
+                return Err(typed_marker(
+                    ToolCode::CapabilityGated,
+                    ToolReason::DomOnly,
+                    "upload: the engine opened the file chooser without a \
+                     backendNodeId, so it cannot be answered by name",
+                ));
+            }
+        };
+        let session = match &rec.session {
+            Some(s) => Some(s.clone()),
+            None => shared.session.lock().await.clone(),
+        };
+        send_raw(
+            &shared,
+            "DOM.setFileInputFiles",
+            json!({"backendNodeId": backend, "files": paths}),
+            session,
+        )
+        .await?;
+        *shared.file_chooser.lock().await = None;
+        Ok(rec.json())
+    }
+
     async fn shared(&self) -> Result<Arc<Shared>, String> {
         {
             let guard = self.state.lock().await;
@@ -1003,7 +1505,8 @@ impl Browser {
                 debug_eprintln!(
                     "[gladius] recovery: relaunching the owned engine (once per death)"
                 );
-                let inner = match launch(self.excluded_contexts.clone()).await {
+                let launch_opts = self.launch_opts.lock().unwrap().clone();
+                let inner = match launch(self.excluded_contexts.clone(), launch_opts).await {
                     Ok(inner) => inner,
                     Err(e) => {
                         return Err(typed_marker(
@@ -1036,7 +1539,8 @@ impl Browser {
                          engine)",
                     ));
                 }
-                let inner = launch(self.excluded_contexts.clone()).await?;
+                let launch_opts = self.launch_opts.lock().unwrap().clone();
+                let inner = launch(self.excluded_contexts.clone(), launch_opts).await?;
                 self.respawn_used.store(false, Ordering::SeqCst);
                 Ok(self.install(inner).await)
             }
@@ -1046,11 +1550,13 @@ impl Browser {
     async fn install(&self, inner: Inner) -> Arc<Shared> {
         self.generation.fetch_add(1, Ordering::SeqCst);
         let shared = inner.shared.clone();
-        let owned_pid: Option<u32> = match &inner.engine {
-            Engine::Owned { pid, .. } | Engine::OwnedObscura { pid, .. } => Some(*pid),
-            Engine::Attached { .. } => None,
+        let (owned_pid, live_name): (Option<u32>, Option<&str>) = match &inner.engine {
+            Engine::Owned { pid, .. } => (Some(*pid), Some("chromium")),
+            Engine::OwnedObscura { pid, .. } => (Some(*pid), Some("obscura")),
+            Engine::Attached { .. } => (None, Some("external-cdp")),
         };
         *self.pid.lock().unwrap() = owned_pid;
+        *self.live_backend.lock().unwrap() = live_name.map(str::to_string);
         *self.state.lock().await = Some(inner);
         shared
     }
@@ -1144,6 +1650,22 @@ impl Browser {
         Ok((w as i64, h as i64, dpr))
     }
 
+    /// The last `Emulation.setEmulatedMedia` params this process applied
+    /// through the public emulate path, so a later call that omits a key
+    /// keeps that key's current value (Playwright omitted=unchanged).
+    pub async fn media_state(&self) -> Result<Value, String> {
+        let shared = self.shared().await?;
+        let state = shared.media.lock().await.clone();
+        Ok(state)
+    }
+
+    pub async fn emulate_media_set(&self, params: Value) -> Result<Value, String> {
+        let shared = self.shared().await?;
+        let (_, r) = send_session(&shared, "Emulation.setEmulatedMedia", params.clone()).await?;
+        *shared.media.lock().await = params;
+        Ok(r)
+    }
+
     pub async fn viewport_override(&self) -> Option<Value> {
         let guard = self.state.lock().await;
         match guard.as_ref() {
@@ -1182,6 +1704,7 @@ impl Browser {
         y: f64,
         button: &str,
         click_count: i64,
+        modifiers: u32,
     ) -> Result<(), String> {
         self.command(
             "Input.dispatchMouseEvent",
@@ -1190,7 +1713,7 @@ impl Browser {
         )
         .await?;
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-        self.mouse_click_button(x, y, button, click_count, false)
+        self.mouse_click_button(x, y, button, click_count, false, modifiers)
             .await
     }
 
@@ -1201,6 +1724,7 @@ impl Browser {
         button: &str,
         click_count: i64,
         hover_first: bool,
+        modifiers: u32,
     ) -> Result<(), String> {
         let mask = Self::button_mask(button)
             .ok_or_else(|| format!("mouse: unknown button '{button}' (left, right, middle)"))?;
@@ -1217,14 +1741,14 @@ impl Browser {
             self.command(
                 "Input.dispatchMouseEvent",
                 json!({"type": "mousePressed", "x": x, "y": y,
-                       "button": button, "buttons": mask, "clickCount": n}),
+                       "button": button, "buttons": mask, "clickCount": n, "modifiers": modifiers}),
                 true,
             )
             .await?;
             self.command(
                 "Input.dispatchMouseEvent",
                 json!({"type": "mouseReleased", "x": x, "y": y,
-                       "button": button, "buttons": 0, "clickCount": n}),
+                       "button": button, "buttons": 0, "clickCount": n, "modifiers": modifiers}),
                 true,
             )
             .await?;
@@ -1369,8 +1893,28 @@ impl Browser {
         Ok((sent + 1, drag))
     }
 
+    /// Drop `data` (CDP DragData) onto a viewport point with no press:
+    /// dragEnter, dragOver, drop through CDP drag interception. The
+    /// caller owns `set_drag_intercept(true)` and its guard.
+    pub async fn dispatch_drop(&self, to: (f64, f64), data: Value) -> Result<usize, String> {
+        let (x1, y1) = to;
+        let mut drag = 0usize;
+        for typ in ["dragEnter", "dragOver", "drop"] {
+            self.command(
+                "Input.dispatchDragEvent",
+                json!({"type": typ, "x": x1, "y": y1,
+                       "data": data.clone(), "modifiers": 0}),
+                true,
+            )
+            .await?;
+            drag += 1;
+        }
+        Ok(drag)
+    }
+
     pub async fn mouse_click(&self, x: f64, y: f64, hover_first: bool) -> Result<(), String> {
-        self.mouse_click_button(x, y, "left", 1, hover_first).await
+        self.mouse_click_button(x, y, "left", 1, hover_first, 0)
+            .await
     }
 
     pub async fn insert_text(&self, text: &str) -> Result<(), String> {
@@ -1986,9 +2530,76 @@ impl Browser {
     }
 
     pub async fn launch_now(&self) -> Result<String, String> {
+        let info = self.launch_now_with(LaunchOptions::default()).await?;
+        Ok(info["backend"].as_str().unwrap_or("chromium").to_string())
+    }
+
+    /// Launch (or relaunch) the owned engine with agent knobs and return
+    /// the effective-value receipt (K34): backend, resolved Obscura
+    /// posture + sources, effective viewport + source, payload ceiling.
+    pub async fn launch_now_with(&self, opts: LaunchOptions) -> Result<Value, String> {
+        *self.launch_opts.lock().unwrap() = opts;
         self.close().await?;
         self.shared().await?;
-        Ok(backend_name())
+        Ok(self.launch_info().await)
+    }
+
+    /// Effective values for the live engine (or the env/default
+    /// resolution before first launch). Sources name where each value
+    /// came from: agent / env / inherited-env / derived-default /
+    /// host-display.
+    pub async fn launch_info(&self) -> Value {
+        let opts = self.launch_opts.lock().unwrap().clone();
+        let (posture, private_source, file_source) = match resolve_obscura_posture(&opts) {
+            Ok(r) => r,
+            Err(_) => (
+                ObscuraPosture {
+                    allow_private_network: true,
+                    allow_file_access: true,
+                },
+                "derived-default",
+                "derived-default",
+            ),
+        };
+        let live = self.live_backend.lock().unwrap().clone();
+        let backend = live.unwrap_or_else(backend_name);
+        let effective_vp = resolve_launch_viewport(&opts);
+        let stored_vp = {
+            let guard = self.state.lock().await;
+            match guard.as_ref() {
+                Some(inner) => inner.shared.viewport.lock().await.clone(),
+                None => None,
+            }
+        };
+        json!({
+            "backend": backend,
+            "allowPrivateNetwork": posture.allow_private_network,
+            "allowPrivateNetworkSource": private_source,
+            "allowFileAccess": posture.allow_file_access,
+            "allowFileAccessSource": file_source,
+            "viewport": stored_vp.or_else(|| effective_vp.as_ref().map(viewport_json)),
+            "viewportSource": effective_vp.map(|v| v.source),
+            "cdpMaxPayloadBytes": cdp_max_payload(),
+        })
+    }
+
+    /// Live derived network-ring count cap (C24/C27): the launch's
+    /// monotonic cap when an engine is up, else the derived initial cap.
+    pub async fn net_cap(&self) -> usize {
+        let guard = self.state.lock().await;
+        match guard.as_ref() {
+            Some(inner) => inner.shared.net_cap_live.load(Ordering::SeqCst),
+            None => ring_initial_cap(NET_CAP),
+        }
+    }
+
+    /// Live derived console-ring count cap (C25/C28).
+    pub async fn console_cap(&self) -> usize {
+        let guard = self.state.lock().await;
+        match guard.as_ref() {
+            Some(inner) => inner.shared.console_cap_live.load(Ordering::SeqCst),
+            None => ring_initial_cap(CONSOLE_CAP),
+        }
     }
 
     pub async fn attach_endpoint(&self, raw: &str) -> Result<String, String> {
@@ -2034,7 +2645,7 @@ impl Browser {
         }
     }
 
-    pub async fn console_get(&self, limit: usize) -> Value {
+    pub async fn console_get(&self, limit: usize, level: Option<&str>) -> Value {
         let msgs: Vec<ConsoleMsg> = {
             let guard = self.state.lock().await;
             match guard.as_ref() {
@@ -2042,35 +2653,85 @@ impl Browser {
                 None => Vec::new(),
             }
         };
-        let total = msgs.len();
+        let min_rank = level.and_then(console_level_rank);
+        let sel: Vec<&ConsoleMsg> = msgs
+            .iter()
+            .filter(|m| match min_rank {
+                Some(r) => console_rank(&m.mtype) >= r,
+                None => true,
+            })
+            .collect();
+        let total = sel.len();
         let take = limit.min(total);
-        let slice = &msgs[total - take..];
+        let slice = &sel[total - take..];
+        let cap = self.console_cap_live().await;
         json!({"messages": slice.iter().map(|m| m.json()).collect::<Vec<_>>(),
-               "count": take, "total": total, "cap": CONSOLE_CAP})
+               "count": take, "total": total, "cap": cap})
     }
 
     pub async fn console_clear(&self) -> usize {
         let guard = self.state.lock().await;
         match guard.as_ref() {
-            Some(inner) => inner.shared.console.lock().await.drain(..).count(),
+            Some(inner) => {
+                let n = inner.shared.console.lock().await.drain(..).count();
+                inner.shared.console_bytes.store(0, Ordering::SeqCst);
+                n
+            }
             None => 0,
         }
     }
 
-    pub async fn console_drain(&self, limit: usize) -> Value {
+    /// Live console cap without launching (state already held by caller
+    /// paths passes through `console_cap`; this one reads the guard
+    /// directly because `console_get` cloned the ring out of it).
+    async fn console_cap_live(&self) -> usize {
+        self.console_cap().await
+    }
+
+    pub async fn console_drain(&self, limit: usize, level: Option<&str>) -> Value {
+        let min_rank = level.and_then(console_level_rank);
         let guard = self.state.lock().await;
         match guard.as_ref() {
             Some(inner) => {
                 let mut q = inner.shared.console.lock().await;
-                let total = q.len();
+                let matches = |m: &ConsoleMsg| match min_rank {
+                    Some(r) => console_rank(&m.mtype) >= r,
+                    None => true,
+                };
+                let total = q.iter().filter(|m| matches(m)).count();
                 let take = limit.min(total);
-                let messages: Vec<Value> = q.iter().skip(total - take).map(|m| m.json()).collect();
-                let cleared = q.drain(..).count();
+                let mut sel: Vec<usize> = q
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| matches(m))
+                    .map(|(i, _)| i)
+                    .collect();
+                let drop_head = sel.len().saturating_sub(take);
+                sel.drain(..drop_head);
+                let take_set: std::collections::HashSet<usize> = sel.iter().cloned().collect();
+                let messages: Vec<Value> = sel
+                    .iter()
+                    .filter_map(|i| q.get(*i))
+                    .map(|m| m.json())
+                    .collect();
+                let mut kept = VecDeque::with_capacity(q.len() - take_set.len());
+                for (i, m) in q.drain(..).enumerate() {
+                    if !take_set.contains(&i) {
+                        kept.push_back(m);
+                    }
+                }
+                let kept_bytes: usize = kept.iter().map(console_entry_bytes).sum();
+                *q = kept;
+                inner
+                    .shared
+                    .console_bytes
+                    .store(kept_bytes, Ordering::SeqCst);
+                let cap = inner.shared.console_cap_live.load(Ordering::SeqCst);
                 json!({"messages": messages, "count": take,
-                       "total": total, "cap": CONSOLE_CAP, "cleared": cleared})
+                       "total": total, "cap": cap, "cleared": take})
             }
             None => json!({"messages": [], "count": 0,
-                           "total": 0, "cap": CONSOLE_CAP, "cleared": 0}),
+                           "total": 0, "cap": ring_initial_cap(CONSOLE_CAP), "cleared": 0}),
         }
     }
 
@@ -2827,8 +3488,30 @@ impl Browser {
     }
 
     pub async fn network_get(&self, filter: Option<&str>, limit: usize) -> Value {
+        match self.network_get_filtered(filter, None, None, limit).await {
+            Ok(v) => v,
+            Err(_) => json!({"entries": [], "count": 0, "total": 0, "cap": self.net_cap().await}),
+        }
+    }
+
+    /// Network list with an optional substring `filter`, an optional JS
+    /// `regex` (bare pattern or `/pat/flags`) over the URL, and 1-based
+    /// `index` values (position in the full ring, so `network_detail`
+    /// addresses the same entry). `include_static` mirrors the teacher's
+    /// `static:` switch: `Some(false)` excludes static-resource entries
+    /// (script, stylesheet, image, font, media, manifest); `Some(true)`
+    /// and `None` keep every entry (the historical Hand default).
+    /// `total` counts the filtered selection on the unfiltered ring;
+    /// `count` is the returned (limit-capped) tail.
+    pub async fn network_get_filtered(
+        &self,
+        filter: Option<&str>,
+        regex: Option<&str>,
+        include_static: Option<bool>,
+        limit: usize,
+    ) -> Result<Value, String> {
         if self.ensure_network().await.is_err() {
-            return json!({"entries": [], "count": 0, "total": 0, "cap": NET_CAP});
+            return Ok(json!({"entries": [], "count": 0, "total": 0, "cap": self.net_cap().await}));
         }
         let msgs: Vec<NetEntry> = {
             let guard = self.state.lock().await;
@@ -2837,15 +3520,186 @@ impl Browser {
                 None => Vec::new(),
             }
         };
-        let sel: Vec<&NetEntry> = match filter {
-            Some(f) if !f.is_empty() => msgs.iter().filter(|e| e.url.contains(f)).collect(),
-            _ => msgs.iter().collect(),
-        };
+        let mut keep: Vec<bool> = vec![true; msgs.len()];
+        if let Some(f) = filter {
+            if !f.is_empty() {
+                for (i, e) in msgs.iter().enumerate() {
+                    keep[i] = e.url.contains(f);
+                }
+            }
+        }
+        if let Some(rx) = regex {
+            if !rx.is_empty() {
+                let urls: Vec<String> = msgs.iter().map(|e| e.url.clone()).collect();
+                let matched = self.regex_match_urls(rx, &urls).await?;
+                for (i, m) in matched.iter().enumerate() {
+                    if i < keep.len() {
+                        keep[i] = keep[i] && *m;
+                    }
+                }
+            }
+        }
+        if include_static == Some(false) {
+            const STATIC_TYPES: [&str; 6] =
+                ["Script", "Stylesheet", "Image", "Font", "Media", "Manifest"];
+            for (i, e) in msgs.iter().enumerate() {
+                if STATIC_TYPES
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(&e.rtype))
+                {
+                    keep[i] = false;
+                }
+            }
+        }
+        let sel: Vec<(usize, &NetEntry)> = msgs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| keep[*i])
+            .map(|(i, e)| (i + 1, e))
+            .collect();
         let total = sel.len();
         let take = limit.min(total);
         let slice = &sel[total - take..];
-        json!({"entries": slice.iter().map(|m| m.json()).collect::<Vec<_>>(),
-               "count": take, "total": total, "cap": NET_CAP})
+        let entries: Vec<Value> = slice
+            .iter()
+            .map(|(idx, m)| {
+                let mut j = m.json();
+                if let Some(obj) = j.as_object_mut() {
+                    obj.insert("index".to_string(), json!(idx));
+                }
+                j
+            })
+            .collect();
+        Ok(json!({"entries": entries,
+               "count": take, "total": total, "cap": self.net_cap().await}))
+    }
+
+    /// Match URLs against a JS RegExp in the active page (one evaluation).
+    /// Accepts a bare pattern or `/pat/flags`. An invalid pattern is a
+    /// typed `invalid_args`/`bad_value` marker naming `regex`.
+    pub async fn regex_match_urls(
+        &self,
+        pattern: &str,
+        urls: &[String],
+    ) -> Result<Vec<bool>, String> {
+        let (pat, flags) = split_regex_literal(pattern);
+        let pat_lit = serde_json::to_string(pat).map_err(|e| e.to_string())?;
+        let flags_lit = serde_json::to_string(flags).map_err(|e| e.to_string())?;
+        let check = format!(
+            "(()=>{{try{{new RegExp({pat_lit},{flags_lit});return true;}}catch(e){{return String(e);}}}})()"
+        );
+        match self.eval(&check).await {
+            Ok(Value::Bool(true)) => {}
+            Ok(other) => {
+                return Err(typed_marker(
+                    ToolCode::InvalidArgs,
+                    ToolReason::BadValue,
+                    &format!("network: 'regex' {pattern:?} is not a valid RegExp: {other}"),
+                ));
+            }
+            Err(e) => return Err(e),
+        }
+        let urls_lit = serde_json::to_string(urls).map_err(|e| e.to_string())?;
+        let expr = format!(
+            "(()=>{{const re=new RegExp({pat_lit},{flags_lit});return {urls_lit}.map(u=>re.test(u));}})()"
+        );
+        match self.eval(&expr).await? {
+            Value::Array(a) => Ok(a.iter().map(|v| v.as_bool().unwrap_or(false)).collect()),
+            other => Err(format!("network: regex match returned {other}")),
+        }
+    }
+
+    /// One ring entry by its 1-based list `index`, with captured headers
+    /// and (unless `part` narrows it) the response body fetched live via
+    /// `Network.getResponseBody`. `part` is one of request-headers,
+    /// request-body, response-headers, response-body.
+    pub async fn network_detail(&self, index: usize, part: Option<&str>) -> Result<Value, String> {
+        if self.ensure_network().await.is_err() {
+            return Err(typed_marker(
+                ToolCode::EngineDead,
+                ToolReason::Transport,
+                "network: engine is not live",
+            ));
+        }
+        let entry: Option<NetEntry> = {
+            let guard = self.state.lock().await;
+            match guard.as_ref() {
+                Some(inner) => {
+                    let q = inner.shared.net_log.lock().await;
+                    q.iter().nth(index.saturating_sub(1)).cloned()
+                }
+                None => None,
+            }
+        };
+        let e = entry.ok_or_else(|| {
+            typed_marker(
+                ToolCode::InvalidTarget,
+                ToolReason::NotFound,
+                &format!("network: no entry at index {index}"),
+            )
+        })?;
+        let want = |name: &str| match part {
+            None => true,
+            Some(p) => p == name,
+        };
+        let mut out = serde_json::Map::new();
+        out.insert("index".to_string(), json!(index));
+        out.insert("requestId".to_string(), json!(e.request_id));
+        out.insert("method".to_string(), json!(e.method));
+        out.insert("url".to_string(), json!(e.url));
+        out.insert("type".to_string(), json!(e.rtype));
+        out.insert("status".to_string(), json!(e.status));
+        out.insert("mime".to_string(), json!(e.mime));
+        out.insert("finished".to_string(), json!(e.finished));
+        out.insert("failed".to_string(), json!(e.failed));
+        out.insert("errorText".to_string(), json!(e.error_text));
+        out.insert("blockedReason".to_string(), json!(e.blocked_reason));
+        out.insert("canceled".to_string(), json!(e.canceled));
+        out.insert("ts".to_string(), json!(e.ts));
+        if want("request-headers") {
+            out.insert("requestHeaders".to_string(), e.request_headers.clone());
+        }
+        if want("request-body") {
+            out.insert(
+                "requestBody".to_string(),
+                e.request_body
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            );
+        }
+        if want("response-headers") {
+            out.insert("responseHeaders".to_string(), e.response_headers.clone());
+        }
+        if want("response-body") {
+            match self
+                .command(
+                    "Network.getResponseBody",
+                    json!({"requestId": e.request_id}),
+                    true,
+                )
+                .await
+            {
+                Ok(r) => {
+                    out.insert(
+                        "responseBody".to_string(),
+                        r.get("body").cloned().unwrap_or(Value::Null),
+                    );
+                    out.insert(
+                        "base64Encoded".to_string(),
+                        json!(r
+                            .get("base64Encoded")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)),
+                    );
+                }
+                Err(err) => {
+                    out.insert("responseBody".to_string(), Value::Null);
+                    out.insert("responseBodyError".to_string(), json!(err));
+                }
+            }
+        }
+        Ok(Value::Object(out))
     }
 
     pub(crate) async fn screencast_start(&self) -> Result<(), String> {
@@ -2883,7 +3737,7 @@ impl Browser {
 
     pub async fn network_drain(&self, filter: Option<&str>, limit: usize) -> Value {
         if self.ensure_network().await.is_err() {
-            return json!({"entries": [], "count": 0, "total": 0, "cap": NET_CAP, "cleared": 0});
+            return json!({"entries": [], "count": 0, "total": 0, "cap": self.net_cap().await, "cleared": 0});
         }
         let guard = self.state.lock().await;
         match guard.as_ref() {
@@ -2906,8 +3760,13 @@ impl Browser {
                 let take_set: std::collections::HashSet<usize> = sel.iter().cloned().collect();
                 let messages: Vec<Value> = sel
                     .iter()
-                    .filter_map(|i| q.get(*i))
-                    .map(|e| e.json())
+                    .filter_map(|i| q.get(*i).map(|e| (*i + 1, e.json())))
+                    .map(|(idx, mut j)| {
+                        if let Some(obj) = j.as_object_mut() {
+                            obj.insert("index".to_string(), json!(idx));
+                        }
+                        j
+                    })
                     .collect();
                 let mut kept = VecDeque::with_capacity(q.len() - take_set.len());
                 for (i, e) in q.drain(..).enumerate() {
@@ -2915,12 +3774,15 @@ impl Browser {
                         kept.push_back(e);
                     }
                 }
+                let kept_bytes: usize = kept.iter().map(net_entry_bytes).sum();
                 *q = kept;
+                inner.shared.net_bytes.store(kept_bytes, Ordering::SeqCst);
+                let cap = inner.shared.net_cap_live.load(Ordering::SeqCst);
                 json!({"entries": messages, "count": take,
-                       "total": total, "cap": NET_CAP, "cleared": take})
+                       "total": total, "cap": cap, "cleared": take})
             }
             None => json!({"entries": [], "count": 0,
-                           "total": 0, "cap": NET_CAP, "cleared": 0}),
+                           "total": 0, "cap": ring_initial_cap(NET_CAP), "cleared": 0}),
         }
     }
 
@@ -2928,7 +3790,11 @@ impl Browser {
         let _ = self.ensure_network().await;
         let guard = self.state.lock().await;
         match guard.as_ref() {
-            Some(inner) => inner.shared.net_log.lock().await.drain(..).count(),
+            Some(inner) => {
+                let n = inner.shared.net_log.lock().await.drain(..).count();
+                inner.shared.net_bytes.store(0, Ordering::SeqCst);
+                n
+            }
             None => 0,
         }
     }
@@ -2945,6 +3811,7 @@ impl Browser {
         &self,
         accept: bool,
         prompt_text: Option<String>,
+        hold: Option<bool>,
     ) -> Result<DialogPolicy, String> {
         let shared = self.shared().await?;
         let mut p = shared.dialog_policy.lock().await;
@@ -2952,7 +3819,65 @@ impl Browser {
         if let Some(t) = prompt_text {
             p.prompt_text = t;
         }
+        if let Some(h) = hold {
+            p.hold = h;
+        }
         Ok(p.clone())
+    }
+
+    /// Answer the currently held dialog (hold policy) on the session it
+    /// opened on, clearing the record. Typed errors when nothing is held.
+    pub async fn dialog_resolve(
+        &self,
+        accept: bool,
+        prompt_text: Option<String>,
+    ) -> Result<DialogRecord, String> {
+        let shared = self.shared().await?;
+        let rec = {
+            let guard = shared.dialog.lock().await.clone();
+            guard
+        };
+        let rec = match rec {
+            Some(r) if r.held => r,
+            Some(_) => {
+                return Err(typed_marker(
+                    ToolCode::InvalidTarget,
+                    ToolReason::NotFound,
+                    "dialog: the last dialog was auto-handled (hold policy was off); \
+                     set policy hold=true before triggering the dialog",
+                ));
+            }
+            None => {
+                return Err(typed_marker(
+                    ToolCode::InvalidTarget,
+                    ToolReason::NotFound,
+                    "dialog: no held dialog is pending",
+                ));
+            }
+        };
+        let pol = shared.dialog_policy.lock().await.clone();
+        let text = prompt_text.unwrap_or(pol.prompt_text.clone());
+        let params = if rec.dtype == "prompt" {
+            if accept {
+                json!({"accept": true, "promptText": text})
+            } else {
+                json!({"accept": false})
+            }
+        } else if accept {
+            json!({"accept": true})
+        } else {
+            json!({"accept": false})
+        };
+        let session = match &rec.session {
+            Some(s) => Some(s.clone()),
+            None => shared.session.lock().await.clone(),
+        };
+        send_raw(&shared, "Page.handleJavaScriptDialog", params, session).await?;
+        *shared.dialog.lock().await = None;
+        Ok(DialogRecord {
+            accepted: accept,
+            ..rec
+        })
     }
 }
 
@@ -3467,12 +4392,70 @@ async fn settle_new_tab(shared: &Arc<Shared>, expect_page: bool) {
     }
 }
 
+/// Severity rank of a captured console type (CDP `Runtime.consoleAPICalled`
+/// type or `Log.entryAdded` level).
+fn console_rank(mtype: &str) -> i64 {
+    match mtype.trim().to_ascii_lowercase().as_str() {
+        "error" => 3,
+        "warning" | "warn" => 2,
+        "info" | "log" => 1,
+        _ => 0,
+    }
+}
+
+/// Minimum rank for a Playwright-style `level` filter (error|warning|info|debug,
+/// each inclusive of more severe messages). Unknown levels map to `None`
+/// (treated as no filter here; the tool layer rejects them typed).
+fn console_level_rank(level: &str) -> Option<i64> {
+    match level.trim().to_ascii_lowercase().as_str() {
+        "error" => Some(3),
+        "warning" => Some(2),
+        "info" => Some(1),
+        "debug" => Some(0),
+        _ => None,
+    }
+}
+
+/// Split a `/pattern/flags` literal; a bare pattern takes no flags.
+fn split_regex_literal(pattern: &str) -> (&str, &str) {
+    let t = pattern.trim();
+    if let Some(rest) = t.strip_prefix('/') {
+        if let Some(end) = rest.rfind('/') {
+            let (pat, flags) = rest.split_at(end);
+            let flags = flags.strip_prefix('/').unwrap_or(flags);
+            if flags.chars().all(|c| "dgimsuvy".contains(c)) {
+                return (pat, flags);
+            }
+        }
+    }
+    (pattern, "")
+}
+
 async fn push_console(shared: &Arc<Shared>, msg: ConsoleMsg) {
     let mut q = shared.console.lock().await;
-    if q.len() >= CONSOLE_CAP {
-        q.pop_front();
-    }
+    let sz = console_entry_bytes(&msg);
+    shared.console_bytes.fetch_add(sz, Ordering::SeqCst);
     q.push_back(msg);
+    // C25: evict by measured bytes against the RAM-derived budget and
+    // by the monotonic count cap derived from observed entry sizes.
+    let total = shared.console_bytes.load(Ordering::SeqCst);
+    let cap = ring_observe_cap(
+        shared.console_cap_live.load(Ordering::SeqCst),
+        total,
+        q.len(),
+    );
+    shared.console_cap_live.store(cap, Ordering::SeqCst);
+    let budget = ring_byte_budget();
+    while q.len() > cap || shared.console_bytes.load(Ordering::SeqCst) > budget {
+        match q.pop_front() {
+            Some(old) => {
+                shared
+                    .console_bytes
+                    .fetch_sub(console_entry_bytes(&old), Ordering::SeqCst);
+            }
+            None => break,
+        }
+    }
 }
 
 fn remote_to_string(o: &Value) -> String {
@@ -3622,10 +4605,25 @@ async fn record_request(shared: &Arc<Shared>, p: &Value) {
         .and_then(|t| t.as_f64())
         .map(|t| (t * 1000.0) as u64)
         .unwrap_or_else(now_ms);
+    let headers = req
+        .get("headers")
+        .cloned()
+        .filter(|h| h.is_object())
+        .unwrap_or_else(|| json!({}));
+    let post_data = req
+        .get("postData")
+        .and_then(|d| d.as_str())
+        .map(str::to_string);
     let mut q = shared.net_log.lock().await;
     if let Some(e) = q.iter_mut().rev().find(|e| e.request_id == rid) {
         if !url.is_empty() && e.url != url {
             e.url = url;
+        }
+        if headers.as_object().is_some_and(|o| !o.is_empty()) {
+            e.request_headers = headers;
+        }
+        if post_data.is_some() {
+            e.request_body = post_data;
         }
         return;
     }
@@ -3642,11 +4640,33 @@ async fn record_request(shared: &Arc<Shared>, p: &Value) {
         blocked_reason: None,
         canceled: None,
         ts,
+        request_headers: headers,
+        response_headers: json!({}),
+        request_body: post_data,
     };
-    if q.len() >= NET_CAP {
-        q.pop_front();
-    }
+    net_ring_push(shared, &mut q, entry);
+}
+
+/// C24 push path: byte-budget + monotonic derived-cap eviction,
+/// mirroring `push_console`. Caller holds the `net_log` lock.
+fn net_ring_push(shared: &Arc<Shared>, q: &mut VecDeque<NetEntry>, entry: NetEntry) {
+    let sz = net_entry_bytes(&entry);
+    shared.net_bytes.fetch_add(sz, Ordering::SeqCst);
     q.push_back(entry);
+    let total = shared.net_bytes.load(Ordering::SeqCst);
+    let cap = ring_observe_cap(shared.net_cap_live.load(Ordering::SeqCst), total, q.len());
+    shared.net_cap_live.store(cap, Ordering::SeqCst);
+    let budget = ring_byte_budget();
+    while q.len() > cap || shared.net_bytes.load(Ordering::SeqCst) > budget {
+        match q.pop_front() {
+            Some(old) => {
+                shared
+                    .net_bytes
+                    .fetch_sub(net_entry_bytes(&old), Ordering::SeqCst);
+            }
+            None => break,
+        }
+    }
 }
 
 async fn record_response(shared: &Arc<Shared>, p: &Value) {
@@ -3671,13 +4691,30 @@ async fn record_response(shared: &Arc<Shared>, p: &Value) {
         .and_then(|t| t.as_str())
         .unwrap_or("")
         .to_string();
+    let headers = resp
+        .get("headers")
+        .cloned()
+        .filter(|h| h.is_object())
+        .unwrap_or_else(|| json!({}));
     let mut q = shared.net_log.lock().await;
     if let Some(e) = q.iter_mut().rev().find(|e| e.request_id == rid) {
+        let before = net_entry_bytes(e);
         if status.is_some() {
             e.status = status;
         }
         if !mime.is_empty() {
             e.mime = mime;
+        }
+        if headers.as_object().is_some_and(|o| !o.is_empty()) {
+            e.response_headers = headers;
+        }
+        // Keep the byte accounting honest after header growth; the
+        // count cap re-derives from the new average on the next push.
+        let after = net_entry_bytes(e);
+        if after >= before {
+            shared.net_bytes.fetch_add(after - before, Ordering::SeqCst);
+        } else {
+            shared.net_bytes.fetch_sub(before - after, Ordering::SeqCst);
         }
         return;
     }
@@ -3694,11 +4731,11 @@ async fn record_response(shared: &Arc<Shared>, p: &Value) {
         blocked_reason: None,
         canceled: None,
         ts: now_ms(),
+        request_headers: json!({}),
+        response_headers: headers,
+        request_body: None,
     };
-    if q.len() >= NET_CAP {
-        q.pop_front();
-    }
-    q.push_back(entry);
+    net_ring_push(shared, &mut q, entry);
 }
 
 async fn record_finish(shared: &Arc<Shared>, p: &Value) {
@@ -3988,12 +5025,39 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
                     .and_then(|t| t.as_str())
                     .unwrap_or("");
                 let sid = p.get("sessionId").and_then(|s| s.as_str()).unwrap_or("");
+                let ttype = p
+                    .get("targetInfo")
+                    .and_then(|t| t.get("type"))
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("");
                 if !tid.is_empty() && !sid.is_empty() {
                     shared
                         .extra_sessions
                         .lock()
                         .await
                         .insert(tid.to_string(), sid.to_string());
+                    // Worker sessions carry their own console and network
+                    // traffic; enable the domains the page-session reader
+                    // records, or SW logs/requests never arrive. Spawned:
+                    // this loop itself delivers the responses, so awaiting
+                    // send_raw here would deadlock until timeout.
+                    if matches!(ttype, "service_worker" | "shared_worker" | "worker") {
+                        let shared2 = shared.clone();
+                        let sid2 = sid.to_string();
+                        tokio::spawn(async move {
+                            let _ =
+                                send_raw(&shared2, "Runtime.enable", json!({}), Some(sid2.clone()))
+                                    .await;
+                            let _ = send_raw(&shared2, "Log.enable", json!({}), Some(sid2.clone()))
+                                .await;
+                            if send_raw(&shared2, "Network.enable", json!({}), Some(sid2.clone()))
+                                .await
+                                .is_ok()
+                            {
+                                shared2.net_enabled.lock().await.insert(sid2);
+                            }
+                        });
+                    }
                 }
             }
             continue;
@@ -4019,6 +5083,27 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
             }
             continue;
         }
+        if v.get("method").and_then(|m| m.as_str()) == Some("Page.fileChooserOpened") {
+            let params = v.get("params").cloned().unwrap_or(Value::Null);
+            *shared.file_chooser.lock().await = Some(FileChooserRecord {
+                frame_id: params
+                    .get("frameId")
+                    .and_then(|f| f.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                mode: params
+                    .get("mode")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("selectSingle")
+                    .to_string(),
+                backend_node_id: params.get("backendNodeId").and_then(|b| b.as_i64()),
+                session: v
+                    .get("sessionId")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string),
+            });
+            continue;
+        }
         if v.get("method").and_then(|m| m.as_str()) == Some("Page.javascriptDialogOpening") {
             let params = v.get("params").cloned().unwrap_or(Value::Null);
             let dtype = params
@@ -4037,12 +5122,21 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
                 .unwrap_or("")
                 .to_string();
             let pol = shared.dialog_policy.lock().await.clone();
+            let held = pol.hold;
             *shared.dialog.lock().await = Some(DialogRecord {
                 dtype: dtype.clone(),
                 message: message.clone(),
                 url: url.clone(),
-                accepted: pol.accept,
+                accepted: !held && pol.accept,
+                held,
+                session: v
+                    .get("sessionId")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string),
             });
+            if held {
+                continue;
+            }
             let dialog_params = if dtype == "prompt" {
                 if pol.accept {
                     json!({"accept": true, "promptText": pol.prompt_text})
@@ -4117,18 +5211,26 @@ fn headed_unsupported_error() -> String {
         .to_string()
 }
 
-async fn launch(excluded_contexts: Arc<Mutex<HashMap<String, String>>>) -> Result<Inner, String> {
+async fn launch(
+    excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
+    opts: LaunchOptions,
+) -> Result<Inner, String> {
     if headed_requested() {
         return Err(headed_unsupported_error());
     }
     backend_caps()?;
-    if let Some(raw) = cdp_url_override() {
-        return attach(&raw, excluded_contexts).await;
+    match resolve_backend(&opts)? {
+        BackendChoice::Attach => {
+            let raw = cdp_url_override().ok_or_else(|| {
+                "backend attach selected but no CDP endpoint is configured \
+                 (set GLADIUS_CDP_URL or pass endpoint+confirm via browser_session attach)"
+                    .to_string()
+            })?;
+            attach(&raw, excluded_contexts).await
+        }
+        BackendChoice::Obscura => launch_owned_obscura(excluded_contexts, opts).await,
+        BackendChoice::Chromium => launch_owned_chromium(excluded_contexts, opts).await,
     }
-    if obscura_selected() {
-        return launch_owned_obscura(excluded_contexts).await;
-    }
-    launch_owned_chromium(excluded_contexts).await
 }
 
 const PINNED_CHROMIUM_VERSION: &str = "158.0.8127.36";
@@ -4440,7 +5542,10 @@ const OBSCURA_VERIFIED_SERVE_HELP_FRAGMENT: &str = "--host <HOST>\n          [de
 const OBSCURA_VERIFIED_EXE_SHA256: &str =
     "34555bac6fd0e0bbeccea052bf94894896a11cc81d4bf45eee7e4deb56238dea";
 const OBSCURA_VERIFIED_BIND_FLAGS: &[&str] = &[OBSCURA_VERIFIED_HOST_FLAG];
-const OBSCURA_FORBIDDEN_FLAGS: &[&str] = &["--allow-private-network", "--allow-file-access"];
+/// Capability flags the owned Obscura launch may carry (K01/K02): bare
+/// form, at most once each, and only behind the proven loopback bind
+/// (I01). The `=` form is never accepted — it is not the pinned shape.
+const OBSCURA_ALLOW_FLAGS: &[&str] = &["--allow-private-network", "--allow-file-access"];
 
 fn obscura_bind_evidence_pinned() -> bool {
     let pin_matches = obscura_pin_for(OBSCURA_EXE_NAME)
@@ -4453,12 +5558,17 @@ fn obscura_bind_evidence_pinned() -> bool {
 }
 
 fn obscura_loopback_bind_proven(argv: &[String]) -> bool {
-    if argv.iter().any(|a| {
-        OBSCURA_FORBIDDEN_FLAGS
+    // Capability flags may ride along (K01/K02, default-on behind this
+    // bind proof) but only in the pinned bare shape, at most once each;
+    // an `=` form or a duplicate is an unproven argv and refuses.
+    for f in OBSCURA_ALLOW_FLAGS {
+        let bare = argv.iter().filter(|a| a.as_str() == *f).count();
+        let eq_form = argv
             .iter()
-            .any(|f| a == f || a.strip_prefix(f).is_some_and(|rest| rest.starts_with('=')))
-    }) {
-        return false;
+            .any(|a| a.strip_prefix(f).is_some_and(|rest| rest.starts_with('=')));
+        if bare > 1 || eq_form {
+            return false;
+        }
     }
     if argv.iter().any(|a| a.starts_with("--host=")) {
         return false;
@@ -4493,9 +5603,10 @@ fn obscura_launch_preflight(argv: &[String]) -> Result<(), String> {
         "obscura bind refused: argv does not carry the pinned verified \
          loopback bind `{OBSCURA_VERIFIED_HOST_FLAG} {OBSCURA_VERIFIED_HOST_VALUE}` \
          (exactly once, space form; pinned obscura.exe \
-         sha256={OBSCURA_VERIFIED_EXE_SHA256} in {OBSCURA_MANIFEST}; never \
-         --allow-private-network or --allow-file-access); refusing to spawn \
-         an engine whose listen interface cannot be proven loopback-only"
+         sha256={OBSCURA_VERIFIED_EXE_SHA256} in {OBSCURA_MANIFEST}; \
+         --allow-private-network/--allow-file-access bare at most once \
+         each); refusing to spawn an engine whose listen interface \
+         cannot be proven loopback-only"
     ))
 }
 
@@ -4630,20 +5741,33 @@ pub(crate) fn find_obscura() -> Result<std::path::PathBuf, String> {
     Ok(find_verified_obscura()?.path)
 }
 
-fn obscura_argv(port: u16) -> Vec<String> {
-    vec![
+fn obscura_argv(port: u16, posture: &ObscuraPosture) -> Vec<String> {
+    let mut argv = vec![
         "serve".to_string(),
         OBSCURA_VERIFIED_HOST_FLAG.to_string(),
         OBSCURA_VERIFIED_HOST_VALUE.to_string(),
         "--port".to_string(),
         port.to_string(),
-    ]
+    ];
+    if posture.allow_private_network {
+        argv.push("--allow-private-network".to_string());
+    }
+    if posture.allow_file_access {
+        argv.push("--allow-file-access".to_string());
+    }
+    argv
 }
 
-fn chromium_argv(port: u16, profile_dir: &std::path::Path) -> Vec<String> {
-    vec![
-        "--headless".to_string(),
-        "--window-size=1440,900".to_string(),
+fn chromium_argv(
+    port: u16,
+    profile_dir: &std::path::Path,
+    window: Option<(u32, u32)>,
+) -> Vec<String> {
+    let mut argv = vec!["--headless".to_string()];
+    if let Some((w, h)) = window {
+        argv.push(format!("--window-size={w},{h}"));
+    }
+    argv.extend(vec![
         format!("--remote-debugging-port={port}"),
         format!("--user-data-dir={}", profile_dir.display()),
         "--no-first-run".to_string(),
@@ -4657,7 +5781,8 @@ fn chromium_argv(port: u16, profile_dir: &std::path::Path) -> Vec<String> {
         "--site-per-process".to_string(),
         format!("--remote-allow-origins=http://127.0.0.1:{port}"),
         "about:blank".to_string(),
-    ]
+    ]);
+    argv
 }
 
 fn confine_owned_ws_uri(port: u16, uri: &TungsteniteHttpUri) -> Result<(), String> {
@@ -4778,17 +5903,19 @@ where
 
 async fn launch_owned_chromium(
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
+    opts: LaunchOptions,
 ) -> Result<Inner, String> {
     retry_attempts(
         OWNED_LAUNCH_ATTEMPTS,
         |e: &String| launch_startup_exit_is_retryable(e),
-        || launch_owned_chromium_once(excluded_contexts.clone()),
+        || launch_owned_chromium_once(excluded_contexts.clone(), opts.clone()),
     )
     .await
 }
 
 async fn launch_owned_chromium_once(
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
+    opts: LaunchOptions,
 ) -> Result<Inner, String> {
     let deadline = startup_timeout();
     sweep_stale_records().await;
@@ -4796,8 +5923,12 @@ async fn launch_owned_chromium_once(
     let profile = ProfileDir::create()?;
     let chromium = find_chromium()?;
     debug_eprintln!("[gladius] profile: {}", profile.path().display());
+    // K09/C02: agent size wins; else the measured host work-area; else
+    // no --window-size (engine default) rather than an invented size.
+    let launch_vp = resolve_launch_viewport(&opts);
+    let window = launch_vp.as_ref().map(|v| (v.width, v.height));
     let mut std_cmd = std::process::Command::new(&chromium);
-    std_cmd.args(chromium_argv(0, profile.path()));
+    std_cmd.args(chromium_argv(0, profile.path(), window));
     std_cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -4895,9 +6026,11 @@ async fn launch_owned_chromium_once(
     let (sink, stream) = ws.split();
     let shared = new_shared(sink, excluded_contexts);
     shared.owned.store(true, Ordering::SeqCst);
-    *shared.viewport.lock().await = Some(json!({
-        "width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": false
-    }));
+    // C03: the stored default is the same derived/agent viewport the
+    // argv window carried — never a second, divergent literal.
+    if let Some(vp) = &launch_vp {
+        *shared.viewport.lock().await = Some(viewport_json(vp));
+    }
     let reader = tokio::spawn(reader_loop(stream, shared.clone()));
     debug_eprintln!("[gladius] browser ready pid={pid} (chromium)");
     let child = guard.child.take().expect("guard holds child");
@@ -4926,8 +6059,10 @@ fn check_obscura_child(guard: &mut ChildGuard) -> Result<(), String> {
 
 async fn launch_owned_obscura(
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
+    opts: LaunchOptions,
 ) -> Result<Inner, String> {
     let deadline = startup_timeout();
+    let (posture, _, _) = resolve_obscura_posture(&opts)?;
     let mut verified_obscura = find_verified_obscura()?;
     let obscura = verified_obscura.path.clone();
     let port = {
@@ -4937,11 +6072,15 @@ async fn launch_owned_obscura(
             .map(|a| a.port())
             .map_err(|e| format!("obscura loopback port probe: {e}"))?
     };
-    let argv = obscura_argv(port);
+    let argv = obscura_argv(port, &posture);
     obscura_launch_preflight(&argv)?;
     verified_obscura.reverify_before_spawn()?;
     let mut std_cmd = std::process::Command::new(&verified_obscura.path);
     std_cmd.args(&argv);
+    // K12: the inherited engine env must never silently widen or narrow
+    // the declared posture — argv carries the decision, env is scrubbed.
+    std_cmd.env_remove("OBSCURA_ALLOW_PRIVATE_NETWORK");
+    std_cmd.env_remove("OBSCURA_ALLOW_FILE_ACCESS");
     std_cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -5036,6 +6175,12 @@ async fn launch_owned_obscura(
     let (sink, stream) = ws.split();
     let shared = new_shared(sink, excluded_contexts);
     shared.owned.store(true, Ordering::SeqCst);
+    // K09/C03 unified: Obscura stores the same derived/agent viewport
+    // Chromium does; attach applies it as the pending emulation
+    // override, so launch readback == derived value on both engines.
+    if let Some(vp) = resolve_launch_viewport(&opts) {
+        *shared.viewport.lock().await = Some(viewport_json(&vp));
+    }
     let reader = tokio::spawn(reader_loop(stream, shared.clone()));
     debug_eprintln!("[gladius] browser ready pid={pid} (obscura)");
     let child = guard.child.take().expect("guard holds child");
@@ -5735,6 +6880,8 @@ mod tests {
             snapshot_lock: AsyncMutex::new(()),
             excluded_contexts: no_excluded_contexts(),
             generation: AtomicU64::new(0),
+            launch_opts: Mutex::new(LaunchOptions::default()),
+            live_backend: Mutex::new(None),
         };
         TestRig {
             browser,
@@ -5868,6 +7015,8 @@ mod tests {
             snapshot_lock: AsyncMutex::new(()),
             excluded_contexts: no_excluded_contexts(),
             generation: AtomicU64::new(0),
+            launch_opts: Mutex::new(LaunchOptions::default()),
+            live_backend: Mutex::new(None),
         };
         RecordingRig {
             browser,
@@ -6681,12 +7830,12 @@ mod tests {
         });
         let mut returned = 0usize;
         loop {
-            let v = rig.browser.console_drain(200).await;
+            let v = rig.browser.console_drain(200, None).await;
             returned += drain_count(&v);
             if done.load(Ordering::SeqCst) {
-                let v = rig.browser.console_drain(200).await;
+                let v = rig.browser.console_drain(200, None).await;
                 returned += drain_count(&v);
-                let rest = rig.browser.console_get(200).await;
+                let rest = rig.browser.console_get(200, None).await;
                 assert_eq!(drain_count(&rest), 0, "ring must be empty at the end");
                 assert_eq!(
                     returned,
@@ -6866,6 +8015,8 @@ mod tests {
             snapshot_lock: AsyncMutex::new(()),
             excluded_contexts: no_excluded_contexts(),
             generation: AtomicU64::new(0),
+            launch_opts: Mutex::new(LaunchOptions::default()),
+            live_backend: Mutex::new(None),
         }
     }
 
@@ -7035,7 +8186,14 @@ mod tests {
 
     #[test]
     fn obscura_argv_is_serve_port_only() {
-        let argv = obscura_argv(19432);
+        // K01/K02 (Batch 1): the default posture unlocks both capability
+        // flags for the owned engine; the loopback bind stays invariant
+        // (I01). The re-locked posture restores the exact old argv.
+        let unlocked = ObscuraPosture {
+            allow_private_network: true,
+            allow_file_access: true,
+        };
+        let argv = obscura_argv(19432, &unlocked);
         assert_eq!(
             argv,
             vec![
@@ -7043,7 +8201,9 @@ mod tests {
                 "--host".to_string(),
                 "127.0.0.1".to_string(),
                 "--port".to_string(),
-                "19432".to_string()
+                "19432".to_string(),
+                "--allow-private-network".to_string(),
+                "--allow-file-access".to_string()
             ]
         );
         assert_eq!(
@@ -7051,14 +8211,70 @@ mod tests {
             1,
             "--host exactly once: {argv:?}"
         );
-        for forbidden in ["--allow-private-network", "--allow-file-access"] {
-            assert!(
-                !argv.iter().any(|a| a == forbidden),
-                "must never pass {forbidden}: {argv:?}"
+        for flag in ["--allow-private-network", "--allow-file-access"] {
+            assert_eq!(
+                argv.iter().filter(|a| a.as_str() == flag).count(),
+                1,
+                "unlocked flag {flag} exactly once: {argv:?}"
             );
         }
-        obscura_launch_preflight(&argv).expect("pinned loopback argv must pass preflight");
+        obscura_launch_preflight(&argv).expect("unlocked loopback argv must pass preflight");
         assert!(obscura_loopback_bind_proven(&argv));
+        let locked = ObscuraPosture {
+            allow_private_network: false,
+            allow_file_access: false,
+        };
+        let relocked = obscura_argv(19432, &locked);
+        assert_eq!(
+            relocked,
+            vec![
+                "serve".to_string(),
+                "--host".to_string(),
+                "127.0.0.1".to_string(),
+                "--port".to_string(),
+                "19432".to_string()
+            ],
+            "re-lock must restore the exact pre-unlock argv: {relocked:?}"
+        );
+        obscura_launch_preflight(&relocked).expect("re-locked loopback argv must pass preflight");
+        // Posture resolution: default ON, env re-locks, agent wins, and
+        // the inherited engine env is adopted (then scrubbed at spawn).
+        let (_lock, _env) = EnvGuard::hold(&[
+            "HAND_OBSCURA_ALLOW_PRIVATE_NETWORK",
+            "HAND_OBSCURA_ALLOW_FILE_ACCESS",
+            "OBSCURA_ALLOW_PRIVATE_NETWORK",
+        ]);
+        let (p, ps, fs) = resolve_obscura_posture(&LaunchOptions::default()).expect("resolve");
+        assert_eq!(
+            (p.allow_private_network, p.allow_file_access),
+            (true, true),
+            "default posture must unlock both: {p:?}"
+        );
+        assert_eq!((ps, fs), ("derived-default", "derived-default"));
+        std::env::set_var("HAND_OBSCURA_ALLOW_PRIVATE_NETWORK", "0");
+        std::env::set_var("HAND_OBSCURA_ALLOW_FILE_ACCESS", "0");
+        let (p, ps, _) = resolve_obscura_posture(&LaunchOptions::default()).expect("resolve");
+        assert!(
+            !p.allow_private_network && !p.allow_file_access,
+            "env 0 must re-lock both: {p:?}"
+        );
+        assert_eq!(ps, "env");
+        let agent = LaunchOptions {
+            allow_private_network: Some(true),
+            ..Default::default()
+        };
+        let (p, ps, _) = resolve_obscura_posture(&agent).expect("resolve");
+        assert!(p.allow_private_network, "agent arg must beat env relock");
+        assert_eq!(ps, "agent");
+        std::env::remove_var("HAND_OBSCURA_ALLOW_PRIVATE_NETWORK");
+        std::env::set_var("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
+        let (p, ps, _) = resolve_obscura_posture(&LaunchOptions::default()).expect("resolve");
+        assert!(p.allow_private_network, "inherited engine env adopted");
+        assert_eq!(ps, "inherited-env");
+        std::env::set_var("HAND_OBSCURA_ALLOW_PRIVATE_NETWORK", "banana");
+        let e = resolve_obscura_posture(&LaunchOptions::default())
+            .expect_err("invalid posture env must refuse typed");
+        assert!(e.contains("HAND_OBSCURA_ALLOW_PRIVATE_NETWORK"), "{e}");
     }
 
     #[test]
@@ -7067,6 +8283,7 @@ mod tests {
             "GLADIUS_CDP_URL",
             "GLADIUS_OBSCURA_EXE",
             "GLADIUS_OBSCURA_CACHE",
+            "HAND_BROWSER",
         ]);
         assert!(!obscura_selected());
         assert_eq!(backend_name(), "chromium");
@@ -7098,6 +8315,33 @@ mod tests {
         let info = backend_info();
         assert_eq!(info.get("backend"), Some(&json!("external-cdp")));
         assert_eq!(info.get("cdpUrl"), Some(&json!("ws://127.0.0.1:9/")));
+        // K04/K03: HAND_BROWSER is Rust-readable now and beats the
+        // obscura opt-in env; the launch arg beats both.
+        std::env::remove_var("GLADIUS_CDP_URL");
+        std::env::set_var("HAND_BROWSER", "chromium");
+        assert_eq!(
+            backend_name(),
+            "chromium",
+            "HAND_BROWSER=chromium must beat GLADIUS_OBSCURA_EXE"
+        );
+        assert_eq!(
+            resolve_backend(&LaunchOptions::default()).expect("resolve"),
+            BackendChoice::Chromium
+        );
+        let agent = LaunchOptions {
+            backend: Some("obscura".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_backend(&agent).expect("resolve"),
+            BackendChoice::Obscura,
+            "launch arg must beat HAND_BROWSER"
+        );
+        std::env::set_var("HAND_BROWSER", "netscape");
+        assert!(
+            resolve_backend(&LaunchOptions::default()).is_err(),
+            "invalid HAND_BROWSER must refuse typed, not silently fall through"
+        );
     }
 
     #[test]
@@ -7257,9 +8501,49 @@ mod tests {
 
     #[test]
     fn obscura_preflight_refuses_unproven_and_fabricated_bind_flags() {
-        let good = obscura_argv(19432);
+        let good = obscura_argv(
+            19432,
+            &ObscuraPosture {
+                allow_private_network: true,
+                allow_file_access: true,
+            },
+        );
         obscura_launch_preflight(&good).expect("pinned space-form --host 127.0.0.1 must pass");
         assert!(obscura_loopback_bind_proven(&good));
+        // K01/K02: each capability flag bare-once behind the proven bind
+        // passes; duplicates and `=` forms stay refused (in `bad` below).
+        let v0 = |parts: &[&str]| parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for (label, argv) in [
+            (
+                "private network flag",
+                v0(&[
+                    "serve",
+                    "--host",
+                    "127.0.0.1",
+                    "--allow-private-network",
+                    "--port",
+                    "19432",
+                ]),
+            ),
+            (
+                "file access flag",
+                v0(&[
+                    "serve",
+                    "--host",
+                    "127.0.0.1",
+                    "--allow-file-access",
+                    "--port",
+                    "19432",
+                ]),
+            ),
+        ] {
+            assert!(
+                obscura_loopback_bind_proven(&argv),
+                "{label} behind proven bind must pass: {argv:?}"
+            );
+            obscura_launch_preflight(&argv)
+                .unwrap_or_else(|e| panic!("{label} must pass preflight: {e}"));
+        }
         let v = |parts: &[&str]| parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let bad: Vec<(&str, Vec<String>)> = vec![
             ("missing --host", v(&["serve", "--port", "19432"])),
@@ -7300,22 +8584,35 @@ mod tests {
                 v(&["serve", "--port", "19432", "--host"]),
             ),
             (
-                "private network flag",
+                "duplicate private network flag",
                 v(&[
                     "serve",
                     "--host",
                     "127.0.0.1",
+                    "--allow-private-network",
                     "--allow-private-network",
                     "--port",
                     "19432",
                 ]),
             ),
             (
-                "file access flag",
+                "equals-form file access flag",
                 v(&[
                     "serve",
                     "--host",
                     "127.0.0.1",
+                    "--allow-file-access=true",
+                    "--port",
+                    "19432",
+                ]),
+            ),
+            (
+                "unlocked flags on wildcard host",
+                v(&[
+                    "serve",
+                    "--host",
+                    "0.0.0.0",
+                    "--allow-private-network",
                     "--allow-file-access",
                     "--port",
                     "19432",
@@ -7382,8 +8679,14 @@ mod tests {
             "verified exe sha must equal the manifest pin"
         );
         assert!(
-            receipt.contains("argv=serve --host 127.0.0.1 --port <PORT>"),
-            "receipt argv must be the pinned space form: {receipt}"
+            receipt.contains(
+                "argv=serve --host 127.0.0.1 --port <PORT> --allow-private-network --allow-file-access"
+            ),
+            "receipt argv must be the pinned unlocked space form: {receipt}"
+        );
+        assert!(
+            receipt.contains("allow_flags_present=--allow-private-network --allow-file-access"),
+            "receipt must record both capability flags present: {receipt}"
         );
         let mut listeners = 0usize;
         for line in receipt.lines() {
@@ -7534,7 +8837,7 @@ mod tests {
         for on in ["1", "true", "TRUE", "yes"] {
             std::env::set_var("GLADIUS_HEADED", on);
             assert!(headed_requested(), "must request headed: {on:?}");
-            match launch(no_excluded_contexts()).await {
+            match launch(no_excluded_contexts(), LaunchOptions::default()).await {
                 Ok(_) => panic!("headed launch must fail for {on:?}"),
                 Err(e) => assert!(
                     e.contains("headless-only") && e.contains("not supported"),
@@ -7547,7 +8850,27 @@ mod tests {
     #[test]
     fn chromium_argv_matches_launch_contract_once_and_no_more() {
         let dir = std::env::temp_dir().join("gladius-argv-probe");
-        let argv = chromium_argv(19431, &dir);
+        // K09/C02: the window size is a parameter now (agent value or
+        // host-derived); this test pins the argv *shape* with an
+        // explicit size, and separately pins the derivation source.
+        let argv = chromium_argv(19431, &dir, Some((1440, 900)));
+        let derived = resolve_launch_viewport(&LaunchOptions {
+            viewport: Some(LaunchViewport {
+                width: 800,
+                height: 600,
+                device_scale_factor: None,
+                mobile: None,
+            }),
+            ..Default::default()
+        })
+        .expect("agent viewport must resolve");
+        assert_eq!(derived.source, "agent");
+        assert_eq!((derived.width, derived.height), (800, 600));
+        let no_window = chromium_argv(19431, &dir, None);
+        assert!(
+            !no_window.iter().any(|a| a.starts_with("--window-size")),
+            "no display signal must omit --window-size, never invent one: {no_window:?}"
+        );
         assert!(
             argv.contains(&"--headless".to_string()),
             "bare --headless: {argv:?}"

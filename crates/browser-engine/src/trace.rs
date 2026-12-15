@@ -7,7 +7,7 @@ use base64::Engine as _;
 use mjpeg_avi::avi_mjpeg;
 use serde_json::{json, Value};
 
-use crate::browser::{Browser, NET_CAP};
+use crate::browser::Browser;
 use crate::tools::{check_unknown, ok_text, ToolCode, ToolErr, ToolReason};
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -154,7 +154,7 @@ fn iso_utc(ms: u64) -> String {
 }
 
 async fn har_text(browser: &Browser) -> String {
-    let observed = browser.network_get(None, NET_CAP).await;
+    let observed = browser.network_get(None, browser.net_cap().await).await;
     let entries: Vec<Value> = observed["entries"]
         .as_array()
         .map(|a| {
@@ -211,7 +211,7 @@ async fn har_text(browser: &Browser) -> String {
             "pages": [{"startedDateTime": started, "id": "page_1",
                        "title": "", "pageTimings": {"onContentLoad": -1, "onLoad": -1}}],
             "entries": entries,
-            "comment": "HAR 1.2 wrapper over browser.network_get (CDP Network domain ring, cap 500); no separate capture, no header or body reconstruction."
+            "comment": "HAR 1.2 wrapper over browser.network_get (CDP Network domain ring, live derived cap); no separate capture, no header or body reconstruction."
         }
     })
     .to_string()
@@ -529,6 +529,7 @@ async fn capture_step(browser: &Browser, dir: &Path) -> Result<(String, usize), 
         1.0,
         None,
         None,
+        false,
     )
     .await?;
     let bytes = std::fs::metadata(&path)

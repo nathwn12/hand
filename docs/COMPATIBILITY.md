@@ -206,7 +206,8 @@ does not list the domain. Measured limits on that engine:
   `disposeOnDetach` cannot be honored. hand reports the context as still
   tracked.
 - Visual compare needs the engine started with `--allow-file-access`
-  (which also permits `file://` navigation); hand does not request it.
+  (which also permits `file://` navigation); owned launches pass it by
+  default behind the loopback bind (re-lockable per launch/env).
 - `RootWebArea.name` is absent rather than empty; normalized to `""`, so
   root-keyed selectors do not resolve.
 - Visual baselines are comparable only within one engine; a cross-engine

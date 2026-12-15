@@ -121,6 +121,18 @@ const MODERN_VERSION: &str = "2026-07-28";
 const ALL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-11-25", "2026-07-28"];
 const ELEMENT_CAP: usize = 200;
 const UIA_DEPTH_LIMIT: i64 = 8;
+
+/// Single depth source (C79-C81): every walk entry point (elements,
+/// burst resolve, auto-deepen) clamps through `depth_clamp` against
+/// this one bound, matching the published schema maximum. The default
+/// is a *seed*: walks deepen automatically while the match is missing,
+/// so the seed costs latency only on shallow trees.
+pub const MAX_DEPTH: i64 = 32;
+pub const DEFAULT_DEPTH_SEED: i64 = 8;
+
+pub fn depth_clamp(depth: i64) -> i64 {
+    depth.clamp(1, MAX_DEPTH)
+}
 const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
 
 type StaleMap = HashMap<i64, (String, (i32, i32, i32, i32), u64)>;

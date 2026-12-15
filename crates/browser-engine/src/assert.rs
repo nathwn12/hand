@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::browser::{Browser, NET_CAP};
+use crate::browser::Browser;
 use crate::tools::{
     check_unknown, ok_text, optional_string_arg, typed_marker, ToolCode, ToolErr, ToolReason,
 };
@@ -568,7 +568,7 @@ fn network_entry_matches(expected: &Value, entry: &Value) -> Vec<Value> {
 }
 
 async fn observe_network(browser: &Browser, expected: &Value) -> Result<Value, String> {
-    let ring = browser.network_get(None, NET_CAP).await;
+    let ring = browser.network_get(None, browser.net_cap().await).await;
     let total = ring.get("total").and_then(Value::as_u64).unwrap_or(0);
     let entries = ring
         .get("entries")

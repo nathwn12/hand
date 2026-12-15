@@ -1,10 +1,14 @@
 #!/usr/bin/env sh
 # Mirrors the ci.yml static legs so CI failures surface in-house first.
 # The full serial suite is NOT in the hook (scripts/precheck.ps1 -Full).
-# Bypass once with HAND_SKIP_PREPUSH=1 git push.
+# HAND_SKIP_PREPUSH=1 skips ONLY the static legs below. The prod-ladder
+# rung (node npm/release.mjs --check: default-backend loopback navigation
+# is blocking) has NO bypass: GitHub is prod, and a push must never carry
+# a release artifact that cannot navigate a local preview.
 
+SKIP_STATIC=0
 if [ "${HAND_SKIP_PREPUSH:-}" = "1" ]; then
-  exit 0
+  SKIP_STATIC=1
 fi
 
 repo_root=$(git rev-parse --show-toplevel) || exit 1
@@ -14,9 +18,17 @@ cd "$repo_root" || exit 1
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 
 fail() {
-  printf 'pre-push: %s failed; push blocked (HAND_SKIP_PREPUSH=1 to bypass)\n' "$1"
+  printf 'pre-push: %s failed; push blocked (HAND_SKIP_PREPUSH=1 skips static legs only, never the prod ladder)\n' "$1"
   exit 1
 }
+
+# Prod ladder (forced, fail-closed, no bypass): proving the packed
+# artifact navigates loopback + data: on the default backend.
+node npm/release.mjs --check || fail prod-ladder
+
+if [ "$SKIP_STATIC" = "1" ]; then
+  exit 0
+fi
 
 cargo fmt --all --check || fail fmt
 cargo clippy --workspace --all-targets --locked -- -D warnings || fail clippy

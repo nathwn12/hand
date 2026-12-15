@@ -840,7 +840,9 @@ fn a_cancelled_call_can_still_deliver_its_side_effect() {
 #[test]
 fn a_full_browser_pool_answers_a_typed_busy_tool_result() {
     let _serial = serial();
-    let mut s = Session::spawn();
+    // K14: slots derive from cores by default; pin the fixture size
+    // through the override channel so exactly 4 in flight fills the pool.
+    let mut s = Session::spawn_with_env(&[("HAND_BROWSER_CALLS", "4")]);
     let warm = s.call("browser_evaluate", json!({"expression": "1 + 1"}));
     assert_eq!(structured(&warm)["value"], json!(2));
 
@@ -969,7 +971,8 @@ fn eof_with_a_running_call_exits_cleanly_and_bounded() {
 #[test]
 fn eof_drain_is_globally_bounded_and_reports_abandoned_work() {
     let _serial = serial();
-    let mut s = RawSession::spawn();
+    // K14: pin 4 slots via the override channel (see busy-pool test).
+    let mut s = RawSession::spawn_with_env(&[("HAND_BROWSER_CALLS", "4")]);
     s.initialize();
     s.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": {"name": "browser_evaluate", "arguments": {"expression": "1 + 1"}}}));

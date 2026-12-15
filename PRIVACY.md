@@ -17,8 +17,8 @@ This notice does not cover the host agent, the MCP client, the model provider, n
 | Data | Source | When |
 | --- | --- | --- |
 | Page URL, title, DOM, accessibility tree, computed styles, boxes | Browser tools such as `browser_act` (goto), `browser_observe`, `browser_shot` | On call |
-| Network URL, method, status, MIME, timestamp | CDP network ring, cap 500 entries | On call; headers and bodies are not captured by that ring |
-| Console messages | CDP console ring, cap 200 entries | On call |
+| Network URL, method, status, MIME, timestamp | CDP network ring, RAM-derived byte budget (live cap echoed per reply) | On call; headers and bodies are not captured by that ring |
+| Console messages | CDP console ring, RAM-derived byte budget (live cap echoed per reply) | On call |
 | Cookies and web storage | `browser_act` storage action, `browser_session` context state export | On call |
 | Page or window pixels, clips, diffs, video frames | `browser_shot`, `desktop_shot` (screenshot/diff/record), `browser_shot` (trace) | On call |
 | OCR words, boxes, centre points, and layout classes | `desktop_observe` OCR mode | On call; needs an installed Windows OCR language pack |
@@ -57,7 +57,7 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 ## 6. Retention
 
 - hand keeps no database, account record, or long-term event history.
-- The network ring holds up to 500 entries. The console ring holds up to 200 entries. Both live for the engine session.
+- The network and console rings hold entries against a RAM-derived byte budget (the count cap derives from measured entry sizes and is echoed in every ring reply). Both live for the engine session.
 - The browser temporary profile is removed at close. The Chrome cache persists until the user deletes it.
 - Artifacts persist in caller directories until the caller deletes them.
 - There is no automatic trace retention schedule. A process crash does not guarantee cleanup of every artifact.

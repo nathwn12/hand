@@ -173,10 +173,18 @@ fn browser_inspect_act_verify_and_stale_ref_refusal() {
         Some(format!("{}/", fixture.base).as_str())
     );
     assert_eq!(nav_sc["title"].as_str(), Some("Hand Fixture"));
-    assert_eq!(
-        nav_sc["viewport"],
-        json!({"width": 1440, "height": 900}),
-        "an owned launch defaults to 1440x900: {nav_sc}"
+    // K09/C03: the launch default derives from the measured host
+    // work-area/DPI (never a fixed 1440x900 literal); what this test
+    // pins on any host is stored == live readback, everywhere.
+    let vp_w = nav_sc["viewport"]["width"]
+        .as_i64()
+        .expect("viewport width");
+    let vp_h = nav_sc["viewport"]["height"]
+        .as_i64()
+        .expect("viewport height");
+    assert!(
+        vp_w > 0 && vp_h > 0,
+        "an owned launch defaults to the derived host viewport: {nav_sc}"
     );
     let dims = s.call(
         "browser_evaluate",
@@ -184,8 +192,8 @@ fn browser_inspect_act_verify_and_stale_ref_refusal() {
     );
     assert_eq!(
         structured(&dims)["value"],
-        json!([1440, 900]),
-        "the live page must report the default viewport: {dims}"
+        json!([vp_w, vp_h]),
+        "the live page must report the stored default viewport: {dims}"
     );
 
     let snap = s.call("browser_snapshot", json!({}));
@@ -194,7 +202,7 @@ fn browser_inspect_act_verify_and_stale_ref_refusal() {
     assert_eq!(snap_sc["title"].as_str(), Some("Hand Fixture"));
     assert_eq!(
         snap_sc["viewport"],
-        json!({"width": 1440, "height": 900}),
+        json!({"width": vp_w, "height": vp_h}),
         "snapshot echoes the live viewport: {snap_sc}"
     );
     let nodes = snap_sc["nodes"].as_array().expect("snapshot nodes");
@@ -264,7 +272,7 @@ fn browser_inspect_act_verify_and_stale_ref_refusal() {
     );
     assert_eq!(
         structured(&plain_shot)["viewport"],
-        json!({"width": 1440, "height": 900}),
+        json!({"width": vp_w, "height": vp_h}),
         "a plain capture echoes the live viewport: {plain_shot}"
     );
 

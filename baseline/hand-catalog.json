@@ -11,8 +11,8 @@
   "live": {
     "capture": {
       "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
-      "executableSha256": "sha256:2a6676f4d3098def947ef63f0762b5484686c746465408c476696966b6c52fb0",
-      "reportedVersion": "hand 0.8.0 (7f02f20bdc3a4e7d6e85e99e704aece43fa49516-dirty; release)"
+      "executableSha256": "sha256:505817a67c0f619052ebaaa6bd29815d71e02cd973cfe0964f7e63231170e5b4",
+      "reportedVersion": "hand 0.9.1 (2902da6e65f1f80bc3c13e74df56c9590dbbf4f9-dirty; release)"
     },
     "extra": [],
     "names": [
@@ -195,7 +195,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Use instead of Playwright/Puppeteer: AX observe (pseudo-eye). Compact lines e<N> role \"name\" with value=/disabled flags; header carries page url/title/gen/visited/shown and channel=cdp-ax. mode=ax (default; legacy|text are the snapshot modes)|targets|layout|network|console|fetch|audit|metrics|assert|assert_layout, or checks= without mode for assert_layout verdicts. format=lines (default)|json keeps the legacy prose. Refs bind backendDOMNodeId + snapshot gen and die on navigation (typed stale); act accepts bare eN or @eN, or fresh role=/name=/label=/text= selectors. Steering law: a Chromium-family desktop window's page content is read here, never through the UIA tree, whose web nodes are mostly unnamed generics. Shots are evidence in browser_shot, never eyes here.",
+      "description": "Use instead of Playwright/Puppeteer: AX observe (pseudo-eye). Compact lines e<N> role \"name\" with value=/disabled flags; header carries page url/title/gen/visited/shown and channel=cdp-ax. mode=ax (default; legacy|text are the snapshot modes)|find|targets|layout|network|console|fetch|audit|metrics|assert|assert_layout, or checks= without mode for assert_layout verdicts. mode=find returns only AX lines matching exactly one of text= (substring) or regex= (/pat/flags or bare subset pattern), capped by maxResults. mode=network takes filter= (substring), regex= (JS RegExp), static=false (exclude script/stylesheet/image/font/media/manifest entries), limit= and action=detail with index=/part= (entries carry 1-based index); mode=console takes level=error|warning|info|debug. format=lines (default)|json keeps the legacy prose. Refs bind backendDOMNodeId + snapshot gen and die on navigation (typed stale); act accepts bare eN or @eN, or fresh role=/name=/label=/text= selectors. Steering law: a Chromium-family desktop window's page content is read here, never through the UIA tree, whose web nodes are mostly unnamed generics. Shots are evidence in browser_shot, never eyes here.",
       "domain": "browser",
       "inputSchema": {
         "additionalProperties": false,
@@ -207,6 +207,7 @@
               "get",
               "drain",
               "clear",
+              "detail",
               "route",
               "mock",
               "abort",
@@ -259,6 +260,9 @@
           "includeOverlaps": {
             "type": "boolean"
           },
+          "index": {
+            "type": "integer"
+          },
           "kind": {
             "enum": [
               "dom",
@@ -269,7 +273,19 @@
             ],
             "type": "string"
           },
+          "level": {
+            "enum": [
+              "error",
+              "warning",
+              "info",
+              "debug"
+            ],
+            "type": "string"
+          },
           "limit": {
+            "type": "integer"
+          },
+          "maxResults": {
             "type": "integer"
           },
           "mode": {
@@ -277,6 +293,7 @@
               "ax",
               "legacy",
               "text",
+              "find",
               "targets",
               "layout",
               "network",
@@ -295,6 +312,15 @@
           "page": {
             "type": "string"
           },
+          "part": {
+            "enum": [
+              "request-headers",
+              "request-body",
+              "response-headers",
+              "response-body"
+            ],
+            "type": "string"
+          },
           "pollMs": {
             "type": "integer"
           },
@@ -310,6 +336,9 @@
                 "type": "array"
               }
             ]
+          },
+          "regex": {
+            "type": "string"
           },
           "screenshotOnFail": {
             "type": "boolean"
@@ -333,7 +362,13 @@
           "snapshotId": {
             "type": "string"
           },
+          "static": {
+            "type": "boolean"
+          },
           "target": {},
+          "text": {
+            "type": "string"
+          },
           "timeoutMs": {
             "type": "integer"
           },
@@ -352,7 +387,7 @@
       "legacyName": "observe",
       "name": "browser_observe",
       "schemaHash": {
-        "input": "sha256:9b88fe92f45a17b4992c4d6fdcd39bc46a060f5c4d90bcee2ac756f68da0abfb",
+        "input": "sha256:9fffd1e5b856265acb6b5adb4e660d169855757ca41e04610099225aa33d15bb",
         "output": null
       },
       "source": "hand"
@@ -364,7 +399,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer: page actions. action=goto|click|type|eval|hover|select|key|upload|drag|wheel|form|download|cdp|clipboard|storage|dialog|navigate|run; steps[] alone also runs a batch. Legacy sub-actions ride subAction (dialog get|policy, navigate back|forward|reload, storage get|set|clear|save|load, clipboard read|write). Target grammar unchanged: CSS first|@eN or bare eN exact|unique AX role=/name=/label=/text=; every reply reports what it resolved, and zero or many matches is a typed error, never first-match. Batches: steps[] 1..64, continueOnError stops on failure, timeoutMs per step, result_mode=full|summary (summary drops result, keeps hash+verdict), out absolute spills full JSON. Form: fields[] type|select|check|click, failures recorded and the batch continues, optional submit; pass only if all succeed. Downloads: absolute dir, timeoutMs bound, maxBytes cap, no partial on cancel, returns path+bytes+SHA-256. Clipboard write replaces the page clipboard and needs allow_clipboard:true or a typed refusal; storage load checks origin unless force. CDP: raw protocol method+params, errors typed.",
+      "description": "Use instead of Playwright/Puppeteer: page actions. action=goto|click|type|eval|hover|select|key|upload|drag|drop|wheel|form|download|cdp|clipboard|storage|dialog|navigate|emulate_media|run; steps[] alone also runs a batch. Drop: target=/element= plus data={mime:text} and/or paths[] files, delivered as CDP dragEnter/dragOver/drop. Upload with no element answers a pending file chooser (an explicit empty paths[] cancels). Click modifiers=[Alt|Control|ControlOrMeta|Meta|Shift] ride the press; type slowly=true sends per-character key events. emulate_media takes colorScheme|reducedMotion|forcedColors|contrast|media (omitted unchanged, null clears; reply carries readback+matched). Legacy sub-actions ride subAction (dialog get|policy|resolve with policy hold= to hold dialogs unanswered for resolve, navigate back|forward|reload, storage get|set|clear|save|load, clipboard read|write). Target grammar unchanged: CSS first|@eN or bare eN exact|unique AX role=/name=/label=/text=; every reply reports what it resolved, and zero or many matches is a typed error, never first-match. Batches: steps[] 1..64, continueOnError stops on failure, timeoutMs per step, result_mode=full|summary (summary drops result, keeps hash+verdict), out absolute spills full JSON. Form: fields[] type|textbox|select|combobox(by visible text)|check|checkbox|radio|slider(numeric value)|click, failures recorded and the batch continues, optional submit; pass only if all succeed. Downloads: absolute dir, timeoutMs bound, maxBytes cap, no partial on cancel, returns path+bytes+SHA-256. Clipboard write replaces the page clipboard and needs allow_clipboard:true or a typed refusal; storage load checks origin unless force. CDP: raw protocol method+params, errors typed.",
       "domain": "browser",
       "inputSchema": {
         "additionalProperties": false,
@@ -386,6 +421,7 @@
               "key",
               "upload",
               "drag",
+              "drop",
               "wheel",
               "form",
               "download",
@@ -394,6 +430,7 @@
               "storage",
               "dialog",
               "navigate",
+              "emulate_media",
               "run"
             ],
             "type": "string"
@@ -417,6 +454,13 @@
             "minimum": 1,
             "type": "integer"
           },
+          "colorScheme": {
+            "enum": [
+              "light",
+              "dark",
+              null
+            ]
+          },
           "confirm": {
             "type": "boolean"
           },
@@ -426,11 +470,21 @@
           "continueOnError": {
             "type": "boolean"
           },
+          "contrast": {
+            "enum": [
+              "more",
+              "no-preference",
+              null
+            ]
+          },
           "cookies": {
             "items": {
               "type": "object"
             },
             "type": "array"
+          },
+          "data": {
+            "type": "object"
           },
           "dataTransfer": {
             "type": "object"
@@ -444,6 +498,9 @@
           "dir": {
             "type": "string"
           },
+          "drop": {
+            "type": "boolean"
+          },
           "element": {
             "type": "string"
           },
@@ -456,8 +513,13 @@
                 "action": {
                   "enum": [
                     "type",
+                    "textbox",
                     "select",
+                    "combobox",
                     "check",
+                    "checkbox",
+                    "radio",
+                    "slider",
                     "click"
                   ],
                   "type": "string"
@@ -482,6 +544,13 @@
           "force": {
             "type": "boolean"
           },
+          "forcedColors": {
+            "enum": [
+              "active",
+              "none",
+              null
+            ]
+          },
           "frame": {
             "type": "string"
           },
@@ -502,6 +571,9 @@
               "y"
             ]
           },
+          "hold": {
+            "type": "boolean"
+          },
           "hoverFirst": {
             "type": "boolean"
           },
@@ -517,11 +589,31 @@
           "maxBytes": {
             "type": "integer"
           },
+          "media": {
+            "enum": [
+              "screen",
+              "print",
+              null
+            ]
+          },
           "method": {
             "type": "string"
           },
           "mime_type": {
             "type": "string"
+          },
+          "modifiers": {
+            "items": {
+              "enum": [
+                "Alt",
+                "Control",
+                "ControlOrMeta",
+                "Meta",
+                "Shift"
+              ],
+              "type": "string"
+            },
+            "type": "array"
           },
           "out": {
             "type": "string"
@@ -550,6 +642,13 @@
           "redact": {
             "type": "boolean"
           },
+          "reducedMotion": {
+            "enum": [
+              "reduce",
+              "no-preference",
+              null
+            ]
+          },
           "result_mode": {
             "enum": [
               "full",
@@ -565,6 +664,9 @@
           },
           "session": {
             "type": "string"
+          },
+          "slowly": {
+            "type": "boolean"
           },
           "steps": {
             "items": {
@@ -667,7 +769,7 @@
       "legacyName": "act",
       "name": "browser_act",
       "schemaHash": {
-        "input": "sha256:a4e1a2575becd636cd5a5677445caedd48395ecc2b13de7106a98b8c9c200d78",
+        "input": "sha256:1ca9f24f24a1978c18480f799b6313a2179b2033ec4aba052b0f55f099e34f5b",
         "output": null
       },
       "source": "hand"
@@ -679,7 +781,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Use instead of Playwright/Puppeteer: waiting. At most 15s for selector/text, a JS expression polling truthy, an ms delay, or networkIdle with an idleMs quiet window; match or typed timeout. Empty arguments are refused.",
+      "description": "Use instead of Playwright/Puppeteer: waiting. At most 30s for selector/text/textGone (text+textGone resolves on the first event), a JS expression polling truthy, an ms delay (or time in seconds), or networkIdle with an idleMs quiet window; match or typed timeout. Empty arguments are refused.",
       "domain": "browser",
       "inputSchema": {
         "additionalProperties": false,
@@ -702,6 +804,12 @@
           },
           "text": {
             "type": "string"
+          },
+          "textGone": {
+            "type": "string"
+          },
+          "time": {
+            "type": "number"
           }
         },
         "type": "object"
@@ -709,7 +817,7 @@
       "legacyName": "wait",
       "name": "browser_wait",
       "schemaHash": {
-        "input": "sha256:6855bbc24ed324cc7b164f6330d2516a1203587deefcd9c7e674907a426370b4",
+        "input": "sha256:f70694fe11293cc021146286e0f3e1fb173044c9448701b5bbacfa938c181d6f",
         "output": null
       },
       "source": "hand"
@@ -721,7 +829,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Evidence capture only. Never use returned pixels to locate a click target; observe by ref, act by ref. mode=screenshot (default)|baseline|trace. Screenshot: PNG; element=/clip= scope, fullPage+clip refused together, path/out absolute and not both, purpose=view|proof, max_px 1..8192 clamps (view default 1024), deterministic freeze/restore, returns bytes+stability+checksum+sha256 when path/out. Baseline: action required (save|compare|list|delete), element= or clip={x,y,width,height} for save/compare only, refused with fullPage and with frame= for clips, deterministic under GLADIUS_VISUAL_DIR. Trace: har|screenshots|video evidence bundle to an absolute dir; start refuses existing files; redact[] is literal-only.",
+      "description": "Evidence capture only. Never use returned pixels to locate a click target; observe by ref, act by ref. mode=screenshot (default)|baseline|trace. Screenshot: PNG; element=/clip= scope, fullPage+clip refused together, path/out absolute and not both, purpose=view|proof, max_px 1..8192 clamps (view default 1024), deterministic freeze/restore, omitBackground=true transparent png/webp (refused with jpeg), returns bytes+stability+checksum+sha256 when path/out. Baseline: action required (save|compare|list|delete), element= or clip={x,y,width,height} for save/compare only, refused with fullPage and with frame= for clips, deterministic under GLADIUS_VISUAL_DIR. Trace: har|screenshots|video evidence bundle to an absolute dir; start refuses existing files; redact[] is literal-only.",
       "domain": "browser",
       "inputSchema": {
         "additionalProperties": false,
@@ -853,6 +961,9 @@
           "name": {
             "type": "string"
           },
+          "omitBackground": {
+            "type": "boolean"
+          },
           "out": {
             "type": "string"
           },
@@ -917,7 +1028,7 @@
       "legacyName": "shot",
       "name": "browser_shot",
       "schemaHash": {
-        "input": "sha256:f2fe4e46586217176b9aee815fa005340f159c9f2e30d3617ccf134e705ee8b5",
+        "input": "sha256:4767ad0d83388531a7b1a04a12040402064d1acdb9a2863f3d2610d807bfebf0",
         "output": null
       },
       "source": "hand"
@@ -949,8 +1060,22 @@
           "clock": {
             "type": "string"
           },
+          "colorScheme": {
+            "enum": [
+              "light",
+              "dark",
+              null
+            ]
+          },
           "confirm": {
             "type": "boolean"
+          },
+          "contrast": {
+            "enum": [
+              "more",
+              "no-preference",
+              null
+            ]
           },
           "cookies": {
             "items": {
@@ -1016,6 +1141,13 @@
           "expression": {
             "type": "string"
           },
+          "forcedColors": {
+            "enum": [
+              "active",
+              "none",
+              null
+            ]
+          },
           "grant": {
             "items": {
               "type": "string"
@@ -1033,6 +1165,13 @@
           },
           "locale": {
             "type": "string"
+          },
+          "media": {
+            "enum": [
+              "screen",
+              "print",
+              null
+            ]
           },
           "mobile": {
             "type": "boolean"
@@ -1058,6 +1197,13 @@
           },
           "prompt": {
             "type": "boolean"
+          },
+          "reducedMotion": {
+            "enum": [
+              "reduce",
+              "no-preference",
+              null
+            ]
           },
           "reset": {
             "type": "boolean"
@@ -1101,7 +1247,7 @@
       "legacyName": "session",
       "name": "browser_session",
       "schemaHash": {
-        "input": "sha256:ed4a55eec5479c2f648894613caf29793d8407b93c1da1c7474142aa9f539d5f",
+        "input": "sha256:ab3d9e377892fcc7c735f883c037966168cadb15aae8dc155c5aede484f9f0f6",
         "output": null
       },
       "source": "hand"
@@ -1343,7 +1489,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Invoke-first action ladder, in order: UIA pattern Invoke/Selection/Toggle/ExpandCollapse/Scroll/Value -> posted window message -> coordinate-click upgrade via ElementFromPoint + pattern under the locked target -> WM_ACTIVATE/WM_SETFOCUS rung -> SetForegroundWindow (allow_foreground only) -> SendInput (allow_cursor only). Rungs are consent gates, never miss-retry escalation. Every click echoes point and coordSpace. Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window. Element mutations need expect_fp on owner's desktop;hidden (private) desktop:missing expect_fp permitted(fresh resolve);supplied mismatching fp refuses stale_ref. path:/auto_id:/ref:/key:/role:<Role>[;<selector|bare>] (case-insens.,pre-ambiguity) refuse if chosen fp repeats in fresh walk(name:+index disambiguates). set_value and type on element write only through ValuePattern or RangeValuePattern SetValue with AutoSetFocus disabled;require IsEnabled=true and IsReadOnly=false confirmed(unreadable refuses),read back+verified,never echo written/read values(lengths only),refuse typed(background_unavailable,stale_ref,focus_moved,write_may_land_late) naming pattern state. file_copy/file_move use IFileOperation (CopyItem/MoveItem then PerformOperations): from=one fully-qualified source file,to=one fully-qualified target FILE in existing parent folder,never a folder;target must not exist or destination_exists;allow_undo:true on copy/move only opts into FOF_ALLOWUNDO. file_rename stays in source directory,target file must not exist;no allow_undo(allow_undo:true refuses typed). No delete verb exists. paste sets clipboard(allow_clipboard+text) then Ctrl+V,else Ctrl+V current clipboard;hover posts WM_MOUSEMOVE(x/y|element);click count>=2 second click=WM_LBUTTONDBLCLK;element click button!=left|count>1 posts,never Invoke,receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in,else verbs refused typed(point_not_target). Per-action results.",
+      "description": "Invoke-first action ladder, in order: UIA pattern Invoke/Selection/Toggle/ExpandCollapse/Scroll/Value -> posted window message -> coordinate-click upgrade via ElementFromPoint + pattern under the locked target -> SetForegroundWindow (allow_foreground only) -> SendInput (allow_cursor only). There is no activation rung: no step focuses or activates the window implicitly. Rungs are consent gates, never miss-retry escalation. Every click echoes point and coordSpace. Use instead of PowerShell/UIA: desktop action batch.\nOrdered actions[] on one locked window. Element mutations need expect_fp on owner's desktop;hidden (private) desktop:missing expect_fp permitted(fresh resolve);supplied mismatching fp refuses stale_ref. path:/auto_id:/ref:/key:/role:<Role>[;<selector|bare>] (case-insens.,pre-ambiguity) refuse if chosen fp repeats in fresh walk(name:+index disambiguates). set_value and type on element write only through ValuePattern or RangeValuePattern SetValue with AutoSetFocus disabled;require IsEnabled=true and IsReadOnly=false confirmed(unreadable refuses),read back+verified,never echo written/read values(lengths only),refuse typed(background_unavailable,stale_ref,focus_moved,write_may_land_late) naming pattern state. file_copy/file_move use IFileOperation (CopyItem/MoveItem then PerformOperations): from=one fully-qualified source file,to=one fully-qualified target FILE in existing parent folder,never a folder;target must not exist or destination_exists;allow_undo:true on copy/move only opts into FOF_ALLOWUNDO. file_rename stays in source directory,target file must not exist;no allow_undo(allow_undo:true refuses typed). No delete verb exists. paste sets clipboard(allow_clipboard+text) then Ctrl+V,else Ctrl+V current clipboard;hover posts WM_MOUSEMOVE(x/y|element);click count>=2 second click=WM_LBUTTONDBLCLK;element click button!=left|count>1 posts,never Invoke,receipt click_path=pattern|posted. allow_foreground/cursor/global clipboard opt in,else verbs refused typed(point_not_target). Per-action results.",
       "domain": "desktop",
       "inputSchema": {
         "additionalProperties": false,
@@ -2185,6 +2331,16 @@
           "grid": {
             "type": "boolean"
           },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "mask": {
             "items": {
               "items": {
@@ -2266,6 +2422,16 @@
           "threshold": {
             "type": "integer"
           },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "window": {
             "type": [
               "string",
@@ -2278,7 +2444,7 @@
       "legacyName": "shot",
       "name": "desktop_shot",
       "schemaHash": {
-        "input": "sha256:56a3bf88f3c679fa5526111cef583306318cec27ba3dae2e3d270b21cc03ee2b",
+        "input": "sha256:8dde4515791e09edad7d4186c35eead6e7ea5e1cc09577627966acddfb24ee4a",
         "output": null
       },
       "source": "hand"

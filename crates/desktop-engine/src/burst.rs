@@ -2156,7 +2156,7 @@ fn resolve_model_entry(
             next_offset: None,
         }
     }
-    let mut depth = prefer_depth.clamp(1, 20);
+    let mut depth = crate::depth_clamp(prefer_depth);
     loop {
         let whole = crate::shot::cached_model(hwnd as HWND, depth);
         let model = model_of(&whole);
@@ -2164,13 +2164,13 @@ fn resolve_model_entry(
         if out.0.is_some() || out.2.is_some() {
             return (model, out);
         }
-        if depth >= 20 {
-            let fresh = crate::shot::refresh_model(hwnd as HWND, 20);
+        if depth >= crate::MAX_DEPTH {
+            let fresh = crate::shot::refresh_model(hwnd as HWND, crate::MAX_DEPTH);
             let fmodel = model_of(&fresh);
             let fout = match_element(&fmodel.entries, spec, index);
             return (fmodel, fout);
         }
-        depth = (depth * 2).min(20);
+        depth = (depth * 2).min(crate::MAX_DEPTH);
     }
 }
 
@@ -4298,9 +4298,9 @@ pub fn do_burst(args: &DoArgs) -> String {
     let appear_baseline: Vec<i64> = crate::enum_windows().iter().map(|h| *h as i64).collect();
     let budget = burst_budget();
     let resolve_depth: i64 = if args.max_depth > 0 {
-        args.max_depth.clamp(1, 20)
+        crate::depth_clamp(args.max_depth)
     } else {
-        8
+        crate::DEFAULT_DEPTH_SEED
     };
     let focus_before = fg_now();
     let cursor_before = cursor_now();

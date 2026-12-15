@@ -373,6 +373,7 @@ pub struct Options {
     pub format: Format,
     pub quality: Option<u8>,
     pub scale: f64,
+    pub omit_background: bool,
 }
 
 impl Default for Options {
@@ -386,6 +387,7 @@ impl Default for Options {
             format: Format::Png,
             quality: None,
             scale: 1.0,
+            omit_background: false,
         }
     }
 }
@@ -564,6 +566,9 @@ fn shot_params(opts: &Options) -> Value {
         p.insert("captureBeyondViewport".to_string(), json!(true));
     }
     p.insert("fromSurface".to_string(), json!(true));
+    if opts.omit_background {
+        p.insert("omitBackground".to_string(), json!(true));
+    }
     if opts.format.takes_quality() {
         if let Some(q) = opts.quality {
             p.insert("quality".to_string(), json!(q));

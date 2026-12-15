@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::thread::{sleep, JoinHandle};
 use std::time::Duration;
 
-use browser_engine::{call, Browser};
+use browser_engine::{call, Browser, LaunchOptions, LaunchViewport};
 use serde_json::{json, Value};
 
 const INDEX: &str = r##"<!doctype html><html><head><meta charset="utf-8"><title>Scrolled element fixture</title><style>
@@ -124,6 +124,22 @@ async fn scrolled_element_visual_save_change_compare_update_compare() {
     std::fs::create_dir_all(&visual_dir).expect("visual dir");
     std::env::set_var("GLADIUS_VISUAL_DIR", &visual_dir);
     let browser = Browser::new();
+    // Pin a viewport shorter than the 1420px fixture: the derived host
+    // viewport (K09) can exceed it and leave nothing to scroll.
+    browser
+        .launch_now_with(LaunchOptions {
+            backend: None,
+            allow_private_network: None,
+            allow_file_access: None,
+            viewport: Some(LaunchViewport {
+                width: 800,
+                height: 600,
+                device_scale_factor: Some(1.0),
+                mobile: Some(false),
+            }),
+        })
+        .await
+        .expect("explicit-viewport launch");
     let resp = call(
         "navigate",
         &json!({"url": format!("{}/", fixture.base)}),

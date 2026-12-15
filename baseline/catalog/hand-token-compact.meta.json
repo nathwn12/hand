@@ -1,270 +1,96 @@
 {
   "args": [],
-  "capturedAtLocal": "Fri Dec 11 2026 18:36:11 GMT+0800 (Philippine Standard Time)",
-  "capturedAtUtc": "2026-12-11T10:36:11.643Z",
+  "capturedAtLocal": "Tue Dec 15 2026 23:21:07 GMT+0800 (Philippine Standard Time)",
+  "capturedAtUtc": "2026-12-15T15:21:07.972Z",
   "catalog": {
-    "canonicalHash": "sha256:84ddb30aaad50d9e4d5f2840a691c093c67a318a4f00519fe77d5bac74b26bf0",
+    "canonicalHash": "sha256:0b3c1463d5d2d8e9d9adf083009cea4b1d49189d23c9cd1cabb65020b9e0d3aa",
     "duplicateNames": [],
     "legacyVsModernResultDiff": [
       "cacheScope",
       "resultType",
+      "tools",
       "ttlMs"
     ],
     "schemaHashes": {
-      "browser_assert": {
-        "input": "sha256:e36d522b12e70d378419ae53b0ffe030ccc4917ce18edfeeec8ce3c469428132",
+      "browser_act": {
+        "input": "sha256:1ca9f24f24a1978c18480f799b6313a2179b2033ec4aba052b0f55f099e34f5b",
         "output": null
       },
-      "browser_assert_layout": {
-        "input": "sha256:8a624f9e6e7677e6a71b4d49c2a40b793fbe586f463a1b902a15bfc9656ce5b1",
+      "browser_observe": {
+        "input": "sha256:9fffd1e5b856265acb6b5adb4e660d169855757ca41e04610099225aa33d15bb",
         "output": null
       },
-      "browser_audit": {
-        "input": "sha256:1840fa434ba905d511e161e0bfabec1f2919589b03430935fc02c57a267b576f",
+      "browser_session": {
+        "input": "sha256:ab3d9e377892fcc7c735f883c037966168cadb15aae8dc155c5aede484f9f0f6",
         "output": null
       },
-      "browser_cdp": {
-        "input": "sha256:684ee6ba929e8466ff216639aee2452325640f6270151313462603f2e8219027",
+      "browser_shot": {
+        "input": "sha256:4767ad0d83388531a7b1a04a12040402064d1acdb9a2863f3d2610d807bfebf0",
         "output": null
       },
-      "browser_click": {
-        "input": "sha256:58b28c977d65a1c743f7282984e8f8455e652ee1abfe6ee5972b33bfb43bfde2",
+      "browser_wait": {
+        "input": "sha256:f70694fe11293cc021146286e0f3e1fb173044c9448701b5bbacfa938c181d6f",
         "output": null
       },
-      "browser_clipboard": {
-        "input": "sha256:cfb854009e6f96cf47eff8f944e04089b580806c2574333af614ab50ad6c9483",
+      "desktop_act": {
+        "input": "sha256:48e8a3a2c8fa38e7a49144e49ad2070842b9aaf106a239c0bc96fcf6f4f95d15",
         "output": null
       },
-      "browser_close": {
+      "desktop_observe": {
+        "input": "sha256:27fdf5b100de6929923adbdfe20289b292e3a786cf4fc07cc54e0884e222d61e",
+        "output": null
+      },
+      "desktop_session": {
+        "input": "sha256:5b5dc653d30a0f3fe0b6d662ca4f98f331ae88f743ca870015f513f75257f28e",
+        "output": null
+      },
+      "desktop_shot": {
+        "input": "sha256:8dde4515791e09edad7d4186c35eead6e7ea5e1cc09577627966acddfb24ee4a",
+        "output": null
+      },
+      "desktop_wait": {
+        "input": "sha256:4bea14f7808797e91da4888a7d2f230846fbdf5bea20b9c6d86067e9367c4a43",
+        "output": null
+      },
+      "hand_status": {
         "input": "sha256:99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
-        "output": null
-      },
-      "browser_console": {
-        "input": "sha256:d448698bc4a13faa83a2ca8d44ed1232f31c3ef9afc5ca3005846321717354e8",
-        "output": null
-      },
-      "browser_context": {
-        "input": "sha256:d2179d9992551020d017a6fa8c31fcd8e11fbd1c24ec8c56e902d74fb71c66b9",
-        "output": null
-      },
-      "browser_dialog": {
-        "input": "sha256:7ca8820915023b5ee827d700d5c942d859a4a7ebf2093f2252f27e1dffe202b8",
-        "output": null
-      },
-      "browser_download": {
-        "input": "sha256:b2b257b8af890256b918bc29fa8dda0286035723e936cbf8492ea5ab98f6ac42",
-        "output": null
-      },
-      "browser_drag": {
-        "input": "sha256:1a8ef695b12d79bfe4ed47368cef3d7efcaa8e401e7a864df28b9e78f899d90e",
-        "output": null
-      },
-      "browser_evaluate": {
-        "input": "sha256:a2ee4a7c29931db191701d2bd741628bfa020d0110f6761bb04e5afcd6195d4b",
-        "output": null
-      },
-      "browser_fetch_text": {
-        "input": "sha256:70a0ee4ad267a54f0f15e23c0f816a1f1920eacbeb10283a06dca6c593c3ca2d",
-        "output": null
-      },
-      "browser_form": {
-        "input": "sha256:2d0db9c9240b87dd7820155697c479ac9f94d6364886e8be42746d1d1315b5bf",
-        "output": null
-      },
-      "browser_history": {
-        "input": "sha256:25a7b81ea433fe28a84fd797151f656c2c559ce52abaef0ad5171aca3c6c0585",
-        "output": null
-      },
-      "browser_hover": {
-        "input": "sha256:7615af09f99abcaab4080812f2fa6850a76351ba2b0419ffdee820132d06e516",
-        "output": null
-      },
-      "browser_key": {
-        "input": "sha256:673957d8495ab1abc9fe59e5c14179fdb14e45af68f636ff52db653221562195",
-        "output": null
-      },
-      "browser_layout": {
-        "input": "sha256:633e46c86099c8ccd19ce4263f9ac71780aec969c6b32d13b87235c23a6b95e1",
-        "output": null
-      },
-      "browser_metrics": {
-        "input": "sha256:9fca3cdafbf7f4f1d08af7f621952a9a120c162c8cee6f39fabc802a6c0305af",
-        "output": null
-      },
-      "browser_navigate": {
-        "input": "sha256:ac03174c20bf54e89e4f6bc8179f6ff9361ec8d90a8c7f10a6d020093c35e9fd",
-        "output": null
-      },
-      "browser_network": {
-        "input": "sha256:f3baaabe02a27753e6204eca8107ba11188e4d2970e2bd315f3bc5dd0484d045",
-        "output": null
-      },
-      "browser_run": {
-        "input": "sha256:99398d345b9d22d9451b8210839fb9e8c1a11db026cae302c840d4896bde3e65",
-        "output": null
-      },
-      "browser_screenshot": {
-        "input": "sha256:86149a040b0e8bd34534c1afe4f3f489e8780aa238eeef2a8fd09efa0f17cd80",
-        "output": null
-      },
-      "browser_select": {
-        "input": "sha256:744ce0251f7357210e8f3c236b9af3ee83a6cd15266611614defc627ee0c3e46",
-        "output": null
-      },
-      "browser_snapshot": {
-        "input": "sha256:2843a6d110c96889de8c104b6aebb93a7da0db484347f357bf74a189bb4322a8",
-        "output": null
-      },
-      "browser_storage": {
-        "input": "sha256:e5df4f8659239d31a94ef511424753a7a29e5f770bbc5f3e2c4c169069b49e28",
-        "output": null
-      },
-      "browser_tabs": {
-        "input": "sha256:f43e977e03b8b4e7852c462d90749bd962deaf5cad1f9bf377390122791b8b86",
-        "output": null
-      },
-      "browser_targets": {
-        "input": "sha256:025a1aeb98b86530a9430a66aa5c30e2ace0fc4b3b4fe209888faf9f163c5dd6",
-        "output": null
-      },
-      "browser_trace": {
-        "input": "sha256:b3c6880dac9a5bc33e603af3a289f045c0f42a01956fc65058a744e01adc0799",
-        "output": null
-      },
-      "browser_type": {
-        "input": "sha256:6b43a90fff3f8cec664bcfb64cc3a38a58ba0c5a49bf37c7cea1ac29aa2e685c",
-        "output": null
-      },
-      "browser_upload": {
-        "input": "sha256:cf3a844c051b72006ab8b9aa7828def988fe8a34f14017cb570ff46e331650be",
-        "output": null
-      },
-      "browser_viewport": {
-        "input": "sha256:0a19728ee04529ae21172b87875e8cddd97dd345945300332ac84223c4e7e7c7",
-        "output": null
-      },
-      "browser_visual": {
-        "input": "sha256:223f7efe5523a99385332e79de5366dbfea5d3f2b33ede7ea5348d549204c41c",
-        "output": null
-      },
-      "browser_wait_for": {
-        "input": "sha256:6855bbc24ed324cc7b164f6330d2516a1203587deefcd9c7e674907a426370b4",
-        "output": null
-      },
-      "browser_wheel": {
-        "input": "sha256:72d6ba5f5e5d0482109c65a20abce7d845d09a66a22509c7c21a49a1928a318a",
-        "output": null
-      },
-      "desktop_assert_layout": {
-        "input": "sha256:c4c6e20a6a828d5b34a5c0c19a977673b079b2f3fa1654946cb02a5e31bfea7d",
-        "output": null
-      },
-      "desktop_cursor": {
-        "input": "sha256:99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
-        "output": null
-      },
-      "desktop_diff": {
-        "input": "sha256:3e5a1fa70442f1bfd2cee5c11cfd01ea383a173ee3c4301658ac85621fc5b389",
-        "output": null
-      },
-      "desktop_do": {
-        "input": "sha256:8ebb8663b033be60b9dc62d39aefcc86fc6b3afee899a4216177c9bf23a68bad",
-        "output": null
-      },
-      "desktop_elements": {
-        "input": "sha256:b5a5853b4a5b3fb69ad376a4a5d5e92d0b6a59080470f2cd42e5c60f63f27c94",
-        "output": null
-      },
-      "desktop_list_windows": {
-        "input": "sha256:4146fd723486b86a4b65911a07aa495b180a7c3be23b45f5505883fe560bf878",
-        "output": null
-      },
-      "desktop_record": {
-        "input": "sha256:9b440488bb3fa3aef9a2a33737dc90d774c7616cde18c71a3b473dc2bed664dc",
-        "output": null
-      },
-      "desktop_screenshot": {
-        "input": "sha256:0e70470bacf85b4ae9a57ab4b36ce2148ea7713006d953320295d1ea70b47308",
-        "output": null
-      },
-      "desktop_text": {
-        "input": "sha256:bcdd3eded455bc3035574b4413fc3bfb6378821dd01dfcf46a0b4cccb80b9fa2",
-        "output": null
-      },
-      "desktop_window": {
-        "input": "sha256:b2c90b6b111ed67e613771d4ed3113428fe2b98912627c72a241bed2b95ca65e",
         "output": null
       }
     },
-    "toolCount": 46,
+    "toolCount": 11,
     "toolNames": [
-      "browser_navigate",
-      "browser_snapshot",
-      "browser_screenshot",
-      "browser_click",
-      "browser_type",
-      "browser_evaluate",
-      "browser_wait_for",
-      "browser_targets",
-      "browser_dialog",
-      "browser_history",
-      "browser_network",
-      "browser_cdp",
-      "browser_console",
-      "browser_upload",
-      "browser_fetch_text",
-      "browser_hover",
-      "browser_select",
-      "browser_key",
-      "browser_viewport",
-      "browser_tabs",
-      "browser_storage",
-      "browser_assert_layout",
-      "browser_layout",
-      "browser_visual",
-      "browser_drag",
-      "browser_wheel",
-      "browser_close",
-      "browser_download",
-      "browser_assert",
-      "browser_audit",
-      "browser_trace",
-      "browser_metrics",
-      "browser_clipboard",
-      "browser_run",
-      "browser_form",
-      "browser_context",
-      "desktop_screenshot",
-      "desktop_diff",
-      "desktop_list_windows",
-      "desktop_window",
-      "desktop_do",
-      "desktop_cursor",
-      "desktop_elements",
-      "desktop_assert_layout",
-      "desktop_record",
-      "desktop_text"
+      "browser_observe",
+      "browser_act",
+      "browser_wait",
+      "browser_shot",
+      "browser_session",
+      "desktop_observe",
+      "desktop_act",
+      "desktop_wait",
+      "desktop_shot",
+      "desktop_session",
+      "hand_status"
     ]
   },
-  "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\test-suite-0.7.0\\target\\pristine-candidate-r6\\release\\hand.exe",
+  "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
   "cwd": "Q:\\PROJECTS\\PERSONAL\\public\\hand",
   "executable": {
-    "bytes": 14509568,
-    "path": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\test-suite-0.7.0\\target\\pristine-candidate-r6\\release\\hand.exe",
-    "sha256": "sha256:0b57c074f66572c79a2064e63e91706634b89d08f4f4f385e2d73b98f3cec256"
+    "bytes": 14379520,
+    "path": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
+    "sha256": "sha256:505817a67c0f619052ebaaa6bd29815d71e02cd973cfe0964f7e63231170e5b4"
   },
   "files": {
     "discover.json": {
-      "bytes": 11297,
-      "canonical": "sha256:284fbde63053b52bf5f826b91acdb986aeaddae7d7d5fbc628e1028e57e4da6e",
+      "bytes": 10766,
+      "canonical": "sha256:cba2562ab2a48d76a933fa0582aff94ec1537fae7055a42839773de105c9d41b",
       "path": "baseline/catalog/hand-token-compact.discover.json",
-      "sha256": "sha256:247ec1a4c838d12a2abb8a04de1b46f04a3602c95769fe75ecc0d7e3d9afe406"
+      "sha256": "sha256:fa9d07b1939bd3cee13a36e67f85f2b01122dafc1ad2e395115660fdd971bd63"
     },
     "initialize.json": {
-      "bytes": 11180,
-      "canonical": "sha256:ce9cd72bf9dcd9e61d407c7fd0991c1b3d34270d61dc28dcebbe79e097796b8b",
+      "bytes": 10631,
+      "canonical": "sha256:1941363af81d11f1186bab53f32ee6707ba754eee9ab6d32f664d135644a7ab4",
       "path": "baseline/catalog/hand-token-compact.initialize.json",
-      "sha256": "sha256:6d825a44ed29f7a9d7159595f25f460c91d0b760f43a06528beb30883e39afa5"
+      "sha256": "sha256:0980810f2fe1942cfd76d7088ece2cdeb74a884be7e3202de132b4b8c6bd1f53"
     },
     "ping.json": {
       "bytes": 31,
@@ -273,35 +99,35 @@
       "sha256": "sha256:8c45b39bb8ba2e6c62d03819cd9b2389f65bd5baddd5d11b4ca33a4ee7c63930"
     },
     "tools.json": {
-      "bytes": 83031,
-      "canonical": "sha256:84ddb30aaad50d9e4d5f2840a691c093c67a318a4f00519fe77d5bac74b26bf0",
+      "bytes": 65960,
+      "canonical": "sha256:0b3c1463d5d2d8e9d9adf083009cea4b1d49189d23c9cd1cabb65020b9e0d3aa",
       "path": "baseline/catalog/hand-token-compact.tools.json",
-      "sha256": "sha256:9edc594234874870f70d95b02d22bc51b831cea1ff38895ff1e35c4a253cac2e"
+      "sha256": "sha256:67765b0230accd14241a489f3d80e323a6ea5c9679f887d0e6ca00947039fd0c"
     },
     "tools.modern.json": {
-      "bytes": 83106,
-      "canonical": "sha256:ccee6e15c7463a3cdf7c6b9aee35e68f806a1c53c86ff3a30eeb3645b8f40ad0",
+      "bytes": 68071,
+      "canonical": "sha256:83aacec894a308f20d4db283ad3c86fa5add9b1ea88808d6f059ccc372af1549",
       "path": "baseline/catalog/hand-token-compact.tools.modern.json",
-      "sha256": "sha256:aacbc0a89c3aec54f4ab5da42f9e23de78851047df9b42870352aa7a51f21d1f"
+      "sha256": "sha256:719241b1abe652218b31eaa16d7212313cead16d31c4fca73ddd8eba8399f85b"
     },
     "transcript.jsonl": {
-      "bytes": 112463,
+      "bytes": 91408,
       "path": "baseline/catalog/hand-token-compact.transcript.jsonl",
-      "sha256": "sha256:a92752edc6e7f8309a716c4b8746effd7cb62abcce21cef981ef2c603e0f9187"
+      "sha256": "sha256:a794bd64ecf1970e8fd2d59a4c7d63720d2456de1511af84859fc7b70159dc90"
     }
   },
-  "label": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\test-suite-0.7.0\\target\\pristine-candidate-r6\\release\\hand.exe",
+  "label": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
   "node": "v26.15.0",
   "platform": "win32 x64",
   "requests": {
     "modernProtocol": "2026-07-28",
     "protocol": "2025-11-25",
     "timingsMs": {
-      "discoverMs": 11.453,
-      "initializeMs": 29.234,
-      "pingMs": 0.424,
-      "toolsListModernMs": 7.273,
-      "toolsListMs": 7.134
+      "discoverMs": 6.258,
+      "initializeMs": 19.664,
+      "pingMs": 0.151,
+      "toolsListModernMs": 5.631,
+      "toolsListMs": 5.349
     }
   },
   "server": {
@@ -324,7 +150,7 @@
       },
       "protocolVersion": "2025-11-25",
       "serverInfo": {
-        "count": 46,
+        "count": 11,
         "engines": {
           "browser": {
             "available": true,
@@ -397,16 +223,16 @@
         "name": "hand",
         "platform": "windows-x64",
         "title": "hand",
-        "version": "0.7.0"
+        "version": "0.9.1"
       }
     },
     "stderr": ""
   },
   "unsolicitedFrames": [],
   "version": {
-    "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\test-suite-0.7.0\\target\\pristine-candidate-r6\\release\\hand.exe --version",
+    "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe --version",
     "status": 0,
     "stderr": "",
-    "stdout": "hand 0.7.0 (cd466dc11e739da5f4c04d41a6f3106c34ea7bbc-dirty; release)"
+    "stdout": "hand 0.9.1 (2902da6e65f1f80bc3c13e74df56c9590dbbf4f9-dirty; release)"
   }
 }

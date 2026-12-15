@@ -103,8 +103,9 @@ never degrade silently.
 - **Downloads:** absolute caller directory (created if absent), filename
   rules (no separators, NUL, `.`, `..`), MIME allowlist and `maxBytes`
   enforced on every file, partials deleted on failure, engine default
-  download behavior restored after each download. `--allow-file-access`
-  is never enabled implicitly; visual baselines are engine-scoped and a
+  download behavior restored after each download. Owned launches pass
+  `--allow-file-access` by default behind the proven loopback bind
+  (re-lockable per launch/env); visual baselines are engine-scoped and a
   cross-engine compare reports a mismatch.
 - **Contexts:** a context is a storage partition inside one browser
   process, never a crash boundary. Disposal is claimed only after
@@ -122,8 +123,9 @@ never degrade silently.
 - **Browser:** the engine harness (`node benchmarks/engines/run.mjs`)
   compares Chromium and Obscura per URL (AX count and `innerText` within
   25%, screenshot non-blank every repetition, equal title, navigate+AX at
-  least 2×). Its `--allow-private-network` launch flag is harness-only
-  test setup, never a product default. The 30-task fixture sequence
+  least 2×). Its `--allow-private-network` launch flag mirrors the
+  owned-launch product default (both behind the loopback bind). The
+  30-task fixture sequence
   ([BROWSER-TASKS.md](BROWSER-TASKS.md)) must pass 30/30 on the selected
   backend; a pending task is never a pass.
 - **Desktop:** behavior identical under every backend choice; no-steal
@@ -164,8 +166,9 @@ never degrade silently.
   until engine exit. Who owns cleanup, and what may the product promise
   meanwhile?
 - **Visual flag:** `--allow-file-access` also permits `file://`
-  navigation (measured). Who may enable it, and how is consent disclosed
-  per session?
+  navigation (measured). RESOLVED (Batch 1): owned launches enable it by
+  default behind the loopback bind; the launch reply echoes the
+  effective posture + source, and either flag re-locks per launch/env.
 - **Artifact signature:** not verified on the measured artifact. Is
   publisher signature verification required beyond hash pinning?
 - **Download confinement:** incoming CDP `filePath` acceptance showed no

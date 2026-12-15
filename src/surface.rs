@@ -25,7 +25,18 @@ pub enum RouteDomain {
 pub enum Pseudo {
     None,
     BrowserAx,
+    BrowserFind,
     DesktopTree,
+}
+
+/// `browser_observe mode=find` parameters, carried beside the engine call
+/// (the engine snapshot itself never sees them): exactly one of
+/// `text`/`regex` was given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindParams {
+    pub text: Option<String>,
+    pub regex: Option<String>,
+    pub max_results: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +55,7 @@ pub struct Routed {
     pub alias: Option<String>,
     pub pseudo: Pseudo,
     pub special: Special,
+    pub find: Option<FindParams>,
 }
 
 pub struct AliasInfo {
@@ -512,8 +524,10 @@ fn normalize_refs(value: &mut Value) {
     match value {
         Value::Object(obj) => {
             for (key, child) in obj.iter_mut() {
-                let ref_key =
-                    matches!(key.as_str(), "element" | "selector" | "ref" | "from" | "to");
+                let ref_key = matches!(
+                    key.as_str(),
+                    "element" | "selector" | "ref" | "from" | "to" | "target" | "field"
+                );
                 if ref_key {
                     if let Value::String(s) = child {
                         if bare_ref(s) {
@@ -554,6 +568,7 @@ pub fn resolve(name: &str, mut args: Value) -> Result<Routed, String> {
             alias: None,
             pseudo: Pseudo::None,
             special: Special::None,
+            find: None,
         });
     }
     let alias_info = alias_for(name);
@@ -603,6 +618,7 @@ fn routed(
         alias: None,
         pseudo,
         special: Special::None,
+        find: None,
     }
 }
 
@@ -639,6 +655,52 @@ fn route_browser_observe(obj: &mut Map<String, Value>) -> Result<Routed, String>
             "ax".to_string()
         }
     });
+    let mut find: Option<FindParams> = None;
+    if mode == "find" {
+        let take_str_arg =
+            |obj: &mut Map<String, Value>, key: &str| -> Result<Option<String>, String> {
+                match obj.remove(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::String(s)) => Ok(Some(s)),
+                    Some(other) => Err(format!(
+                        "browser_observe: mode=find '{key}' must be a string, got {other}"
+                    )),
+                }
+            };
+        let text = take_str_arg(obj, "text")?;
+        let regex = take_str_arg(obj, "regex")?;
+        let max_results = match obj.remove("maxResults") {
+            None | Some(Value::Null) => None,
+            Some(v) => match v.as_u64() {
+                Some(n) => Some(n as usize),
+                None => {
+                    return Err(format!(
+                        "browser_observe: mode=find 'maxResults' must be a non-negative integer, got {v}"
+                    ))
+                }
+            },
+        };
+        match (&text, &regex) {
+            (Some(_), None) | (None, Some(_)) => {}
+            _ => {
+                return Err(
+                    "browser_observe: mode=find wants exactly one of 'text' or 'regex'".to_string(),
+                )
+            }
+        }
+        if let Some(r) = &regex {
+            if find_regex_parse(r).is_none() {
+                return Err(format!(
+                    "browser_observe: mode=find 'regex' {r:?} is not a supported pattern (want /pattern/flags or a bare pattern using literals, ., *, +, ?, ^, $, [classes], groups and | alternation)"
+                ));
+            }
+        }
+        find = Some(FindParams {
+            text,
+            regex,
+            max_results,
+        });
+    }
     let (engine_tool, pseudo) = match mode.as_str() {
         "ax" | "legacy" | "text" => (
             "snapshot",
@@ -648,6 +710,7 @@ fn route_browser_observe(obj: &mut Map<String, Value>) -> Result<Routed, String>
                 Pseudo::BrowserAx
             },
         ),
+        "find" => ("snapshot", Pseudo::BrowserFind),
         "targets" => ("targets", Pseudo::None),
         "layout" => ("layout", Pseudo::None),
         "network" => ("network", Pseudo::None),
@@ -659,20 +722,35 @@ fn route_browser_observe(obj: &mut Map<String, Value>) -> Result<Routed, String>
         "assert_layout" => ("assert_layout", Pseudo::None),
         other => {
             return Err(format!(
-                "browser_observe: unknown mode '{other}' (want ax|legacy|text|targets|layout|network|console|fetch|audit|metrics|assert|assert_layout)"
+                "browser_observe: unknown mode '{other}' (want ax|legacy|text|find|targets|layout|network|console|fetch|audit|metrics|assert|assert_layout)"
             ));
         }
     };
     if engine_tool == "snapshot" {
-        obj.insert("mode".to_string(), Value::String(mode));
+        obj.insert(
+            "mode".to_string(),
+            Value::String(if mode == "find" {
+                "ax".to_string()
+            } else {
+                mode.clone()
+            }),
+        );
+        if mode == "find" {
+            // Find filters the rendered nodes itself, so it must never
+            // receive the engine's unchanged shortcut (empty nodes on a
+            // repeat call): force a full render every time.
+            obj.insert("force".to_string(), Value::Bool(true));
+        }
     }
-    Ok(routed(
+    let mut out = routed(
         RouteDomain::Browser,
         engine_tool,
         Value::Object(obj.clone()),
         "browser_observe",
         pseudo,
-    ))
+    );
+    out.find = find;
+    Ok(out)
 }
 
 fn route_browser_act(obj: &mut Map<String, Value>) -> Result<Routed, String> {
@@ -695,6 +773,7 @@ fn route_browser_act(obj: &mut Map<String, Value>) -> Result<Routed, String> {
         "key" => ("key", false),
         "upload" => ("upload", false),
         "drag" => ("drag", false),
+        "drop" => ("drag", false),
         "wheel" => ("wheel", false),
         "form" => ("form", false),
         "download" => ("download", false),
@@ -703,21 +782,34 @@ fn route_browser_act(obj: &mut Map<String, Value>) -> Result<Routed, String> {
         "dialog" => ("dialog", true),
         "storage" => ("storage", true),
         "clipboard" => ("clipboard", true),
+        "emulate_media" => ("viewport", false),
         "run" | "batch" => ("run", false),
         "" => {
             return Err(
-                "browser_act: missing action (want goto|click|type|eval|hover|select|key|upload|drag|wheel|form|download|cdp|clipboard|storage|dialog|navigate|run, or steps[] for a batch)"
+                "browser_act: missing action (want goto|click|type|eval|hover|select|key|upload|drag|drop|wheel|form|download|cdp|clipboard|storage|dialog|navigate|emulate_media|run, or steps[] for a batch)"
                     .to_string(),
             );
         }
         other => {
             return Err(format!(
-                "browser_act: unknown action '{other}' (want goto|click|type|eval|hover|select|key|upload|drag|wheel|form|download|cdp|clipboard|storage|dialog|navigate|run)"
+                "browser_act: unknown action '{other}' (want goto|click|type|eval|hover|select|key|upload|drag|drop|wheel|form|download|cdp|clipboard|storage|dialog|navigate|emulate_media|run)"
             ));
         }
     };
     if use_sub {
         insert_sub_action(obj, sub);
+    }
+    if verb == "drop" {
+        // Public drop names its target like the teacher (target=) or the
+        // house grammar (element=); the drag engine's drop mode takes
+        // to=. Translate once here so data/paths pass through untouched.
+        if let Some(t) = obj.remove("target") {
+            obj.entry("to".to_string()).or_insert(t);
+        }
+        if let Some(el) = obj.remove("element") {
+            obj.entry("to".to_string()).or_insert(el);
+        }
+        obj.insert("drop".to_string(), Value::Bool(true));
     }
     Ok(routed(
         RouteDomain::Browser,
@@ -1147,6 +1239,7 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                         "ax",
                         "legacy",
                         "text",
+                        "find",
                         "targets",
                         "layout",
                         "network",
@@ -1159,6 +1252,18 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                     ]),
                 ),
                 ("format", enum_prop(&["lines", "json"])),
+                (
+                    "text",
+                    json!({"type": "string", "description": "mode=find: substring every returned AX line must contain"}),
+                ),
+                (
+                    "regex",
+                    json!({"type": "string", "description": "mode=find: pattern (/pat/flags or bare) every returned AX line must match; exactly one of text/regex"}),
+                ),
+                (
+                    "maxResults",
+                    json!({"type": "integer", "minimum": 0, "description": "mode=find: cap on returned matches (omitted = all)"}),
+                ),
             ],
         },
         ToolSpec {
@@ -1200,6 +1305,7 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                         "key",
                         "upload",
                         "drag",
+                        "drop",
                         "wheel",
                         "form",
                         "download",
@@ -1208,10 +1314,22 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                         "storage",
                         "dialog",
                         "navigate",
+                        "emulate_media",
                         "run",
                     ]),
                 ),
                 ("subAction", json!({"type": "string"})),
+                (
+                    "colorScheme",
+                    json!({"enum": ["light", "dark", null], "description": "action=emulate_media: omitted unchanged, null clears"}),
+                ),
+                (
+                    "reducedMotion",
+                    json!({"enum": ["reduce", "no-preference", null]}),
+                ),
+                ("forcedColors", json!({"enum": ["active", "none", null]})),
+                ("contrast", json!({"enum": ["more", "no-preference", null]})),
+                ("media", json!({"enum": ["screen", "print", null]})),
             ],
         },
         ToolSpec {
@@ -1249,6 +1367,26 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                 ("subAction", json!({"type": "string", "enum": context_enum})),
                 ("endpoint", json!({"type": "string"})),
                 ("confirm", json!({"type": "boolean"})),
+                (
+                    "backend",
+                    json!({"type": "string", "enum": ["obscura", "chromium", "attach"]}),
+                ),
+                ("allowPrivateNetwork", json!({"type": "boolean"})),
+                ("allowFileAccess", json!({"type": "boolean"})),
+                (
+                    "viewport",
+                    json!({
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["width", "height"],
+                        "properties": {
+                            "width": {"type": "integer", "minimum": 1},
+                            "height": {"type": "integer", "minimum": 1},
+                            "deviceScaleFactor": {"type": "number", "exclusiveMinimum": 0},
+                            "mobile": {"type": "boolean"}
+                        }
+                    }),
+                ),
             ],
         },
         ToolSpec {
@@ -1532,8 +1670,10 @@ pub fn published_list_modern() -> Value {
                     json!([
                         required_branch(&["selector"]),
                         required_branch(&["text"]),
+                        required_branch(&["textGone"]),
                         required_branch(&["expression"]),
                         required_branch(&["ms"]),
+                        required_branch(&["time"]),
                         required_branch(&["networkIdle"]),
                     ]),
                 );
@@ -1609,24 +1749,9 @@ pub fn browser_ax_lines(sc: &Value) -> Option<String> {
     let nodes = sc.get("nodes")?.as_array()?;
     let mut lines: Vec<String> = Vec::new();
     for node in nodes {
-        let name = str_field(node, "name");
-        let value = str_field(node, "value");
-        let role = str_field(node, "role");
-        if name.trim().is_empty() && value.trim().is_empty() && role == "generic" {
-            continue;
+        if let Some(line) = ax_node_line(node) {
+            lines.push(line);
         }
-        let reference = str_field(node, "ref").trim_start_matches('@').to_string();
-        let mut line = format!("{reference} {role} {}", quoted(&name, 80));
-        let value_bearing = ["textbox", "searchbox", "combobox", "slider", "spinbutton"]
-            .iter()
-            .any(|r| role.contains(r));
-        if !value.trim().is_empty() || value_bearing {
-            line.push_str(&format!(" value={}", quoted(&value, 120)));
-        }
-        if bool_field(node, "disabled") {
-            line.push_str(" disabled");
-        }
-        lines.push(line);
     }
     let visited = sc
         .get("totalLines")
@@ -1762,6 +1887,554 @@ pub fn apply_browser_pseudo(body: &mut Value) {
         return;
     };
     set_text(body, &lines);
+}
+
+/// One rendered AX line for a snapshot node, or `None` for the unnamed
+/// generics `browser_ax_lines` prunes. Shared by the full render and by
+/// `mode=find` filtering so both judge the same string.
+fn ax_node_line(node: &Value) -> Option<String> {
+    let name = str_field(node, "name");
+    let value = str_field(node, "value");
+    let role = str_field(node, "role");
+    if name.trim().is_empty() && value.trim().is_empty() && role == "generic" {
+        return None;
+    }
+    let reference = str_field(node, "ref").trim_start_matches('@').to_string();
+    let mut line = format!("{reference} {role} {}", quoted(&name, 80));
+    let value_bearing = ["textbox", "searchbox", "combobox", "slider", "spinbutton"]
+        .iter()
+        .any(|r| role.contains(r));
+    if !value.trim().is_empty() || value_bearing {
+        line.push_str(&format!(" value={}", quoted(&value, 120)));
+    }
+    if bool_field(node, "disabled") {
+        line.push_str(" disabled");
+    }
+    Some(line)
+}
+
+/// `browser_observe mode=find` reply shape: the snapshot header (with
+/// `shown=` rewritten to the match count) plus only the matching AX
+/// lines, and `structuredContent.nodes` filtered to the same nodes.
+pub fn apply_browser_find(body: &mut Value, params: &FindParams) {
+    let Some(sc) = body.get("structuredContent").cloned() else {
+        return;
+    };
+    let Some(full) = browser_ax_lines(&sc) else {
+        return;
+    };
+    let compiled = params.regex.as_deref().and_then(find_regex_parse);
+    let matches_line = |line: &str| -> bool {
+        if let Some(t) = &params.text {
+            line.contains(t.as_str())
+        } else if let Some(c) = &compiled {
+            find_regex_search(c, line)
+        } else {
+            false
+        }
+    };
+    let mut line_iter = full.lines();
+    let header = line_iter.next().unwrap_or_default().to_string();
+    let matched: Vec<String> = line_iter
+        .filter(|l| matches_line(l))
+        .take(match params.max_results {
+            Some(n) => n,
+            None => usize::MAX,
+        })
+        .map(str::to_string)
+        .collect();
+    let prefix = header
+        .split(" shown=")
+        .next()
+        .unwrap_or(&header)
+        .to_string();
+    let mut out = vec![format!("{prefix} shown={}", matched.len())];
+    out.extend(matched.iter().cloned());
+    set_text(body, &out.join("\n"));
+    if let Some(obj) = body
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    {
+        if let Some(nodes) = obj.get("nodes").and_then(Value::as_array).cloned() {
+            let kept: Vec<Value> = nodes
+                .into_iter()
+                .filter(|n| ax_node_line(n).is_some_and(|l| matches_line(&l)))
+                .take(match params.max_results {
+                    Some(n) => n,
+                    None => usize::MAX,
+                })
+                .collect();
+            obj.insert("nodes".to_string(), Value::Array(kept));
+        }
+    }
+    // The engine reply also carries its snapshot JSON as a later text
+    // block; find must not leak the whole tree through it either.
+    if let Some(blocks) = body.get_mut("content").and_then(Value::as_array_mut) {
+        for block in blocks.iter_mut().skip(1) {
+            let Some(text) = block
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let Ok(mut parsed) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let Some(nodes) = parsed.get("nodes").and_then(Value::as_array).cloned() else {
+                continue;
+            };
+            let kept: Vec<Value> = nodes
+                .into_iter()
+                .filter(|n| ax_node_line(n).is_some_and(|l| matches_line(&l)))
+                .take(match params.max_results {
+                    Some(n) => n,
+                    None => usize::MAX,
+                })
+                .collect();
+            parsed["nodes"] = Value::Array(kept);
+            if let Some(obj) = block.as_object_mut() {
+                obj.insert("text".to_string(), Value::String(parsed.to_string()));
+            }
+        }
+    }
+}
+
+// --- `mode=find` regex subset -------------------------------------------------
+// Playwright's `regex` is a JS RegExp. Hand carries no regex crate, so
+// find supports the subset AX-line searches actually use: literals, `.`,
+// `* + ? {n,m}`, `^ $`, character classes (ranges, negation, \d\w\s and
+// friends), groups with `|` alternation, and the `/pat/flags` spelling
+// (only `i` changes matching). Anything else is refused at route time
+// with a typed error instead of silently mismatching.
+
+#[derive(Clone, Debug)]
+enum FindNode {
+    Empty,
+    Char(char),
+    Any,
+    Class {
+        negated: bool,
+        items: Vec<FindClassItem>,
+    },
+    Start,
+    End,
+    Seq(Vec<FindNode>),
+    Alt(Vec<FindNode>),
+    Repeat {
+        node: Box<FindNode>,
+        min: u32,
+        max: Option<u32>,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum FindClassItem {
+    Ch(char),
+    Range(char, char),
+    Digit(bool),
+    Word(bool),
+    Space(bool),
+}
+
+pub struct FindRegex {
+    ast: FindNode,
+    case_insensitive: bool,
+}
+
+struct FindParser {
+    chars: Vec<char>,
+    pos: usize,
+}
+
+impl FindParser {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.pos += 1;
+        Some(c)
+    }
+
+    fn parse_alt(&mut self) -> Option<FindNode> {
+        let mut branches = vec![self.parse_seq()?];
+        while self.peek() == Some('|') {
+            self.pos += 1;
+            branches.push(self.parse_seq()?);
+        }
+        if branches.len() == 1 {
+            branches.pop()
+        } else {
+            Some(FindNode::Alt(branches))
+        }
+    }
+
+    fn parse_seq(&mut self) -> Option<FindNode> {
+        let mut nodes = Vec::new();
+        while let Some(c) = self.peek() {
+            if c == '|' || c == ')' {
+                break;
+            }
+            let atom = self.parse_atom()?;
+            nodes.push(self.parse_quantifier(atom)?);
+        }
+        match nodes.len() {
+            0 => Some(FindNode::Empty),
+            1 => nodes.pop(),
+            _ => Some(FindNode::Seq(nodes)),
+        }
+    }
+
+    fn parse_quantifier(&mut self, atom: FindNode) -> Option<FindNode> {
+        let (min, max) = match self.peek() {
+            Some('*') => {
+                self.pos += 1;
+                (0, None)
+            }
+            Some('+') => {
+                self.pos += 1;
+                (1, None)
+            }
+            Some('?') => {
+                self.pos += 1;
+                (0, Some(1))
+            }
+            Some('{') => {
+                // {n}, {n,}, {n,m}; anything else is a parse refusal.
+                let save = self.pos;
+                self.pos += 1;
+                let mut lo = String::new();
+                while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                    lo.push(self.bump()?);
+                }
+                if lo.is_empty() {
+                    self.pos = save;
+                    return Some(atom);
+                }
+                let lo: u32 = lo.parse().ok()?;
+                if self.peek() == Some('}') {
+                    self.pos += 1;
+                    (lo, Some(lo))
+                } else if self.peek() == Some(',') {
+                    self.pos += 1;
+                    let mut hi = String::new();
+                    while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                        hi.push(self.bump()?);
+                    }
+                    if self.peek() != Some('}') {
+                        return None;
+                    }
+                    self.pos += 1;
+                    if hi.is_empty() {
+                        (lo, None)
+                    } else {
+                        (lo, Some(hi.parse().ok()?))
+                    }
+                } else {
+                    return None;
+                }
+            }
+            _ => return Some(atom),
+        };
+        // A lazy `*?` suffix changes preference, not whether a match
+        // exists; search only asks existence.
+        if self.peek() == Some('?') {
+            self.pos += 1;
+        }
+        Some(FindNode::Repeat {
+            node: Box::new(atom),
+            min,
+            max,
+        })
+    }
+
+    fn parse_atom(&mut self) -> Option<FindNode> {
+        match self.bump()? {
+            '.' => Some(FindNode::Any),
+            '^' => Some(FindNode::Start),
+            '$' => Some(FindNode::End),
+            '(' => {
+                if self.peek() == Some('?') {
+                    // Only the non-capturing spelling is supported.
+                    let save = self.pos;
+                    self.pos += 1;
+                    if self.peek() == Some(':') {
+                        self.pos += 1;
+                    } else {
+                        self.pos = save;
+                        return None;
+                    }
+                }
+                let inner = self.parse_alt()?;
+                if self.bump() != Some(')') {
+                    return None;
+                }
+                Some(inner)
+            }
+            '[' => self.parse_class(),
+            '\\' => self.parse_escape(false),
+            c => Some(FindNode::Char(c)),
+        }
+    }
+
+    fn parse_escape(&mut self, in_class: bool) -> Option<FindNode> {
+        let c = self.bump()?;
+        let class_of = |kind: fn(bool) -> FindClassItem| FindNode::Class {
+            negated: false,
+            items: vec![kind(false)],
+        };
+        let node = match c {
+            'd' => class_of(FindClassItem::Digit),
+            'D' => class_of(|_| FindClassItem::Digit(true)),
+            'w' => class_of(FindClassItem::Word),
+            'W' => class_of(|_| FindClassItem::Word(true)),
+            's' => class_of(FindClassItem::Space),
+            'S' => class_of(|_| FindClassItem::Space(true)),
+            'n' => FindNode::Char('\n'),
+            't' => FindNode::Char('\t'),
+            'r' => FindNode::Char('\r'),
+            '0'..='9' => return None, // backreferences are outside the subset
+            other => FindNode::Char(other),
+        };
+        if in_class {
+            // parse_class unwraps the single-item class itself.
+            return Some(node);
+        }
+        Some(node)
+    }
+
+    fn parse_class(&mut self) -> Option<FindNode> {
+        let negated = if self.peek() == Some('^') {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
+        let mut items: Vec<FindClassItem> = Vec::new();
+        let mut first = true;
+        loop {
+            let c = self.peek()?;
+            if c == ']' && !first {
+                self.pos += 1;
+                break;
+            }
+            first = false;
+            let lo = self.class_char(&mut items)?;
+            if let Some(lo_c) = lo {
+                if self.peek() == Some('-')
+                    && self.chars.get(self.pos + 1).is_some_and(|n| *n != ']')
+                {
+                    self.pos += 1;
+                    let hi = self.class_char(&mut items)?;
+                    let hi_c = hi?;
+                    items.push(FindClassItem::Range(lo_c, hi_c));
+                } else {
+                    items.push(FindClassItem::Ch(lo_c));
+                }
+            }
+        }
+        Some(FindNode::Class { negated, items })
+    }
+
+    /// One class element: a literal char, or a \d-style item pushed
+    /// directly (returning `None` for the char slot).
+    fn class_char(&mut self, items: &mut Vec<FindClassItem>) -> Option<Option<char>> {
+        let c = self.bump()?;
+        if c != '\\' {
+            return Some(Some(c));
+        }
+        let e = self.bump()?;
+        match e {
+            'd' => items.push(FindClassItem::Digit(false)),
+            'D' => items.push(FindClassItem::Digit(true)),
+            'w' => items.push(FindClassItem::Word(false)),
+            'W' => items.push(FindClassItem::Word(true)),
+            's' => items.push(FindClassItem::Space(false)),
+            'S' => items.push(FindClassItem::Space(true)),
+            'n' => return Some(Some('\n')),
+            't' => return Some(Some('\t')),
+            'r' => return Some(Some('\r')),
+            '0'..='9' => return None,
+            other => return Some(Some(other)),
+        }
+        Some(None)
+    }
+}
+
+pub fn find_regex_parse(pattern: &str) -> Option<FindRegex> {
+    let (body, case_insensitive) = if let Some(rest) = pattern.strip_prefix('/') {
+        // /pat/flags: the closing slash is the LAST '/' in the string.
+        let close = rest.rfind('/')?;
+        let flags = &rest[close + 1..];
+        if !flags
+            .chars()
+            .all(|f| matches!(f, 'i' | 'g' | 'm' | 's' | 'u' | 'y'))
+        {
+            return None;
+        }
+        (&rest[..close], flags.contains('i'))
+    } else {
+        (pattern, false)
+    };
+    let mut parser = FindParser {
+        chars: body.chars().collect(),
+        pos: 0,
+    };
+    let ast = parser.parse_alt()?;
+    if parser.pos != parser.chars.len() {
+        return None;
+    }
+    Some(FindRegex {
+        ast,
+        case_insensitive,
+    })
+}
+
+fn find_char_eq(a: char, b: char, case_insensitive: bool) -> bool {
+    if case_insensitive {
+        a.to_lowercase().eq(b.to_lowercase())
+    } else {
+        a == b
+    }
+}
+
+fn find_class_holds(items: &[FindClassItem], negated: bool, c: char, ci: bool) -> bool {
+    let mut hit = false;
+    for item in items {
+        hit |= match item {
+            FindClassItem::Ch(x) => find_char_eq(*x, c, ci),
+            FindClassItem::Range(lo, hi) => {
+                (*lo <= c && c <= *hi)
+                    || (ci
+                        && (c
+                            .to_lowercase()
+                            .next()
+                            .is_some_and(|l| *lo <= l && l <= *hi)
+                            || c.to_uppercase()
+                                .next()
+                                .is_some_and(|u| *lo <= u && u <= *hi)))
+            }
+            FindClassItem::Digit(neg) => c.is_ascii_digit() != *neg,
+            FindClassItem::Word(neg) => (c.is_alphanumeric() || c == '_') != *neg,
+            FindClassItem::Space(neg) => c.is_whitespace() != *neg,
+        };
+    }
+    hit != negated
+}
+
+/// All end positions `node` can reach from `pos` (existence search only,
+/// so no capture bookkeeping).
+fn find_match_ends(node: &FindNode, text: &[char], pos: usize, ci: bool, out: &mut Vec<usize>) {
+    match node {
+        FindNode::Empty => out.push(pos),
+        FindNode::Char(want) => {
+            if text.get(pos).is_some_and(|c| find_char_eq(*want, *c, ci)) {
+                out.push(pos + 1);
+            }
+        }
+        FindNode::Any => {
+            if pos < text.len() {
+                out.push(pos + 1);
+            }
+        }
+        FindNode::Class { negated, items } => {
+            if text
+                .get(pos)
+                .is_some_and(|c| find_class_holds(items, *negated, *c, ci))
+            {
+                out.push(pos + 1);
+            }
+        }
+        FindNode::Start => {
+            if pos == 0 {
+                out.push(pos);
+            }
+        }
+        FindNode::End => {
+            if pos == text.len() {
+                out.push(pos);
+            }
+        }
+        FindNode::Seq(nodes) => {
+            let mut current = vec![pos];
+            for n in nodes {
+                let mut next: Vec<usize> = Vec::new();
+                for p in &current {
+                    find_match_ends(n, text, *p, ci, &mut next);
+                }
+                next.sort_unstable();
+                next.dedup();
+                current = next;
+                if current.is_empty() {
+                    break;
+                }
+            }
+            out.extend(current);
+        }
+        FindNode::Alt(branches) => {
+            for b in branches {
+                find_match_ends(b, text, pos, ci, out);
+            }
+        }
+        FindNode::Repeat {
+            node: inner,
+            min,
+            max,
+        } => {
+            let mut current = vec![pos];
+            let mut count: u32 = 0;
+            loop {
+                if count >= *min {
+                    out.extend(current.iter().copied());
+                }
+                if max.is_some_and(|m| count >= m) {
+                    break;
+                }
+                let mut next: Vec<usize> = Vec::new();
+                for p in &current {
+                    find_match_ends(inner, text, *p, ci, &mut next);
+                }
+                next.sort_unstable();
+                next.dedup();
+                // An empty-width iteration cannot make progress; stop
+                // after it so `()*` terminates.
+                if next.iter().all(|n| current.contains(n)) && count >= *min {
+                    break;
+                }
+                if next.is_empty() {
+                    break;
+                }
+                current = next;
+                count += 1;
+                if count > 10_000 {
+                    break;
+                }
+            }
+            if *min == 0 {
+                out.push(pos);
+            }
+        }
+    }
+}
+
+pub fn find_regex_search(compiled: &FindRegex, text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    for start in 0..=chars.len() {
+        let mut ends = Vec::new();
+        find_match_ends(
+            &compiled.ast,
+            &chars,
+            start,
+            compiled.case_insensitive,
+            &mut ends,
+        );
+        if !ends.is_empty() {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn apply_desktop_pseudo(frame: &mut Value) {
@@ -2023,7 +2696,19 @@ mod tests {
         let wait_branches = schema_of(&modern, "browser_wait")["anyOf"]
             .as_array()
             .expect("browser_wait modern anyOf");
-        assert_eq!(wait_branches.len(), 5, "one branch per wait trigger field");
+        assert_eq!(wait_branches.len(), 7, "one branch per wait trigger field");
+        let wait_required: Vec<Vec<&str>> = wait_branches
+            .iter()
+            .filter_map(|b| {
+                b["required"]
+                    .as_array()
+                    .map(|keys| keys.iter().filter_map(Value::as_str).collect())
+            })
+            .collect();
+        assert!(
+            wait_required.contains(&vec!["textGone"]) && wait_required.contains(&vec!["time"]),
+            "textGone and time are wait triggers and need their own branches: {wait_required:?}"
+        );
         assert!(
             schema_of(&legacy, "browser_wait").get("anyOf").is_none(),
             "browser_wait legacy schema must stay tolerant (no anyOf)"
@@ -2107,6 +2792,133 @@ mod tests {
         assert!(resolve("browser_act", json!({})).is_err());
         assert!(resolve("browser_observe", json!({"mode": "bogus"})).is_err());
         assert!(!is_known("browser_pilot"));
+    }
+
+    #[test]
+    fn find_regex_subset_searches_ax_lines() {
+        let hits = |pat: &str, line: &str| -> bool {
+            let compiled = find_regex_parse(pat).unwrap_or_else(|| panic!("{pat:?} parses"));
+            find_regex_search(&compiled, line)
+        };
+        assert!(hits("/sub.*it/i", "e5 button \"Submit Order\""));
+        assert!(!hits("/sub.*it/i", "e6 button \"Cancel\""));
+        assert!(hits("^e5 button", "e5 button \"Submit Order\""));
+        assert!(!hits("^e5 button", "xe5 button \"Submit Order\""));
+        assert!(hits("button \"(Submit|Cancel)\"", "e6 button \"Cancel\""));
+        assert!(hits("[0-9]+", "e5 button \"Submit\""));
+        assert!(hits("\\d+", "e5 button \"Submit\""));
+        assert!(hits("Submit\"$", "e5 button \"Submit\""));
+        assert!(!hits("Submit$", "e5 button \"Submit Order\""));
+        assert!(hits("/SIGN.IN/i", "e3 heading \"Sign in\""));
+        assert!(find_regex_parse("/[/").is_none(), "unclosed class refuses");
+        assert!(find_regex_parse("/a/q").is_none(), "unknown flag refuses");
+        assert!(
+            find_regex_parse("(?=x)").is_none(),
+            "lookahead is outside the subset and refuses"
+        );
+        assert!(find_regex_parse("(unclosed").is_none());
+    }
+
+    #[test]
+    fn find_route_strips_its_params_and_refuses_ambiguity() {
+        let routed = resolve(
+            "browser_observe",
+            json!({"mode": "find", "text": "Submit", "maxResults": 2}),
+        )
+        .expect("find resolves");
+        assert_eq!(routed.pseudo, Pseudo::BrowserFind);
+        assert_eq!(routed.engine_tool, "snapshot");
+        assert_eq!(routed.engine_args["mode"], "ax", "{}", routed.engine_args);
+        assert_eq!(
+            routed.engine_args["force"],
+            json!(true),
+            "find must force a full render (never the unchanged shortcut): {}",
+            routed.engine_args
+        );
+        for key in ["text", "regex", "maxResults"] {
+            assert!(
+                routed.engine_args.get(key).is_none(),
+                "find param {key} must not reach the engine: {}",
+                routed.engine_args
+            );
+        }
+        let find = routed.find.expect("find params ride beside the call");
+        assert_eq!(find.text.as_deref(), Some("Submit"));
+        assert_eq!(find.max_results, Some(2));
+
+        assert!(
+            resolve(
+                "browser_observe",
+                json!({"mode": "find", "text": "a", "regex": "/a/"})
+            )
+            .is_err(),
+            "text and regex together refuse"
+        );
+        assert!(
+            resolve("browser_observe", json!({"mode": "find"})).is_err(),
+            "find without either matcher refuses"
+        );
+        assert!(
+            resolve("browser_observe", json!({"mode": "find", "regex": "/[/"})).is_err(),
+            "an unsupported regex refuses at route time"
+        );
+    }
+
+    #[test]
+    fn apply_browser_find_filters_text_and_nodes() {
+        let sc = json!({
+            "url": "https://example.test/form",
+            "title": "Form",
+            "snapshotId": "7",
+            "totalLines": 5,
+            "nodes": [
+                {"ref": "e3", "role": "heading", "name": "Sign in", "value": "", "disabled": false},
+                {"ref": "e4", "role": "textbox", "name": "Email", "value": "", "disabled": false},
+                {"ref": "e6", "role": "button", "name": "Sign in", "value": "", "disabled": true}
+            ]
+        });
+        let mut body = json!({
+            "content": [{"type": "text", "text": "placeholder"}],
+            "structuredContent": sc,
+        });
+        apply_browser_find(
+            &mut body,
+            &FindParams {
+                text: Some("Sign in".to_string()),
+                regex: None,
+                max_results: None,
+            },
+        );
+        let text = body["content"][0]["text"].as_str().expect("text");
+        assert!(text.contains("shown=2"), "{text}");
+        assert!(text.contains("e3 heading \"Sign in\""), "{text}");
+        assert!(text.contains("e6 button \"Sign in\" disabled"), "{text}");
+        assert!(!text.contains("Email"), "{text}");
+        let nodes = body["structuredContent"]["nodes"]
+            .as_array()
+            .expect("nodes");
+        assert_eq!(nodes.len(), 2, "{nodes:?}");
+        assert_eq!(nodes[0]["ref"], "e3");
+        assert_eq!(nodes[1]["ref"], "e6");
+    }
+
+    #[test]
+    fn emulate_media_routes_to_the_viewport_engine_tool() {
+        let routed = resolve(
+            "browser_act",
+            json!({"action": "emulate_media", "colorScheme": "dark", "reducedMotion": null}),
+        )
+        .expect("emulate_media resolves");
+        assert_eq!(routed.engine_tool, "viewport");
+        assert_eq!(routed.engine_args["colorScheme"], "dark");
+        assert!(
+            routed
+                .engine_args
+                .get("reducedMotion")
+                .is_some_and(Value::is_null),
+            "null clears must survive routing: {}",
+            routed.engine_args
+        );
     }
 
     #[test]

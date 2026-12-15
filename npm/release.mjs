@@ -8,7 +8,7 @@
 //   node npm/release.mjs --release    # one-command pipeline: web login if needed, web trust bind if needed,
 //                                     # tag vX.Y.Z if needed, watch the CI publish, verify the registry receipt
 //   node npm/release.mjs --release --dry-run  # read-only plan: print what would run, change nothing
-//   node npm/release.mjs --check      # read-only artifact proof (preflight, build, pack, version, handshake, data: navigation, desktop_do file verbs + list_windows, protocol rules; loopback advisory)
+//   node npm/release.mjs --check      # read-only artifact proof (preflight, build, pack, version, handshake, data: navigation, loopback navigation [BLOCKING prod-ladder rung], desktop_do file verbs + list_windows, protocol rules)
 //                                     # --bin <path> checks an installed launcher or executable instead of the packed tarball
 //   node npm/release.mjs --status     # read-only npm user, registry, tag and trust state
 //   node npm/release.mjs --decide      # CI: emit workflow outputs from registry and tag identity
@@ -500,6 +500,21 @@ export function obscuraPinFileProblems(entries, pins) {
 // One pack-and-prove path shared by --publish and --check. Nothing here
 // logs in, publishes, tags or writes to the registry.
 async function packAndVerify(head, noBuild = false, binLauncher = null) {
+  // Prod ladder rung 0 (forced, fail-closed, no sign-off bypass): the
+  // capability registers must carry zero unresolved items before anything
+  // reaches GitHub. KNOB-AUDIT section 5 U-rows count unless marked
+  // RESOLVED/verified-placed; PLAYWRIGHT-PARITY GAP-TO-IMPLEMENT rows
+  // count. A missing register fails closed. Agents audit; no nod
+  // substitutes (harness mandate: no broken ships, no unaudited downgrades).
+  const registerPath = join(repo, 'docs', 'KNOB-AUDIT.md');
+  if (!existsSync(registerPath)) fail('prod-ladder-register', 'docs/KNOB-AUDIT.md missing; release blocked until the knob register exists and is clear');
+  const knobAudit = readFileSync(registerPath, 'utf8');
+  const unresolvedSection = knobAudit.split(/##\s*5\.\s*UNRESOLVED/i)[1]?.split(/\n##\s/)[0] ?? '';
+  const openU = unresolvedSection.split(/\r?\n/).filter((l) => /^\|\s*U\d+\s*\|/.test(l) && !/RESOLVED by|verified-placed/i.test(l)).length;
+  const parityPath = join(repo, 'docs', 'PLAYWRIGHT-PARITY.md');
+  const gapRows = existsSync(parityPath) ? (readFileSync(parityPath, 'utf8').match(/\|\s*GAP-TO-IMPLEMENT\s*\|/g) ?? []).length : 0;
+  console.log(`prod-ladder-register: knob-unresolved=${openU} parity-gap-rows=${gapRows}`);
+  if (openU || gapRows) fail('prod-ladder-register', `unresolved register items block release (knob U-rows=${openU}, parity GAP rows=${gapRows}); clear them with live proof or do not ship`);
   let work, tarballName, tarball, launcher, version, bytes, sha256, files;
   const bundleObscura = (process.env.HAND_BUNDLE_OBSCURA || '').trim() !== '0';
   if (binLauncher) {
@@ -528,10 +543,11 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
   }
 
   // Prove the packed launcher can navigate, not only answer initialize/tools-list.
-  // The loopback fixture is advisory: a VM network policy may abort loopback
-  // navigation on this host, which says nothing about the shipped artifact.
-  // The data: navigation is blocking: it needs no host networking and proves
-  // the packaged browser really navigates. Both run inside the packed launcher.
+  // PROD LADDER (forced): loopback navigation on the DEFAULT backend is a
+  // blocking rung. GitHub is prod; a data:-only pass shipped broken
+  // localhost support in 0.9.1 while this fixture was advisory. No VM or
+  // host-policy excuse: the release host proves loopback or nothing ships.
+  // The data: navigation is also blocking. Both run inside the packed launcher.
   const fixtureBody = '<!doctype html><html><head><title>launcher http check</title></head><body><p id="probe">packaged launcher HTTP ok</p></body></html>';
   const fixture = createServer((req, res) => {
     res.writeHead(200, {
@@ -701,13 +717,14 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
     fail('data', 'packaged launcher did not navigate the data: URL: isError=' + handshake.dataError
       + ' url=' + JSON.stringify(handshake.dataUrl) + ' detail=' + JSON.stringify(handshake.dataText));
   }
-  // Loopback is recorded but never blocks a release: only a data: URL is a
-  // host-independent proof of the packaged browser's navigation.
+  // Prod ladder rung (forced, fail-closed): loopback navigation on the
+  // default backend must pass or the release is blocked. See harness
+  // mandate "no broken ships, no unaudited downgrades".
   const loopbackOk = !handshake.loopbackError && handshake.loopbackUrl === fixtureUrl;
   const loopbackDetail = loopbackOk ? null
     : (handshake.loopbackText || (handshake.loopbackError ? 'isError=true' : 'url mismatch'));
   console.log(`loopback: url=${JSON.stringify(handshake.loopbackUrl)} error=${JSON.stringify(loopbackDetail)}`);
-  if (!loopbackOk) console.log('environmental: loopback navigation aborted on this host');
+  if (!loopbackOk) fail('loopback', 'packaged launcher did not navigate the loopback fixture on the default backend: url=' + JSON.stringify(handshake.loopbackUrl) + ' detail=' + JSON.stringify(loopbackDetail) + '; prod ladder blocks release');
 
   // The rules clients and model providers enforce, missing from the old gate.
   // Print every failure before exiting so one run names the whole regression.
@@ -747,7 +764,7 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
   rmSync(desktopDir, { recursive: true, force: true });
   if (desktopProblems.length) fail('desktop_do', desktopProblems.join('; '));
 
-  console.log(`check: ${tarballName ?? binLauncher} ${pkg.version} ${head.slice(0, 8)} tools=${handshake.tools} protocol=${handshake.protocol} data=${handshake.dataUrl} loopback=${loopbackOk ? 'ok' : 'environmental'} exit=${handshake.code}`);
+  console.log(`check: ${tarballName ?? binLauncher} ${pkg.version} ${head.slice(0, 8)} tools=${handshake.tools} protocol=${handshake.protocol} data=${handshake.dataUrl} loopback=${loopbackOk ? 'ok' : 'FAILED'} exit=${handshake.code}`);
   if (!binLauncher) {
     bytes = statSync(tarball).size;
     sha256 = createHash('sha256').update(readFileSync(tarball)).digest('hex');

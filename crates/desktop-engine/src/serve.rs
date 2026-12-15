@@ -21,8 +21,19 @@ use std::time::{Duration, Instant};
 
 pub const TOOL_TEXT: &str = r#"{"name":"text","title":"Text","annotations":{"title":"Text","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"description":"Local OCR and perception for a canvas-drawn window with no native controls.\nProbes the UIA tree first; a window exposing native controls is refused with one cause and one next_action (use desktop_elements). Refuses a minimized window, a failed capture, or a missing OCR language pack the same way.\nReturns text words with box/centre/confidence, lines and blocks, layout classes each with the evidence rule that earned them, client x/y/w/h plus the same rect in screen px and the window dpi, z (null with a reason when paint order is unobservable), the pixel grid and measured capture/OCR/total ms. Confidence is a named pixel heuristic: Windows.Media.Ocr exposes no per-word score. Read-only: no focus, no input, no network. Optional snapshot_id pins a historical UIA probe (30 s expiry, cap 4); omit it, or pass a cross-window, cross-depth, stale-generation or expired id: those ids miss silently and walk fresh. The caller asserts no change since issue: this process's desktop_do retires ids, window identity is revalidated on hits, and ids are unique per process. No detection of external changes, typing, animation, background updates or a do from another process; a stale id returns stale data. The response names the id used, or 0 when the probe failed.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"title":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},"hwnd":{"anyOf":[{"type":"integer"},{"type":"null"}],"default":null},"max_depth":{"type":"integer","minimum":1,"maximum":32,"default":8},"snapshot_id":{"anyOf":[{"type":"integer"},{"type":"null"}],"default":null},"target":{"anyOf":[{"type":"object","additionalProperties":false,"properties":{"hwnd":{"type":"integer"},"pid":{"type":"integer"},"exe":{"type":"string"},"appId":{"type":"string"},"titleContains":{"type":"string"},"className":{"type":"string"}}},{"type":"string"},{"type":"null"}],"default":null}}}}"#;
 
-const WORKER_COUNT: usize = 4;
-const MAX_IN_FLIGHT: usize = 8;
+/// C74/K14: serve concurrency derives from measured cores (half the
+/// machine, banded 1..16), measured once per process; in-flight shares
+/// the same derived count times two — one source, no duplicated 4/8.
+fn derived_worker_count() -> usize {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .max(1);
+    (cores / 2).clamp(1, 16)
+}
+
+static WORKER_COUNT: LazyLock<usize> = LazyLock::new(derived_worker_count);
+static MAX_IN_FLIGHT: LazyLock<usize> = LazyLock::new(|| (*WORKER_COUNT).saturating_mul(2));
 
 static INPUT_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
@@ -1805,7 +1816,7 @@ fn handle_fast<W: Write>(
             }
         }
         "tools/call" => {
-            if in_flight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT {
+            if in_flight.load(Ordering::SeqCst) >= *MAX_IN_FLIGHT {
                 return write_error(sink, &id, -32603, "Server busy").is_err();
             }
             let id_key = serde_json::to_string(&id).unwrap();
@@ -1846,7 +1857,7 @@ fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
     let rx = Arc::new(Mutex::new(rx));
     let in_flight = Arc::new(AtomicUsize::new(0));
     let client_dead = Arc::new(AtomicBool::new(false));
-    for _ in 0..WORKER_COUNT {
+    for _ in 0..*WORKER_COUNT {
         let rx = rx.clone();
         let sink = sink.clone();
         let in_flight = in_flight.clone();

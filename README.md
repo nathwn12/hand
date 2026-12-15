@@ -128,7 +128,11 @@ Environment syntax differs by host; use the shape each host documents.
 | --- | --- | --- |
 | `GLADIUS_CDP_URL` | unset | Attach to an external CDP engine. hand does not launch, kill, or sweep it; it closes only pages it created. |
 | `GLADIUS_OBSCURA_EXE` / `GLADIUS_OBSCURA_CACHE` | bundled | Supply your own Obscura executable or cache instead of the bundled one. |
-| `HAND_BROWSER` | unset | Set to `chromium` to force Chrome for Testing instead of the bundled Obscura default. |
+| `HAND_BROWSER` | unset | `chromium` or `obscura`: force the owned backend in both the npm shim and direct `hand.exe` (a `backend` launch arg wins over it). |
+| `HAND_OBSCURA_ALLOW_PRIVATE_NETWORK` / `HAND_OBSCURA_ALLOW_FILE_ACCESS` | on | `0` re-locks the matching owned-Obscura capability flag for the launch (a launch arg wins over env). |
+| `HAND_BROWSER_CALLS` / `HAND_DESKTOP_CALLS` | derived | Positive integer override for the derived concurrency slots (echoed in `hand_status.effective`). |
+| `HAND_TOOL_BUDGET_MS` | derived | Positive integer override for the derived per-call budget default (`_budgetMs` still wins per call). |
+| `HAND_CDP_MAX_PAYLOAD_BYTES` | derived | Positive integer override for the CDP websocket message ceiling (default derives from RAM; echoed in `hand_status`). |
 | `GLADIUS_CHROMIUM` | unset | Use an existing `chrome-headless-shell.exe` instead of the pinned cache copy. |
 | `GLADIUS_CHROMIUM_CACHE` | unset | Override the Chromium cache root. |
 | `HAND_SKIP_PROVISION` | unset | Skip launcher auto-provisioning; set to `1` only when a browser is already present. |

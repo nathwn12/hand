@@ -112,9 +112,12 @@ fn restored_schema_facts_stay_published() {
         shot["inputSchema"]["properties"]["max_px"]["minimum"],
         json!(1)
     );
-    assert_eq!(
-        shot["inputSchema"]["properties"]["max_px"]["maximum"],
-        json!(8192)
+    assert!(
+        shot["inputSchema"]["properties"]["max_px"]
+            .get("maximum")
+            .is_none(),
+        "max_px carries no fixed ceiling (C05): {}",
+        shot["inputSchema"]["properties"]["max_px"]
     );
     for needle in ["purpose", "out", "max_px", "sha256"] {
         let d = shot["description"]

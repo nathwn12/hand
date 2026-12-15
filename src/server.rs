@@ -20,12 +20,78 @@ const LATEST_LEGACY: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
 const SUPPORTED: [&str; 4] = [LEGACY_0, LEGACY_1, LEGACY_2, MODERN];
 
-const MAX_BROWSER_CALLS: usize = 4;
-const MAX_DESKTOP_CALLS: usize = 8;
+/// Measured logical cores (system signal for slots/budget priors).
+fn available_cores() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .max(1)
+}
 
-const DEFAULT_TOOL_BUDGET_MS: u64 = 90_000;
-const MIN_TOOL_BUDGET_MS: u64 = 2_000;
-const MAX_TOOL_BUDGET_MS: u64 = 600_000;
+/// C23/K14: browser concurrency slots derive from measured cores
+/// (half the machine, banded), overridable per process by
+/// `HAND_BROWSER_CALLS`. Never a fixed 4.
+fn slots_from(cores: usize, env_override: Option<usize>, per_core_div: usize, hi: usize) -> usize {
+    if let Some(n) = env_override.filter(|n| *n > 0) {
+        return n;
+    }
+    (cores / per_core_div.max(1)).clamp(1, hi.max(1))
+}
+
+fn env_usize(key: &str) -> Option<usize> {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+}
+
+pub(crate) fn derived_browser_slots() -> usize {
+    slots_from(available_cores(), env_usize("HAND_BROWSER_CALLS"), 2, 16)
+}
+
+pub(crate) fn derived_desktop_slots() -> usize {
+    slots_from(available_cores(), env_usize("HAND_DESKTOP_CALLS"), 1, 32)
+}
+
+/// C60/C61/K13 budget derivation, measured PER TOOL: the default for
+/// one tool comes from the EMA of that same tool's completed durations
+/// (four times its typical call), never from other tools' latencies —
+/// a fast `eval` must not shrink the `launch` budget into timeouts.
+/// Before a tool's first measurement the prior scales with measured
+/// cores. The env channel overrides the derived default only; there
+/// is no ceiling — an agent `_budgetMs` is the cap and the MCP client
+/// bounds the outermost wait.
+fn derived_budget_default_ms(
+    ema_ms: Option<u64>,
+    env_override: Option<u64>,
+    cores: usize,
+) -> (u64, &'static str) {
+    if let Some(ms) = env_override.filter(|n| *n > 0) {
+        return (ms, "env");
+    }
+    if let Some(ema) = ema_ms.filter(|n| *n > 0) {
+        // Headroom over the typical call, floored at a cores-scaled
+        // minimum so a warm-cache EMA can never starve the next cold
+        // call of the same tool (first navigation after a backend
+        // switch is the canonical case).
+        return (ema.saturating_mul(4).max(cores as u64 * 250), "derived");
+    }
+    (cores as u64 * 5000, "derived")
+}
+
+fn budget_floor_ms(ema_ms: Option<u64>, cores: usize) -> u64 {
+    match ema_ms.filter(|n| *n > 0) {
+        Some(ema) => ema.saturating_mul(2).max(cores as u64 * 125),
+        None => cores as u64 * 1250,
+    }
+}
+
+fn budget_ema_update(old: u64, sample_ms: u64) -> u64 {
+    if old == 0 {
+        sample_ms
+    } else {
+        old.saturating_mul(3).saturating_add(sample_ms) / 4
+    }
+}
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
@@ -69,7 +135,7 @@ fn server_info() -> Value {
 
 fn instructions() -> String {
     let mut text = String::from(
-        "hand is a standalone MCP server. Browser: start with browser_observe for eN pseudo-eye refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Unknown tools return tool-level isError results by design. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: range 2000..600000, default 90000 unless HAND_TOOL_BUDGET_MS (or GLADIUS_TOOL_BUDGET_MS) override set; desktop n/a.\nParameters (required | [optional]):\n",
+        "hand is a standalone MCP server. Browser: start with browser_observe for eN pseudo-eye refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Unknown tools return tool-level isError results by design. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: any positive integer ms, no ceiling (agent-set); default derived from measured call latency unless HAND_TOOL_BUDGET_MS (or GLADIUS_TOOL_BUDGET_MS) override set; desktop n/a.\nParameters (required | [optional]):\n",
     );
     let catalog = catalog::combined_list();
     let Some(tools) = catalog["tools"].as_array() else {
@@ -182,41 +248,46 @@ fn tool_result_frame(id: &Value, mut body: Value, modern: bool) -> Value {
     result_frame(id, body)
 }
 
-fn budget_timeout_envelope(tool: &str, budget: Duration) -> Value {
+fn budget_timeout_envelope(
+    tool: &str,
+    budget: Duration,
+    budget_source: &str,
+    limit: usize,
+) -> Value {
     browser_engine::typed_error(
         &format!(
-            "{tool}: call exceeded its total budget of {} ms and is NOT stopped; no result is \
+            "{tool}: call exceeded its total budget of {} ms (source {budget_source}) and is NOT stopped; no result is \
              returned. An action it had already sent may still be delivered, its late result is \
              discarded, and cleanup it runs may still run. The outcome is UNKNOWN: do not retry \
              unless you can verify the state or know the call is read-only, because a retry can \
-             duplicate an action that is still in flight. It keeps one of the {MAX_BROWSER_CALLS} \
+             duplicate an action that is still in flight. It keeps one of the {limit} \
              browser slots until it actually ends, so a new call can be refused as busy until \
              then. Raise `_budgetMs` for a legitimately long call",
             budget.as_millis()
         ),
         json!({"code": "timeout", "reason": "budget_exceeded", "tool": tool,
-               "budgetMs": budget.as_millis() as u64,
+               "budgetMs": budget.as_millis() as u64, "budgetSource": budget_source,
                "stopped": false, "outcome": "unknown", "retry": "unsafe",
                "sideEffects": "may_still_land",
-               "slots": {"limit": MAX_BROWSER_CALLS, "heldByThisCall": true}}),
+               "slots": {"limit": limit, "heldByThisCall": true}}),
     )
 }
 
-fn cancelled_envelope(tool: &str) -> Value {
+fn cancelled_envelope(tool: &str, limit: usize) -> Value {
     browser_engine::typed_error(
         &format!(
             "{tool}: cancellation acknowledged (notifications/cancelled), but the call is NOT \
              stopped; its late result is discarded. An action it had already sent may still be \
              delivered, and cleanup it runs may still run. The outcome is UNKNOWN: do not retry \
              unless you can verify the state or know the call is read-only, because a retry can \
-             duplicate an action that is still in flight. It keeps one of the {MAX_BROWSER_CALLS} \
+             duplicate an action that is still in flight. It keeps one of the {limit} \
              browser slots until the call actually ends (that is when the slot frees), so a new \
              call can be refused as busy until then"
         ),
         json!({"code": "cancelled", "reason": "client_cancelled", "tool": tool,
                "stopped": false, "outcome": "unknown", "retry": "unsafe",
                "sideEffects": "may_still_land",
-               "slots": {"limit": MAX_BROWSER_CALLS, "heldByThisCall": true}}),
+               "slots": {"limit": limit, "heldByThisCall": true}}),
     )
 }
 
@@ -288,19 +359,25 @@ fn unknown_tool_envelope(name: &str) -> Value {
     )
 }
 
-fn take_budget(args: &mut Value) -> Result<Duration, Value> {
+/// Resolve one browser call's budget (K13/C60-C62). Returns the
+/// duration plus its source (`agent` | `env` | `derived`) for the
+/// envelope/`hand_status` echo. Agent values carry no ceiling and no
+/// fixed floor band beyond the derived floor: a positive integer is
+/// accepted as-is; zero, negative, fractional, or non-numeric refuse
+/// typed naming the effective floor.
+fn take_budget(args: &mut Value, ema_ms: Option<u64>) -> Result<(Duration, &'static str), Value> {
+    let cores = available_cores();
     if let Some(v) = args.as_object_mut().and_then(|o| o.remove("_budgetMs")) {
-        return match v
-            .as_u64()
-            .filter(|ms| (MIN_TOOL_BUDGET_MS..=MAX_TOOL_BUDGET_MS).contains(ms))
-        {
-            Some(ms) => Ok(Duration::from_millis(ms)),
+        return match v.as_u64().filter(|ms| *ms > 0) {
+            Some(ms) => Ok((Duration::from_millis(ms), "agent")),
             None => Err(browser_engine::typed_error(
                 &format!(
-                    "_budgetMs must be an integer number of milliseconds in \
-                     {MIN_TOOL_BUDGET_MS}..={MAX_TOOL_BUDGET_MS}; got {v}"
+                    "_budgetMs must be a positive integer number of milliseconds \
+                     (no ceiling; effective derived floor is {} ms); got {v}",
+                    budget_floor_ms(ema_ms, cores)
                 ),
-                json!({"code": "invalid_args", "reason": "budget_mismatch", "arg": "_budgetMs"}),
+                json!({"code": "invalid_args", "reason": "budget_mismatch", "arg": "_budgetMs",
+                       "derivedFloorMs": budget_floor_ms(ema_ms, cores)}),
             )),
         };
     }
@@ -308,9 +385,102 @@ fn take_budget(args: &mut Value) -> Result<Duration, Value> {
         .ok()
         .or_else(|| std::env::var("GLADIUS_TOOL_BUDGET_MS").ok())
         .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|ms| *ms > 0)
-        .unwrap_or(DEFAULT_TOOL_BUDGET_MS);
-    Ok(Duration::from_millis(env))
+        .filter(|ms| *ms > 0);
+    let (ms, source) = derived_budget_default_ms(ema_ms, env, cores);
+    Ok((Duration::from_millis(ms), source))
+}
+
+/// Parse `browser_session launch` agent knobs (K01/K02/K03/K09) into
+/// engine launch options. Invalid shapes refuse typed before any spawn.
+fn launch_options_from_args(args: &Value) -> Result<browser_engine::LaunchOptions, Value> {
+    let bad = |arg: &str, msg: String| {
+        browser_engine::typed_error(
+            &msg,
+            json!({"code": "invalid_args", "reason": "bad_value", "tool": "browser_session", "arg": arg}),
+        )
+    };
+    let mut opts = browser_engine::LaunchOptions::default();
+    if let Some(v) = args.get("backend") {
+        match v.as_str() {
+            Some(s) if matches!(s, "obscura" | "chromium" | "attach") => {
+                opts.backend = Some(s.to_string());
+            }
+            _ => {
+                return Err(bad(
+                    "backend",
+                    format!(
+                    "browser_session launch: 'backend' must be obscura|chromium|attach, got {v}"
+                ),
+                ))
+            }
+        }
+    }
+    if let Some(v) = args.get("allowPrivateNetwork") {
+        match v.as_bool() {
+            Some(b) => opts.allow_private_network = Some(b),
+            None => {
+                return Err(bad(
+                    "allowPrivateNetwork",
+                    format!(
+                        "browser_session launch: 'allowPrivateNetwork' must be a boolean, got {v}"
+                    ),
+                ))
+            }
+        }
+    }
+    if let Some(v) = args.get("allowFileAccess") {
+        match v.as_bool() {
+            Some(b) => opts.allow_file_access = Some(b),
+            None => {
+                return Err(bad(
+                    "allowFileAccess",
+                    format!("browser_session launch: 'allowFileAccess' must be a boolean, got {v}"),
+                ))
+            }
+        }
+    }
+    if let Some(vp) = args.get("viewport") {
+        let dim = |k: &str| -> Result<u32, Value> {
+            match vp.get(k).and_then(Value::as_i64) {
+                Some(n) if n >= 1 && n <= i32::MAX as i64 => Ok(n as u32),
+                _ => Err(bad(
+                    "viewport",
+                    format!(
+                        "browser_session launch: 'viewport.{k}' must be a positive integer, got {}",
+                        vp.get(k).cloned().unwrap_or(Value::Null)
+                    ),
+                )),
+            }
+        };
+        let dsf = match vp.get("deviceScaleFactor") {
+            None => None,
+            Some(v) => match v.as_f64() {
+                Some(d) if d > 0.0 => Some(d),
+                _ => return Err(bad("viewport", format!("browser_session launch: 'viewport.deviceScaleFactor' must be a positive number, got {v}"))),
+            },
+        };
+        let mobile = match vp.get("mobile") {
+            None => None,
+            Some(v) => match v.as_bool() {
+                Some(b) => Some(b),
+                None => {
+                    return Err(bad(
+                        "viewport",
+                        format!(
+                            "browser_session launch: 'viewport.mobile' must be a boolean, got {v}"
+                        ),
+                    ))
+                }
+            },
+        };
+        opts.viewport = Some(browser_engine::LaunchViewport {
+            width: dim("width")?,
+            height: dim("height")?,
+            device_scale_factor: dsf,
+            mobile,
+        });
+    }
+    Ok(opts)
 }
 
 fn meta_version(v: &Value) -> Option<Value> {
@@ -508,6 +678,9 @@ struct State {
     contexts: Arc<browser_engine::contexts::ContextRegistry>,
     browser_sem: Arc<Semaphore>,
     desktop_sem: Arc<Semaphore>,
+    browser_limit: usize,
+    desktop_limit: usize,
+    budget_emas: Arc<Mutex<HashMap<String, u64>>>,
     browser_calls: Arc<Mutex<HashMap<String, Arc<BrowserCall>>>>,
     desktop_calls: Arc<Mutex<HashMap<String, Arc<DesktopCall>>>>,
     tasks: Mutex<Vec<WorkerTask>>,
@@ -520,11 +693,16 @@ impl State {
         let contexts = Arc::new(browser_engine::contexts::ContextRegistry::new(
             browser.clone(),
         ));
+        let browser_limit = derived_browser_slots();
+        let desktop_limit = derived_desktop_slots();
         Self {
             browser,
             contexts,
-            browser_sem: Arc::new(Semaphore::new(MAX_BROWSER_CALLS)),
-            desktop_sem: Arc::new(Semaphore::new(MAX_DESKTOP_CALLS)),
+            browser_sem: Arc::new(Semaphore::new(browser_limit)),
+            desktop_sem: Arc::new(Semaphore::new(desktop_limit)),
+            browser_limit,
+            desktop_limit,
+            budget_emas: Arc::new(Mutex::new(HashMap::new())),
             browser_calls: Arc::new(Mutex::new(HashMap::new())),
             desktop_calls: Arc::new(Mutex::new(HashMap::new())),
             tasks: Mutex::new(Vec::new()),
@@ -929,13 +1107,31 @@ async fn cancel_call(id: &Value, state: &Arc<State>, tx: &mpsc::UnboundedSender<
         drop(s);
         let _ = tx.send(tool_result_frame(
             id,
-            cancelled_envelope(&entry.tool),
+            cancelled_envelope(&entry.tool, state.browser_limit),
             entry.modern,
         ));
     }
 }
 
-fn hand_status_body() -> Value {
+async fn measured_budget_snapshot(
+    state: &State,
+    env_budget: Option<u64>,
+    cores: usize,
+) -> std::collections::BTreeMap<String, Value> {
+    let emas = state.budget_emas.lock().await;
+    emas.iter()
+        .map(|(tool, ema)| {
+            (
+                tool.clone(),
+                json!({"emaMs": ema,
+                       "defaultMs": derived_budget_default_ms(Some(*ema), env_budget, cores).0,
+                       "floorMs": budget_floor_ms(Some(*ema), cores)}),
+            )
+        })
+        .collect()
+}
+
+fn hand_status_body(state: &State, measured: std::collections::BTreeMap<String, Value>) -> Value {
     fn env_present(key: &str) -> bool {
         std::env::var(key)
             .map(|v| !v.trim().is_empty())
@@ -949,6 +1145,33 @@ fn hand_status_body() -> Value {
         "GLADIUS_CDP_URL": env_present("GLADIUS_CDP_URL"),
         "GLADIUS_BACKEND_CAPS": env_present("GLADIUS_BACKEND_CAPS"),
         "GLADIUS_VISUAL_DIR": env_present("GLADIUS_VISUAL_DIR"),
+        "HAND_BROWSER": env_present("HAND_BROWSER"),
+        "HAND_OBSCURA_ALLOW_PRIVATE_NETWORK": env_present("HAND_OBSCURA_ALLOW_PRIVATE_NETWORK"),
+        "HAND_OBSCURA_ALLOW_FILE_ACCESS": env_present("HAND_OBSCURA_ALLOW_FILE_ACCESS"),
+        "HAND_TOOL_BUDGET_MS": env_present("HAND_TOOL_BUDGET_MS"),
+        "HAND_BROWSER_CALLS": env_present("HAND_BROWSER_CALLS"),
+        "HAND_DESKTOP_CALLS": env_present("HAND_DESKTOP_CALLS"),
+        "HAND_CDP_MAX_PAYLOAD_BYTES": env_present("HAND_CDP_MAX_PAYLOAD_BYTES"),
+    });
+    // K34: effective derived values, echoed so adaptation is verifiable
+    // from outside without launching anything. Budget defaults are
+    // per-tool (K13): the unmeasured prior plus each measured tool's
+    // EMA and its derived default.
+    let env_budget = std::env::var("HAND_TOOL_BUDGET_MS")
+        .ok()
+        .or_else(|| std::env::var("GLADIUS_TOOL_BUDGET_MS").ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0);
+    let cores = available_cores();
+    let (prior_ms, prior_source) = derived_budget_default_ms(None, env_budget, cores);
+    let effective = json!({
+        "browserSlots": state.browser_limit,
+        "desktopSlots": state.desktop_limit,
+        "cores": cores,
+        "toolBudgetDefaultMs": prior_ms,
+        "toolBudgetDefaultSource": prior_source,
+        "toolBudgetFloorMs": budget_floor_ms(None, cores),
+        "toolBudgetMeasured": measured,
     });
     let browser = browser_engine::engine_info();
     let desktop = desktop_engine::provenance();
@@ -973,6 +1196,7 @@ fn hand_status_body() -> Value {
             "desktop": desktop,
             "chromiumProvisioned": chromium_provisioned,
             "env": env,
+            "effective": effective,
         },
     })
 }
@@ -986,7 +1210,17 @@ async fn dispatch_call(
     tx: &mpsc::UnboundedSender<Value>,
 ) {
     if name == "hand_status" {
-        let _ = tx.send(tool_result_frame(&id, hand_status_body(), modern));
+        let env_b = std::env::var("HAND_TOOL_BUDGET_MS")
+            .ok()
+            .or_else(|| std::env::var("GLADIUS_TOOL_BUDGET_MS").ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|ms| *ms > 0);
+        let measured = measured_budget_snapshot(state, env_b, available_cores()).await;
+        let _ = tx.send(tool_result_frame(
+            &id,
+            hand_status_body(state, measured),
+            modern,
+        ));
         return;
     }
     if !surface::is_known(&name) {
@@ -1008,12 +1242,18 @@ async fn dispatch_call(
     let new_name = routed.new_name;
     let alias = routed.alias.clone();
     let pseudo = routed.pseudo;
+    let find = routed.find.clone();
     let special = routed.special;
     let mut engine_args = routed.engine_args.clone();
 
     match routed.domain {
         surface::RouteDomain::Browser => {
-            let budget = match take_budget(&mut engine_args) {
+            let budget_key: &str = if legacy.is_empty() { "launch" } else { &legacy };
+            let tool_ema = {
+                let emas = state.budget_emas.lock().await;
+                emas.get(budget_key).cloned()
+            };
+            let (budget, budget_source) = match take_budget(&mut engine_args, tool_ema) {
                 Ok(b) => b,
                 Err(envelope) => {
                     let _ = tx.send(tool_result_frame(&id, envelope, modern));
@@ -1069,7 +1309,7 @@ async fn dispatch_call(
                     let available = state.browser_sem.available_permits();
                     let _ = tx.send(tool_result_frame(
                         &id,
-                        busy_envelope("browser", MAX_BROWSER_CALLS, available),
+                        busy_envelope("browser", state.browser_limit, available),
                         modern,
                     ));
                     return;
@@ -1093,6 +1333,8 @@ async fn dispatch_call(
             let browser = state.browser.clone();
             let contexts = state.contexts.clone();
             let calls = state.browser_calls.clone();
+            let budget_emas = state.budget_emas.clone();
+            let browser_limit = state.browser_limit;
             let tx = tx.clone();
             let task = tokio::spawn(async move {
                 let _permit = permit;
@@ -1103,15 +1345,29 @@ async fn dispatch_call(
                 let engine_contexts = contexts.clone();
                 let mut worker = EngineTask::spawn(async move {
                     match special {
-                        surface::Special::Launch => match engine_browser.launch_now().await {
-                            Ok(backend) => json!({
-                                "content": [{"type": "text", "text": format!("browser_session launch: owned engine live (backend {backend})")}],
-                                "structuredContent": {"ok": true, "action": "launch", "backend": backend, "live": true},
-                            }),
-                            Err(e) => browser_engine::typed_error(
-                                &format!("browser_session launch: {e}"),
-                                json!({"code": "engine_dead", "reason": "launch_failed", "tool": "browser_session"}),
-                            ),
+                        surface::Special::Launch => match launch_options_from_args(&engine_args) {
+                            Err(envelope) => envelope,
+                            Ok(opts) => match engine_browser.launch_now_with(opts).await {
+                                Ok(info) => {
+                                    let backend = info
+                                        .get("backend")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("chromium")
+                                        .to_string();
+                                    let mut sc = info.as_object().cloned().unwrap_or_default();
+                                    sc.insert("ok".to_string(), json!(true));
+                                    sc.insert("action".to_string(), json!("launch"));
+                                    sc.insert("live".to_string(), json!(true));
+                                    json!({
+                                        "content": [{"type": "text", "text": format!("browser_session launch: owned engine live (backend {backend})")}],
+                                        "structuredContent": Value::Object(sc),
+                                    })
+                                }
+                                Err(e) => browser_engine::typed_error(
+                                    &format!("browser_session launch: {e}"),
+                                    json!({"code": "engine_dead", "reason": "launch_failed", "tool": "browser_session"}),
+                                ),
+                            },
                         },
                         surface::Special::Attach => {
                             let endpoint = attach_endpoint_value.clone().unwrap_or_default();
@@ -1141,8 +1397,24 @@ async fn dispatch_call(
                     }
                 });
 
+                let started = Instant::now();
                 let outcome = tokio::time::timeout(budget, &mut worker.0).await;
                 let timed_out = outcome.is_err();
+                if !timed_out {
+                    // K13: completed-call latency feeds THIS tool's
+                    // derived default for later calls (echoes in status).
+                    // A successful launch starts a new latency regime
+                    // (possibly a new backend): clear first, then record
+                    // the launch's own sample.
+                    let sample = started.elapsed().as_millis() as u64;
+                    let key: &str = if legacy.is_empty() { "launch" } else { &legacy };
+                    let mut emas = budget_emas.lock().await;
+                    if key == "launch" {
+                        emas.clear();
+                    }
+                    let old = emas.get(key).cloned().unwrap_or(0);
+                    emas.insert(key.to_string(), budget_ema_update(old, sample));
+                }
                 let body = match outcome {
                     Ok(Ok(value)) => Some(value),
                     Ok(Err(join)) => {
@@ -1153,7 +1425,12 @@ async fn dispatch_call(
                         );
                         Some(engine_failure_envelope(&legacy, join.is_panic()))
                     }
-                    Err(_) => Some(budget_timeout_envelope(&legacy, budget)),
+                    Err(_) => Some(budget_timeout_envelope(
+                        &legacy,
+                        budget,
+                        budget_source,
+                        browser_limit,
+                    )),
                 };
 
                 let claimed = {
@@ -1178,6 +1455,10 @@ async fn dispatch_call(
                     if let Some(mut body) = body {
                         if pseudo == surface::Pseudo::BrowserAx {
                             surface::apply_browser_pseudo(&mut body);
+                        } else if pseudo == surface::Pseudo::BrowserFind {
+                            if let Some(find) = &find {
+                                surface::apply_browser_find(&mut body, find);
+                            }
                         }
                         if let Some(alias_name) = &alias {
                             surface::annotate_browser(&mut body, alias_name, new_name);
@@ -1238,7 +1519,7 @@ async fn dispatch_call(
                     state.desktop_calls.lock().await.remove(&key);
                     let _ = tx.send(tool_result_frame(
                         &id,
-                        busy_envelope("desktop", MAX_DESKTOP_CALLS, available),
+                        busy_envelope("desktop", state.desktop_limit, available),
                         modern,
                     ));
                     return;
@@ -1312,7 +1593,17 @@ async fn dispatch_call(
             state.track(WorkerKind::Desktop, task).await;
         }
         surface::RouteDomain::Status => {
-            let _ = tx.send(tool_result_frame(&id, hand_status_body(), modern));
+            let env_b = std::env::var("HAND_TOOL_BUDGET_MS")
+                .ok()
+                .or_else(|| std::env::var("GLADIUS_TOOL_BUDGET_MS").ok())
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .filter(|ms| *ms > 0);
+            let measured = measured_budget_snapshot(state, env_b, available_cores()).await;
+            let _ = tx.send(tool_result_frame(
+                &id,
+                hand_status_body(state, measured),
+                modern,
+            ));
         }
     }
 }
@@ -1664,13 +1955,62 @@ mod tests {
             "outcome:unknown, retry:unsafe",
             "Verification is separate from delivery",
             "No telemetry or upload",
-            "default 90000 unless HAND_TOOL_BUDGET_MS",
+            "default derived from measured call latency unless HAND_TOOL_BUDGET_MS",
         ] {
             assert!(
                 text.contains(needle),
                 "instructions lost {needle:?}: {text}"
             );
         }
+    }
+
+    #[test]
+    fn budget_and_slots_derive_from_measured_signals() {
+        // K13/C60-C62: prior scales with cores; EMA replaces it with
+        // 4x the measured typical call; env overrides both; the floor
+        // follows the EMA. No ceiling exists anywhere in the chain.
+        assert_eq!(
+            derived_budget_default_ms(None, None, 16),
+            (80_000, "derived")
+        );
+        assert_eq!(
+            derived_budget_default_ms(None, None, 2),
+            (10_000, "derived")
+        );
+        assert_eq!(
+            derived_budget_default_ms(Some(5_000), None, 16),
+            (20_000, "derived"),
+            "measured per-tool EMA replaces the prior for that tool"
+        );
+        assert_eq!(
+            derived_budget_default_ms(Some(5_000), Some(123_000), 16),
+            (123_000, "env"),
+            "env override must win over measured EMA"
+        );
+        assert_eq!(budget_floor_ms(Some(5_000), 16), 10_000);
+        assert_eq!(budget_floor_ms(None, 16), 20_000);
+        assert_eq!(budget_ema_update(0, 250), 250);
+        assert_eq!(budget_ema_update(1_000, 250), 812);
+        // K14/C23: slots follow cores; env override wins both ways.
+        assert_eq!(slots_from(16, None, 2, 16), 8);
+        assert_eq!(slots_from(2, None, 2, 16), 1);
+        assert_eq!(slots_from(64, None, 2, 16), 16);
+        assert_eq!(slots_from(16, Some(2), 2, 16), 2);
+        assert_eq!(
+            slots_from(16, Some(0), 2, 16),
+            8,
+            "0 env falls back to derived"
+        );
+        // Agent budget: no ceiling (900 s) and typed refusal at 0.
+        let mut args = json!({"_budgetMs": 900_000});
+        let (d, src) = take_budget(&mut args, None).expect("900s budget must be accepted");
+        assert_eq!((d.as_millis(), src), (900_000, "agent"));
+        let mut args = json!({"_budgetMs": 0});
+        let e = take_budget(&mut args, Some(5_000)).expect_err("zero budget must refuse");
+        assert!(e.to_string().contains("derivedFloorMs"), "{e}");
+        let mut args = json!({});
+        let (d, src) = take_budget(&mut args, Some(5_000)).expect("derived default");
+        assert_eq!((d.as_millis(), src), (20_000, "derived"));
     }
 
     #[test]

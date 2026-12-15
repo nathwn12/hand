@@ -78,8 +78,8 @@ fn initialize_identifies_version_platform_and_both_engines() {
         "typed tool results",
         "Unknown tools return tool-level isError",
         "_budgetMs",
-        "2000..600000",
-        "90000",
+        "any positive integer ms",
+        "default derived from measured call latency",
     ] {
         assert!(
             instructions.contains(needle),

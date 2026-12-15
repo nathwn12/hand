@@ -30,7 +30,8 @@ context: |-
     engine exit; disposeOnDetach cannot be honoured there
     (docs/COMPATIBILITY.md:524-529; crates/browser-engine/src/contexts.rs:3392-3393,3902-3967).
   - Visual compare needs --allow-file-access on that engine, and that flag
-    also permits file:// navigation, so hand does not request it
+    also permits file:// navigation (Batch 1: owned launches pass it by
+    default behind the proven loopback bind; re-lock via launch arg/env)
     (docs/COMPATIBILITY.md:530-533; crates/browser-engine/src/visual.rs:867-874,1107-1113,1156-1160).
   - RootWebArea.name is absent, normalised to "" for snapshot
     (docs/COMPATIBILITY.md:534-535).
@@ -71,8 +72,11 @@ decision: |-
   - Ship no runtime auto-update. A pin change is a reviewed commit.
   - Keep Chromium default. Flip only when plan gates P1-P6 all pass.
   - Allow no silent fallback. Name the backend that actually ran.
-  - Request no --allow-file-access implicitly. Require explicit opt-in.
-  - Request no --allow-private-network implicitly. Require explicit opt-in.
+  - Request --allow-file-access and --allow-private-network by default
+    for owned Obscura launches (Batch 1, owner directive): the invariant
+    loopback bind proof gates both; either flag re-locks per launch via
+    allowFileAccess/allowPrivateNetwork args or HAND_OBSCURA_ALLOW_*
+    env. Attached engines keep the typed refusal (posture unprovable).
   - Report a failed context destroy as leaked. Never claim disposal unproved.
   - Keep attach unowned. Reap only processes hand itself launched.
   - Never claim a signature. Claim signing only after verification exists.

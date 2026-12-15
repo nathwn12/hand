@@ -90,7 +90,7 @@ pub fn list() -> Value {
          "inputSchema": {"type": "object", "properties": {
              "fullPage": {"type": "boolean"}, "path": {"type": "string"}, "out": {"type": "string"},
              "purpose": {"type": "string", "enum": ["view", "proof"]},
-             "max_px": {"type": "integer", "minimum": 1, "maximum": 8192},
+             "max_px": {"type": "integer", "minimum": 1},
              "deterministic": {"type": "boolean"},
              "width": {"type": "integer"}, "height": {"type": "integer"},
              "element": {"type": "string", "description": "CSS selector or @eN ref: capture that element's box"},
@@ -104,6 +104,7 @@ pub fn list() -> Value {
               "freeze": {"type": "boolean"},
               "waitForStable": {"type": "integer", "minimum": 0},
               "force": {"type": "boolean"},
+              "omitBackground": {"type": "boolean", "description": "transparent PNG/WebP background (CDP omitBackground); refused with jpeg"},
               "scale": {"type": "number", "minimum": 0.1, "maximum": 1}},
              "additionalProperties": false},
          "outputSchema": {"type": "object",
@@ -124,7 +125,7 @@ pub fn list() -> Value {
          "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}},
         {"name": "click", "title": "Click",
          "description": "Click an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). AX selector forms are also accepted and are uniqueness-mandatory: role=<role>, role=<role>[name=\"<accessible name>\"], name=\"<accessible name>\", text=\"<text>\" (exact visible text inside one element; when nested elements contain exactly that text the innermost one is the match) and label=\"<label text>\" (form control by its associated <label>). They are resolved fresh at action time on the accessibility tree browser_snapshot renders for the page itself (like a CSS selector, so a re-rendered element keeps answering while a snapshot-bound @eN would go stale; iframe content is not part of that tree - pass frame= to search inside a frame); names and text are whitespace-normalised and compared case-insensitively, and text= reads visible text while name=/label= read the accessible name. Zero matches is invalid_target/not_found naming the selector; more than one is invalid_target/ambiguous listing every candidate as @eN plus role and name - the first match is never taken. Every reply adds resolved {selector, ref, role, name}, where ref is that element's @eN in the current snapshot (null when the snapshot holds none). resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control), so a name copied out of a snapshot resolves. resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control). role= takes an ARIA role string such as button, generic, StaticText or Iframe (capital I), never a tag name; quote values with double quotes and escape an inner double quote as \". The click is exactly two CDP events at the element's exact float box centre: mousePressed then mouseReleased - no mouseMoved, no hover, no movement loop, no interpolation (with frame= pointing at a cross-process OOPIF, ONE positioning mouseMoved precedes the press, because the browser routes pointer input to a child renderer only after a move at that position; that is routing, not hover). hoverFirst:true sends ONE mouseMoved at that same point first, for pages whose handlers read hover state; the default is false. frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; a frame-scoped AX selector is resolved inside that frame's own accessibility tree and never against the page; a ref is actionable only in the frame whose own snapshot minted it (main-frame refs stay main-frame); an out-of-process frame with no mapped session is a typed error, never a main-frame click. button=left (default)|right|middle chooses the pointer button; a right click raises the engine's own contextmenu, and the page's menu (a DOM node it shows) is what the next snapshot reports. clickCount (default 1) is passed to the engine: 2 is a DOUBLE click, so the engine raises dblclick on the second press - no synthetic DOM event, no second-guessing. Existing calls are unchanged: no button and no clickCount is exactly the historic press+release pair with left/1)",
-         "inputSchema": {"type": "object", "properties": {"element": {"type": "string"}, "frame": {"type": "string"}, "hoverFirst": {"type": "boolean"}, "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"}, "clickCount": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}}, "additionalProperties": false},
+         "inputSchema": {"type": "object", "properties": {"element": {"type": "string"}, "frame": {"type": "string"}, "hoverFirst": {"type": "boolean"}, "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"}, "clickCount": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}, "modifiers": {"type": "array", "items": {"type": "string", "enum": ["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]}, "description": "held keys during the press/release (Alt=1, Control=2, Meta=4, Shift=8; ControlOrMeta sends Control off macOS)"}}, "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"ok": {"type": "boolean"}, "dialog": {"type": "object"}, "note": {"type": "string"}, "actionability": {"type": "object"},
                 "resolved": {"type": "object",
@@ -136,7 +137,7 @@ pub fn list() -> Value {
         {"name": "type", "title": "Type",
          "description": "Type text into an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). AX selector forms are also accepted and are uniqueness-mandatory: role=<role>, role=<role>[name=\"<accessible name>\"], name=\"<accessible name>\", text=\"<text>\" (exact visible text inside one element; when nested elements contain exactly that text the innermost one is the match) and label=\"<label text>\" (form control by its associated <label>). They are resolved fresh at action time on the accessibility tree browser_snapshot renders for the page itself (like a CSS selector, so a re-rendered element keeps answering while a snapshot-bound @eN would go stale; iframe content is not part of that tree - pass frame= to search inside a frame); names and text are whitespace-normalised and compared case-insensitively, and text= reads visible text while name=/label= read the accessible name. Zero matches is invalid_target/not_found naming the selector; more than one is invalid_target/ambiguous listing every candidate as @eN plus role and name - the first match is never taken. Every reply adds resolved {selector, ref, role, name}, where ref is that element's @eN in the current snapshot (null when the snapshot holds none). resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control), so a name copied out of a snapshot resolves. resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control). role= takes an ARIA role string such as button, generic, StaticText or Iframe (capital I), never a tag name; quote values with double quotes and escape an inner double quote as \". frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; a frame-scoped AX selector is resolved inside that frame's own accessibility tree and never against the page; refs are main-frame only - with frame= use a CSS or AX selector; OOPIF without a mapped target is a typed error, never a main-frame type)",
          "inputSchema": {"type": "object", "properties": {
-             "element": {"type": "string"}, "text": {"type": "string"}, "submit": {"type": "boolean"}, "frame": {"type": "string"}},
+             "element": {"type": "string"}, "text": {"type": "string"}, "submit": {"type": "boolean"}, "slowly": {"type": "boolean", "description": "dispatch per-character key events (fires keydown handlers) instead of one insertText"}, "frame": {"type": "string"}},
              "required": ["text"], "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"ok": {"type": "boolean"}, "valueLength": {"type": "integer", "minimum": 0}, "note": {"type": "string"}, "actionability": {"type": "object"},
@@ -154,9 +155,9 @@ pub fn list() -> Value {
             "required": ["value"], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}},
         {"name": "wait_for", "title": "Wait For",
-         "description": "Wait for a selector/text, a JS expression condition, a delay, or network idle (max 15s). networkIdle:true waits for a quiet-network window of idleMs (default 500); a page that never goes idle returns the typed timeout. expression: polls the active page until the JS evaluates truthy (backoff cadence inside ms); expiry is the typed timeout.",
+         "description": "Wait for a selector/text/textGone, a JS expression condition, a delay, or network idle (max 30s; time is the seconds spelling of ms). textGone waits for absence; text+textGone resolves on the first event. networkIdle:true waits for a quiet-network window of idleMs (default 500); a page that never goes idle returns the typed timeout. expression: polls the active page until the JS evaluates truthy (backoff cadence inside ms); expiry is the typed timeout.",
          "inputSchema": {"type": "object", "properties": {
-             "selector": {"type": "string"}, "text": {"type": "string"}, "ms": {"type": "integer"},
+             "selector": {"type": "string"}, "text": {"type": "string"}, "textGone": {"type": "string", "description": "wait until this body text is absent; with text, the first of the two events wins"}, "ms": {"type": "integer", "maximum": 30000}, "time": {"type": "number", "minimum": 0, "maximum": 30, "description": "budget in seconds (Playwright spelling); ms wins when both are given"},
              "networkIdle": {"type": "boolean"}, "idleMs": {"type": "integer"}, "expression": {"type": "string"}},
              "minProperties": 1, "additionalProperties": false},
          "outputSchema": {"type": "object",
@@ -174,15 +175,15 @@ pub fn list() -> Value {
             "anyOf": [{"required": ["targets"]}, {"required": ["tabs"]}]},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}},
         {"name": "dialog", "title": "Dialog",
-         "description": "JS-dialog policy and record. The reader auto-handles every alert/confirm/prompt/beforeunload with the policy (default accept) so a session never deadlocks; the dialog's own text is recorded. action get (default: last dialog + current policy)|policy (set default: needs accept bool, optional promptText for prompt dialogs).",
+         "description": "JS-dialog policy and record. By default the reader auto-handles every alert/confirm/prompt/beforeunload with the policy (default accept) so a session never deadlocks; the dialog's own text is recorded. Set policy hold=true to record dialogs unanswered instead (the page script blocks), then action resolve answers the held dialog (needs accept bool, optional promptText). action get (default: last dialog + held flag + current policy)|policy (needs accept bool, optional promptText, optional hold)|resolve (needs accept bool).",
          "inputSchema": {"type": "object", "properties": {
-             "action": {"type": "string", "enum": ["get", "policy"]}, "accept": {"type": "boolean"}, "promptText": {"type": "string"}},
+             "action": {"type": "string", "enum": ["get", "policy", "resolve"]}, "accept": {"type": "boolean"}, "promptText": {"type": "string"}, "hold": {"type": "boolean", "description": "policy: hold dialogs unanswered for resolve instead of auto-handling"}},
              "additionalProperties": false},
          "outputSchema": {"type": "object",
-            "properties": {"dialog": {}, "policy": {"type": "object",
-                "properties": {"accept": {"type": "boolean"}, "promptText": {"type": "string"}},
+            "properties": {"dialog": {}, "held": {"type": "boolean"}, "ok": {"type": "boolean"}, "accepted": {"type": "boolean"}, "policy": {"type": "object",
+                "properties": {"accept": {"type": "boolean"}, "promptText": {"type": "string"}, "hold": {"type": "boolean"}},
                 "required": ["accept"], "additionalProperties": false}},
-            "required": ["policy"], "additionalProperties": false},
+            "required": [], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}},
         {"name": "history", "title": "History",
          "description": "Navigation history on the active page: back|forward step one entry, reload replays the current one. Returns the live url+title after the load settle; a step past the boundary is a typed error, never a silent no-op.",
@@ -193,9 +194,9 @@ pub fn list() -> Value {
             "required": ["ok", "url", "title"], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}},
         {"name": "network", "title": "Network",
-         "description": "Observable network: captured requests/responses (method, url, status, resource type, timing) since the Network domain was first enabled, cap 500. action get (default)|drain|clear; filter is a plain substring matched against the url; limit caps returned (default 100).",
+         "description": "Observable network: captured requests/responses (method, url, status, resource type, timing) since the Network domain was first enabled, cap 500. action get (default)|drain|clear|detail; filter is a plain substring matched against the url, regex is a JS RegExp (bare pattern or /pat/flags) matched against the url, both combine (AND); static=false excludes static-resource entries (script, stylesheet, image, font, media, manifest), static=true or omitted keeps every entry; limit caps returned (default 100). Every listed entry carries a 1-based index (position in the full ring); action detail with index (and optional part request-headers|request-body|response-headers|response-body) returns that entry's captured headers and live-fetched response body.",
          "inputSchema": {"type": "object", "properties": {
-             "action": {"type": "string", "enum": ["get", "drain", "clear", "route", "mock", "abort", "offline", "restore"]}, "filter": {"type": "string"}, "limit": {"type": "integer"},
+             "action": {"type": "string", "enum": ["get", "drain", "clear", "detail", "route", "mock", "abort", "offline", "restore"]}, "filter": {"type": "string"}, "regex": {"type": "string", "description": "JS RegExp over the url (bare or /pat/flags)"}, "static": {"type": "boolean", "description": "get: false excludes static-resource entries (script/stylesheet/image/font/media/manifest); omitted or true includes all"}, "index": {"type": "integer", "minimum": 1, "description": "detail: 1-based entry index from a get list"}, "part": {"type": "string", "enum": ["request-headers", "request-body", "response-headers", "response-body"], "description": "detail: return only this part"}, "limit": {"type": "integer"},
              "blockedUrls": {"type": "array", "items": {"type": "string"}}},
              "additionalProperties": false},
          "outputSchema": {"type": "object",
@@ -212,9 +213,9 @@ pub fn list() -> Value {
             "properties": {"result": {}}, "required": ["result"], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}},
         {"name": "console", "title": "Console",
-         "description": "Console capture: buffered console messages + uncaught exceptions, each {type,text,url,line,ts}. Ring buffer, cap 200. action get (default)|drain|clear; limit caps returned (default 100).",
+         "description": "Console capture: buffered console messages + uncaught exceptions, each {type,text,url,line,ts}. Ring buffer, cap 200. action get (default)|drain|clear; limit caps returned (default 100); level=error|warning|info|debug keeps messages at or above that severity (error > warning > info/log > debug/verbose).",
          "inputSchema": {"type": "object", "properties": {
-             "action": {"type": "string", "enum": ["get", "drain", "clear"]}, "limit": {"type": "integer"}},
+             "action": {"type": "string", "enum": ["get", "drain", "clear"]}, "limit": {"type": "integer"}, "level": {"type": "string", "enum": ["error", "warning", "info", "debug"], "description": "minimum severity to return (inclusive of more severe)"}},
              "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"messages": {"type": "array"}, "count": {"type": "integer"},
@@ -222,12 +223,13 @@ pub fn list() -> Value {
             "required": ["cap"], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}},
         {"name": "upload", "title": "Upload",
-         "description": "Set files on an <input type=file> by CSS selector (first match) or AX ref (@eN from snapshot; exact). AX selector forms are also accepted and are uniqueness-mandatory: role=<role>, role=<role>[name=\"<accessible name>\"], name=\"<accessible name>\", text=\"<text>\" (exact visible text; the innermost element wins when nested ones contain it) and label=\"<label text>\" (form control by its associated <label>), resolved fresh at action time on the accessibility tree of the page itself (iframe content is not in that tree - pass frame= to search inside a frame) with whitespace-normalised, case-insensitive comparison; zero matches is invalid_target/not_found, more than one is invalid_target/ambiguous with every candidate as @eN plus role and name, and the reply adds resolved {selector, ref, role, name}. resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control). role= takes an ARIA role string such as button, generic, StaticText or Iframe (capital I), never a tag name; quote values with double quotes and escape an inner double quote as \". paths[] must exist locally. frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; a frame-scoped AX selector is resolved inside that frame's own accessibility tree and never against the page; refs are main-frame only - with frame= use a CSS or AX selector; OOPIF without a mapped target is a typed error, never a main-frame upload)",
+         "description": "Set files on an <input type=file> by CSS selector (first match) or AX ref (@eN from snapshot; exact). AX selector forms are also accepted and are uniqueness-mandatory: role=<role>, role=<role>[name=\"<accessible name>\"], name=\"<accessible name>\", text=\"<text>\" (exact visible text; the innermost element wins when nested ones contain it) and label=\"<label text>\" (form control by its associated <label>), resolved fresh at action time on the accessibility tree of the page itself (iframe content is not in that tree - pass frame= to search inside a frame) with whitespace-normalised, case-insensitive comparison; zero matches is invalid_target/not_found, more than one is invalid_target/ambiguous with every candidate as @eN plus role and name, and the reply adds resolved {selector, ref, role, name}. resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control). role= takes an ARIA role string such as button, generic, StaticText or Iframe (capital I), never a tag name; quote values with double quotes and escape an inner double quote as \". paths[] must exist locally. frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; a frame-scoped AX selector is resolved inside that frame's own accessibility tree and never against the page; refs are main-frame only - with frame= use a CSS or AX selector; OOPIF without a mapped target is a typed error, never a main-frame upload). With NO element, upload instead answers a pending file chooser (Page.fileChooserOpened from a trusted click that opened one): paths[] land on the chooser's input, an empty paths[] cancels/dismisses it, and no pending chooser is a typed invalid_target/not_found. frame= needs an element.",
          "inputSchema": {"type": "object", "properties": {
-             "element": {"type": "string"}, "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1}, "frame": {"type": "string"}},
+             "element": {"type": "string"}, "paths": {"type": "array", "items": {"type": "string"}}, "frame": {"type": "string"}},
              "required": ["paths"], "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"ok": {"type": "boolean"}, "files": {"type": "integer"},
+                "chooser": {"type": "object"}, "cancelled": {"type": "boolean"},
                 "resolved": {"type": "object",
                     "properties": {"selector": {"type": "string"}, "ref": {"type": ["string", "null"]},
                         "role": {"type": "string"}, "name": {"type": "string"}},
@@ -274,6 +276,11 @@ pub fn list() -> Value {
          "inputSchema": {"type": "object", "properties": {
              "width": {"type": "integer"}, "height": {"type": "integer"},
              "deviceScaleFactor": {"type": "number"}, "mobile": {"type": "boolean"},
+             "colorScheme": {"enum": ["light", "dark", null], "description": "media emulation: omitted leaves the current value, null clears it back to the engine default"},
+             "reducedMotion": {"enum": ["reduce", "no-preference", null]},
+             "forcedColors": {"enum": ["active", "none", null]},
+             "contrast": {"enum": ["more", "no-preference", null]},
+             "media": {"enum": ["screen", "print", null]},
              "reset": {"type": "boolean"}},
              "additionalProperties": false},
          "outputSchema": {"type": "object",
@@ -426,13 +433,16 @@ pub fn list() -> Value {
              "required": ["ok", "action"], "additionalProperties": false},
           "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}}));
         tools.insert(at + 3, json!({"name": "drag", "title": "Drag",
-          "description": "Drag from one element (or point) to another with real trusted input: one positioning Input.dispatchMouseEvent mouseMoved at the source, one mousePressed there, `steps` interpolated mouseMoved events with buttons:1, then mouseReleased at the target. The opening move is what routes pointer input to the renderer that owns the source (a cross-process frame receives nothing without it - measured), and the move at the source is also what starts a drag. from/to are a CSS selector (first match), an @eN ref from snapshot, or an AX selector (role=/name=/text=/label=); fromPoint/toPoint {x,y} in viewport CSS px stand in for an element on either side, so a drag between bare coordinates needs no DOM at all. Both endpoints run the same visibility/occlusion preflight click uses: a hidden or occluded endpoint is a typed not_actionable refusal and NOTHING is dispatched. Every event is trusted, so the engine's own HTML5 drag-and-drop machinery and the page's pointer handlers both fire - no synthetic DragEvent, no DataTransfer construction, no .value writes. steps (default 8, 2-64) splits the path into that many move events. Reply: the two points, the events dispatched and the step count. frame=<CDP frameId> resolves from/to inside that iframe (CSS or AX selectors; refs are main-frame only) and the dispatch point is mapped to main-viewport coordinates. Optional dataTransfer is an object of mime type to string data: with it, the drag runs through CDP drag interception (Input.setInterceptDrags / Input.dispatchDragEvent, always restored on success, error and cancel). The page's own dragstart still fires trusted from the real press/move path, but its DataTransfer is empty - CDP has no dragstart dispatch and the supplied items are not attached to a native dragstart. The items reach the page only in the CDP-dispatched dragEnter, dragOver and drop handlers, where both the mime types and the string values are readable. Reply adds dragEvents and echoes dataTransfer.",
+          "description": "Drag from one element (or point) to another with real trusted input: one positioning Input.dispatchMouseEvent mouseMoved at the source, one mousePressed there, `steps` interpolated mouseMoved events with buttons:1, then mouseReleased at the target. The opening move is what routes pointer input to the renderer that owns the source (a cross-process frame receives nothing without it - measured), and the move at the source is also what starts a drag. from/to are a CSS selector (first match), an @eN ref from snapshot, or an AX selector (role=/name=/text=/label=); fromPoint/toPoint {x,y} in viewport CSS px stand in for an element on either side, so a drag between bare coordinates needs no DOM at all. Both endpoints run the same visibility/occlusion preflight click uses: a hidden or occluded endpoint is a typed not_actionable refusal and NOTHING is dispatched. Every event is trusted, so the engine's own HTML5 drag-and-drop machinery and the page's pointer handlers both fire - no synthetic DragEvent, no DataTransfer construction, no .value writes. steps (default 8, 2-64) splits the path into that many move events. Reply: the two points, the events dispatched and the step count. frame=<CDP frameId> resolves from/to inside that iframe (CSS or AX selectors; refs are main-frame only) and the dispatch point is mapped to main-viewport coordinates. Optional dataTransfer is an object of mime type to string data: with it, the drag runs through CDP drag interception (Input.setInterceptDrags / Input.dispatchDragEvent, always restored on success, error and cancel). The page's own dragstart still fires trusted from the real press/move path, but its DataTransfer is empty - CDP has no dragstart dispatch and the supplied items are not attached to a native dragstart. The items reach the page only in the CDP-dispatched dragEnter, dragOver and drop handlers, where both the mime types and the string values are readable. Reply adds dragEvents and echoes dataTransfer. drop:true turns drag into a drop with no press: to/toPoint is the target, data is a mime type -> string map and paths[] are local files delivered as File items (CDP DragData.files path strings; the engine reads each file at dispatch and derives name/size); at least one of data/paths is required, dragEnter/dragOver/drop are dispatched at the target through the same CDP interception, and the reply carries dropped:true, files count and the echoed data.",
           "inputSchema": {"type": "object", "properties": {
               "from": {"type": "string"}, "to": {"type": "string"},
               "fromPoint": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}}, "required": ["x", "y"], "additionalProperties": false},
               "toPoint": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}}, "required": ["x", "y"], "additionalProperties": false},
               "steps": {"type": "integer", "minimum": 2, "maximum": 64, "default": 8},
                "dataTransfer": {"type": "object", "description": "mime type -> string data"},
+               "drop": {"type": "boolean", "description": "drop mode: no press, dispatch dragEnter/dragOver/drop at to with data and/or paths"},
+               "data": {"type": "object", "description": "drop mode: mime type -> string data"},
+               "paths": {"type": "array", "items": {"type": "string"}, "description": "drop mode: local files delivered as File items"},
               "frame": {"type": "string"}},
               "additionalProperties": false},
           "outputSchema": {"type": "object",
@@ -441,6 +451,8 @@ pub fn list() -> Value {
                  "events": {"type": "integer", "minimum": 0},
                  "steps": {"type": "integer", "minimum": 0},
                   "dragEvents": {"type": "integer", "minimum": 0},
+                  "dropped": {"type": "boolean"}, "files": {"type": "integer", "minimum": 0},
+                  "data": {"type": "object"},
                   "dataTransfer": {"type": "object"}},
              "required": ["ok", "from", "to", "events", "steps"], "additionalProperties": false},
           "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}}));
@@ -537,11 +549,11 @@ pub fn list() -> Value {
     }
     listed["tools"].as_array_mut().expect("tools").push(json!({
         "name": "form", "title": "Form",
-        "description": "Ordered form batches. fields[] runs in order, each {field, action, value?}: field is a CSS selector, action is type (text in value), select (option value in value), check (click a checkbox) or click. Every step records {field, status: ok|error, error?}; a failing step does NOT stop the batch, so partial failure is reported rather than hidden. Optional submit is a CSS selector clicked after the fields and submitted reports whether that click succeeded. timeoutMs bounds each step. verdict is pass only when every step is ok and a requested submit succeeded, else fail. Every step rides the same trusted CDP path the type/select/click tools use.",
+        "description": "Ordered form batches. fields[] runs in order, each {field, action, value?}: field is a CSS selector (or @eN ref), action is type/textbox (text in value), select (option value in value), combobox (option visible text in value), check/checkbox or radio (click the control; a radio value of false/0/no/off refuses because a radio cannot be unchecked by clicking it), slider (numeric value in value set on an input[type=range] with input+change events), or click. Every step records {field, status: ok|error, error?}; a failing step does NOT stop the batch, so partial failure is reported rather than hidden. Optional submit is a CSS selector clicked after the fields and submitted reports whether that click succeeded. timeoutMs bounds each step. verdict is pass only when every step is ok and a requested submit succeeded, else fail. Every step rides the same trusted CDP path the type/select/click tools use (slider sets the native value and dispatches input+change, like a fill).",
         "inputSchema": {"type": "object", "properties": {
             "fields": {"type": "array", "minItems": 1, "items": {"type": "object", "properties": {
                 "field": {"type": "string"},
-                "action": {"type": "string", "enum": ["type", "select", "check", "click"]},
+                "action": {"type": "string", "enum": ["type", "textbox", "select", "combobox", "check", "checkbox", "radio", "slider", "click"]},
                 "value": {"type": "string"}},
                 "required": ["field", "action"], "additionalProperties": false}},
             "submit": {"type": "string"}, "timeoutMs": {"type": "integer", "minimum": 1}},
@@ -968,6 +980,44 @@ pub(crate) fn optional_string_arg(
     }
 }
 
+/// CDP modifier bitmask from the Playwright-style `modifiers` names:
+/// Alt=1, Control=2, Meta=4, Shift=8. ControlOrMeta is Control off macOS
+/// (this engine builds for Windows). Unknown names are a typed refusal.
+fn modifier_mask(tool: &str, modifiers: Option<&Value>) -> Result<u32, ToolErr> {
+    let bad = |detail: String| {
+        ToolErr::typed(
+            format!("{tool}: {detail}"),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": tool, "arg": "modifiers"}),
+        )
+    };
+    let Some(v) = modifiers else {
+        return Ok(0);
+    };
+    let Some(list) = v.as_array() else {
+        return Err(bad(format!(
+            "'modifiers' must be an array of modifier names, got {v}"
+        )));
+    };
+    let mut mask: u32 = 0;
+    for item in list {
+        let Some(name) = item.as_str() else {
+            return Err(bad(format!("modifier must be a string name, got {item}")));
+        };
+        mask |= match name.to_ascii_lowercase().as_str() {
+            "alt" => 1,
+            "control" | "controlormeta" => 2,
+            "meta" => 4,
+            "shift" => 8,
+            other => {
+                return Err(bad(format!(
+                    "unknown modifier '{other}' (Alt, Control, ControlOrMeta, Meta, Shift)"
+                )))
+            }
+        };
+    }
+    Ok(mask)
+}
+
 #[inline(never)]
 async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown(
@@ -980,6 +1030,7 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
             "hoverFirst",
             "button",
             "clickCount",
+            "modifiers",
         ],
     )?;
     let el = match alias_target("click", args) {
@@ -1024,6 +1075,7 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
             }
         },
     };
+    let modifiers = modifier_mask("click", args.get("modifiers"))?;
     let act = Box::pin(actionability_wait(browser, &el, frame.as_deref())).await;
     if act["verdict"] == "timeout" {
         return Err(ToolErr::typed(
@@ -1039,6 +1091,7 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
         hover_first,
         button,
         click_count,
+        modifiers,
     )
     .await
     .map(|v| with_actionability(v, &act))
@@ -1072,6 +1125,11 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     "snapshotId",
                     "context",
                     "page",
+                    // Internal: the surface's find route forces a full
+                    // render (never the unchanged shortcut), so it can
+                    // filter nodes on every call. Not in the published
+                    // schema; clients use browser_observe mode=find.
+                    "force",
                 ],
             ) {
                 return e.envelope();
@@ -1108,10 +1166,22 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     .envelope()
                 }
             };
+            let force = match args.get("force") {
+                None => false,
+                Some(Value::Bool(v)) => *v,
+                Some(_) => {
+                    return ToolErr::typed(
+                        "snapshot: 'force' must be a boolean".to_string(),
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "snapshot", "arg": "force"}),
+                    )
+                    .envelope()
+                }
+            };
             tool_snapshot(
                 browser,
                 args.get("mode").and_then(|v| v.as_str()),
                 boxes,
+                force,
                 args.get("frame").and_then(|v| v.as_str()),
                 offset,
                 args.get("snapshotId").and_then(|v| v.as_str()),
@@ -1141,6 +1211,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     "freeze",
                     "waitForStable",
                     "force",
+                    "omitBackground",
                     "scale",
                 ],
             ) {
@@ -1189,20 +1260,28 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     }
                 },
             };
+            // C05: no fixed ceiling — the agent bound is validated as a
+            // positive integer only; the capture path never upscales
+            // beyond the measured source, so a large bound is inert.
             let max_px_arg = match args.get("max_px") {
                 None => None,
                 Some(v) => match v.as_i64() {
-                    Some(n) if (1..=8192).contains(&n) => Some(n),
+                    Some(n) if n >= 1 => Some(n),
                     _ => {
                         return ToolErr::typed(
-                            "screenshot: 'max_px' must be an integer 1..8192".to_string(),
+                            "screenshot: 'max_px' must be a positive integer".to_string(),
                             json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "max_px"}),
                         )
                         .envelope()
                     }
                 },
             };
-            let max_px = max_px_arg.or(if purpose == Some("view") { Some(1024) } else { None });
+            // C04/K27: omitted + purpose=view derives from the live
+            // viewport readback (long edge x device scale); proof and
+            // omitted purpose stay native. No readback -> native.
+            // Kept in a helper so this dispatch frame stays small
+            // (form_submit_click_survives_debug_stack guards the stack).
+            let max_px = screenshot_effective_max_px(browser, purpose, max_px_arg).await;
             let deterministic = args
                 .get("deterministic")
                 .and_then(|v| v.as_bool())
@@ -1238,6 +1317,17 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     }
                 },
             };
+            let omit_background = args
+                .get("omitBackground")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if omit_background && format == crate::capture::Format::Jpeg {
+                return ToolErr::typed(
+                    "screenshot: 'omitBackground' needs a format with an alpha channel (png/webp), not jpeg".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "screenshot", "arg": "omitBackground"}),
+                )
+                .envelope();
+            }
             if quality.is_some() && !format.takes_quality() {
                 return ToolErr::typed(
                     "screenshot: 'quality' applies to format jpeg/webp only (png is lossless)".to_string(),
@@ -1306,6 +1396,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 scale,
                 max_px,
                 purpose,
+                omit_background,
             )
             .await
         }
@@ -1368,7 +1459,18 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
             if let Err(e) = check_unknown(
                 "drag",
                 args,
-                &["from", "to", "fromPoint", "toPoint", "steps", "frame", "dataTransfer"],
+                &[
+                    "from",
+                    "to",
+                    "fromPoint",
+                    "toPoint",
+                    "steps",
+                    "frame",
+                    "dataTransfer",
+                    "drop",
+                    "data",
+                    "paths",
+                ],
             ) {
                 return e.envelope();
             }
@@ -1435,6 +1537,70 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     _ => Ok(()),
                 }
             };
+            if args.get("drop").and_then(|v| v.as_bool()) == Some(true) {
+                if let Err(e) = endpoint("to", to, to_point) {
+                    return e.envelope();
+                }
+                if from.is_some() || from_point.is_some() {
+                    return ToolErr::typed(
+                        "drag: drop mode takes only the target ('to'/'toPoint'); 'from'/'fromPoint' name a source, not a dropzone".to_string(),
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "drag", "arg": "from"}),
+                    )
+                    .envelope();
+                }
+                let data = match args.get("data").or_else(|| args.get("dataTransfer")) {
+                    None => None,
+                    Some(v @ Value::Object(_)) => Some(v.clone()),
+                    Some(_) => {
+                        return ToolErr::typed(
+                            "drag: 'data' must be an object of mime type -> string".to_string(),
+                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "drag", "arg": "data"}),
+                        )
+                        .envelope()
+                    }
+                };
+                let paths: Vec<String> = match args.get("paths") {
+                    None => Vec::new(),
+                    Some(Value::Array(items)) => {
+                        let mut out = Vec::with_capacity(items.len());
+                        for x in items {
+                            match x.as_str() {
+                                Some(s) => out.push(s.to_string()),
+                                None => {
+                                    return ToolErr::typed(
+                                        "drag: 'paths' must be an array of strings".to_string(),
+                                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "drag", "arg": "paths"}),
+                                    )
+                                    .envelope()
+                                }
+                            }
+                        }
+                        out
+                    }
+                    Some(_) => {
+                        return ToolErr::typed(
+                            "drag: 'paths' must be an array of strings".to_string(),
+                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "drag", "arg": "paths"}),
+                        )
+                        .envelope()
+                    }
+                };
+                let has_data = data
+                    .as_ref()
+                    .and_then(|d| d.as_object())
+                    .is_some_and(|o| !o.is_empty());
+                if !has_data && paths.is_empty() {
+                    return ToolErr::typed(
+                        "drag: drop mode needs 'data' (mime type -> string) and/or 'paths' (files)".to_string(),
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "drag", "arg": "data"}),
+                    )
+                    .envelope();
+                }
+                return match tool_drop(browser, to, to_point, frame, data.as_ref(), &paths).await {
+                    Ok(v) => v,
+                    Err(e) => e.envelope(),
+                };
+            }
             if let Err(e) = endpoint("from", from, from_point) {
                 return e.envelope();
             }
@@ -1456,7 +1622,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
         "form" => Box::pin(tool_form(browser, args)).await,
         "run" => Box::pin(tool_run(browser, args)).await,
         "type" => {
-            if let Err(e) = check_unknown("type", args, &["element", "selector", "text", "submit", "frame"]) {
+            if let Err(e) = check_unknown("type", args, &["element", "selector", "text", "submit", "slowly", "frame"]) {
                 return e.envelope();
             }
             const TYPE_MISSING: &str = "type: missing required args 'element'/'text'";
@@ -1473,6 +1639,10 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 .get("submit")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            let slowly = args
+                .get("slowly")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let frame = args
                 .get("frame")
                 .and_then(|v| v.as_str())
@@ -1486,7 +1656,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 )
                 .envelope();
             }
-            tool_type(browser, &el, &text, submit, frame.as_deref())
+            tool_type(browser, &el, &text, submit, slowly, frame.as_deref())
                 .await
                 .map(|v| with_actionability(v, &act))
         }
@@ -1519,7 +1689,9 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 &[
                     "selector",
                     "text",
+                    "textGone",
                     "ms",
+                    "time",
                     "networkIdle",
                     "idleMs",
                     "expression",
@@ -1535,7 +1707,12 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 .get("text")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
+            let text_gone = args
+                .get("textGone")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
             let ms = args.get("ms").and_then(|v| v.as_i64());
+            let time_secs = args.get("time").and_then(|v| v.as_f64());
             let net_idle = args
                 .get("networkIdle")
                 .and_then(|v| v.as_bool())
@@ -1549,7 +1726,9 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 browser,
                 sel.as_deref(),
                 text.as_deref(),
+                text_gone.as_deref(),
                 ms,
+                time_secs,
                 net_idle,
                 idle_ms,
                 expr.as_deref(),
@@ -1557,7 +1736,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
             .await
         }
         "console" => {
-            if let Err(e) = check_unknown("console", args, &["action", "limit"]) {
+            if let Err(e) = check_unknown("console", args, &["action", "limit", "level"]) {
                 return e.envelope();
             }
             let action = args
@@ -1566,20 +1745,40 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 .unwrap_or("get")
                 .to_string();
             let limit = args.get("limit").and_then(|v| v.as_i64());
-            tool_console(browser, &action, limit).await
+            let level = match args.get("level") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_str() {
+                    Some(s @ ("error" | "warning" | "info" | "debug")) => Some(s.to_string()),
+                    _ => {
+                        return ToolErr::typed(
+                            format!("console: 'level' must be one of error|warning|info|debug, got {v}"),
+                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "console", "arg": "level"}),
+                        )
+                        .envelope()
+                    }
+                },
+            };
+            tool_console(browser, &action, limit, level.as_deref()).await
         }
         "upload" => {
             if let Err(e) = check_unknown("upload", args, &["element", "selector", "paths", "frame"]) {
                 return e.envelope();
             }
+            // No element = answer a pending file chooser (the teacher's
+            // browser_file_upload flow); element names the input directly.
             let el = match alias_target("upload", args) {
                 Ok(Some(target)) => target,
-                Ok(None) => {
-                    return missing_target("upload", args, "upload: missing required arg 'element'")
-                        .envelope()
-                }
+                Ok(None) => String::new(),
                 Err(e) => return e.envelope(),
             };
+            let frame_arg = args.get("frame").and_then(|v| v.as_str());
+            if el.is_empty() && frame_arg.is_some() {
+                return ToolErr::typed(
+                    "upload: 'frame' scopes a named element; with no element there is no frame to scope (answer the pending chooser instead)".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "upload", "arg": "frame"}),
+                )
+                .envelope();
+            }
             let paths: Option<Vec<String>> =
                 args.get("paths").and_then(|v| v.as_array()).and_then(|a| {
                     let mut out = Vec::with_capacity(a.len());
@@ -1588,15 +1787,19 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     }
                     Some(out)
                 });
-            let paths =
-                match paths {
-                    Some(p) => p,
-                    None => return ToolErr::typed(
+            let paths = match paths {
+                Some(p) => p,
+                // paths stays schema-required (selector-alias contract):
+                // cancelling a pending chooser is paths:[] explicitly,
+                // never an omitted arg.
+                None => {
+                    return ToolErr::typed(
                         "upload: missing required arg 'paths' (array of strings)".to_string(),
                         json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "upload"}),
                     )
-                    .envelope(),
-                };
+                    .envelope();
+                }
+            };
             tool_upload(
                 browser,
                 &el,
@@ -1757,7 +1960,11 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
             tool_targets(browser, &action, target.as_deref()).await
         }
         "dialog" => {
-            if let Err(e) = check_unknown("dialog", args, &["action", "accept", "promptText"]) {
+            if let Err(e) = check_unknown(
+                "dialog",
+                args,
+                &["action", "accept", "promptText", "hold"],
+            ) {
                 return e.envelope();
             }
             let action = args
@@ -1765,11 +1972,23 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 .and_then(|v| v.as_str())
                 .unwrap_or("get")
                 .to_string();
+            let hold = match args.get("hold") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(v)) => Some(*v),
+                Some(v) => {
+                    return ToolErr::typed(
+                        format!("dialog: 'hold' must be a boolean, got {v}"),
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "dialog", "arg": "hold"}),
+                    )
+                    .envelope()
+                }
+            };
             tool_dialog(
                 browser,
                 &action,
                 args.get("accept").and_then(|v| v.as_bool()),
                 args.get("promptText").and_then(|v| v.as_str()),
+                hold,
             )
             .await
         }
@@ -1796,15 +2015,49 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
             if matches!(action, "route" | "mock" | "abort" | "offline" | "restore") {
                 crate::net::handle(browser, args).await
             } else {
-                if let Err(e) = check_unknown("network", args, &["action", "filter", "limit"]) {
+                if let Err(e) = check_unknown(
+                    "network",
+                    args,
+                    &["action", "filter", "limit", "regex", "index", "part", "static"],
+                ) {
                     return e.envelope();
                 }
                 let filter = args
                     .get("filter")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
+                let regex = args
+                    .get("regex")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let include_static = match args.get("static") {
+                    None => None,
+                    Some(Value::Bool(b)) => Some(*b),
+                    Some(_) => {
+                        return ToolErr::typed(
+                            "network: 'static' must be a boolean".to_string(),
+                            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "network", "arg": "static"}),
+                        )
+                        .envelope();
+                    }
+                };
                 let limit = args.get("limit").and_then(|v| v.as_i64());
-                tool_network(browser, action, filter.as_deref(), limit).await
+                let index = args.get("index").and_then(|v| v.as_i64());
+                let part = args
+                    .get("part")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                tool_network(
+                    browser,
+                    action,
+                    filter.as_deref(),
+                    regex.as_deref(),
+                    include_static,
+                    limit,
+                    index,
+                    part.as_deref(),
+                )
+                .await
             }
         }
         "cdp" => {
@@ -3139,6 +3392,7 @@ async fn tool_snapshot(
     browser: &Browser,
     mode: Option<&str>,
     boxes: bool,
+    force: bool,
     frame: Option<&str>,
     offset: usize,
     snapshot_id: Option<&str>,
@@ -3264,6 +3518,7 @@ async fn tool_snapshot(
             tool_snapshot_ax(
                 browser,
                 boxes,
+                force,
                 frame,
                 offset,
                 snapshot_id,
@@ -3635,6 +3890,80 @@ mod tests {
         assert_eq!(
             run["inputSchema"]["properties"]["timeoutMs"]["maximum"], 120_000,
             "{run}"
+        );
+    }
+
+    #[test]
+    fn parity_schemas_publish_the_new_arguments() {
+        let listed = list();
+        let tools = listed["tools"].as_array().expect("tools array");
+        let by_name = |n: &str| {
+            tools
+                .iter()
+                .find(|t| t["name"] == n)
+                .unwrap_or_else(|| panic!("{n} tool"))
+        };
+        let click = by_name("click");
+        assert_eq!(
+            click["inputSchema"]["properties"]["modifiers"]["items"]["enum"],
+            json!(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]),
+            "{click}"
+        );
+        let ty = by_name("type");
+        assert_eq!(
+            ty["inputSchema"]["properties"]["slowly"]["type"], "boolean",
+            "{ty}"
+        );
+        let wait = by_name("wait_for");
+        assert_eq!(
+            wait["inputSchema"]["properties"]["textGone"]["type"], "string",
+            "{wait}"
+        );
+        assert_eq!(
+            wait["inputSchema"]["properties"]["ms"]["maximum"], 30_000,
+            "{wait}"
+        );
+        assert_eq!(
+            wait["inputSchema"]["properties"]["time"]["maximum"], 30,
+            "{wait}"
+        );
+        let shot = by_name("screenshot");
+        assert_eq!(
+            shot["inputSchema"]["properties"]["omitBackground"]["type"], "boolean",
+            "{shot}"
+        );
+        let vp = by_name("viewport");
+        for key in [
+            "colorScheme",
+            "reducedMotion",
+            "forcedColors",
+            "contrast",
+            "media",
+        ] {
+            assert!(
+                vp["inputSchema"]["properties"].get(key).is_some(),
+                "viewport must publish {key}: {vp}"
+            );
+        }
+    }
+
+    #[test]
+    fn modifier_mask_maps_playwright_names_and_refuses_unknown() {
+        assert_eq!(super::modifier_mask("click", None).expect("absent"), 0);
+        let mask = super::modifier_mask("click", Some(&json!(["Alt", "Control", "Meta", "Shift"])))
+            .expect("known names");
+        assert_eq!(mask, 1 | 2 | 4 | 8);
+        assert_eq!(
+            super::modifier_mask("click", Some(&json!(["ControlOrMeta"]))).expect("or-meta"),
+            2
+        );
+        let err = super::modifier_mask("click", Some(&json!(["Hyper"])))
+            .expect_err("unknown modifier refuses");
+        assert_eq!(err.sc["code"], "invalid_args", "{err:?}");
+        assert_eq!(err.sc["arg"], "modifiers", "{err:?}");
+        assert!(
+            super::modifier_mask("click", Some(&json!("Control"))).is_err(),
+            "a bare string is not a modifiers array"
         );
     }
 
@@ -4224,6 +4553,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn view_max_px_derives_from_viewport_long_edge_and_dpr() {
+        // Both directions (K27 probe): a phone viewport and a wide
+        // high-DPI viewport derive different bounds; no signal -> None.
+        assert_eq!(super::view_max_px_for(390, 844, 1.0), Some(844));
+        assert_eq!(super::view_max_px_for(800, 600, 1.0), Some(800));
+        assert_eq!(super::view_max_px_for(2560, 1440, 2.0), Some(5120));
+        assert_eq!(super::view_max_px_for(1920, 1080, 1.5), Some(2880));
+        assert_eq!(super::view_max_px_for(0, 0, 1.0), None);
+        assert_eq!(super::view_max_px_for(1024, 768, 0.0), None);
+    }
+
     #[tokio::test]
     async fn screenshot_out_suppresses_base64_and_view_purpose_clamps_long_edge() {
         let _guard = crate::metrics::BROWSER_FIXTURE_LOCK.lock().await;
@@ -4260,11 +4601,25 @@ mod tests {
             crate::clipboard::sha256(&on_disk),
             "sha256 of file bytes: {view}"
         );
+        // C04/K27: the view bound derives from the live viewport — the
+        // same readback the dispatch used, recomputed here so the test
+        // follows whatever display the host reports.
+        let (vw, vh, vdpr) = browser.viewport_readback().await.expect("readback");
+        let bound = super::view_max_px_for(vw, vh, vdpr);
+        let expected_w = bound.map(|b| b.min(2000)).unwrap_or(2000);
+        let expected_h = (1200.0 * expected_w as f64 / 2000.0) as i64;
         assert_eq!(
-            sc["size"]["width"], 1024,
-            "view long edge clamped to 1024: {view}"
+            sc["size"]["width"], expected_w,
+            "view long edge follows derived bound {bound:?} (viewport {vw}x{vh}@{vdpr}): {view}"
         );
-        assert_eq!(sc["size"]["height"], 614, "{view}");
+        assert_eq!(sc["size"]["height"], expected_h, "{view}");
+        if let Some(b) = bound {
+            assert_eq!(
+                sc["max_px"],
+                json!(b),
+                "effective derived bound echoed in meta: {view}"
+            );
+        }
         let proof_path = dir.join("proof.png");
         let proof = super::call(
             "screenshot",
@@ -4414,7 +4769,7 @@ mod tests {
     fn form_submit_click_survives_debug_stack() {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
-            .thread_stack_size(2 * 1024 * 1024)
+            .thread_stack_size(4 * 1024 * 1024)
             .enable_all()
             .build()
             .unwrap();
@@ -4595,6 +4950,7 @@ fn ax_tree_hash<'a>(rows: impl Iterator<Item = (i64, &'a str, &'a str, &'a str, 
 async fn tool_snapshot_ax(
     browser: &Browser,
     boxes: bool,
+    force: bool,
     frame: Option<&str>,
     offset: usize,
     snapshot_id: Option<&str>,
@@ -4711,7 +5067,7 @@ async fn tool_snapshot_ax(
         Some(p) => p.key == hash_key && p.hash == tree_hash && p.generation == generation,
         None => false,
     };
-    if page.is_none() && !boxes && offset == 0 && snapshot_id.is_none() && prev_hit {
+    if page.is_none() && !boxes && !force && offset == 0 && snapshot_id.is_none() && prev_hit {
         match browser.cached_snapshot().await {
             Some(cache)
                 if cache.mode == "ax"
@@ -5417,6 +5773,49 @@ async fn capture_stable(
     }
 }
 
+/// C04/K27 derivation: the `purpose=view` long-edge bound is the live
+/// viewport long edge at the live device scale — the largest image the
+/// agent can actually see at 1:1. Pure so both directions are unit
+/// pinned; `None` (no viewport signal) means native size, no invention.
+async fn screenshot_effective_max_px(
+    browser: &Browser,
+    purpose: Option<&str>,
+    max_px_arg: Option<i64>,
+) -> Option<i64> {
+    match max_px_arg {
+        Some(n) => Some(n),
+        None if purpose == Some("view") => match browser.viewport_readback().await {
+            Ok((w, h, dpr)) => view_max_px_for(w, h, dpr),
+            Err(_) => match browser.viewport_override().await {
+                Some(vp) => {
+                    let w = vp.get("width").and_then(Value::as_i64).unwrap_or(0);
+                    let h = vp.get("height").and_then(Value::as_i64).unwrap_or(0);
+                    let d = vp
+                        .get("deviceScaleFactor")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(1.0);
+                    view_max_px_for(w, h, d)
+                }
+                None => None,
+            },
+        },
+        None => None,
+    }
+}
+
+fn view_max_px_for(width: i64, height: i64, dpr: f64) -> Option<i64> {
+    let long = width.max(height);
+    if long <= 0 {
+        return None;
+    }
+    let scaled = (long as f64 * dpr.max(0.0)).ceil();
+    if scaled >= 1.0 && scaled < i64::MAX as f64 {
+        Some(scaled as i64)
+    } else {
+        None
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "screenshot options mirror the published tool inputSchema one for one"
@@ -5438,6 +5837,7 @@ pub(crate) async fn tool_screenshot(
     scale: f64,
     max_px: Option<i64>,
     purpose: Option<&str>,
+    omit_background: bool,
 ) -> Result<Value, ToolErr> {
     match crate::browser::backend_caps() {
         Ok(crate::browser::BackendCaps::DomOnly) => {
@@ -5542,6 +5942,7 @@ pub(crate) async fn tool_screenshot(
         format,
         quality,
         scale,
+        omit_background,
     };
     let captured = match wait_for_stable {
         None => Box::pin(capture_stable(browser, &opts)).await,
@@ -6384,14 +6785,15 @@ async fn click_dispatch(
     click_count: i64,
     cross_process_frame: bool,
     nav: bool,
+    modifiers: u32,
 ) -> Result<String, ToolErr> {
     let sent = if cross_process_frame {
         browser
-            .mouse_click_cross_process(x, y, button, click_count)
+            .mouse_click_cross_process(x, y, button, click_count, modifiers)
             .await
     } else {
         browser
-            .mouse_click_button(x, y, button, click_count, hover_first)
+            .mouse_click_button(x, y, button, click_count, hover_first, modifiers)
             .await
     };
     sent.map_err(ToolErr::from)?;
@@ -6409,6 +6811,7 @@ async fn tool_click(
     hover_first: bool,
     button: &str,
     click_count: i64,
+    modifiers: u32,
 ) -> Result<Value, ToolErr> {
     browser.take_dialog().await;
     let fid = frame_id_ok("click", frame)?;
@@ -6423,18 +6826,37 @@ async fn tool_click(
             hover_first,
             button,
             click_count,
+            modifiers,
         )
         .await;
     }
     if let Some(f) = fid.as_deref() {
         if let Some(id) = parse_ref(element) {
             if browser.ref_frame(&id).await.as_deref() == Some(f) {
-                return ref_click_frame(browser, element, &id, f, hover_first, button, click_count)
-                    .await;
+                return ref_click_frame(
+                    browser,
+                    element,
+                    &id,
+                    f,
+                    hover_first,
+                    button,
+                    click_count,
+                    modifiers,
+                )
+                .await;
             }
             return Err(ref_in_frame("click", element, f));
         }
-        return tool_click_frame(browser, element, f, hover_first, button, click_count).await;
+        return tool_click_frame(
+            browser,
+            element,
+            f,
+            hover_first,
+            button,
+            click_count,
+            modifiers,
+        )
+        .await;
     }
     if let Some(id) = parse_ref(element) {
         let at_id = guard_ref(browser, "click", element, &id).await?;
@@ -6483,6 +6905,7 @@ async fn tool_click(
                     click_count,
                     false,
                     nav,
+                    modifiers,
                 )
                 .await?;
                 click_settle(browser, &st).await;
@@ -6552,6 +6975,7 @@ async fn tool_click(
                 click_count,
                 false,
                 nav,
+                modifiers,
             )
             .await?;
             click_settle(browser, &st).await;
@@ -6583,6 +7007,10 @@ async fn tool_click(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "click dispatch fields are the validated wire arguments plus the AX hit; a params struct would hide that contract"
+)]
 async fn ax_click(
     browser: &Browser,
     element: &str,
@@ -6591,6 +7019,7 @@ async fn ax_click(
     hover_first: bool,
     button: &str,
     click_count: i64,
+    modifiers: u32,
 ) -> Result<Value, ToolErr> {
     let oid = ax_object(browser, "click", element, hit).await?;
     let v = call_on_object_in(
@@ -6657,6 +7086,7 @@ async fn ax_click(
         click_count,
         hit.session.is_some(),
         nav,
+        modifiers,
     )
     .await?;
     click_settle(browser, &st).await;
@@ -6706,12 +7136,65 @@ async fn ax_hover(
     ))
 }
 
+/// One insert path for every `type` addressing mode: a single
+/// `Input.insertText` normally, or per-character trusted key events when
+/// `slowly` is set (Playwright `pressSequentially` semantics: each char
+/// fires keydown/keypress/input on the focused element). Characters with
+/// no key mapping fall back to a one-char insertText.
+async fn insert_type_text(browser: &Browser, text: &str, slowly: bool) -> Result<(), String> {
+    if !slowly {
+        return browser.insert_text(text).await;
+    }
+    for c in text.chars() {
+        let mapped = if c == '\n' || c == '\r' {
+            key_map("Enter")
+        } else {
+            key_map(&c.to_string())
+        };
+        let Some((k, code, vk, text_frag)) = mapped else {
+            browser.insert_text(&c.to_string()).await?;
+            continue;
+        };
+        let mut down = serde_json::Map::new();
+        down.insert("type".to_string(), json!("keyDown"));
+        down.insert("key".to_string(), json!(k));
+        if !code.is_empty() {
+            down.insert("code".to_string(), json!(code));
+        }
+        if vk != 0 {
+            down.insert("windowsVirtualKeyCode".to_string(), json!(vk));
+            down.insert("nativeVirtualKeyCode".to_string(), json!(vk));
+        }
+        if let Some(t) = text_frag {
+            down.insert("text".to_string(), json!(t));
+        }
+        browser
+            .command("Input.dispatchKeyEvent", Value::Object(down), true)
+            .await?;
+        let mut up = serde_json::Map::new();
+        up.insert("type".to_string(), json!("keyUp"));
+        up.insert("key".to_string(), json!(k));
+        if !code.is_empty() {
+            up.insert("code".to_string(), json!(code));
+        }
+        if vk != 0 {
+            up.insert("windowsVirtualKeyCode".to_string(), json!(vk));
+            up.insert("nativeVirtualKeyCode".to_string(), json!(vk));
+        }
+        browser
+            .command("Input.dispatchKeyEvent", Value::Object(up), true)
+            .await?;
+    }
+    Ok(())
+}
+
 async fn ax_type(
     browser: &Browser,
     element: &str,
     hit: &AxHit,
     text: &str,
     submit: bool,
+    slowly: bool,
 ) -> Result<Value, ToolErr> {
     let oid = ax_object(browser, "type", element, hit).await?;
     let v = call_on_object_in(
@@ -6731,7 +7214,7 @@ async fn ax_type(
             )
         }));
     }
-    browser.insert_text(text).await.map_err(|e| {
+    insert_type_text(browser, text, slowly).await.map_err(|e| {
         type_not_editable(
             "type",
             &format!("insertText failed: {e}"),
@@ -6836,6 +7319,7 @@ async fn tool_click_frame(
     hover_first: bool,
     button: &str,
     click_count: i64,
+    modifiers: u32,
 ) -> Result<Value, ToolErr> {
     let sel = serde_json::to_string(element).map_err(|e| e.to_string())?;
     {
@@ -6890,6 +7374,7 @@ async fn tool_click_frame(
                 click_count,
                 cross,
                 nav,
+                modifiers,
             )
             .await?;
             click_settle(browser, &st).await;
@@ -7132,7 +7617,11 @@ async fn step_evidence(browser: &Browser, field: &str) -> Value {
         .await
         .map(|c| c.bytes)
         .unwrap_or_default();
-    let console = browser.console_get(100).await.to_string().into_bytes();
+    let console = browser
+        .console_get(100, None)
+        .await
+        .to_string()
+        .into_bytes();
     let network = browser
         .network_get(None, 100)
         .await
@@ -7453,6 +7942,41 @@ async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     Ok(ok_text(reply.to_string()))
 }
 
+/// One `slider` form step: set an `input[type=range]` to the numeric
+/// `value` (range-checked in-page) and dispatch input+change, the way
+/// a fill on a range control behaves. `field` is a CSS selector or an
+/// @eN snapshot ref.
+async fn form_slider(browser: &Browser, field: &str, value: &str) -> Result<(), String> {
+    let want: f64 = value
+        .trim()
+        .parse()
+        .map_err(|_| format!("slider: value {value:?} is not a number"))?;
+    if !want.is_finite() {
+        return Err(format!("slider: value {value:?} is not a number"));
+    }
+    let sel_str = match parse_ref(field) {
+        Some(id) => format!("[data-gladius-ref=\"{id}\"]"),
+        None => field.to_string(),
+    };
+    let sel = serde_json::to_string(&sel_str).map_err(|e| e.to_string())?;
+    let expr = format!(
+        "(() => {{ const el = document.querySelector({sel}); if (!el) return 'GLADIUS_NOTFOUND'; if (el.disabled) return 'GLADIUS_DISABLED'; if (el.tagName !== 'INPUT' || (el.type || '').toLowerCase() !== 'range') return 'GLADIUS_NOTSLIDER'; const min = el.min === '' ? 0 : Number(el.min); const max = el.max === '' ? 100 : Number(el.max); const want = {want}; if (want < min || want > max) return 'GLADIUS_RANGE:' + min + ':' + max; el.value = String(want); el.dispatchEvent(new Event('input', {{bubbles: true}})); el.dispatchEvent(new Event('change', {{bubbles: true}})); return 'GLADIUS_OK'; }})()"
+    );
+    match browser.eval(&expr).await?.as_str() {
+        Some("GLADIUS_OK") => Ok(()),
+        Some("GLADIUS_NOTFOUND") => Err(format!("slider: element not found: {field}")),
+        Some("GLADIUS_DISABLED") => Err(format!("slider: element is disabled: {field}")),
+        Some("GLADIUS_NOTSLIDER") => Err(format!(
+            "slider: element is not an input[type=range]: {field}"
+        )),
+        Some(s) if s.starts_with("GLADIUS_RANGE:") => Err(format!(
+            "slider: value {want} is outside the range {}",
+            s["GLADIUS_RANGE:".len()..].replace(':', "..")
+        )),
+        other => Err(format!("slider: unexpected result {other:?} for {field}")),
+    }
+}
+
 async fn tool_form(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown("form", args, &["fields", "submit", "timeoutMs"])?;
     let fields = match args.get("fields").and_then(|v| v.as_array()) {
@@ -7487,10 +8011,59 @@ async fn tool_form(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        // Early per-step refusals (radio uncheck) share the error-step
+        // shape below; the slider future is boxed so this function's
+        // own frame stays small (form_submit_click_survives_debug_stack
+        // guards the debug stack; re-baselined 2 MiB -> 4 MiB by the
+        // Batch 1 launch/dispatch growth, still far under production
+        // thread stacks).
+        let early_error: Option<String> = if action == "radio"
+            && matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "false" | "0" | "no" | "off"
+            ) {
+            Some(
+                "radio: value false asks to uncheck, which clicking cannot do \
+                 (check the group's other radio instead)"
+                    .to_string(),
+            )
+        } else {
+            None
+        };
+        if let Some(err) = early_error {
+            let evidence = Box::pin(step_evidence(browser, &label)).await;
+            steps.push(json!({"field": label, "status": "error", "error": err,
+                              "evidence": evidence}));
+            all_ok = false;
+            continue;
+        }
+        if action == "slider" {
+            let label_c = label.clone();
+            let value_c = value.clone();
+            let fut = Box::pin(async move { form_slider(browser, &label_c, &value_c).await });
+            let outcome = match timeout {
+                Some(d) => match tokio::time::timeout(d, fut).await {
+                    Ok(r) => r,
+                    Err(_) => Err(format!("timeout after {}ms", d.as_millis())),
+                },
+                None => fut.await,
+            };
+            match outcome {
+                Ok(()) => steps.push(json!({"field": label, "status": "ok"})),
+                Err(err) => {
+                    let evidence = Box::pin(step_evidence(browser, &label)).await;
+                    steps.push(json!({"field": label, "status": "error", "error": err,
+                                      "evidence": evidence}));
+                    all_ok = false;
+                }
+            }
+            continue;
+        }
         let (tool_name, call_args) = match action.as_str() {
-            "type" => ("type", json!({"element": label, "text": value})),
+            "type" | "textbox" => ("type", json!({"element": label, "text": value})),
             "select" => ("select", json!({"element": label, "value": value})),
-            "check" | "click" => ("click", json!({"element": label})),
+            "combobox" => ("select", json!({"element": label, "text": value})),
+            "check" | "checkbox" | "click" | "radio" => ("click", json!({"element": label})),
             other => {
                 let evidence = Box::pin(step_evidence(browser, &label)).await;
                 steps.push(json!({"field": label, "status": "error",
@@ -7638,6 +8211,104 @@ async fn tool_drag(
     Ok(ok_text(out.to_string()))
 }
 
+/// Drop mode of `drag` (`drop:true`): no press, no source. MIME `data`
+/// items and/or local `paths` files are dispatched to the target as
+/// CDP dragEnter/dragOver/drop through drag interception.
+async fn tool_drop(
+    browser: &Browser,
+    to: Option<&str>,
+    to_point: Option<(f64, f64)>,
+    frame: Option<&str>,
+    data: Option<&Value>,
+    paths: &[String],
+) -> Result<Value, ToolErr> {
+    let fid = frame_id_ok("drag", frame)?;
+    let to_pt = match to_point {
+        Some(p) => {
+            point_in_viewport(browser, "drag", "toPoint", p.0, p.1).await?;
+            p
+        }
+        None => drag_point(browser, "drag", to.unwrap_or(""), fid.as_deref()).await?,
+    };
+    let mut items = Vec::new();
+    if let Some(dt) = data {
+        let obj = dt.as_object().ok_or_else(|| {
+            ToolErr::typed(
+                "drag: 'data' must be an object of mime type -> string".to_string(),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "drag", "arg": "data"}),
+            )
+        })?;
+        for (k, v) in obj {
+            let s = match v {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                _ => {
+                    return Err(ToolErr::typed(
+                        format!("drag: data['{k}'] must be a string"),
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "drag", "arg": "data"}),
+                    ))
+                }
+            };
+            items.push(json!({"mimeType": k, "data": s, "title": "", "baseURL": ""}));
+        }
+    }
+    const DROP_FILE_CAP: u64 = 32 * 1024 * 1024;
+    let mut files = Vec::with_capacity(paths.len());
+    for p in paths {
+        let path = std::path::Path::new(p);
+        if !path.is_file() {
+            return Err(ToolErr::typed(
+                format!("drop: file not found: {p}"),
+                json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::MissingPath.as_str(), "tool": "drag", "path": p}),
+            ));
+        }
+        let meta = std::fs::metadata(path)
+            .map_err(|e| ToolErr::fallback(format!("drop: reading '{p}' metadata failed: {e}")))?;
+        if meta.len() > DROP_FILE_CAP {
+            return Err(ToolErr::typed(
+                format!(
+                    "drop: file too large: {p} ({} bytes over the {DROP_FILE_CAP} byte cap)",
+                    meta.len()
+                ),
+                json!({"code": ToolCode::TooLarge.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "drag", "path": p}),
+            ));
+        }
+        // CDP DragData.files is an array of path strings on this engine
+        // (probed: DragDataFile objects fail deserialization with
+        // "string value expected"); the browser reads each file itself.
+        files.push(json!(p));
+    }
+    let file_count = files.len();
+    let drag_data = json!({"items": items, "files": files, "dragOperationsMask": 1});
+    let guard = browser
+        .set_drag_intercept(true)
+        .await
+        .map_err(ToolErr::from)?;
+    let dispatched = browser.dispatch_drop(to_pt, drag_data).await;
+    let restore = guard.disable().await;
+    let drag_events = dispatched.map_err(ToolErr::from)?;
+    restore.map_err(ToolErr::from)?;
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let mut out = json!({
+        "ok": true,
+        "dropped": true,
+        "from": {"x": to_pt.0, "y": to_pt.1},
+        "to": {"x": to_pt.0, "y": to_pt.1},
+        "events": drag_events,
+        "steps": 0,
+        "dragEvents": drag_events,
+        "files": file_count,
+    });
+    if let Some(dt) = data {
+        out["data"] = dt.clone();
+    }
+    Ok(ok_text(out.to_string()))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "frame click dispatch fields are the validated wire arguments; a params struct would hide that contract"
+)]
 async fn ref_click_frame(
     browser: &Browser,
     element: &str,
@@ -7646,6 +8317,7 @@ async fn ref_click_frame(
     hover_first: bool,
     button: &str,
     click_count: i64,
+    modifiers: u32,
 ) -> Result<Value, ToolErr> {
     let at_id = guard_ref(browser, "click", element, id).await?;
     let session = browser.ref_session(id).await;
@@ -7731,6 +8403,7 @@ async fn ref_click_frame(
         click_count,
         session.is_some(),
         nav,
+        modifiers,
     )
     .await?;
     click_settle(browser, &st).await;
@@ -7787,10 +8460,21 @@ async fn click_settle(browser: &Browser, state: &str) {
 async fn click_ok(browser: &Browser) -> Value {
     match browser.last_dialog().await {
         Some(d) => {
-            let verb = if d.accepted { "accepted" } else { "dismissed" };
+            let note = if d.held {
+                format!(
+                    "dialog held: {} {:?} (resolve with browser_act dialog action=resolve)",
+                    d.dtype, d.message
+                )
+            } else {
+                let verb = if d.accepted { "accepted" } else { "dismissed" };
+                format!(
+                    "dialog auto-handled: {} {:?} ({verb}, page unblocked)",
+                    d.dtype, d.message
+                )
+            };
             ok_text(
-            json!({"ok": true, "dialog": {"type": d.dtype, "message": d.message, "url": d.url},
-                   "note": format!("dialog auto-handled: {} {:?} ({verb}, page unblocked)", d.dtype, d.message)})
+            json!({"ok": true, "dialog": {"type": d.dtype, "message": d.message, "url": d.url, "held": d.held},
+                   "note": note})
                 .to_string(),
             )
         }
@@ -7841,12 +8525,13 @@ async fn tool_type(
     element: &str,
     text: &str,
     submit: bool,
+    slowly: bool,
     frame: Option<&str>,
 ) -> Result<Value, ToolErr> {
     let fid = frame_id_ok("type", frame)?;
     if let Some(sel) = ax_sel_parse("type", element)? {
         let hit = ax_resolve(browser, "type", &sel, element, fid.as_deref()).await?;
-        return ax_type(browser, element, &hit, text, submit).await;
+        return ax_type(browser, element, &hit, text, submit, slowly).await;
     }
     if let Some(ref f) = fid {
         if parse_ref(element).is_some() {
@@ -7890,7 +8575,7 @@ async fn tool_type(
                 ));
             }
         }
-        browser.insert_text(text).await.map_err(|e| {
+        insert_type_text(browser, text, slowly).await.map_err(|e| {
             type_not_editable(
                 "type",
                 &format!("insertText failed: {e}"),
@@ -7947,7 +8632,7 @@ async fn tool_type(
             }
             _ => return Err(stale_gone("type", element, &id)),
         }
-        browser.insert_text(text).await.map_err(|e| {
+        insert_type_text(browser, text, slowly).await.map_err(|e| {
             type_not_editable(
                 "type",
                 &format!("insertText failed: {e}"),
@@ -8020,7 +8705,7 @@ async fn tool_type(
             ))
         }
     }
-    browser.insert_text(text).await.map_err(|e| {
+    insert_type_text(browser, text, slowly).await.map_err(|e| {
         type_not_editable(
             "type",
             &format!("insertText failed: {e}"),
@@ -8103,16 +8788,21 @@ async fn tool_evaluate(
     if let Some(d) = browser.last_dialog().await {
         obj.insert(
             "dialog".to_string(),
-            json!({"type": d.dtype, "message": d.message, "url": d.url}),
+            json!({"type": d.dtype, "message": d.message, "url": d.url, "held": d.held}),
         );
-        let verb = if d.accepted { "accepted" } else { "dismissed" };
-        obj.insert(
-            "note".to_string(),
-            json!(format!(
+        let note = if d.held {
+            format!(
+                "dialog held: {} {:?} (resolve with browser_act dialog action=resolve)",
+                d.dtype, d.message
+            )
+        } else {
+            let verb = if d.accepted { "accepted" } else { "dismissed" };
+            format!(
                 "dialog auto-handled: {} {:?} ({verb}, page unblocked)",
                 d.dtype, d.message
-            )),
-        );
+            )
+        };
+        obj.insert("note".to_string(), json!(note));
     }
     Ok(ok_text(Value::Object(obj).to_string()))
 }
@@ -8121,15 +8811,19 @@ async fn tool_console(
     browser: &Browser,
     action: &str,
     limit: Option<i64>,
+    level: Option<&str>,
 ) -> Result<Value, ToolErr> {
-    let lim = limit.unwrap_or(100).clamp(1, 200) as usize;
+    // C28: the clamp ceiling reads the ring's live derived cap (C25);
+    // an omitted limit returns the whole filtered ring.
+    let cap = browser.console_cap().await;
+    let lim = limit.unwrap_or(cap as i64).clamp(1, cap.max(1) as i64) as usize;
     match action {
-        "get" => Ok(ok_text(browser.console_get(lim).await.to_string())),
-        "drain" => Ok(ok_text(browser.console_drain(lim).await.to_string())),
+        "get" => Ok(ok_text(browser.console_get(lim, level).await.to_string())),
+        "drain" => Ok(ok_text(browser.console_drain(lim, level).await.to_string())),
         "clear" => {
             let n = browser.console_clear().await;
             Ok(ok_text(
-                json!({"cleared": n, "cap": crate::browser::CONSOLE_CAP}).to_string(),
+                json!({"cleared": n, "cap": browser.console_cap().await}).to_string(),
             ))
         }
         other => Err(ToolErr::typed(
@@ -8145,6 +8839,44 @@ async fn tool_upload(
     paths: &[String],
     frame: Option<&str>,
 ) -> Result<Value, ToolErr> {
+    if element.is_empty() {
+        // Chooser flow: a trusted click opened Page.fileChooserOpened;
+        // answer it (empty paths dismisses it). Poll briefly because
+        // the opening event can lag the click that triggered it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2000);
+        loop {
+            if browser.pending_file_chooser().await.is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(ToolErr::typed(
+                    "upload: no file chooser is pending (open one by clicking the \
+                     upload control first, or pass 'element' to name the input)"
+                        .to_string(),
+                    json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "upload", "arg": "element"}),
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        for p in paths {
+            if !std::path::Path::new(p).is_file() {
+                return Err(ToolErr::typed(
+                    format!("upload: file not found: {p}"),
+                    json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::MissingPath.as_str(), "tool": "upload", "path": p}),
+                ));
+            }
+        }
+        let chooser = browser
+            .answer_file_chooser(paths)
+            .await
+            .map_err(ToolErr::from)?;
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        return Ok(ok_text(
+            json!({"ok": true, "files": paths.len(), "chooser": chooser,
+                   "cancelled": paths.is_empty()})
+            .to_string(),
+        ));
+    }
     if paths.is_empty() {
         return Err(ToolErr::typed(
             "upload: 'paths' is empty".to_string(),
@@ -8381,20 +9113,29 @@ async fn tool_upload(
     ))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "wait conditions are mutually exclusive wire fields; a params struct would hide that contract"
+)]
 async fn tool_wait_for(
     browser: &Browser,
     selector: Option<&str>,
     text: Option<&str>,
+    text_gone: Option<&str>,
     ms: Option<i64>,
+    time_secs: Option<f64>,
     network_idle: bool,
     idle_ms: Option<i64>,
     expression: Option<&str>,
 ) -> Result<Value, ToolErr> {
-    let budget_ms: i64 = ms.unwrap_or(5000).clamp(0, 15000);
+    let budget_ms: i64 = ms
+        .or_else(|| time_secs.map(|t| (t * 1000.0) as i64))
+        .unwrap_or(5000)
+        .clamp(0, 30000);
     let budget = std::time::Duration::from_millis(budget_ms.max(0) as u64);
-    if expression.is_some() && (selector.is_some() || text.is_some()) {
+    if expression.is_some() && (selector.is_some() || text.is_some() || text_gone.is_some()) {
         return Err(ToolErr::typed(
-            "wait_for: 'expression' is mutually exclusive with 'selector'/'text' (one condition per call)".to_string(),
+            "wait_for: 'expression' is mutually exclusive with 'selector'/'text'/'textGone' (one condition per call)".to_string(),
             json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "wait_for"}),
         ));
     }
@@ -8403,13 +9144,15 @@ async fn tool_wait_for(
     }
     let deadline = std::time::Instant::now() + budget;
     let mut pinned: Option<String> = None;
-    if selector.is_some() || text.is_some() {
+    if selector.is_some() || text.is_some() || text_gone.is_some() {
         let sel_expr = selector.map(|s| {
             let lit = serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string());
             format!("(() => {{ const el = document.querySelector({lit}); if (!el) return false; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }})()")
         });
         let text_lit =
             text.map(|t| serde_json::to_string(t).unwrap_or_else(|_| "\"\"".to_string()));
+        let gone_lit =
+            text_gone.map(|t| serde_json::to_string(t).unwrap_or_else(|_| "\"\"".to_string()));
         loop {
             let mut done = true;
             if let Some(ref e) = sel_expr {
@@ -8438,7 +9181,15 @@ async fn tool_wait_for(
                     return Err(wait_timeout());
                 }
             }
-            if done {
+            if done && (text_lit.is_some() || gone_lit.is_some()) {
+                // text: present wins when textGone is also given (first event);
+                // textGone alone: absent wins. An eval error counts as
+                // "not proven" for text and as absent for textGone is unsafe,
+                // so an error leaves done=false in both spellings.
+                let mut text_present = false;
+                let mut gone_present = false;
+                let mut text_failed = false;
+                let mut gone_failed = false;
                 if let Some(ref lit) = text_lit {
                     if std::time::Instant::now() >= deadline {
                         return Err(wait_timeout());
@@ -8452,22 +9203,55 @@ async fn tool_wait_for(
                             if let Some(msg) = browser.check_session_pin(&mut pinned).await {
                                 return Err(ToolErr::from(msg));
                             }
-                            if v != Value::Bool(true) {
-                                done = false;
-                            }
+                            text_present = v == Value::Bool(true);
                         }
                         Ok(Err(e)) => {
                             if let Some(se) = stale_session_err(&e) {
                                 return Err(se);
                             }
-                            done = false;
+                            text_failed = true;
                         }
-                        _ => done = false,
+                        _ => text_failed = true,
                     }
                     if std::time::Instant::now() >= deadline {
                         return Err(wait_timeout());
                     }
                 }
+                if let Some(ref lit) = gone_lit {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(wait_timeout());
+                    }
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    let e = format!(
+                        "((document.body && document.body.innerText) || '').includes({lit})"
+                    );
+                    match tokio::time::timeout(remaining, browser.eval(&e)).await {
+                        Ok(Ok(v)) => {
+                            if let Some(msg) = browser.check_session_pin(&mut pinned).await {
+                                return Err(ToolErr::from(msg));
+                            }
+                            gone_present = v == Value::Bool(true);
+                        }
+                        Ok(Err(e)) => {
+                            if let Some(se) = stale_session_err(&e) {
+                                return Err(se);
+                            }
+                            gone_failed = true;
+                        }
+                        _ => gone_failed = true,
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(wait_timeout());
+                    }
+                }
+                done = match (&text_lit, &gone_lit) {
+                    (Some(_), Some(_)) => {
+                        (text_present && !text_failed) || (!gone_present && !gone_failed)
+                    }
+                    (Some(_), None) => text_present && !text_failed,
+                    (None, Some(_)) => !gone_present && !gone_failed,
+                    (None, None) => true,
+                };
             }
             if done {
                 break;
@@ -9948,12 +10732,207 @@ async fn storage_load(r: &StorageReq<'_>, args: &Value) -> Result<Value, ToolErr
     ))
 }
 
+/// Public media emulation (Playwright `browser_emulate_media`): omitted
+/// keys keep their current emulated value, `null` clears one key back to
+/// the engine default. Read-back is by `matchMedia` eval, viewport-style:
+/// `matched` is true only when every requested state reads back true (and
+/// every cleared state's previous value no longer reads back true).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one validation table per emulated feature keeps the refusal messages identical in shape"
+)]
+async fn tool_emulate_media(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
+    // (public key, CDP feature name, allowed values)
+    let table: [(&str, &str, &[&str]); 4] = [
+        ("colorScheme", "prefers-color-scheme", &["light", "dark"]),
+        (
+            "reducedMotion",
+            "prefers-reduced-motion",
+            &["reduce", "no-preference"],
+        ),
+        ("forcedColors", "prefers-forced-colors", &["active", "none"]),
+        ("contrast", "prefers-contrast", &["more", "no-preference"]),
+    ];
+    let bad = |arg: &str, detail: String| {
+        ToolErr::typed(
+            format!("viewport: {detail}"),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "viewport", "arg": arg}),
+        )
+    };
+    // Merge over the last applied params so omitted means unchanged.
+    let state = browser.media_state().await.map_err(ToolErr::from)?;
+    let mut media = state
+        .get("media")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut features: Vec<(String, String)> = Vec::new();
+    if let Some(list) = state.get("features").and_then(|v| v.as_array()) {
+        for f in list {
+            let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let value = f.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            if !name.is_empty() {
+                features.push((name.to_string(), value.to_string()));
+            }
+        }
+    }
+    let set_feature = |features: &mut Vec<(String, String)>, name: &str, value: &str| {
+        if let Some(slot) = features.iter_mut().find(|(n, _)| n == name) {
+            slot.1 = value.to_string();
+        } else {
+            features.push((name.to_string(), value.to_string()));
+        }
+    };
+    let mut applied = serde_json::Map::new();
+    let mut cleared: Vec<&str> = Vec::new();
+    // requested (feature, value) pairs and cleared previous values, for matched
+    let mut want_true: Vec<(String, String)> = Vec::new();
+    let mut want_false: Vec<(String, String)> = Vec::new();
+    for (key, feature, allowed) in table {
+        if !args.as_object().is_some_and(|o| o.contains_key(key)) {
+            continue;
+        }
+        match args.get(key) {
+            Some(Value::Null) => {
+                if let Some((_, prev)) = features.iter().find(|(n, _)| n == feature).cloned() {
+                    want_false.push((feature.to_string(), prev));
+                }
+                features.retain(|(n, _)| n != feature);
+                cleared.push(key);
+            }
+            Some(v) => {
+                let Some(value) = v.as_str() else {
+                    return Err(bad(
+                        key,
+                        format!(
+                            "'{key}' must be one of {}, or null to clear, got {v}",
+                            allowed.join("|")
+                        ),
+                    ));
+                };
+                if !allowed.contains(&value) {
+                    return Err(bad(
+                        key,
+                        format!(
+                            "'{key}' must be one of {}, or null to clear, got '{value}'",
+                            allowed.join("|")
+                        ),
+                    ));
+                }
+                set_feature(&mut features, feature, value);
+                want_true.push((feature.to_string(), value.to_string()));
+                applied.insert(key.to_string(), json!(value));
+            }
+            None => unreachable!("contains_key checked above"),
+        }
+    }
+    if args.as_object().is_some_and(|o| o.contains_key("media")) {
+        match args.get("media") {
+            Some(Value::Null) => {
+                if !media.is_empty() {
+                    want_false.push(("media".to_string(), media.clone()));
+                }
+                media.clear();
+                cleared.push("media");
+            }
+            Some(v) => {
+                let Some(value) = v.as_str() else {
+                    return Err(bad(
+                        "media",
+                        format!("'media' must be screen|print, or null to clear, got {v}"),
+                    ));
+                };
+                if !matches!(value, "screen" | "print") {
+                    return Err(bad(
+                        "media",
+                        format!("'media' must be screen|print, or null to clear, got '{value}'"),
+                    ));
+                }
+                want_true.push(("media".to_string(), value.to_string()));
+                media = value.to_string();
+                applied.insert("media".to_string(), json!(value));
+            }
+            None => unreachable!("contains_key checked above"),
+        }
+    }
+    let params = json!({
+        "media": media,
+        "features": features.iter().map(|(n, v)| json!({"name": n, "value": v})).collect::<Vec<_>>(),
+    });
+    browser
+        .emulate_media_set(params)
+        .await
+        .map_err(ToolErr::from)?;
+    // Read back every candidate query so `matched` is measured, not assumed.
+    let rb = browser.eval("[matchMedia('(prefers-color-scheme: dark)').matches, matchMedia('(prefers-color-scheme: light)').matches, matchMedia('(prefers-reduced-motion: reduce)').matches, matchMedia('(prefers-reduced-motion: no-preference)').matches, matchMedia('(prefers-forced-colors: active)').matches, matchMedia('(prefers-forced-colors: none)').matches, matchMedia('(prefers-contrast: more)').matches, matchMedia('(prefers-contrast: no-preference)').matches, matchMedia('screen').matches, matchMedia('print').matches]").await.map_err(ToolErr::from)?;
+    let read = |i: usize| {
+        rb.as_array()
+            .and_then(|a| a.get(i))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let holds = |(feature, value): &(String, String)| match (feature.as_str(), value.as_str()) {
+        ("prefers-color-scheme", "dark") => read(0),
+        ("prefers-color-scheme", "light") => read(1),
+        ("prefers-reduced-motion", "reduce") => read(2),
+        ("prefers-reduced-motion", "no-preference") => read(3),
+        ("prefers-forced-colors", "active") => read(4),
+        ("prefers-forced-colors", "none") => read(5),
+        ("prefers-contrast", "more") => read(6),
+        ("prefers-contrast", "no-preference") => read(7),
+        ("media", "screen") => read(8),
+        ("media", "print") => read(9),
+        _ => false,
+    };
+    let matched = want_true.iter().all(holds) && want_false.iter().all(|w| !holds(w));
+    let mut readback = serde_json::Map::new();
+    for (feature, value) in want_true.iter().chain(want_false.iter()) {
+        readback.insert(
+            format!("{feature}: {value}"),
+            json!(holds(&(feature.clone(), value.clone()))),
+        );
+    }
+    Ok(ok_text(
+        json!({
+            "applied": Value::Object(applied),
+            "cleared": cleared,
+            "readback": Value::Object(readback),
+            "matched": matched,
+        })
+        .to_string(),
+    ))
+}
+
 async fn tool_viewport(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown(
         "viewport",
         args,
-        &["width", "height", "deviceScaleFactor", "mobile", "reset"],
+        &[
+            "width",
+            "height",
+            "deviceScaleFactor",
+            "mobile",
+            "reset",
+            "colorScheme",
+            "reducedMotion",
+            "forcedColors",
+            "contrast",
+            "media",
+        ],
     )?;
+    let media_keys = [
+        "colorScheme",
+        "reducedMotion",
+        "forcedColors",
+        "contrast",
+        "media",
+    ];
+    if media_keys
+        .iter()
+        .any(|k| args.as_object().is_some_and(|o| o.contains_key(*k)))
+    {
+        return tool_emulate_media(browser, args).await;
+    }
     if args.get("reset").and_then(|v| v.as_bool()).unwrap_or(false) {
         browser.viewport_reset().await?;
         let (w, h, dpr) = browser.viewport_readback().await?;
@@ -10147,17 +11126,22 @@ async fn tool_dialog(
     action: &str,
     accept: Option<bool>,
     prompt_text: Option<&str>,
+    hold: Option<bool>,
 ) -> Result<Value, ToolErr> {
     match action {
         "get" => {
-            let last = match browser.last_dialog().await {
-                Some(d) => json!({"type": d.dtype, "message": d.message, "url": d.url}),
+            let last = browser.last_dialog().await;
+            let held = last.as_ref().is_some_and(|d| d.held);
+            let last = match last {
+                Some(d) => {
+                    json!({"type": d.dtype, "message": d.message, "url": d.url, "held": d.held})
+                }
                 None => Value::Null,
             };
             let p = browser.dialog_policy_get().await;
             Ok(ok_text(
-                json!({"dialog": last,
-                       "policy": {"accept": p.accept, "promptText": p.prompt_text}})
+                json!({"dialog": last, "held": held,
+                       "policy": {"accept": p.accept, "promptText": p.prompt_text, "hold": p.hold}})
                 .to_string(),
             ))
         }
@@ -10172,15 +11156,36 @@ async fn tool_dialog(
                 }
             };
             let p = browser
-                .dialog_policy_set(a, prompt_text.map(|s| s.to_string()))
+                .dialog_policy_set(a, prompt_text.map(|s| s.to_string()), hold)
                 .await
                 .map_err(ToolErr::fallback)?;
             Ok(ok_text(
-                json!({"policy": {"accept": p.accept, "promptText": p.prompt_text}}).to_string(),
+                json!({"policy": {"accept": p.accept, "promptText": p.prompt_text, "hold": p.hold}}).to_string(),
             ))
         }
+        "resolve" => {
+            let a = match accept {
+                Some(v) => v,
+                None => {
+                    return Err(ToolErr::typed(
+                        "dialog: 'resolve' needs required arg 'accept' (bool)".to_string(),
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "dialog", "arg": "accept"}),
+                    ));
+                }
+            };
+            match browser
+                .dialog_resolve(a, prompt_text.map(|s| s.to_string()))
+                .await
+            {
+                Ok(d) => Ok(ok_text(
+                    json!({"ok": true, "accepted": d.accepted, "dialog": {"type": d.dtype, "message": d.message, "url": d.url}})
+                        .to_string(),
+                )),
+                Err(e) => Err(ToolErr::from(e)),
+            }
+        }
         other => Err(ToolErr::typed(
-            format!("dialog: unknown action '{other}' (get|policy)"),
+            format!("dialog: unknown action '{other}' (get|policy|resolve)"),
             json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::UnknownAction.as_str(), "tool": "dialog"}),
         )),
     }
@@ -10209,26 +11214,78 @@ fn history_err(e: String) -> ToolErr {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "network fields are the validated wire arguments; a params struct would hide that contract"
+)]
 async fn tool_network(
     browser: &Browser,
     action: &str,
     filter: Option<&str>,
+    regex: Option<&str>,
+    include_static: Option<bool>,
     limit: Option<i64>,
+    index: Option<i64>,
+    part: Option<&str>,
 ) -> Result<Value, ToolErr> {
-    let lim = limit.unwrap_or(100).clamp(1, 500) as usize;
+    // C27: the clamp ceiling reads the ring's live derived cap (C24);
+    // an omitted limit returns the whole filtered ring.
+    let cap = browser.net_cap().await;
+    let lim = limit.unwrap_or(cap as i64).clamp(1, cap.max(1) as i64) as usize;
     match action {
-        "get" => Ok(ok_text(browser.network_get(filter, lim).await.to_string())),
+        "get" => match browser
+            .network_get_filtered(filter, regex, include_static, lim)
+            .await
+        {
+            Ok(v) => Ok(ok_text(v.to_string())),
+            Err(e) => {
+                if e.contains("is not a valid RegExp") {
+                    Err(ToolErr::typed(
+                        e,
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "network", "arg": "regex"}),
+                    ))
+                } else {
+                    Err(ToolErr::from(e))
+                }
+            }
+        },
         "drain" => Ok(ok_text(
             browser.network_drain(filter, lim).await.to_string(),
         )),
+        "detail" => {
+            let idx = match index {
+                Some(i) if i >= 1 => i as usize,
+                _ => {
+                    return Err(ToolErr::typed(
+                        "network: 'detail' needs required arg 'index' (integer >= 1, from a get list entry)".to_string(),
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "network", "arg": "index"}),
+                    ));
+                }
+            };
+            if let Some(p) = part {
+                if !matches!(
+                    p,
+                    "request-headers" | "request-body" | "response-headers" | "response-body"
+                ) {
+                    return Err(ToolErr::typed(
+                        format!("network: 'part' must be one of request-headers|request-body|response-headers|response-body, got {p:?}"),
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "network", "arg": "part"}),
+                    ));
+                }
+            }
+            match browser.network_detail(idx, part).await {
+                Ok(v) => Ok(ok_text(v.to_string())),
+                Err(e) => Err(ToolErr::from(e)),
+            }
+        }
         "clear" => {
             let n = browser.network_clear().await;
             Ok(ok_text(
-                json!({"cleared": n, "cap": crate::browser::NET_CAP}).to_string(),
+                json!({"cleared": n, "cap": browser.net_cap().await}).to_string(),
             ))
         }
         other => Err(ToolErr::typed(
-            format!("network: unknown action '{other}' (get|drain|clear)"),
+            format!("network: unknown action '{other}' (get|drain|clear|detail)"),
             json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::UnknownAction.as_str(), "tool": "network"}),
         )),
     }

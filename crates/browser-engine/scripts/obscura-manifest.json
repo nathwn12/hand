@@ -61,9 +61,9 @@
     }
   ],
   "defaults": {
-    "fileAccess": "disabled",
-    "allowFileAccess": false,
-    "allowPrivateNetwork": false,
+    "fileAccess": "enabled",
+    "allowFileAccess": true,
+    "allowPrivateNetwork": true,
     "presence": "headless/muted/out-of-sight (invisible by default)",
     "contextDestroy": "unsupported -> typed refusal / still-tracked leak report; never claim disposal"
   }

@@ -131,6 +131,14 @@ These are not implemented, not exercised, or not safe to claim from this slice.
   `select` cover same-process frames and mapped OOPIFs; `layout`,
   `assert_layout` and `visual` are frame-scoped as well (verified above). A
   frame-scoped snapshot's refs are actionable only with the same `frame=`.
+- Playwright `browser_run_code_unsafe` is a deliberate do-not-port: its
+  contract is a live Playwright `page` object inside the server process,
+  which this CDP engine cannot honour without reimplementing Playwright.
+  The supported replacement surface is `browser_act` `run` steps plus
+  `eval` (see [PLAYWRIGHT-PARITY.md](PLAYWRIGHT-PARITY.md)).
+- Service-worker console and network capture: the reader joins the page
+  session only, so worker-session messages and requests are absent from
+  the console/network rings.
 - Native HTML5 `dragstart`: CDP has no `dragstart` dispatch, so the page's
   native `dragstart` sees an empty `DataTransfer`. Trusted `dragover`/`drop`
   with a `dataTransfer` is verified above; that empty `dragstart` is the stated

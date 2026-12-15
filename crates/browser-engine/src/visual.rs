@@ -736,9 +736,26 @@ fn scratch_background_unsupported(detail: &str) -> ToolErr {
     )
 }
 
-fn file_access_refusal(backend: &str) -> Option<ToolErr> {
+/// File-access gate for the visual scratch page (K02): owned engines
+/// carry `--allow-file-access` by default behind the proven loopback
+/// bind, so compare proceeds there; an owned Obscura launched re-locked
+/// (`allowFileAccess:false`) refuses naming the re-enable channel; an
+/// attached/unknown engine keeps the typed refusal because its posture
+/// cannot be proven from outside.
+fn file_access_refusal(backend: &str, allow_file: bool) -> Option<ToolErr> {
     match backend {
         "chromium" => None,
+        "obscura" if allow_file => None,
+        "obscura" => Some(ToolErr::typed(
+            "visual: file_access_unsupported: visual compare on backend 'obscura' needs \
+             --allow-file-access for the file:// scratch page, but this launch is \
+             re-locked (allowFileAccess:false); relaunch with allowFileAccess:true or \
+             HAND_OBSCURA_ALLOW_FILE_ACCESS=1 to re-enable"
+                .to_string(),
+            json!({"code": ToolCode::CapabilityGated.as_str(),
+                   "reason": ToolReason::Rejected.as_str(), "tool": "visual",
+                   "backend": backend}),
+        )),
         _ => Some(ToolErr::typed(
             format!(
                 "visual: file_access_unsupported: visual compare on backend '{backend}' needs \
@@ -752,8 +769,19 @@ fn file_access_refusal(backend: &str) -> Option<ToolErr> {
     }
 }
 
-fn visual_compare_refusal(backend: &str, _update: bool) -> Option<ToolErr> {
-    file_access_refusal(backend)
+fn visual_compare_refusal(backend: &str, allow_file: bool, _update: bool) -> Option<ToolErr> {
+    file_access_refusal(backend, allow_file)
+}
+
+/// Effective owned-Obscura file posture for the live Browser (agent
+/// arg, env, or derived default, in that precedence).
+async fn owned_allow_file(browser: &Browser) -> bool {
+    browser
+        .launch_info()
+        .await
+        .get("allowFileAccess")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 fn scratch_background_claim(background_accepted: bool) -> bool {
@@ -952,7 +980,7 @@ pub async fn png_diff(
     current: &[u8],
     opts: &DiffOpts,
 ) -> Result<PixelDiff, ToolErr> {
-    if let Some(refusal) = file_access_refusal(&backend_name()) {
+    if let Some(refusal) = file_access_refusal(&backend_name(), owned_allow_file(browser).await) {
         return Err(refusal);
     }
     let dir =
@@ -1162,7 +1190,11 @@ fn aa_warning(ignored_pixels: i64, ignored_clusters: i64) -> Option<String> {
 
 pub async fn compare(browser: &Browser, name: &str, opts: &DiffOpts) -> Result<Value, ToolErr> {
     let safe = sanitise_name(name).map_err(ToolErr::fallback)?;
-    if let Some(refusal) = visual_compare_refusal(&backend_name(), opts.update) {
+    if let Some(refusal) = visual_compare_refusal(
+        &backend_name(),
+        owned_allow_file(browser).await,
+        opts.update,
+    ) {
         return Err(refusal);
     }
     let base = baseline_path(&safe);
@@ -1463,17 +1495,27 @@ mod tests {
 
     #[test]
     fn compare_gate_refuses_every_path_on_unproven_backend() {
+        // K02: owned Obscura unlocked (the default) proceeds on both
+        // paths; re-locked Obscura and unknown/attached engines refuse.
         for update in [false, true] {
-            let refusal = visual_compare_refusal("obscura", update)
-                .expect("obscura compare must refuse on both paths");
+            assert!(
+                visual_compare_refusal("obscura", true, update).is_none(),
+                "unlocked owned obscura must proceed (update={update})"
+            );
+            let refusal = visual_compare_refusal("obscura", false, update)
+                .expect("re-locked obscura compare must refuse on both paths");
             let prose = refusal.prose();
             assert!(
                 prose.contains("file_access_unsupported"),
                 "update path must hit the same gate: {prose}"
             );
+            assert!(
+                visual_compare_refusal("external-cdp", true, update).is_some(),
+                "attached engine posture is unproven (update={update})"
+            );
         }
-        assert!(visual_compare_refusal("chromium", false).is_none());
-        assert!(visual_compare_refusal("chromium", true).is_none());
+        assert!(visual_compare_refusal("chromium", false, false).is_none());
+        assert!(visual_compare_refusal("chromium", false, true).is_none());
     }
 
     #[test]
@@ -1491,11 +1533,23 @@ mod tests {
     #[test]
     fn file_access_refusal_is_none_only_for_chromium() {
         assert!(
-            file_access_refusal("chromium").is_none(),
+            file_access_refusal("chromium", false).is_none(),
             "owned chromium proceeds"
         );
-        for backend in ["obscura", "external-cdp", "unknown-engine"] {
-            let refusal = file_access_refusal(backend).expect("non-chromium refused");
+        assert!(
+            file_access_refusal("obscura", true).is_none(),
+            "owned obscura unlocked by default proceeds (K02)"
+        );
+        let relocked = file_access_refusal("obscura", false).expect("re-locked obscura refused");
+        let prose = relocked.prose();
+        assert!(prose.contains("--allow-file-access"), "{prose}");
+        assert!(prose.contains("re-locked"), "{prose}");
+        assert!(
+            prose.contains("HAND_OBSCURA_ALLOW_FILE_ACCESS=1"),
+            "{prose}"
+        );
+        for backend in ["external-cdp", "unknown-engine"] {
+            let refusal = file_access_refusal(backend, true).expect("unknown engine refused");
             let prose = refusal.prose();
             assert!(prose.contains("--allow-file-access"), "{prose}");
             assert!(prose.contains(backend), "{prose}");
