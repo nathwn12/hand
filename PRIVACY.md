@@ -19,13 +19,13 @@ This notice does not cover the host agent, the MCP client, the model provider, n
 | Page URL, title, DOM, accessibility tree, computed styles, boxes | Browser tools such as `browser_act` (goto), `browser_observe`, `browser_shot` | On call |
 | Network URL, method, status, MIME, timestamp | CDP network ring, cap 500 entries | On call; headers and bodies are not captured by that ring |
 | Console messages | CDP console ring, cap 200 entries | On call |
-| Cookies and web storage | `browser_storage`, `browser_context` state export | On call |
+| Cookies and web storage | `browser_act` storage action, `browser_session` context state export | On call |
 | Page or window pixels, clips, diffs, video frames | `browser_shot`, `desktop_shot` (screenshot/diff/record), `browser_shot` (trace) | On call |
-| OCR words, boxes, centre points, and layout classes | `desktop_text` | On call; needs an installed Windows OCR language pack |
-| Window handle, pid, exe, title, class, rects, dpi, elevated flag | `desktop_list_windows` | On call; read-only |
-| UI Automation names, automation ids, roles, rects, fingerprints | `desktop_elements` | On call |
-| Clipboard text | `browser_clipboard` read, `desktop_do` `clipboard_get` | On explicit call. The text returns to the caller. |
-| File paths | `browser_upload`, `browser_download`, `browser_trace`, `desktop_record`, visual baselines | The caller supplies every path. |
+| OCR words, boxes, centre points, and layout classes | `desktop_observe` OCR mode | On call; needs an installed Windows OCR language pack |
+| Window handle, pid, exe, title, class, rects, dpi, elevated flag | `desktop_observe` windows mode | On call; read-only |
+| UI Automation names, automation ids, roles, rects, fingerprints | `desktop_observe` tree mode | On call |
+| Clipboard text | `browser_act` clipboard read, `desktop_act` burst `clipboard_get` | On explicit call. The text returns to the caller. |
+| File paths | `browser_act` upload/download, `browser_shot` trace, `desktop_shot` record, visual baselines | The caller supplies every path. |
 | Tool arguments and replies | MCP stdio channel | Every call |
 
 hand does not read the clipboard on capture. hand does not record screens by default. hand does not collect device ids, advertising ids, or locations. The server declares "No telemetry or upload" in its instructions and capability list.
@@ -43,7 +43,7 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 - The pinned Chrome build is cached at `%LOCALAPPDATA%\gladius\chromium\<version>-<zip-sha8>`. It stays there until the user removes it.
 - Visual baselines default to `%LOCALAPPDATA%\gladius\visual` unless `GLADIUS_VISUAL_DIR` is set.
 - Trace, download, recording, and baseline outputs go to caller-chosen directories. hand does not choose those directories.
-- `browser_trace` cancel deletes only the files that tool created. Trace artifacts have no automatic retention expiry. Manage those directories yourself.
+- `browser_shot` trace cancel deletes only the files that tool created. Trace artifacts have no automatic retention expiry. Manage those directories yourself.
 - Diagnostics go to stderr only when `HAND_DEBUG` or `HAND_VERBOSE` is set to a truthy `1` or `true`. A healthy run is silent.
 
 ## 5. Recipients
@@ -70,9 +70,9 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 - `allow_foreground:true` opts in to focus or maximize on a locked target.
 - `HAND_SKIP_PROVISION=1`, `GLADIUS_CHROMIUM`, and `GLADIUS_CHROMIUM_CACHE` control browser provisioning and the cache path.
 - `GLADIUS_CDP_URL` attaches to an external engine instead of launching one.
-- `browser_network` supports `blockedUrls`, `abort`, `offline`, and `restore`. The caller controls traffic.
-- `browser_trace redact[]` replaces literal substrings in HAR text and counts each one. It is not regex and it does not detect secrets. It does not redact screenshot pixels.
-- `browser_screenshot maskRects` and desktop capture `privacyMasks` take caller-supplied rectangles. hand does not detect sensitive fields for you.
+- `browser_observe` network mode supports `blockedUrls`, `abort`, `offline`, and `restore`. The caller controls traffic.
+- `browser_shot` trace `redact[]` replaces literal substrings in HAR text and counts each one. It is not regex and it does not detect secrets. It does not redact screenshot pixels.
+- `browser_shot` `maskRects` and desktop capture `privacyMasks` take caller-supplied rectangles. hand does not detect sensitive fields for you.
 - Do not pass credentials or payment data in tool arguments. Do not use hand for UAC bypass or privilege escalation.
 
 ## 8. Transfers

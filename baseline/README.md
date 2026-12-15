@@ -64,7 +64,7 @@ implying that 32 is everything:
 | Field | Content |
 | --- | --- |
 | `counts.total` / `browser` / `desktop` | the derived floor, 32 = 25 + 7 pinned legacy tools |
-| `counts.live` | how many tools the served binary published (38 today) |
+| `counts.live` | how many tools the served binary published (11 published tools today; the committed capture predates the reduction) |
 | `live.names` | every name the server answered with, sorted |
 | `live.extra` | the names above the floor, sorted (`browser_assert`, `browser_context`, `browser_download`, `browser_drag`, `browser_form`, `browser_wheel`) |
 | `live.toolCount` | `live.names.length` |

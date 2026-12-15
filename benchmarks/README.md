@@ -101,8 +101,8 @@ set run.
 A receipt is `benchmarks/receipts/<product>-<scenario>-<UTC>.json` plus a
 `.sha256` sidecar. Its contents are summarized here rather than enumerated: an
 environment block, per-URL rows with npm and chromium provenance, and a
-synopsis. The schema home is `makeReceipt` in `benchmarks/modern-web/run.mjs`
-together with `validate-receipt.mjs`; read those for the exact fields.
+synopsis. The schema home is `benchmarks/scripts/lib/receipt.mjs`; read it
+for the exact fields.
 
 Percentiles are **nearest-rank over all measured attempts that produced a
 duration**. A failed request that returned a reply stays in the distribution. A
