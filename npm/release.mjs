@@ -5,6 +5,9 @@
 //   node npm/release.mjs --publish    # gate, build, pack, handshake, publish, registry read-back
 //                                     # --publish runs npm login itself when the session is absent
 //   node npm/release.mjs --trust      # bind GitHub Actions as npm trusted publisher
+//   node npm/release.mjs --release    # one-command pipeline: web login if needed, web trust bind if needed,
+//                                     # tag vX.Y.Z if needed, watch the CI publish, verify the registry receipt
+//   node npm/release.mjs --release --dry-run  # read-only plan: print what would run, change nothing
 //   node npm/release.mjs --check      # read-only artifact proof (preflight, build, pack, version, handshake, data: navigation, desktop_do file verbs + list_windows, protocol rules; loopback advisory)
 //                                     # --bin <path> checks an installed launcher or executable instead of the packed tarball
 //   node npm/release.mjs --status     # read-only npm user, registry, tag and trust state
@@ -67,7 +70,7 @@ if (binIndex >= 0) {
   binOverride = resolve(process.cwd(), value);
   argv.splice(binIndex, 2);
 }
-const KNOWN = new Set(['--initial', '--publish', '--trust', '--check', '--status', '--decide', '--visible', '--ci', '--local-ci', '--skip-build', '--bin']);
+const KNOWN = new Set(['--initial', '--publish', '--trust', '--check', '--status', '--decide', '--release', '--dry-run', '--visible', '--ci', '--local-ci', '--skip-build', '--bin']);
 const unknown = argv.filter((a) => !KNOWN.has(a));
 if (unknown.length) usage(`unknown flag: ${unknown.join(' ')}`);
 const ci = argv.includes('--ci');
@@ -76,21 +79,26 @@ const visible = argv.includes('--visible');
 const check = argv.includes('--check');
 const status = argv.includes('--status');
 const decideRequested = argv.includes('--decide');
+const releaseRequested = argv.includes('--release');
+const dryRun = argv.includes('--dry-run');
 if (binOverride && !check) usage('--bin belongs to --check only');
 const chosen = ['--initial', '--publish', '--trust'].filter((f) => argv.includes(f));
 const singleModes = [check, status, decideRequested].filter(Boolean);
 if (singleModes.length > 1) usage('choose one mode: --check, --status and --decide are exclusive');
+if (releaseRequested && (singleModes.length || chosen.length || ci)) usage('--release is exclusive: pick it alone');
+if (dryRun && !releaseRequested) usage('--dry-run belongs to --release only');
+if (dryRun && visible) usage('--dry-run changes nothing, so it needs no passkey window');
 if ((check || status || decideRequested) && (chosen.length || ci)) usage('choose one mode: --check, --status and --decide are read-only');
 if (ci && !(chosen.length === 1 && chosen[0] === '--publish')) usage('--ci belongs to --publish only');
 if (ci && process.env.GITHUB_ACTIONS !== 'true' && !argv.includes('--local-ci')) {
   fail('ci', '--ci refuses outside GitHub Actions (GITHUB_ACTIONS is not true); pass --local-ci only for an explicit local override');
 }
-if (visible && (check || status || decideRequested || ci)) usage('--visible belongs to --initial, --publish or --trust only');
+if (visible && (check || status || decideRequested || ci)) usage('--visible belongs to --initial, --publish, --trust or --release only');
 const modes = singleModes.length ? [] : ['--initial', '--publish', '--trust'].filter((f) => !chosen.length || chosen.includes(f));
 
 function usage(line) {
   console.error(`FAIL usage: ${line}`);
-  console.error('  node npm/release.mjs [--initial | --publish | --trust | --check | --status | --decide] [--skip-build] [--visible] [--bin <path>]');
+  console.error('  node npm/release.mjs [--initial | --publish | --trust | --check | --status | --decide | --release [--dry-run]] [--skip-build] [--visible] [--bin <path>]');
   console.error('  --bin is check-only: prove an installed launcher or executable instead of the packed tarball');
   console.error('  no flags = initial, publish, trust in that order');
   console.error('  --visible opens a passkey window for initial, publish or trust');
@@ -927,7 +935,7 @@ async function trustMode() {
   if (!user) fail('trust', 'not logged in: run --initial with --visible first');
   if (!process.stdin.isTTY) fail('trust', 'npm trust needs a visible terminal for the passkey: run this mode with --visible');
   console.log(`trust: npm trust github ${pkg.name} --file ${WORKFLOW} --repository ${GITHUB_REPO} --allow-publish`);
-  step('trust', () => npmExec(['trust', 'github', pkg.name, '--file', WORKFLOW, '--repository', GITHUB_REPO, '--allow-publish', '-y'], { cwd: here, stdio: ['inherit', 'inherit', 'inherit'] }));
+  step('trust', () => npmExec(['trust', 'github', pkg.name, '--file', WORKFLOW, '--repository', GITHUB_REPO, '--allow-publish', '--auth-type=web', '-y'], { cwd: here, stdio: ['inherit', 'inherit', 'inherit'] }));
 
   let listing;
   try {
@@ -945,6 +953,103 @@ async function trustMode() {
   console.log(`trust: ${GITHUB_REPO} ${WORKFLOW} may publish ${pkg.name}`);
 }
 
+// Local mirror of the workflow gate: npm-release.yml refuses to publish a
+// commit without successful static and test check-runs. Tagging locally
+// checks the same fact first, so a red main never reaches the tag push.
+function ciGateForSha(sha) {
+  const query = '[.check_runs[] | select(.name == "static" or .name == "test") | .name + "=" + (.conclusion // "pending")] | unique | join(",")';
+  let text = '';
+  try {
+    text = run('gh', ['api', `repos/${GITHUB_REPO}/commits/${sha}/check-runs?per_page=100`, '--jq', query]);
+  } catch (error) {
+    return { ok: false, reason: `check-run lookup failed: ${String(error?.stderr ?? error?.message ?? error).trim()}` };
+  }
+  const parts = text.split(',').map((part) => part.trim()).filter(Boolean);
+  const ok = parts.includes('static=success') && parts.includes('test=success');
+  return { ok, reason: ok ? text : `check-runs: ${text || '(none)'}` };
+}
+
+async function findReleaseRun(head) {
+  for (let attempt = 0; attempt < 15; attempt += 1) {
+    try {
+      const runs = JSON.parse(run('gh', ['run', 'list', '--workflow', WORKFLOW, '--limit', '5', '--json', 'databaseId,headSha', '--repo', GITHUB_REPO]));
+      const hit = runs.find((entry) => String(entry.headSha ?? '').toLowerCase() === head);
+      if (hit) return hit.databaseId;
+    } catch { /* run list not visible yet; keep polling */ }
+    await sleep(2000);
+  }
+  return null;
+}
+
+// One-command release pipeline. Idempotent at every step: a logged-in user,
+// a bound trust, an existing tag, and an in-flight CI run are all reused,
+// never redone. The only human moments are the browser passkeys npm itself
+// demands (web login, web trust bind); everything else is this script.
+async function releaseMode() {
+  const head = preflight(dryRun ? { readOnly: true } : {});
+  const version = pkg.version;
+  const tagName = `v${version}`;
+  const registry = await authoritativeVersion(fetch, pkg.name, version);
+  if (registry.status === 'unavailable') fail('release', `registry lookup failed: ${registry.reason}`);
+  if (registry.status === 'present') {
+    if (registry.gitHead !== head) fail('release', `${pkg.name}@${version} is already published from ${short(registry.gitHead)}, not HEAD ${short(head)}; refusing to republish`);
+    console.log(`release: ${pkg.name}@${version} already published from ${short(head)} (skip)`);
+    return;
+  }
+  const user = npmUser();
+  const trust = npmTrustList();
+  const tag = step('release', () => remoteTagCommit((args) => run('git', args), tagName));
+  if (tag.status === 'present' && tag.commit !== head) fail('release', `tag ${tagName} names ${short(tag.commit)}, not HEAD ${short(head)}; refusing to move or retag`);
+  const gate = ciGateForSha(head);
+  console.log(`release: user=${user ?? 'none'} trust=${trust.status} tag=${tag.status} registry=absent gate=${gate.ok ? 'static+test success' : gate.reason}`);
+  if (dryRun) {
+    console.log('release --dry-run plan:');
+    if (!user) console.log('  1. npm login --auth-type=web (browser passkey, once)');
+    if (trust.status !== 'bound') console.log(`  2. npm trust github ${pkg.name} --file ${WORKFLOW} --repository ${GITHUB_REPO} --allow-publish --auth-type=web (browser passkey, once)`);
+    if (tag.status !== 'present') console.log(`  3. git tag ${tagName} ${short(head)} && git push origin ${tagName} (requires CI gate: ${gate.ok ? 'green' : gate.reason})`);
+    else console.log(`  3. tag ${tagName} already pushed; push nothing`);
+    console.log(`  4. watch the npm-release CI run for ${short(head)} to completion`);
+    console.log(`  5. verify ${pkg.name}@${version} on the registry with gitHead ${short(head)}`);
+    console.log('release --dry-run: nothing was changed');
+    return;
+  }
+  if (trust.status !== 'bound') {
+    if (!user) await initial();
+    step('trust', () => npmExec(['trust', 'github', pkg.name, '--file', WORKFLOW, '--repository', GITHUB_REPO, '--allow-publish', '--auth-type=web', '-y'], { cwd: here, stdio: ['inherit', 'inherit', 'inherit'] }));
+    let bound = false;
+    for (let attempt = 0; attempt < 5 && !bound; attempt += 1) {
+      await sleep(1500);
+      bound = npmTrustList().status === 'bound';
+    }
+    if (!bound) fail('trust', `bind finished but the trust list does not name ${GITHUB_REPO} ${WORKFLOW}`);
+    console.log(`release: trust bound to ${GITHUB_REPO} ${WORKFLOW}`);
+  } else {
+    console.log(`release: trust already bound to ${GITHUB_REPO} ${WORKFLOW} (skip)`);
+  }
+  if (tag.status !== 'present') {
+    if (!gate.ok) fail('release', `refusing to tag: ${gate.reason}; wait for CI or fix main first`);
+    step('release', () => run('git', ['tag', tagName, head]));
+    step('release', () => run('git', ['push', 'origin', tagName], { env: { ...process.env, HAND_SKIP_PREPUSH: '1' } }));
+    console.log(`release: tagged and pushed ${tagName} at ${short(head)} (pre-push hook skipped: CI gate already proved this commit)`);
+  }
+  const runId = await findReleaseRun(head);
+  if (!runId) fail('release', `tag ${tagName} is pushed but no npm-release run for ${short(head)} appeared`);
+  console.log(`release: watching CI run ${runId}`);
+  step('release', () => execFileSync('gh', ['run', 'watch', String(runId), '--repo', GITHUB_REPO, '--exit-status'], { cwd: repo, stdio: 'inherit' }));
+  const verdict = await waitForPublishedVersion({
+    read: () => authoritativeVersion(fetch, pkg.name, version),
+    expected: head,
+  });
+  if (verdict.kind === 'conflict') fail('release', verdict.reason);
+  if (verdict.kind !== 'verified') {
+    console.error(`PENDING registry: ${pkg.name}@${version} was accepted by CI, but ${verdict.reason}.`);
+    console.error(`check ${versionReadUrl(pkg.name, version)} before announcing anything; rerunning --release resumes with a skip, never a second publish`);
+    process.exitCode = 2;
+    return;
+  }
+  console.log(`released: ${pkg.name}@${version} from ${verdict.gitHead.slice(0, 8)} (CI run ${runId}, authoritative read-back, ${verdict.reads} reads)`);
+}
+
 // A test imports this module namespace to drive the pure identity helpers.
 // Only a direct invocation may run a publish or login ceremony.
 const invokedDirectly = process.argv[1]
@@ -957,6 +1062,12 @@ if (invokedDirectly) {
     if (check) await checkMode();
     else if (status) await statusMode();
     else if (decideRequested) await decideMode();
+    else if (releaseRequested) {
+      if (!process.stdin.isTTY && !dryRun) {
+        console.log('release: passkey steps need a terminal; reopening in a visible window');
+        process.exitCode = await visibleRun();
+      } else await releaseMode();
+    }
     else {
       for (const mode of modes) {
         if (mode === '--initial') await initial();
