@@ -348,6 +348,8 @@ struct ThreadTeardown {
     destroyed: usize,
     desktop_empty: bool,
     restored: bool,
+    restore_error: u32,
+    restore_attempts: u32,
 }
 
 unsafe fn pump() {
@@ -474,15 +476,19 @@ unsafe fn clear_private_desk(hdesk: HANDLE, skip: &[i64]) -> bool {
 /// SetThreadDesktop can refuse transiently while teardown settles.
 /// Retry until TEARDOWN_TIMEOUT, like the CloseDesktop probe in
 /// shutdown, instead of failing the proof on one refused attempt.
-unsafe fn restore_thread_desktop(hdesk: HANDLE) -> bool {
+unsafe fn restore_thread_desktop(hdesk: HANDLE) -> (bool, u32, u32) {
     let deadline = Instant::now() + TEARDOWN_TIMEOUT;
+    let mut attempts = 0u32;
     loop {
+        attempts += 1;
         if SetThreadDesktop(hdesk) != 0 {
-            return true;
+            return (true, 0, attempts);
         }
+        let error = GetLastError();
         if Instant::now() >= deadline {
-            return false;
+            return (false, error, attempts);
         }
+        pump();
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -520,6 +526,8 @@ unsafe fn destroy_created(windows: &[i64]) -> ThreadTeardown {
         destroyed,
         desktop_empty,
         restored: false,
+        restore_error: 0,
+        restore_attempts: 0,
     }
 }
 
@@ -604,7 +612,11 @@ fn thread_main(name: String, owner_raw: usize, desk_raw: usize, rx: Receiver<Com
                     let mut done = destroy_created(&windows);
                     pump();
                     let _ = clear_private_desk(desk, &windows);
-                    done.restored = restore_thread_desktop(owner);
+                    let (restored, restore_error, restore_attempts) = restore_thread_desktop(owner);
+                    done.restored = restored;
+                    done.restore_error = restore_error;
+                    done.restore_attempts = restore_attempts;
+                    eprintln!("RESTORE_DIAG ok={restored} error={restore_error} attempts={restore_attempts}");
                     pump();
                     done.desktop_empty = enum_desktop(desk).is_empty();
                     let _ = reply.send(done);
@@ -1040,7 +1052,7 @@ impl PrivateDesk {
         }
         let mut caller_restored = true;
         if self.entered.get() {
-            caller_restored = unsafe { restore_thread_desktop(self.owner) };
+            caller_restored = unsafe { restore_thread_desktop(self.owner).0 };
             self.entered.set(false);
         }
         let mut thread_done = ThreadTeardown {
@@ -1048,6 +1060,8 @@ impl PrivateDesk {
             destroyed: 0,
             desktop_empty: false,
             restored: false,
+            restore_error: 0,
+            restore_attempts: 0,
         };
         let mut received = false;
         if let Some(tx) = self.tx.take() {
