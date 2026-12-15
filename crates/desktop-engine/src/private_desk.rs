@@ -616,7 +616,9 @@ fn thread_main(name: String, owner_raw: usize, desk_raw: usize, rx: Receiver<Com
                     done.restored = restored;
                     done.restore_error = restore_error;
                     done.restore_attempts = restore_attempts;
-                    eprintln!("RESTORE_DIAG ok={restored} error={restore_error} attempts={restore_attempts}");
+                    if !restored || restore_attempts > 1 {
+                        eprintln!("RESTORE_DIAG ok={restored} error={restore_error} attempts={restore_attempts}");
+                    }
                     pump();
                     done.desktop_empty = enum_desktop(desk).is_empty();
                     let _ = reply.send(done);
@@ -1067,7 +1069,10 @@ impl PrivateDesk {
         if let Some(tx) = self.tx.take() {
             let (reply_tx, reply_rx) = mpsc::channel();
             if tx.send(Command::Shutdown { reply: reply_tx }).is_ok() {
-                if let Ok(done) = reply_rx.recv_timeout(TEARDOWN_TIMEOUT) {
+                // Owner shutdown runs destroy, clear, and restore against
+                // this same deadline in sequence, so its reply can legally
+                // arrive at three timeouts. Judge it only after all three.
+                if let Ok(done) = reply_rx.recv_timeout(TEARDOWN_TIMEOUT * 3) {
                     thread_done = done;
                     received = true;
                 }
