@@ -193,6 +193,8 @@ Run the desktop suite serially on an interactive machine: live tests assert
 foreground and focus state, and owner activity during a parallel run can
 flake them. Receipts, dates, and limits for every capability claim live in
 [docs/CAPABILITIES.md](docs/CAPABILITIES.md); re-run them on the tree you ship.
+Pre-push hook: run `git config core.hooksPath .githooks` once per clone; the hook runs `cargo fmt --check`, clippy with `-D warnings`, and `node docs-check.mjs --strict` before every push.
+Manual check: run `.\scripts\precheck.ps1` (add `-Full` for the serial desktop-engine suite) to run the same gates locally.
 
 ## Documentation
 
