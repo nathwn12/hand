@@ -200,7 +200,7 @@ pub(crate) fn translation_rect(
 
 unsafe fn render_frame(hwnd: HWND, ww: i32, wh: i32) -> Result<(Img, u32), String> {
     let mut last_err = String::from("PrintWindow refused");
-    for flags in [2u32, 0u32] {
+    for flags in crate::cap::PW_ATTEMPT_ORDER {
         match printwindow_grab(hwnd, ww, wh, flags) {
             Ok(im) => return Ok((im, flags)),
             Err(e) => last_err = e,
@@ -277,8 +277,14 @@ unsafe fn capture_window_inner(
     }
     let cloak = cloaked(hwnd);
     if cloak != 0 {
-        return Err(format!("error: bad_window: cloaked (cloak={cloak})"));
+        return Err(format!(
+            "error: bad_window: cloaked (cloak={cloak}); the window is not rendered on this desktop (another desktop or suspended), and puppet never decloaks, restores, or activates it to capture"
+        ));
     }
+    // A fully hidden (WS_VISIBLE off) window is still attempted via
+    // PrintWindow below: apps that render on WM_PRINT yield real pixels
+    // with zero activation, and apps that do not yield a blank frame,
+    // which the detector refuses typed (blank_frame). It is never shown.
     let (dwm_v, dwm_fb) = dwm_rect(hwnd);
     let mut rect_source = if dwm_fb { "gwr_fallback" } else { "dwm" }.to_string();
     let (gl, gt, gr, gb) = unsafe {
@@ -331,7 +337,9 @@ unsafe fn capture_window_inner(
                     hwnd,
                     stored.w,
                     stored.h,
-                    m.print_flags.map(|f| f as u32).unwrap_or(2),
+                    m.print_flags
+                        .map(|f| f as u32)
+                        .unwrap_or(crate::cap::PW_RENDERFULLCONTENT),
                 )
                 .ok();
                 if let Some(fresh) = fresh.filter(|f| f.w == stored.w && f.h == stored.h) {
@@ -396,7 +404,7 @@ unsafe fn capture_window_inner(
     let mut img: Option<Img> = None;
     let mut print_flags: Option<u32> = None;
     let mut last_err = String::from("PrintWindow refused");
-    for flags in [2u32, 0u32] {
+    for flags in crate::cap::PW_ATTEMPT_ORDER {
         match printwindow_grab(hwnd, ww, wh, flags) {
             Ok(im) => {
                 img = Some(im);
@@ -1662,6 +1670,13 @@ mod tests {
             "the override entry point must be published"
         );
     }
+    #[test]
+    fn printwindow_attempts_full_content_before_default() {
+        use crate::cap::{PW_ATTEMPT_ORDER, PW_DEFAULT, PW_RENDERFULLCONTENT};
+        assert_eq!(PW_RENDERFULLCONTENT, 2);
+        assert_eq!(PW_ATTEMPT_ORDER, [PW_RENDERFULLCONTENT, PW_DEFAULT]);
+    }
+
     #[test]
     fn occluded_unavailable_is_only_for_unreachable_content() {
         use crate::cap::Occlusion;

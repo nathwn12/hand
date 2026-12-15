@@ -24,7 +24,7 @@
 //!    (`point_not_target`).
 //!
 //! The live read-only check (an existing real window captured without
-//! changing the foreground) is gated by `PUPPET_LIVE_DESKTOP=1`.
+//! changing the foreground) is gated by `HAND_LIVE_DESKTOP=1`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -739,6 +739,7 @@ fn live_read_only_target_capture_keeps_foreground() {
             .collect::<Vec<i64>>(),
     };
     let cur_before = cursor_now();
+    let clip_before = clipboard_text();
     let mut refusals: Vec<String> = Vec::new();
     for (k, w) in cands.iter().enumerate() {
         let hwnd = w["hwnd"].as_i64().expect("hwnd");
@@ -752,6 +753,13 @@ fn live_read_only_target_capture_keeps_foreground() {
             el_sc["backend"].is_string(),
             "elements must serve a target window, got: {el}"
         );
+        if let Some(v) = el_sc.get("clipboardUnchanged") {
+            assert_eq!(
+                v.as_bool(),
+                Some(true),
+                "elements must report the clipboard untouched: {el_sc}"
+            );
+        }
         if el_sc["foregroundUnchanged"].as_bool() != Some(true) {
             fg_baseline = assert_foreground_held(fg_baseline, &tw, "elements telemetry");
         }
@@ -769,6 +777,18 @@ fn live_read_only_target_capture_keeps_foreground() {
             fg_baseline = assert_foreground_held(fg_baseline, &tw, "window capture telemetry");
         }
         let _ = shot_sc["cursorUnchanged"].as_bool();
+        assert_eq!(
+            shot_sc["clipboardUnchanged"].as_bool(),
+            Some(true),
+            "capture must report the clipboard untouched: {shot_sc}"
+        );
+        assert_eq!(
+            clipboard_text(),
+            clip_before,
+            "live capture must not change the clipboard (lengths: {:?} -> {:?})",
+            clip_before.as_ref().map(|s| s.len()),
+            clipboard_text().as_ref().map(|s| s.len())
+        );
         report_pointer(cur_before, "window capture");
         fg_baseline = assert_foreground_held(fg_baseline, &tw, "window capture");
         println!(
@@ -794,6 +814,49 @@ extern "system" {
     fn GetClassNameW(hwnd: *mut core::ffi::c_void, buf: *mut u16, max: i32) -> i32;
     fn GetWindowTextW(hwnd: *mut core::ffi::c_void, buf: *mut u16, max: i32) -> i32;
     fn IsChild(parent: *mut core::ffi::c_void, child: *mut core::ffi::c_void) -> i32;
+    fn OpenClipboard(hwnd: *mut core::ffi::c_void) -> i32;
+    fn CloseClipboard() -> i32;
+    fn GetClipboardData(fmt: u32) -> *mut core::ffi::c_void;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GlobalLock(mem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+    fn GlobalUnlock(mem: *mut core::ffi::c_void) -> i32;
+    fn GlobalSize(mem: *mut core::ffi::c_void) -> usize;
+}
+
+const CF_UNICODETEXT: u32 = 13;
+
+/// Read-only clipboard snapshot (text only, compared by equality, never
+/// printed). `None` means no readable unicode text was present.
+fn clipboard_text() -> Option<String> {
+    for _ in 0..5 {
+        if unsafe { OpenClipboard(core::ptr::null_mut()) } != 0 {
+            let handle = unsafe { GetClipboardData(CF_UNICODETEXT) };
+            if handle.is_null() {
+                unsafe { CloseClipboard() };
+                return None;
+            }
+            let ptr = unsafe { GlobalLock(handle) } as *const u16;
+            let cap = unsafe { GlobalSize(handle) } / 2;
+            let mut units = Vec::new();
+            if !ptr.is_null() {
+                for i in 0..cap {
+                    let u = unsafe { *ptr.add(i) };
+                    if u == 0 {
+                        break;
+                    }
+                    units.push(u);
+                }
+                unsafe { GlobalUnlock(handle) };
+            }
+            unsafe { CloseClipboard() };
+            return Some(String::from_utf16_lossy(&units));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
 }
 
 #[repr(C)]

@@ -220,10 +220,26 @@ reported by the `effect` read, not by the write verdict.
   the UIA pattern; it posts at the element centre, and the receipt names
   `click_path: pattern|posted` so a posted fallback cannot be mistaken for
   an invoke.
-- Occluded capture is receipted (PrintWindow, byte-identical to the
-  unoccluded frame); a minimized window returns the typed
-  `window_minimized` and restores. The secure-desktop and elevated cases
-  stay Unverified on hardware and are never passed by omission.
+- Occluded windows stay listed (`occluded:true`), observable, and
+  actionable by posted messages, and capture is receipted (PrintWindow to
+  a memory DC, byte-identical to the unoccluded frame when the app honours
+  PrintWindow; otherwise a typed `occluded_unavailable` or
+  `capture_unavailable` refusal, never an uncover). A minimized window
+  stays listed (`minimized:true`) and observable; its screenshot returns
+  the typed `window_minimized` and nothing ever restores it. A cloaked
+  window's screenshot returns `bad_window`. A fully hidden window stays
+  out of default listings and is reachable only by explicit
+  `target:{hwnd}`; its screenshot refuses typed and no verb shows it.
+  Mode B pixel capture (Windows.Graphics.Capture) stays deferred.
+  Receipts: `crates/desktop-engine/tests/capture_background.rs`
+  (`occluded_observe_act_and_shot_leave_owner_state_unchanged`,
+  `minimized_observe_act_and_shot_never_restore_or_steal`,
+  `hidden_window_unlisted_typed_shot_and_posted_act_without_steal`) and
+  `tests/shot_frame.rs`
+  (`occluded_and_minimized_stay_listed_hidden_does_not`,
+  `minimized_target_refuses_without_a_restore`). The secure-desktop and
+  elevated cases stay Unverified on hardware and are never passed by
+  omission.
 
 Hidden launches use a kill-on-close job assigned at process creation. The
 creation-time job attribute requires Windows 10 version 1607 or later and the

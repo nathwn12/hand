@@ -17,6 +17,8 @@ const SW_MINIMIZE: i32 = 6;
 #[link(name = "user32")]
 extern "system" {
     fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+    fn IsIconic(hwnd: *mut c_void) -> i32;
+    fn IsWindowVisible(hwnd: *mut c_void) -> i32;
     fn SetWindowTextW(hwnd: *mut c_void, text: *const u16) -> i32;
     fn SetWindowPos(
         hwnd: *mut c_void,
@@ -259,6 +261,15 @@ fn minimized_target_refuses_without_a_restore() {
     assert!(
         text.contains("restore"),
         "refusal must name the no-restore rule: {text}"
+    );
+    let sc = structured(&out);
+    assert_eq!(sc["foregroundUnchanged"], json!(true), "{sc}");
+    assert_eq!(sc["cursorUnchanged"], json!(true), "{sc}");
+    assert_eq!(sc["clipboardUnchanged"], json!(true), "{sc}");
+    assert_ne!(
+        unsafe { IsIconic(f.hwnd as *mut c_void) },
+        0,
+        "the refused capture must not restore the window"
     );
     println!("MINIMIZED refusal=window_minimized restore=never");
     desk_finish(guard, desk);
@@ -941,4 +952,56 @@ fn desktop_captures_report_requested_in_screen_space() {
         "DESKTOP reason={} region_requested={}",
         reason, cropped["requested"]
     );
+}
+
+#[test]
+fn occluded_and_minimized_stay_listed_hidden_does_not() {
+    let _g = serial();
+    let (guard, desk) = desk_start();
+    let lower = fixture(&desk, 200, 200, 400, 300);
+    let upper = fixture(&desk, 200, 200, 400, 300);
+    thread::sleep(Duration::from_millis(200));
+
+    // Occluded: stays listed, flagged occluded, not minimized.
+    let row = listed_row(lower.hwnd);
+    assert_eq!(row["occluded"], json!(true), "covered row: {row}");
+    assert_eq!(row["minimized"], json!(false), "covered row: {row}");
+
+    // Uncovered again: the flag flips back without any activation.
+    desk.hide(upper.hwnd).expect("hide upper");
+    thread::sleep(Duration::from_millis(150));
+    let row = listed_row(lower.hwnd);
+    assert_eq!(row["occluded"], json!(false), "uncovered row: {row}");
+
+    // Minimized: stays listed, flagged minimized.
+    unsafe {
+        ShowWindow(lower.hwnd as *mut c_void, SW_MINIMIZE);
+    }
+    thread::sleep(Duration::from_millis(150));
+    let row = listed_row(lower.hwnd);
+    assert_eq!(row["minimized"], json!(true), "minimized row: {row}");
+    assert_eq!(row["visible"], json!(true), "minimized row: {row}");
+
+    // Fully hidden: absent from the default listing, and listing it must
+    // not show it.
+    desk.hide(lower.hwnd).expect("hide lower");
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(
+        unsafe { IsWindowVisible(lower.hwnd as *mut c_void) },
+        0,
+        "fixture must be hidden"
+    );
+    let list = structured(&call("list_windows", json!({})));
+    let rows = list["windows"].as_array().expect("windows array");
+    assert!(
+        rows.iter().all(|w| w["hwnd"].as_i64() != Some(lower.hwnd)),
+        "hidden window must stay out of the default listing"
+    );
+    assert_eq!(
+        unsafe { IsWindowVisible(lower.hwnd as *mut c_void) },
+        0,
+        "listing must never show a hidden window"
+    );
+    println!("LISTING occluded=listed minimized=listed hidden=unlisted");
+    desk_finish(guard, desk);
 }
