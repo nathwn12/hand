@@ -1,10 +1,36 @@
 use std::time::Duration;
 
-const MAX_FETCH_BYTES: usize = 256 * 1024;
+/// C132 derived fetch cap: a quarter of the reply token budget
+/// (itself RAM/payload-derived), banded 16KiB..4MiB.
+pub(crate) fn derive_fetch_cap_bytes() -> usize {
+    (crate::browser::token_char_budget() / 4).clamp(16 * 1024, 4 * 1024 * 1024)
+}
 
-pub async fn fetch_text(url: &str) -> Result<String, String> {
+/// C132 timeout from the derived cap at a floor throughput of
+/// 64KiB/s, banded 1s..60s; `HAND_FETCH_TIMEOUT_MS` overrides.
+pub(crate) fn derive_fetch_timeout_ms(cap_bytes: usize) -> u64 {
+    if let Ok(v) = std::env::var("HAND_FETCH_TIMEOUT_MS") {
+        if let Ok(n) = v.trim().parse::<u64>() {
+            if n > 0 {
+                return n;
+            }
+        }
+    }
+    ((cap_bytes / 1024) * 1000 / 64).clamp(1_000, 60_000) as u64
+}
+
+pub struct FetchedText {
+    pub text: String,
+    pub truncated: bool,
+    pub cap_bytes: usize,
+    pub timeout_ms: u64,
+}
+
+pub async fn fetch_text(url: &str) -> Result<FetchedText, String> {
+    let cap = derive_fetch_cap_bytes();
+    let timeout_ms = derive_fetch_timeout_ms(cap);
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_millis(timeout_ms))
         .user_agent("gladius/0.1")
         .build()
         .map_err(|e| format!("http client: {e}"))?;
@@ -17,26 +43,30 @@ pub async fn fetch_text(url: &str) -> Result<String, String> {
     if !status.is_success() {
         return Err(format!("http {status}"));
     }
-    let hint = resp
-        .content_length()
-        .unwrap_or(0)
-        .min(MAX_FETCH_BYTES as u64) as usize;
-    let mut buf = Vec::with_capacity(hint);
-    while buf.len() < MAX_FETCH_BYTES {
+    let hint = resp.content_length().unwrap_or(0).min(cap as u64) as usize;
+    let mut buf = Vec::with_capacity(hint.max(1));
+    let mut truncated = false;
+    while buf.len() < cap {
         match resp.chunk().await.map_err(|e| format!("http body: {e}"))? {
             Some(c) => {
-                let room = MAX_FETCH_BYTES - buf.len();
+                let room = cap - buf.len();
                 if c.len() <= room {
                     buf.extend_from_slice(&c);
                 } else {
                     buf.extend_from_slice(&c[..room]);
+                    truncated = true;
                     break;
                 }
             }
             None => break,
         }
     }
-    Ok(html_to_text(&String::from_utf8_lossy(&buf)))
+    Ok(FetchedText {
+        text: html_to_text(&String::from_utf8_lossy(&buf)),
+        truncated,
+        cap_bytes: cap,
+        timeout_ms,
+    })
 }
 
 fn html_to_text(html: &str) -> String {
@@ -323,16 +353,23 @@ mod tests {
         });
         let url = format!("http://127.0.0.1:{port}/big");
         let t0 = std::time::Instant::now();
-        let text = fetch_text(&url).await.expect("bounded fetch ok");
+        let fetched = fetch_text(&url).await.expect("bounded fetch ok");
         let dt = t0.elapsed();
+        let text = fetched.text.clone();
         assert!(
             text.contains("FETCH_HEAD_MARKER_8m"),
             "head of body is stripped"
         );
         assert!(
-            text.chars().count() <= 8000,
-            "final cap still holds: {} chars",
-            text.chars().count()
+            fetched.truncated,
+            "C132: truncation is reported, not silent (cap {} bytes)",
+            fetched.cap_bytes
+        );
+        assert!(
+            text.len() <= fetched.cap_bytes,
+            "final cap still holds: {} bytes <= {}",
+            text.len(),
+            fetched.cap_bytes
         );
         let sent = srv.await.expect("server task");
         assert!(

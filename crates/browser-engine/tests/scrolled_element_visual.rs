@@ -114,8 +114,28 @@ fn near(actual: f64, expected: f64, label: &str) {
     );
 }
 
-#[tokio::test]
-async fn scrolled_element_visual_save_change_compare_update_compare() {
+#[test]
+fn scrolled_element_visual_save_change_compare_update_compare() {
+    // Deep debug-build async chains (call -> screenshot -> capture
+    // -> CDP send) exceed the default 2MB test-thread stack at
+    // opt-level 0; run the body on an explicit 32MB stack thread
+    // instead of depending on ambient RUST_MIN_STACK.
+    let handle = std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            rt.block_on(scrolled_element_visual_body());
+        })
+        .expect("spawn test thread");
+    if let Err(e) = handle.join() {
+        std::panic::resume_unwind(e);
+    }
+}
+
+async fn scrolled_element_visual_body() {
     let _serial = ONE_BROWSER.lock().await;
     std::env::remove_var("GLADIUS_CDP_URL");
     let fixture = Fixture::start();
@@ -137,6 +157,7 @@ async fn scrolled_element_visual_save_change_compare_update_compare() {
                 device_scale_factor: Some(1.0),
                 mobile: Some(false),
             }),
+            ..Default::default()
         })
         .await
         .expect("explicit-viewport launch");

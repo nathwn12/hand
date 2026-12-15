@@ -439,6 +439,125 @@ fn launch_options_from_args(args: &Value) -> Result<browser_engine::LaunchOption
             }
         }
     }
+    // K05 caps override (validated by the engine at launch).
+    if let Some(v) = args.get("caps") {
+        match v.as_str() {
+            Some(s) if matches!(s, "render" | "dom-only") => {
+                opts.caps = Some(s.to_string());
+            }
+            _ => {
+                return Err(bad(
+                    "caps",
+                    format!("browser_session launch: 'caps' must be render|dom-only, got {v}"),
+                ))
+            }
+        }
+    }
+    if let Some(v) = args.get("startupTimeoutMs") {
+        match v.as_u64() {
+            Some(n) => opts.startup_timeout_ms = Some(n),
+            None => {
+                return Err(bad(
+                    "startupTimeoutMs",
+                    format!("browser_session launch: 'startupTimeoutMs' must be a non-negative integer, got {v}"),
+                ))
+            }
+        }
+    }
+    if let Some(v) = args.get("retries") {
+        match v.as_u64() {
+            Some(n) => opts.retries = Some(n as usize),
+            None => {
+                return Err(bad(
+                    "retries",
+                    format!(
+                        "browser_session launch: 'retries' must be a non-negative integer, got {v}"
+                    ),
+                ))
+            }
+        }
+    }
+    let bool_arg = |key: &str, slot: &mut Option<bool>| -> Result<(), Value> {
+        if let Some(v) = args.get(key) {
+            match v.as_bool() {
+                Some(b) => *slot = Some(b),
+                None => {
+                    return Err(bad(
+                        key,
+                        format!("browser_session launch: '{key}' must be a boolean, got {v}"),
+                    ))
+                }
+            }
+        }
+        Ok(())
+    };
+    bool_arg("headed", &mut opts.headed)?;
+    bool_arg("gpu", &mut opts.gpu)?;
+    bool_arg("mute", &mut opts.mute)?;
+    bool_arg("sitePerProcess", &mut opts.site_per_process)?;
+    bool_arg("obscuraStealth", &mut opts.obscura_stealth)?;
+    bool_arg("obscuraObeyRobots", &mut opts.obscura_obey_robots)?;
+    bool_arg("obscuraVerbose", &mut opts.obscura_verbose)?;
+    let u32_arg = |key: &str, slot: &mut Option<u32>| -> Result<(), Value> {
+        if let Some(v) = args.get(key) {
+            match v.as_u64() {
+                Some(n) => *slot = Some(n as u32),
+                None => {
+                    return Err(bad(
+                        key,
+                        format!(
+                        "browser_session launch: '{key}' must be a non-negative integer, got {v}"
+                    ),
+                    ))
+                }
+            }
+        }
+        Ok(())
+    };
+    u32_arg("obscuraWorkers", &mut opts.obscura_workers)?;
+    u32_arg("obscuraMaxConnections", &mut opts.obscura_max_connections)?;
+    let str_arg = |key: &str, slot: &mut Option<String>| -> Result<(), Value> {
+        if let Some(v) = args.get(key) {
+            match v.as_str() {
+                Some(s) => *slot = Some(s.to_string()),
+                None => {
+                    return Err(bad(
+                        key,
+                        format!("browser_session launch: '{key}' must be a string, got {v}"),
+                    ))
+                }
+            }
+        }
+        Ok(())
+    };
+    str_arg("obscuraUserAgent", &mut opts.obscura_user_agent)?;
+    str_arg("obscuraProxy", &mut opts.obscura_proxy)?;
+    str_arg("obscuraStorageDir", &mut opts.obscura_storage_dir)?;
+    if let Some(v) = args.get("obscuraFontDirs") {
+        match v.as_array() {
+            Some(a) => {
+                let mut dirs = Vec::new();
+                for item in a {
+                    match item.as_str() {
+                        Some(s) => dirs.push(s.to_string()),
+                        None => {
+                            return Err(bad(
+                                "obscuraFontDirs",
+                                format!("browser_session launch: 'obscuraFontDirs' must be an array of strings, got {v}"),
+                            ))
+                        }
+                    }
+                }
+                opts.obscura_font_dirs = Some(dirs);
+            }
+            None => {
+                return Err(bad(
+                    "obscuraFontDirs",
+                    format!("browser_session launch: 'obscuraFontDirs' must be an array of strings, got {v}"),
+                ))
+            }
+        }
+    }
     if let Some(vp) = args.get("viewport") {
         let dim = |k: &str| -> Result<u32, Value> {
             match vp.get(k).and_then(Value::as_i64) {

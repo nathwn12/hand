@@ -3,7 +3,24 @@ use serde_json::{json, Value};
 
 use crate::browser::Browser;
 
-const SETTLE_CAP: std::time::Duration = std::time::Duration::from_secs(5);
+/// C08/C09 derived settle budgets: the asset race scales with the
+/// measured pending count, the RAF race with the eval RTT.
+pub(crate) fn derive_settle_budgets(pending: u64, rtt_ms: u64) -> (std::time::Duration, u64, u64) {
+    let asset_ms = (pending * 250 + rtt_ms * 8).clamp(250, 10_000);
+    let raf_ms = (rtt_ms * 2 + 16).clamp(50, 1_000);
+    let cap_ms = (asset_ms * (pending.max(1)) + rtt_ms * 8).clamp(500, 30_000);
+    (std::time::Duration::from_millis(cap_ms), asset_ms, raf_ms)
+}
+
+/// C11 derived restore-confirm cap/step from the RTT EMA.
+pub(crate) fn derive_restore_confirm(rtt_ms: u64) -> (std::time::Duration, std::time::Duration) {
+    let cap_ms = (rtt_ms * 12).clamp(250, 10_000);
+    let step_ms = crate::browser::derive_poll_ms(rtt_ms, cap_ms);
+    (
+        std::time::Duration::from_millis(cap_ms),
+        std::time::Duration::from_millis(step_ms),
+    )
+}
 
 const STYLE_ID: &str = "__gladius_deterministic";
 
@@ -248,7 +265,13 @@ pub(crate) async fn restore_shot_freeze(browser: &Browser) {
 
 const CSS: &str = "*,*::before,*::after{animation:none!important;animation-delay:0s!important;animation-duration:0s!important;animation-iteration-count:1!important;transition:none!important;transition-delay:0s!important;transition-duration:0s!important;caret-color:transparent!important;scroll-behavior:auto!important;overflow-anchor:none!important;}html,body{scrollbar-gutter:auto!important;}::-webkit-scrollbar{width:0!important;height:0!important;display:none!important;}";
 
-const SETTLE_JS: &str = r#"(() => {
+fn settle_js(asset_ms: u64, raf_ms: u64) -> String {
+    SETTLE_JS_TEMPLATE
+        .replace("{ASSET_MS}", &asset_ms.to_string())
+        .replace("{RAF_MS}", &raf_ms.to_string())
+}
+
+const SETTLE_JS_TEMPLATE: &str = r#"(() => {
   const timeouts = [];
   const race = (name, ms, wait) => new Promise((resolve) => {
     let finished = false;
@@ -267,7 +290,7 @@ const SETTLE_JS: &str = r#"(() => {
         return Array.from(document.fonts).filter((f) => f.status === 'loading');
       } catch (e) { return []; }
     };
-    await race('fonts', 3000, (ok) => {
+    await race('fonts', {ASSET_MS}, (ok) => {
       const check = () => {
         let pending = [];
         try { pending = facesLoading(); } catch (e) { ok(); return; }
@@ -285,13 +308,13 @@ const SETTLE_JS: &str = r#"(() => {
     const imgs = Array.prototype.slice.call(document.images || []);
     for (const i of imgs) {
       if (i.complete) continue;
-      await race('images', 3000, (ok) => {
+      await race('images', {ASSET_MS}, (ok) => {
         i.addEventListener('load', () => ok(), {once: true});
         i.addEventListener('error', () => ok(), {once: true});
       });
     }
-    await race('raf', 250, (ok) => requestAnimationFrame(() => ok()));
-    await race('raf', 250, (ok) => requestAnimationFrame(() => ok()));
+    await race('raf', {RAF_MS}, (ok) => requestAnimationFrame(() => ok()));
+    await race('raf', {RAF_MS}, (ok) => requestAnimationFrame(() => ok()));
     return {settled: timeouts.length === 0, timeouts: timeouts, fontsPending: fontsPending};
   })();
 })()"#;
@@ -487,10 +510,6 @@ fn clear_media_params() -> Value {
     json!({"media": "", "features": []})
 }
 
-const RESTORE_CONFIRM_CAP: std::time::Duration = std::time::Duration::from_secs(2);
-
-const RESTORE_CONFIRM_STEP: std::time::Duration = std::time::Duration::from_millis(10);
-
 fn test_drop_media_clears() -> u32 {
     std::env::var("GLADIUS_TEST_DROP_MEDIA_CLEAR")
         .ok()
@@ -524,7 +543,9 @@ fn restore_probe_js() -> String {
 async fn confirm_restored(browser: &Browser, expect: (i64, i64, f64, bool)) -> bool {
     let (ew, eh, edpr, e_reduce) = expect;
     let expr = restore_probe_js();
-    let deadline = std::time::Instant::now() + RESTORE_CONFIRM_CAP;
+    // C11: cap/step derived from the RTT EMA (was fixed 2s/10ms).
+    let (cap, step) = derive_restore_confirm(browser.measured_rtt_ms().await);
+    let deadline = std::time::Instant::now() + cap;
     loop {
         if let Ok(v) = browser.eval(&expr).await {
             let a = v.as_array().cloned().unwrap_or_default();
@@ -540,7 +561,7 @@ async fn confirm_restored(browser: &Browser, expect: (i64, i64, f64, bool)) -> b
         if std::time::Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(RESTORE_CONFIRM_STEP).await;
+        tokio::time::sleep(step).await;
     }
 }
 
@@ -724,10 +745,11 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
     }
 
     let prior = browser.viewport_override().await;
-    let (vw, vh, vdpr) = browser
-        .viewport_readback()
-        .await
-        .unwrap_or((1280, 720, 1.0));
+    // C06: the fallback viewport is the engine readback; when the
+    // readback fails no override is invented (and none is applied
+    // unless the caller asked for an explicit size).
+    let readback = browser.viewport_readback().await.ok();
+    let (vw, vh, vdpr) = readback.unwrap_or((0, 0, 1.0));
     let base_reduce = browser
         .eval("matchMedia('(prefers-reduced-motion: reduce)').matches")
         .await
@@ -736,13 +758,22 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
         .unwrap_or(false);
     let width = opts.width.unwrap_or(vw).max(1);
     let height = opts.height.unwrap_or(vh).max(1);
-    browser
-        .command(
-            "Emulation.setDeviceMetricsOverride",
-            json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}),
-            true,
-        )
-        .await?;
+    // C07: dsf from the launch/viewport readback, not forced 1.
+    let det_dsf = if vdpr > 0.0 { vdpr } else { 1.0 };
+    let applied_override = readback.is_some() || opts.width.is_some() || opts.height.is_some();
+    if applied_override {
+        browser
+            .command(
+                "Emulation.setDeviceMetricsOverride",
+                json!({"width": width, "height": height, "deviceScaleFactor": det_dsf, "mobile": false}),
+                true,
+            )
+            .await?;
+    } else {
+        warn(
+            "deterministic capture: viewport readback unavailable; proceeding without an invented override",
+        );
+    }
     let mut media_emulated = media_emu_known().unwrap_or(true);
     if media_emulated {
         match browser
@@ -772,7 +803,17 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
     maybe_test_delay().await;
     let mut settle_timeouts: Vec<String> = Vec::new();
     let mut fonts_pending: i64 = 0;
-    match tokio::time::timeout(SETTLE_CAP, browser.eval(SETTLE_JS)).await {
+    // C08/C09: pending fonts/images measured first; the settle cap
+    // and per-asset races derive from that count and the RTT EMA.
+    let pending = browser
+        .eval("(() => { let f = 0; try { f = Array.from(document.fonts || []).filter((x) => x.status === 'loading').length; } catch (e) {} let i = 0; try { i = Array.from(document.images || []).filter((x) => !x.complete).length; } catch (e) {} return f + i; })()")
+        .await
+        .ok()
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let (settle_cap, asset_ms, raf_ms) =
+        derive_settle_budgets(pending, browser.measured_rtt_ms().await);
+    match tokio::time::timeout(settle_cap, browser.eval(&settle_js(asset_ms, raf_ms))).await {
         Ok(Ok(v)) => {
             for t in v
                 .get("timeouts")
@@ -820,12 +861,14 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
             ));
         }
     }
-    restore_metrics(browser, prior.as_ref()).await;
+    if applied_override {
+        restore_metrics(browser, prior.as_ref()).await;
+    }
 
     let expectation = (vw, vh, vdpr, base_reduce);
     if !confirm_restored(browser, expectation).await {
         warn(
-            "deterministic capture: page did not confirm the restored state within 2s; \
+            "deterministic capture: page did not confirm the restored state within the derived confirm budget; \
              re-applying the restore once",
         );
         if let Err(e) = browser.eval(&style_restore_js()).await {
@@ -843,7 +886,9 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
                 ));
             }
         }
-        restore_metrics(browser, prior.as_ref()).await;
+        if applied_override {
+            restore_metrics(browser, prior.as_ref()).await;
+        }
         if !confirm_restored(browser, expectation).await {
             warn(
                 "deterministic capture: page still reports the emulated state after a retry \

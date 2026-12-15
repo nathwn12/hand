@@ -1,6 +1,8 @@
 use serde_json::{json, Value};
 
-use crate::browser::Browser;
+use crate::browser::{
+    derive_file_cap_bytes, derive_poll_ms, derive_wait_default_ms, token_char_budget, Browser,
+};
 use crate::fetch::fetch_text;
 
 pub(crate) const RUN_TOOLS: &[&str] = &[
@@ -44,9 +46,9 @@ pub fn list() -> Value {
     let mut listed = json!({"tools": [
         {"name": "navigate", "title": "Navigate",
          "description": "Navigate the active page to a URL",
-         "inputSchema": {"type": "object", "properties": {"url": {"type": "string", "format": "uri"}}, "required": ["url"], "additionalProperties": false},
+         "inputSchema": {"type": "object", "properties": {"url": {"type": "string", "format": "uri"}, "timeoutMs": {"type": "integer", "minimum": 0}}, "required": ["url"], "additionalProperties": false},
          "outputSchema": {"type": "object",
-            "properties": {"url": {"type": "string"}, "title": {"type": "string"}, "warning": {"type": "string"},
+            "properties": {"url": {"type": "string"}, "title": {"type": "string"}, "warning": {"type": "string"}, "timeoutMs": {"type": "integer"},
                "viewport": {"type": "object", "properties": {"width": {"type": "integer"}, "height": {"type": "integer"}}, "required": ["width", "height"]},
                "observed": {"type": "object", "properties": {
                    "status": {"type": ["integer", "null"]},
@@ -125,7 +127,7 @@ pub fn list() -> Value {
          "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}},
         {"name": "click", "title": "Click",
          "description": "Click an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). AX selector forms are also accepted and are uniqueness-mandatory: role=<role>, role=<role>[name=\"<accessible name>\"], name=\"<accessible name>\", text=\"<text>\" (exact visible text inside one element; when nested elements contain exactly that text the innermost one is the match) and label=\"<label text>\" (form control by its associated <label>). They are resolved fresh at action time on the accessibility tree browser_snapshot renders for the page itself (like a CSS selector, so a re-rendered element keeps answering while a snapshot-bound @eN would go stale; iframe content is not part of that tree - pass frame= to search inside a frame); names and text are whitespace-normalised and compared case-insensitively, and text= reads visible text while name=/label= read the accessible name. Zero matches is invalid_target/not_found naming the selector; more than one is invalid_target/ambiguous listing every candidate as @eN plus role and name - the first match is never taken. Every reply adds resolved {selector, ref, role, name}, where ref is that element's @eN in the current snapshot (null when the snapshot holds none). resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control), so a name copied out of a snapshot resolves. resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control). role= takes an ARIA role string such as button, generic, StaticText or Iframe (capital I), never a tag name; quote values with double quotes and escape an inner double quote as \". The click is exactly two CDP events at the element's exact float box centre: mousePressed then mouseReleased - no mouseMoved, no hover, no movement loop, no interpolation (with frame= pointing at a cross-process OOPIF, ONE positioning mouseMoved precedes the press, because the browser routes pointer input to a child renderer only after a move at that position; that is routing, not hover). hoverFirst:true sends ONE mouseMoved at that same point first, for pages whose handlers read hover state; the default is false. frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; a frame-scoped AX selector is resolved inside that frame's own accessibility tree and never against the page; a ref is actionable only in the frame whose own snapshot minted it (main-frame refs stay main-frame); an out-of-process frame with no mapped session is a typed error, never a main-frame click. button=left (default)|right|middle chooses the pointer button; a right click raises the engine's own contextmenu, and the page's menu (a DOM node it shows) is what the next snapshot reports. clickCount (default 1) is passed to the engine: 2 is a DOUBLE click, so the engine raises dblclick on the second press - no synthetic DOM event, no second-guessing. Existing calls are unchanged: no button and no clickCount is exactly the historic press+release pair with left/1)",
-         "inputSchema": {"type": "object", "properties": {"element": {"type": "string"}, "frame": {"type": "string"}, "hoverFirst": {"type": "boolean"}, "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"}, "clickCount": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}, "modifiers": {"type": "array", "items": {"type": "string", "enum": ["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]}, "description": "held keys during the press/release (Alt=1, Control=2, Meta=4, Shift=8; ControlOrMeta sends Control off macOS)"}}, "additionalProperties": false},
+         "inputSchema": {"type": "object", "properties": {"element": {"type": "string"}, "selector": {"type": "string"}, "target": {"type": "string"}, "timeoutMs": {"type": "integer", "minimum": 0}, "frame": {"type": "string"}, "hoverFirst": {"type": "boolean"}, "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"}, "clickCount": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}, "modifiers": {"type": "array", "items": {"type": "string", "enum": ["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]}, "description": "held keys during the press/release (Alt=1, Control=2, Meta=4, Shift=8; ControlOrMeta sends Control off macOS)"}}, "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"ok": {"type": "boolean"}, "dialog": {"type": "object"}, "note": {"type": "string"}, "actionability": {"type": "object"},
                 "resolved": {"type": "object",
@@ -137,7 +139,7 @@ pub fn list() -> Value {
         {"name": "type", "title": "Type",
          "description": "Type text into an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). AX selector forms are also accepted and are uniqueness-mandatory: role=<role>, role=<role>[name=\"<accessible name>\"], name=\"<accessible name>\", text=\"<text>\" (exact visible text inside one element; when nested elements contain exactly that text the innermost one is the match) and label=\"<label text>\" (form control by its associated <label>). They are resolved fresh at action time on the accessibility tree browser_snapshot renders for the page itself (like a CSS selector, so a re-rendered element keeps answering while a snapshot-bound @eN would go stale; iframe content is not part of that tree - pass frame= to search inside a frame); names and text are whitespace-normalised and compared case-insensitively, and text= reads visible text while name=/label= read the accessible name. Zero matches is invalid_target/not_found naming the selector; more than one is invalid_target/ambiguous listing every candidate as @eN plus role and name - the first match is never taken. Every reply adds resolved {selector, ref, role, name}, where ref is that element's @eN in the current snapshot (null when the snapshot holds none). resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control), so a name copied out of a snapshot resolves. resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control). role= takes an ARIA role string such as button, generic, StaticText or Iframe (capital I), never a tag name; quote values with double quotes and escape an inner double quote as \". frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; a frame-scoped AX selector is resolved inside that frame's own accessibility tree and never against the page; refs are main-frame only - with frame= use a CSS or AX selector; OOPIF without a mapped target is a typed error, never a main-frame type)",
          "inputSchema": {"type": "object", "properties": {
-             "element": {"type": "string"}, "text": {"type": "string"}, "submit": {"type": "boolean"}, "slowly": {"type": "boolean", "description": "dispatch per-character key events (fires keydown handlers) instead of one insertText"}, "frame": {"type": "string"}},
+             "element": {"type": "string"}, "selector": {"type": "string"}, "target": {"type": "string"}, "timeoutMs": {"type": "integer", "minimum": 0}, "text": {"type": "string"}, "submit": {"type": "boolean"}, "slowly": {"type": "boolean", "description": "dispatch per-character key events (fires keydown handlers) instead of one insertText"}, "frame": {"type": "string"}},
              "required": ["text"], "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"ok": {"type": "boolean"}, "valueLength": {"type": "integer", "minimum": 0}, "note": {"type": "string"}, "actionability": {"type": "object"},
@@ -157,11 +159,11 @@ pub fn list() -> Value {
         {"name": "wait_for", "title": "Wait For",
          "description": "Wait for a selector/text/textGone, a JS expression condition, a delay, or network idle (max 30s; time is the seconds spelling of ms). textGone waits for absence; text+textGone resolves on the first event. networkIdle:true waits for a quiet-network window of idleMs (default 500); a page that never goes idle returns the typed timeout. expression: polls the active page until the JS evaluates truthy (backoff cadence inside ms); expiry is the typed timeout.",
          "inputSchema": {"type": "object", "properties": {
-             "selector": {"type": "string"}, "text": {"type": "string"}, "textGone": {"type": "string", "description": "wait until this body text is absent; with text, the first of the two events wins"}, "ms": {"type": "integer", "maximum": 30000}, "time": {"type": "number", "minimum": 0, "maximum": 30, "description": "budget in seconds (Playwright spelling); ms wins when both are given"},
+             "selector": {"type": "string"}, "text": {"type": "string"}, "textGone": {"type": "string", "description": "wait until this body text is absent; with text, the first of the two events wins"}, "ms": {"type": "integer", "minimum": 0}, "time": {"type": "number", "minimum": 0, "description": "budget in seconds (Playwright spelling); ms wins when both are given"},
              "networkIdle": {"type": "boolean"}, "idleMs": {"type": "integer"}, "expression": {"type": "string"}},
              "minProperties": 1, "additionalProperties": false},
          "outputSchema": {"type": "object",
-            "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": false},
+            "properties": {"ok": {"type": "boolean"}, "budgetMs": {"type": "integer"}, "waitedMs": {"type": "integer"}}, "required": ["ok"], "additionalProperties": false},
          "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}},
         {"name": "targets", "title": "Targets",
          "description": "List every CDP target with its stable id (pages, workers of all kinds) plus the active page's frame tree (main frame + nested iframes, each with its frameId), or make a page target current. action list (default)|select; select needs target=<targetId> (page targets only; worker realms are reached via evaluate target=).",
@@ -177,11 +179,11 @@ pub fn list() -> Value {
         {"name": "dialog", "title": "Dialog",
          "description": "JS-dialog policy and record. By default the reader auto-handles every alert/confirm/prompt/beforeunload with the policy (default accept) so a session never deadlocks; the dialog's own text is recorded. Set policy hold=true to record dialogs unanswered instead (the page script blocks), then action resolve answers the held dialog (needs accept bool, optional promptText). action get (default: last dialog + held flag + current policy)|policy (needs accept bool, optional promptText, optional hold)|resolve (needs accept bool).",
          "inputSchema": {"type": "object", "properties": {
-             "action": {"type": "string", "enum": ["get", "policy", "resolve"]}, "accept": {"type": "boolean"}, "promptText": {"type": "string"}, "hold": {"type": "boolean", "description": "policy: hold dialogs unanswered for resolve instead of auto-handling"}},
+             "action": {"type": "string", "enum": ["get", "policy", "resolve"]}, "accept": {"type": "boolean"}, "promptText": {"type": "string"}, "hold": {"type": "boolean", "description": "policy: hold dialogs unanswered for resolve instead of auto-handling"}, "holdTimeoutMs": {"type": "integer", "minimum": 0, "description": "policy: held-dialog expiry in ms (omitted derives from measured nav/RTT signals); expiry auto-answers from policy and marks heldExpired"}},
              "additionalProperties": false},
          "outputSchema": {"type": "object",
-            "properties": {"dialog": {}, "held": {"type": "boolean"}, "ok": {"type": "boolean"}, "accepted": {"type": "boolean"}, "policy": {"type": "object",
-                "properties": {"accept": {"type": "boolean"}, "promptText": {"type": "string"}, "hold": {"type": "boolean"}},
+            "properties": {"dialog": {}, "held": {"type": "boolean"}, "heldExpired": {"type": "boolean"}, "ok": {"type": "boolean"}, "accepted": {"type": "boolean"}, "policy": {"type": "object",
+                "properties": {"accept": {"type": "boolean"}, "promptText": {"type": "string"}, "hold": {"type": "boolean"}, "holdTimeoutMs": {"anyOf": [{"type": "integer"}, {"type": "null"}]}},
                 "required": ["accept"], "additionalProperties": false}},
             "required": [], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}},
@@ -225,10 +227,10 @@ pub fn list() -> Value {
         {"name": "upload", "title": "Upload",
          "description": "Set files on an <input type=file> by CSS selector (first match) or AX ref (@eN from snapshot; exact). AX selector forms are also accepted and are uniqueness-mandatory: role=<role>, role=<role>[name=\"<accessible name>\"], name=\"<accessible name>\", text=\"<text>\" (exact visible text; the innermost element wins when nested ones contain it) and label=\"<label text>\" (form control by its associated <label>), resolved fresh at action time on the accessibility tree of the page itself (iframe content is not in that tree - pass frame= to search inside a frame) with whitespace-normalised, case-insensitive comparison; zero matches is invalid_target/not_found, more than one is invalid_target/ambiguous with every candidate as @eN plus role and name, and the reply adds resolved {selector, ref, role, name}. resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control). role= takes an ARIA role string such as button, generic, StaticText or Iframe (capital I), never a tag name; quote values with double quotes and escape an inner double quote as \". paths[] must exist locally. frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; a frame-scoped AX selector is resolved inside that frame's own accessibility tree and never against the page; refs are main-frame only - with frame= use a CSS or AX selector; OOPIF without a mapped target is a typed error, never a main-frame upload). With NO element, upload instead answers a pending file chooser (Page.fileChooserOpened from a trusted click that opened one): paths[] land on the chooser's input, an empty paths[] cancels/dismisses it, and no pending chooser is a typed invalid_target/not_found. frame= needs an element.",
          "inputSchema": {"type": "object", "properties": {
-             "element": {"type": "string"}, "paths": {"type": "array", "items": {"type": "string"}}, "frame": {"type": "string"}},
+             "element": {"type": "string"}, "selector": {"type": "string"}, "target": {"type": "string"}, "paths": {"type": "array", "items": {"type": "string"}}, "frame": {"type": "string"}, "maxBytes": {"type": "integer", "minimum": 0}},
              "required": ["paths"], "additionalProperties": false},
          "outputSchema": {"type": "object",
-            "properties": {"ok": {"type": "boolean"}, "files": {"type": "integer"},
+            "properties": {"ok": {"type": "boolean"}, "files": {"type": "integer"}, "maxBytes": {"type": "integer"},
                 "chooser": {"type": "object"}, "cancelled": {"type": "boolean"},
                 "resolved": {"type": "object",
                     "properties": {"selector": {"type": "string"}, "ref": {"type": ["string", "null"]},
@@ -240,7 +242,7 @@ pub fn list() -> Value {
          "description": "Fast plain-HTTP GET with no browser; HTML stripped to text",
          "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"], "additionalProperties": false},
          "outputSchema": {"type": "object",
-            "properties": {"text": {"type": "string"}, "url": {"type": "string"}, "chars": {"type": "integer"}},
+            "properties": {"text": {"type": "string"}, "url": {"type": "string"}, "chars": {"type": "integer"}, "truncated": {"type": "boolean"}, "capBytes": {"type": "integer"}, "timeoutMs": {"type": "integer"}},
             "required": ["text", "url", "chars"], "additionalProperties": false},
          "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}},
         {"name": "hover", "title": "Hover",
@@ -256,7 +258,7 @@ pub fn list() -> Value {
         {"name": "select", "title": "Select",
          "description": "Choose a <select> option by value (preferred) or visible text; element is a CSS selector or AX ref (@eN). AX selector forms are also accepted and are uniqueness-mandatory: role=<role>, role=<role>[name=\"<accessible name>\"], name=\"<accessible name>\", text=\"<text>\" (exact visible text; the innermost element wins when nested ones contain it) and label=\"<label text>\", resolved fresh at action time on the accessibility tree of the page itself (iframe content is not in that tree - pass frame= to search inside a frame) with whitespace-normalised, case-insensitive comparison; zero matches is invalid_target/not_found, more than one is invalid_target/ambiguous with every candidate as @eN plus role and name, and the reply adds resolved {selector, ref, role, name}. resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control). role= takes an ARIA role string such as button, generic, StaticText or Iframe (capital I), never a tag name; quote values with double quotes and escape an inner double quote as \". frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; a frame-scoped AX selector is resolved inside that frame's own accessibility tree and never against the page; refs are main-frame only - with frame= use a CSS or AX selector; OOPIF without a mapped target is a typed error, never a main-frame select)",
          "inputSchema": {"type": "object", "properties": {
-             "element": {"type": "string"}, "value": {"type": "string"}, "text": {"type": "string"}, "frame": {"type": "string"}},
+             "element": {"type": "string"}, "selector": {"type": "string"}, "target": {"type": "string"}, "timeoutMs": {"type": "integer", "minimum": 0}, "value": {"type": "string"}, "text": {"type": "string"}, "frame": {"type": "string"}},
              "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"ok": {"type": "boolean"}, "actionability": {"type": "object"}, "resolved": {"type": "object",
@@ -269,7 +271,7 @@ pub fn list() -> Value {
          "description": "Press a named key (Enter, Tab, Escape, Backspace, ArrowDown, ...) on the focused element. Combos with '+' (Ctrl+A, Shift+Tab, Alt+F4, Meta+C; case-insensitive modifiers, last token is the base key) hold modifiers (Alt=1/Ctrl=2/Meta=4/Shift=8); with Ctrl/Meta/Alt held the base dispatches as rawKeyDown with no text (Ctrl+A never inserts text)",
          "inputSchema": {"type": "object", "properties": {"key": {"type": "string", "minLength": 1}}, "required": ["key"], "additionalProperties": false},
          "outputSchema": {"type": "object",
-            "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": false},
+            "properties": {"ok": {"type": "boolean"}, "readback": {"type": "object"}}, "required": ["ok"], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}},
         {"name": "viewport", "title": "Viewport",
          "description": "Set the page viewport in CSS pixels (Emulation.setDeviceMetricsOverride) and return the applied metrics plus a live read-back of window.innerWidth/innerHeight/devicePixelRatio, so an override the engine ignored cannot read as success. reset:true clears the override and restores the engine default (width/height are then ignored). The override is replayed on every new tab.",
@@ -281,6 +283,7 @@ pub fn list() -> Value {
              "forcedColors": {"enum": ["active", "none", null]},
              "contrast": {"enum": ["more", "no-preference", null]},
              "media": {"enum": ["screen", "print", null]},
+             "features": {"type": "object", "additionalProperties": {"type": ["string", "null"]}, "description": "arbitrary media features {name: value}, null clears one"},
              "reset": {"type": "boolean"}},
              "additionalProperties": false},
          "outputSchema": {"type": "object",
@@ -291,7 +294,7 @@ pub fn list() -> Value {
         {"name": "tabs", "title": "Tabs",
          "description": "List, open, close, or select browser tabs (pages)",
          "inputSchema": {"type": "object", "properties": {
-             "action": {"type": "string", "enum": ["list", "new", "select", "close"]}, "url": {"type": "string"}, "index": {"type": "integer"}},
+             "action": {"type": "string", "enum": ["list", "new", "select", "close"]}, "url": {"type": "string"}, "index": {"type": "integer"}, "targetId": {"type": "string"}, "titleContains": {"type": "string"}},
              "required": ["action"], "additionalProperties": false},
          "outputSchema": {"type": "object",
             "properties": {"tabs": {"type": "array"}, "ok": {"type": "boolean"}},
@@ -438,7 +441,8 @@ pub fn list() -> Value {
               "from": {"type": "string"}, "to": {"type": "string"},
               "fromPoint": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}}, "required": ["x", "y"], "additionalProperties": false},
               "toPoint": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}}, "required": ["x", "y"], "additionalProperties": false},
-              "steps": {"type": "integer", "minimum": 2, "maximum": 64, "default": 8},
+              "steps": {"type": "integer", "minimum": 2},
+              "maxBytes": {"type": "integer", "minimum": 0, "description": "drop mode: per-file byte cap overriding the derived cap"},
                "dataTransfer": {"type": "object", "description": "mime type -> string data"},
                "drop": {"type": "boolean", "description": "drop mode: no press, dispatch dragEnter/dragOver/drop at to with data and/or paths"},
                "data": {"type": "object", "description": "drop mode: mime type -> string data"},
@@ -465,7 +469,7 @@ pub fn list() -> Value {
           "outputSchema": {"type": "object",
              "properties": {"ok": {"type": "boolean"}, "moved": {"type": "boolean"},
                  "scroll": {"type": "object"}, "at": {"type": "object"},
-                 "deltaX": {"type": "number"}, "deltaY": {"type": "number"}},
+                 "deltaX": {"type": "number"}, "deltaY": {"type": "number"}, "settleCapMs": {"type": "integer"}},
              "required": ["ok", "moved", "scroll", "at"], "additionalProperties": false},
           "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}}));
     }
@@ -495,22 +499,22 @@ pub fn list() -> Value {
         .push(crate::clipboard::schema());
     listed["tools"].as_array_mut().expect("tools").push(json!({
         "name": "run", "title": "Run",
-        "description": "Ordered browser batch. steps[] runs in order, 1..64 steps of {tool, args?}; tool is one of the browser tools except run and close. continueOnError (default false) stops at the first failing step; true keeps going. timeoutMs (default 30000, max 120000) bounds each step; a step whose own args name a longer budget keeps it. A screenshot step with freeze:true is refused with typed invalid_args (a timeout would drop the future and leave the page frozen); call browser_screenshot directly to freeze. Every step reports {index, tool, status, ms, result?|error?} with the step's own structuredContent as evidence. An assert step whose verdict is false (dom/text/url/network) or the string \"fail\" (ax) is a FAILED step: it gets status:\"assert_failed\", keeps its full result, counts in failed and makes ok false - never a silent success; a hard error or timeout fails the batch too. Aggregate fields are ok, steps, failed, ms and assertions {passed, failed}: assertions counts only steps that carried an assertion verdict (passed or failed); non-assert steps are not counted there. No desktop tool is accepted.",
+        "description": "Ordered browser batch. steps[] runs in order, 1..N steps of {tool, args?} (N derives from the payload/RTT budget and is named in any refusal); tool is one of the browser tools except run and close. continueOnError (default false) stops at the first failing step; true keeps going. timeoutMs bounds each step (omitted: derived from the measured RTT EMA and echoed per step as budgetMs); a step whose own args name a longer budget keeps it. A screenshot step with freeze:true is refused with typed invalid_args (a timeout would drop the future and leave the page frozen); call browser_screenshot directly to freeze. Every step reports {index, tool, status, ms, result?|error?} with the step's own structuredContent as evidence. An assert step whose verdict is false (dom/text/url/network) or the string \"fail\" (ax) is a FAILED step: it gets status:\"assert_failed\", keeps its full result, counts in failed and makes ok false - never a silent success; a hard error or timeout fails the batch too. Aggregate fields are ok, steps, failed, ms and assertions {passed, failed}: assertions counts only steps that carried an assertion verdict (passed or failed); non-assert steps are not counted there. No desktop tool is accepted.",
         "inputSchema": {"type": "object", "properties": {
-            "steps": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "object",
+            "steps": {"type": "array", "minItems": 1, "items": {"type": "object",
                 "properties": {"tool": {"type": "string", "enum": json!(RUN_TOOLS)},
                                "args": {"type": "object"}},
                 "required": ["tool"], "additionalProperties": false}},
             "continueOnError": {"type": "boolean"},
             "result_mode": {"type": "string", "enum": ["full", "summary"]},
             "out": {"type": "string"},
-            "timeoutMs": {"type": "integer", "minimum": 1, "maximum": 120000}},
+            "timeoutMs": {"type": "integer", "minimum": 1}},
             "required": ["steps"], "additionalProperties": false},
         "outputSchema": {"type": "object", "properties": {
             "ok": {"type": "boolean"},
             "steps": {"type": "array", "items": {"type": "object", "properties": {
                 "index": {"type": "integer"}, "tool": {"type": "string"},
-                "status": {"type": "string"}, "ms": {"type": "integer", "minimum": 0},
+                "status": {"type": "string"}, "ms": {"type": "integer", "minimum": 0}, "budgetMs": {"type": "integer", "minimum": 0},
                 "ok": {"type": "boolean"}, "verdict": {}, "counts": {"type": "object"},
                 "hash": {"type": "string"},
                 "result": {"type": "object"}, "error": {}},
@@ -937,18 +941,35 @@ fn with_received(mut sc: Value, args: &Value) -> Value {
 }
 
 fn alias_target(tool: &str, args: &Value) -> Result<Option<String>, ToolErr> {
+    // K16: `target=` is a third spelling of the same alias (the legacy
+    // surface and drop already accepted it; the modern surface now
+    // does too). Any two spellings at once stay the existing typed
+    // ambiguous refusal.
     let element = args.get("element").and_then(|v| v.as_str());
     let selector = args.get("selector").and_then(|v| v.as_str());
-    if element.is_some() && selector.is_some() {
+    let target = args.get("target").and_then(|v| v.as_str());
+    let given = [element, selector, target]
+        .iter()
+        .filter(|v| v.is_some())
+        .count();
+    if given > 1 {
         return Err(ToolErr::typed(
-            format!("{tool}: pass element or selector, not both"),
+            format!("{tool}: pass element, selector or target, not more than one"),
             with_received(
                 json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::AmbiguousTarget.as_str(), "tool": tool}),
                 args,
             ),
         ));
     }
-    Ok(element.or(selector).map(str::to_string))
+    Ok(element.or(selector).or(target).map(str::to_string))
+}
+
+/// K29 agent `timeoutMs` for the actionability wait.
+fn agent_timeout_ms(args: &Value) -> Option<u64> {
+    args.get("timeoutMs")
+        .and_then(|v| v.as_i64())
+        .filter(|n| *n >= 0)
+        .map(|n| n as u64)
 }
 
 fn missing_target(tool: &str, args: &Value, prose: &str) -> ToolErr {
@@ -1026,6 +1047,8 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
         &[
             "element",
             "selector",
+            "target",
+            "timeoutMs",
             "frame",
             "hoverFirst",
             "button",
@@ -1076,10 +1099,11 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
         },
     };
     let modifiers = modifier_mask("click", args.get("modifiers"))?;
-    let act = Box::pin(actionability_wait(browser, &el, frame.as_deref())).await;
+    let bound_ms = derive_actionability_bound_ms(browser, agent_timeout_ms(args)).await;
+    let act = Box::pin(actionability_wait(browser, &el, frame.as_deref(), bound_ms)).await;
     if act["verdict"] == "timeout" {
         return Err(ToolErr::typed(
-            format!("click: target not actionable within {ACTIONABILITY_BOUND_MS}ms"),
+            format!("click: target not actionable within {}ms", act["boundMs"]),
             json!({"code": ToolCode::Timeout.as_str(), "reason": ToolReason::BudgetExceeded.as_str(),
                    "tool": "click", "actionability": act}),
         ));
@@ -1100,7 +1124,7 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
 pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
     let r: Result<Value, ToolErr> = match name {
         "navigate" => {
-            if let Err(e) = check_unknown("navigate", args, &["url"]) {
+            if let Err(e) = check_unknown("navigate", args, &["url", "timeoutMs"]) {
                 return e.envelope();
             }
             let url = match args.get("url").and_then(|v| v.as_str()) {
@@ -1111,7 +1135,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 )
                 .envelope(),
             };
-            tool_navigate(browser, &url).await
+            tool_navigate(browser, &url, args.get("timeoutMs").and_then(|v| v.as_u64())).await
         }
         "snapshot" => {
             if let Err(e) = check_unknown(
@@ -1260,7 +1284,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     }
                 },
             };
-            // C05: no fixed ceiling — the agent bound is validated as a
+            // C05: no fixed ceiling â€” the agent bound is validated as a
             // positive integer only; the capture path never upscales
             // beyond the measured source, so a large bound is inert.
             let max_px_arg = match args.get("max_px") {
@@ -1470,17 +1494,24 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     "drop",
                     "data",
                     "paths",
+                    "maxBytes",
                 ],
             ) {
                 return e.envelope();
             }
             let steps = match args.get("steps") {
-                None => 8usize,
+                // C54: omitted steps derive from the measured dispatch
+                // RTT (flood protection): a fast engine interpolates
+                // more events inside the same dispatch budget.
+                None => {
+                    let rtt = browser.measured_rtt_ms().await;
+                    (400 / (rtt + 8)).clamp(2, 64) as usize
+                }
                 Some(v) => match v.as_u64() {
-                    Some(n) if (2..=64).contains(&n) => n as usize,
+                    Some(n) if n >= 2 => n as usize,
                     _ => {
                         return ToolErr::typed(
-                            "drag: 'steps' must be an integer 2-64".to_string(),
+                            "drag: 'steps' must be an integer >= 2".to_string(),
                             json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "drag", "arg": "steps"}),
                         )
                         .envelope()
@@ -1596,7 +1627,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     )
                     .envelope();
                 }
-                return match tool_drop(browser, to, to_point, frame, data.as_ref(), &paths).await {
+                return match tool_drop(browser, to, to_point, frame, data.as_ref(), &paths, args.get("maxBytes").and_then(|v| v.as_u64())).await {
                     Ok(v) => v,
                     Err(e) => e.envelope(),
                 };
@@ -1622,7 +1653,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
         "form" => Box::pin(tool_form(browser, args)).await,
         "run" => Box::pin(tool_run(browser, args)).await,
         "type" => {
-            if let Err(e) = check_unknown("type", args, &["element", "selector", "text", "submit", "slowly", "frame"]) {
+            if let Err(e) = check_unknown("type", args, &["element", "selector", "target", "timeoutMs", "text", "submit", "slowly", "frame"]) {
                 return e.envelope();
             }
             const TYPE_MISSING: &str = "type: missing required args 'element'/'text'";
@@ -1647,10 +1678,10 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 .get("frame")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
-            let act = Box::pin(actionability_wait(browser, &el, frame.as_deref())).await;
+            let bound_ms = derive_actionability_bound_ms(browser, agent_timeout_ms(args)).await; let act = Box::pin(actionability_wait(browser, &el, frame.as_deref(), bound_ms)).await;
             if act["verdict"] == "timeout" {
                 return ToolErr::typed(
-                    format!("type: target not actionable within {ACTIONABILITY_BOUND_MS}ms"),
+                    format!("type: target not actionable within {}ms", act["boundMs"]),
                     json!({"code": ToolCode::Timeout.as_str(), "reason": ToolReason::BudgetExceeded.as_str(),
                            "tool": "type", "actionability": act}),
                 )
@@ -1761,7 +1792,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
             tool_console(browser, &action, limit, level.as_deref()).await
         }
         "upload" => {
-            if let Err(e) = check_unknown("upload", args, &["element", "selector", "paths", "frame"]) {
+            if let Err(e) = check_unknown("upload", args, &["element", "selector", "target", "paths", "frame", "maxBytes"]) {
                 return e.envelope();
             }
             // No element = answer a pending file chooser (the teacher's
@@ -1805,6 +1836,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 &el,
                 &paths,
                 args.get("frame").and_then(|v| v.as_str()),
+                args.get("maxBytes").and_then(|v| v.as_u64()),
             )
             .await
         }
@@ -1821,16 +1853,18 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 .envelope(),
             };
             match fetch_text(&url).await {
-                Ok(t) => {
-                    let chars = t.chars().count() as i64;
-                    Ok(json!({"content": [{"type": "text", "text": t.clone()}],
-                              "structuredContent": {"text": t, "url": url, "chars": chars}}))
+                Ok(fetched) => {
+                    let chars = fetched.text.chars().count() as i64;
+                    Ok(json!({"content": [{"type": "text", "text": fetched.text.clone()}],
+                              "structuredContent": {"text": fetched.text, "url": url, "chars": chars,
+                                  "truncated": fetched.truncated, "capBytes": fetched.cap_bytes,
+                                  "timeoutMs": fetched.timeout_ms}}))
                 }
                 Err(e) => Err(ToolErr::fallback(e)),
             }
         }
         "hover" => {
-            if let Err(e) = check_unknown("hover", args, &["element", "selector", "frame"]) {
+            if let Err(e) = check_unknown("hover", args, &["element", "selector", "target", "frame"]) {
                 return e.envelope();
             }
             let el = match alias_target("hover", args) {
@@ -1844,7 +1878,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
             tool_hover(browser, &el, args.get("frame").and_then(|v| v.as_str())).await
         }
         "select" => {
-            if let Err(e) = check_unknown("select", args, &["element", "selector", "value", "text", "frame"]) {
+            if let Err(e) = check_unknown("select", args, &["element", "selector", "target", "timeoutMs", "value", "text", "frame"]) {
                 return e.envelope();
             }
             let el = match alias_target("select", args) {
@@ -1864,10 +1898,10 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
             let frame = args.get("frame").and_then(|v| v.as_str());
-            let act = Box::pin(actionability_wait(browser, &el, frame)).await;
+            let bound_ms = derive_actionability_bound_ms(browser, agent_timeout_ms(args)).await; let act = Box::pin(actionability_wait(browser, &el, frame, bound_ms)).await;
             if act["verdict"] == "timeout" {
                 return ToolErr::typed(
-                    format!("select: target not actionable within {ACTIONABILITY_BOUND_MS}ms"),
+                    format!("select: target not actionable within {}ms", act["boundMs"]),
                     json!({"code": ToolCode::Timeout.as_str(), "reason": ToolReason::BudgetExceeded.as_str(),
                            "tool": "select", "actionability": act}),
                 )
@@ -1895,7 +1929,11 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
         }
         "viewport" => tool_viewport(browser, args).await,
         "tabs" => {
-            if let Err(e) = check_unknown("tabs", args, &["action", "url", "index"]) {
+            if let Err(e) = check_unknown(
+                "tabs",
+                args,
+                &["action", "url", "index", "targetId", "titleContains"],
+            ) {
                 return e.envelope();
             }
             let action =
@@ -1912,7 +1950,23 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
             let index = args.get("index").and_then(|v| v.as_i64());
-            tool_tabs(browser, &action, url.as_deref(), index).await
+            let target_id = args
+                .get("targetId")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let title_contains = args
+                .get("titleContains")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            tool_tabs(
+                browser,
+                &action,
+                url.as_deref(),
+                index,
+                target_id.as_deref(),
+                title_contains.as_deref(),
+            )
+            .await
         }
         "storage" => {
             if let Err(e) = check_unknown(
@@ -1963,7 +2017,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
             if let Err(e) = check_unknown(
                 "dialog",
                 args,
-                &["action", "accept", "promptText", "hold"],
+                &["action", "accept", "promptText", "hold", "holdTimeoutMs"],
             ) {
                 return e.envelope();
             }
@@ -1989,6 +2043,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 args.get("accept").and_then(|v| v.as_bool()),
                 args.get("promptText").and_then(|v| v.as_str()),
                 hold,
+                args.get("holdTimeoutMs").and_then(|v| v.as_u64()),
             )
             .await
         }
@@ -2134,17 +2189,39 @@ async fn blank_load_err(
     err
 }
 
-async fn tool_navigate(browser: &Browser, url: &str) -> Result<Value, ToolErr> {
+/// C72 derived submit/click presence deadline from the measured
+/// RTT EMA and last navigation settle.
+async fn derive_submit_cap_ms(browser: &Browser) -> u64 {
+    let rtt = browser.measured_rtt_ms().await;
+    let settle = browser.measured_nav_settle_ms().await;
+    (rtt * 16).max(settle).clamp(500, 30_000)
+}
+
+/// K30/C15 derived load cap: agent `timeoutMs` wins; otherwise
+/// twice the last measured navigation settle (floored by 16x the
+/// RTT EMA and a 2s beat) â”œÃ³Ã”Ã©Â¼Ã”Ã‡Ã˜ a slow page gets the time it measured.
+async fn derive_load_cap_ms(browser: &Browser, agent_ms: Option<u64>) -> u64 {
+    if let Some(ms) = agent_ms {
+        return ms;
+    }
+    let settle = browser.measured_nav_settle_ms().await;
+    let rtt = browser.measured_rtt_ms().await;
+    (settle * 2).max(rtt * 16).max(2_000)
+}
+
+async fn tool_navigate(
+    browser: &Browser,
+    url: &str,
+    agent_timeout_ms: Option<u64>,
+) -> Result<Value, ToolErr> {
     let lower = url.trim().to_ascii_lowercase();
     let requested_page = lower.starts_with("http://") || lower.starts_with("https://");
     browser.command("Page.enable", json!({}), true).await?;
     let _ = browser.ensure_network().await;
-    browser
-        .wait_for_network_service(std::time::Duration::from_secs(2))
-        .await;
-    browser
-        .wait_for_load(std::time::Duration::from_secs(2))
-        .await;
+    let load_cap_ms = derive_load_cap_ms(browser, agent_timeout_ms).await;
+    let pre_cap = std::time::Duration::from_millis((browser.measured_rtt_ms().await * 4).max(250));
+    browser.wait_for_network_service(pre_cap).await;
+    browser.wait_for_load(pre_cap).await;
     browser.begin_nav_observe().await;
     let nav = browser
         .command("Page.navigate", json!({"url": url}), true)
@@ -2170,7 +2247,7 @@ async fn tool_navigate(browser: &Browser, url: &str) -> Result<Value, ToolErr> {
         }
     }
     browser
-        .wait_for_load(std::time::Duration::from_secs(10))
+        .wait_for_load(std::time::Duration::from_millis(load_cap_ms))
         .await;
     let observed = browser.nav_observed().await;
     let title = browser
@@ -2196,7 +2273,8 @@ async fn tool_navigate(browser: &Browser, url: &str) -> Result<Value, ToolErr> {
     }
     let titled = !title.is_empty();
     let on_blank = cur.is_empty() || cur == "about:blank";
-    let mut reply = json!({"url": cur, "title": title, "observed": observed});
+    let mut reply =
+        json!({"url": cur, "title": title, "observed": observed, "timeoutMs": load_cap_ms});
     if let Ok((w, h, _)) = browser.viewport_readback().await {
         reply["viewport"] = json!({"width": w, "height": h});
     }
@@ -3622,7 +3700,7 @@ async fn tool_snapshot_legacy(
     let value = "";
     try {
       const t = (el.tagName || "").toUpperCase();
-      if (t === "INPUT" || t === "TEXTAREA" || t === "SELECT") { if (t === "INPUT" && isSensitive(el)) value = "ÔÇóÔÇóÔÇóÔÇó"; else value = String(el.value).slice(0, 60); }
+      if (t === "INPUT" || t === "TEXTAREA" || t === "SELECT") { if (t === "INPUT" && isSensitive(el)) value = "Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³"; else value = String(el.value).slice(0, 60); }
     } catch (e) {}
     n++;
     const ref = "e" + (base + n);
@@ -3859,7 +3937,7 @@ fn unreadable_value(role: &str, ax_value: &str) -> String {
         return String::new();
     }
     match role {
-        "textbox" | "searchbox" => "ÔÇóÔÇóÔÇóÔÇó".to_string(),
+        "textbox" | "searchbox" => "Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³".to_string(),
         _ => ax_value.to_string(),
     }
 }
@@ -3877,6 +3955,7 @@ mod tests {
         super::RunStep {
             tool: "assert".to_string(),
             ms: 0,
+            budget_ms: 0,
             reply: super::ok_text(evidence.to_string()),
             timed_out: false,
         }
@@ -3887,9 +3966,17 @@ mod tests {
         let listed = list();
         let tools = listed["tools"].as_array().expect("tools array");
         let run = tools.iter().find(|t| t["name"] == "run").expect("run tool");
-        assert_eq!(
-            run["inputSchema"]["properties"]["timeoutMs"]["maximum"], 120_000,
-            "{run}"
+        assert!(
+            run["inputSchema"]["properties"]["timeoutMs"]
+                .get("maximum")
+                .is_none(),
+            "K28: run timeoutMs is unclamped; the outer budget bounds it: {run}"
+        );
+        assert!(
+            run["inputSchema"]["properties"]["steps"]
+                .get("maxItems")
+                .is_none(),
+            "K28/C21: admitted steps derive from budget, not a schema literal: {run}"
         );
     }
 
@@ -3919,13 +4006,17 @@ mod tests {
             wait["inputSchema"]["properties"]["textGone"]["type"], "string",
             "{wait}"
         );
-        assert_eq!(
-            wait["inputSchema"]["properties"]["ms"]["maximum"], 30_000,
-            "{wait}"
+        assert!(
+            wait["inputSchema"]["properties"]["ms"]
+                .get("maximum")
+                .is_none(),
+            "K15: wait ms is unclamped; the outer budget bounds it: {wait}"
         );
-        assert_eq!(
-            wait["inputSchema"]["properties"]["time"]["maximum"], 30,
-            "{wait}"
+        assert!(
+            wait["inputSchema"]["properties"]["time"]
+                .get("maximum")
+                .is_none(),
+            "K15: wait time is unclamped: {wait}"
         );
         let shot = by_name("screenshot");
         assert_eq!(
@@ -3980,16 +4071,19 @@ mod tests {
             "the step was dispatched: {accepted}"
         );
 
+        // K28: no 120000 clamp any more Ã”Ã‡Ã¶ an over-historical-bound
+        // timeoutMs is accepted as given and echoed per step.
         let mut over_bound = steps;
         over_bound["timeoutMs"] = json!(120_001);
-        let rejected = super::call("run", &over_bound, &browser).await;
-        let out = &rejected["structuredContent"];
-        assert_eq!(out["code"], "invalid_args", "{rejected}");
-        assert_eq!(out["arg"], "timeoutMs", "{rejected}");
-        assert_eq!(out["maxMs"], 120_000, "{rejected}");
-        assert!(
-            out.get("steps").is_none(),
-            "a rejected run must dispatch nothing: {rejected}"
+        let accepted_over = super::call("run", &over_bound, &browser).await;
+        let out = &accepted_over["structuredContent"];
+        assert_eq!(
+            out["steps"][0]["error"]["tool"], "evaluate",
+            "over-historical-bound step must dispatch: {accepted_over}"
+        );
+        assert_eq!(
+            out["steps"][0]["budgetMs"], 120_001,
+            "effective budget echoed: {accepted_over}"
         );
     }
 
@@ -4018,6 +4112,7 @@ mod tests {
         let timed_out = super::RunStep {
             tool: "navigate".to_string(),
             ms: 1234,
+            budget_ms: 0,
             reply: serde_json::Value::Null,
             timed_out: true,
         };
@@ -4095,6 +4190,7 @@ mod tests {
         let navigate = super::RunStep {
             tool: "navigate".to_string(),
             ms: 0,
+            budget_ms: 0,
             reply: super::ok_text(json!({"url": "http://x/", "title": "X"}).to_string()),
             timed_out: false,
         };
@@ -4336,10 +4432,13 @@ mod tests {
 
     #[test]
     fn unreadable_fallback_never_emits_a_credential() {
-        assert_eq!(unreadable_value("textbox", "PW_SECRET_123"), "ÔÇóÔÇóÔÇóÔÇó");
+        assert_eq!(
+            unreadable_value("textbox", "PW_SECRET_123"),
+            "Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³"
+        );
         assert_eq!(
             unreadable_value("searchbox", "PW_SECRET_123"),
-            "ÔÇóÔÇóÔÇóÔÇó"
+            "Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³"
         );
         assert_eq!(unreadable_value("textbox", ""), "", "empty stays empty");
         assert_eq!(unreadable_value("button", "OK"), "OK");
@@ -4601,7 +4700,7 @@ mod tests {
             crate::clipboard::sha256(&on_disk),
             "sha256 of file bytes: {view}"
         );
-        // C04/K27: the view bound derives from the live viewport — the
+        // C04/K27: the view bound derives from the live viewport â€” the
         // same readback the dispatch used, recomputed here so the test
         // follows whatever display the host reports.
         let (vw, vh, vdpr) = browser.viewport_readback().await.expect("readback");
@@ -5259,7 +5358,7 @@ async fn tool_snapshot_ax(
                     .to_string();
                 let sens = info.get("sens").and_then(|v| v.as_bool()).unwrap_or(false);
                 let value = if sens {
-                    "ÔÇóÔÇóÔÇóÔÇó".to_string()
+                    "Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³".to_string()
                 } else if tag == "input" || tag == "textarea" || tag == "select" {
                     live_val.clone()
                 } else {
@@ -5738,13 +5837,23 @@ async fn capture_until_stable(
     }
 }
 
+/// C10: stability attempt budget derived from the measured capture
+/// latency Ã”Ã‡Ã¶ about 3s of captures, at least the historical 3 tries.
+fn derive_stability_attempts(first_capture_ms: u64) -> u64 {
+    (3_000 / first_capture_ms.max(1)).clamp(CAPTURE_STABILITY_ATTEMPTS, 16)
+}
+
 async fn capture_stable(
     browser: &Browser,
     opts: &crate::capture::Options,
 ) -> Result<(crate::capture::Capture, Value), ToolErr> {
-    let first = crate::capture::capture(browser, opts)
+    let cap_t0 = std::time::Instant::now();
+    // Boxed so the capture future's frame lives on the heap, not
+    // nested on the call stack (debug stack depth in deep chains).
+    let first = Box::pin(crate::capture::capture(browser, opts))
         .await
         .map_err(ToolErr::from)?;
+    let max_attempts = derive_stability_attempts(cap_t0.elapsed().as_millis() as u64);
     if opts.deterministic {
         return Ok((
             first,
@@ -5756,7 +5865,7 @@ async fn capture_stable(
     let mut attempts = 0u64;
     loop {
         attempts += 1;
-        let next = crate::capture::capture(browser, opts)
+        let next = Box::pin(crate::capture::capture(browser, opts))
             .await
             .map_err(ToolErr::from)?;
         if next.checksum == held.checksum {
@@ -5764,8 +5873,8 @@ async fn capture_stable(
                                  "checksum":held.checksum.clone()});
             return Ok((held, verdict));
         }
-        if attempts >= CAPTURE_STABILITY_ATTEMPTS {
-            let verdict = json!({"verdict":"unfrozen","code":"unfrozen","frames":2,"attempts":attempts,
+        if attempts >= max_attempts {
+            let verdict = json!({"verdict":"unfrozen","code":"unfrozen","frames":2,"attempts":attempts,"attemptsBudget":max_attempts,
                                  "checksums":[held.checksum.clone(), next.checksum.clone()]});
             return Ok((next, verdict));
         }
@@ -5774,7 +5883,7 @@ async fn capture_stable(
 }
 
 /// C04/K27 derivation: the `purpose=view` long-edge bound is the live
-/// viewport long edge at the live device scale — the largest image the
+/// viewport long edge at the live device scale â€” the largest image the
 /// agent can actually see at 1:1. Pure so both directions are unit
 /// pinned; `None` (no viewport signal) means native size, no invention.
 async fn screenshot_effective_max_px(
@@ -5839,7 +5948,7 @@ pub(crate) async fn tool_screenshot(
     purpose: Option<&str>,
     omit_background: bool,
 ) -> Result<Value, ToolErr> {
-    match crate::browser::backend_caps() {
+    match browser.effective_caps() {
         Ok(crate::browser::BackendCaps::DomOnly) => {
             return Err(ToolErr::typed(
                 "screenshot: unavailable with GLADIUS_BACKEND_CAPS=dom-only backend (no rendering pipeline; refusing instead of returning a fake image)".to_string(),
@@ -6463,7 +6572,7 @@ async fn tool_visual(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
         None
     };
     if matches!(action, "save" | "compare") {
-        match crate::browser::backend_caps() {
+        match browser.effective_caps() {
             Ok(crate::browser::BackendCaps::DomOnly) => {
                 return Err(ToolErr::typed(
                     format!("visual: action '{action}' is unavailable with GLADIUS_BACKEND_CAPS=dom-only (no rendering pipeline; refusing instead of comparing nothing)"),
@@ -6665,8 +6774,21 @@ pub(crate) fn shadow_closed(tool: &str, selector: &str) -> ToolErr {
     )
 }
 
+#[allow(dead_code)]
 const ACTIONABILITY_BOUND_MS: u64 = 1500;
+#[allow(dead_code)]
 const ACTIONABILITY_POLL_MS: u64 = 50;
+
+/// K29/C20 derived bound: the larger of 8x the measured first-probe
+/// RTT and 4x the poll cadence, floored by one historical probe so an
+/// unmeasured engine still waits. Agent `timeoutMs` wins when given.
+async fn derive_actionability_bound_ms(browser: &Browser, agent_ms: Option<u64>) -> u64 {
+    if let Some(ms) = agent_ms {
+        return ms;
+    }
+    let rtt = browser.measured_rtt_ms().await;
+    (rtt * 8).max(derive_poll_ms(rtt, u64::MAX) * 4).max(250)
+}
 
 fn actionability_probe_js(sel: &str) -> String {
     format!(
@@ -6674,19 +6796,24 @@ fn actionability_probe_js(sel: &str) -> String {
     )
 }
 
-async fn actionability_wait(browser: &Browser, element: &str, frame: Option<&str>) -> Value {
+async fn actionability_wait(
+    browser: &Browser,
+    element: &str,
+    frame: Option<&str>,
+    bound_ms: u64,
+) -> Value {
     let ax = ["role=", "name=", "text=", "label="]
         .iter()
         .any(|p| element.starts_with(p));
     if frame.is_some() || ax || parse_ref(element).is_some() {
         return json!({"verdict":"settled","mode":"skipped","waitedMs":0,"polls":0,
-                      "boundMs":ACTIONABILITY_BOUND_MS,"visible":true,"enabled":true,
+                      "boundMs":bound_ms,"visible":true,"enabled":true,
                       "stable":true,"note":"resolved by its own path at action time"});
     }
     let sel = serde_json::to_string(element).unwrap_or_else(|_| "null".to_string());
     if sel == "null" {
         return json!({"verdict":"settled","mode":"skipped","waitedMs":0,"polls":0,
-                      "boundMs":ACTIONABILITY_BOUND_MS,"visible":true,"enabled":true,
+                      "boundMs":bound_ms,"visible":true,"enabled":true,
                       "stable":true,"note":"element not probeable"});
     }
     let expr = actionability_probe_js(&sel);
@@ -6713,20 +6840,23 @@ async fn actionability_wait(browser: &Browser, element: &str, frame: Option<&str
         let waited = started.elapsed().as_millis() as u64;
         if state["syntax"].as_bool().unwrap_or(false) {
             return json!({"verdict":"refused","mode":"syntax","waitedMs":waited,"polls":polls,
-                          "boundMs":ACTIONABILITY_BOUND_MS,"note":"the selector does not parse; the action's own resolver refuses it typed"});
+                          "boundMs":bound_ms,"note":"the selector does not parse; the action's own resolver refuses it typed"});
         }
         if stable {
             return json!({"verdict":"settled","mode":"probed","waitedMs":waited,"polls":polls,
-                          "boundMs":ACTIONABILITY_BOUND_MS,"visible":visible,"enabled":enabled,
+                          "boundMs":bound_ms,"visible":visible,"enabled":enabled,
                           "stable":true,"rect":rect});
         }
         last = if ready { Some(rect.clone()) } else { None };
-        if waited >= ACTIONABILITY_BOUND_MS {
+        if waited >= bound_ms {
             return json!({"verdict":"timeout","mode":"probed","waitedMs":waited,"polls":polls,
-                          "boundMs":ACTIONABILITY_BOUND_MS,"visible":visible,"enabled":enabled,
+                          "boundMs":bound_ms,"visible":visible,"enabled":enabled,
                           "stable":false,"lastRect":rect});
         }
-        tokio::time::sleep(std::time::Duration::from_millis(ACTIONABILITY_POLL_MS)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(
+            crate::browser::derive_poll_ms(browser.measured_rtt_ms().await, bound_ms),
+        ))
+        .await;
     }
 }
 
@@ -6928,7 +7058,8 @@ async fn tool_click(
     }
     let sel = serde_json::to_string(element).map_err(|e| e.to_string())?;
     {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_millis(derive_submit_cap_ms(browser).await);
         loop {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             let probe = format!("(!!document.querySelector({sel}))");
@@ -6940,7 +7071,11 @@ async fn tool_click(
             if std::time::Instant::now() >= deadline {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(derive_poll_ms(
+                browser.measured_rtt_ms().await,
+                remaining.as_millis() as u64,
+            )))
+            .await;
         }
     }
     let expr = click_preflight_sel(&sel);
@@ -7323,7 +7458,8 @@ async fn tool_click_frame(
 ) -> Result<Value, ToolErr> {
     let sel = serde_json::to_string(element).map_err(|e| e.to_string())?;
     {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_millis(derive_submit_cap_ms(browser).await);
         loop {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             let probe = format!("(!!document.querySelector({sel}))");
@@ -7336,7 +7472,11 @@ async fn tool_click_frame(
             if std::time::Instant::now() >= deadline {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(derive_poll_ms(
+                browser.measured_rtt_ms().await,
+                remaining.as_millis() as u64,
+            )))
+            .await;
         }
     }
     let expr = click_preflight_sel(&sel);
@@ -7556,11 +7696,17 @@ async fn tool_wheel(
         .mouse_wheel(x, y, dx, dy)
         .await
         .map_err(ToolErr::from)?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+    // C70: settle cap and poll derive from the measured RTT Ã”Ã‡Ã¶ a
+    // slow-render page gets a longer window than an instant one.
+    let rtt = browser.measured_rtt_ms().await;
+    let settle_cap_ms = (rtt * 24).clamp(300, 10_000);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(settle_cap_ms);
     let mut last = before;
     let mut stable = 0u32;
     loop {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let remain0 = deadline.saturating_duration_since(std::time::Instant::now());
+        let poll0 = derive_poll_ms(rtt, remain0.as_millis() as u64);
+        tokio::time::sleep(remain0.min(std::time::Duration::from_millis(poll0))).await;
         let cur = scroll_offsets(browser).await.unwrap_or(last);
         if cur == last {
             stable += 1;
@@ -7584,6 +7730,7 @@ async fn tool_wheel(
             "at": {"x": x, "y": y},
             "deltaX": dx,
             "deltaY": dy,
+            "settleCapMs": settle_cap_ms,
         })
         .to_string(),
     ))
@@ -7638,8 +7785,21 @@ async fn step_evidence(browser: &Browser, field: &str) -> Value {
 struct RunStep {
     tool: String,
     ms: i64,
+    budget_ms: i64,
     reply: Value,
     timed_out: bool,
+}
+
+/// K28/C21: admitted step count derived from the reply token budget
+/// (itself from the CDP payload ceiling / RAM), so a fast tool batch
+/// admits more steps than the same batch on a small-payload engine.
+fn derive_max_run_steps() -> usize {
+    (token_char_budget() / 512).clamp(64, 2048)
+}
+
+/// K28/C22 default per-step budget from the measured RTT EMA.
+fn derive_run_step_default_ms(rtt_ms: u64) -> u64 {
+    (rtt_ms * 24).max(5_000)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -7687,7 +7847,7 @@ fn run_account(ran: &[RunStep], requested: usize, total_ms: i64) -> Value {
     for (i, s) in ran.iter().enumerate() {
         let entry = if s.timed_out {
             failed += 1;
-            json!({"index": i + 1, "tool": s.tool, "status": "error", "ms": s.ms,
+            json!({"index": i + 1, "tool": s.tool, "status": "error", "ms": s.ms, "budgetMs": s.budget_ms,
                    "error": {"code": ToolCode::Timeout.as_str(),
                              "reason": ToolReason::StepBudgetExceeded.as_str(),
                              "tool": s.tool}})
@@ -7704,20 +7864,20 @@ fn run_account(ran: &[RunStep], requested: usize, total_ms: i64) -> Value {
                 .unwrap_or(Value::Null);
             if is_error {
                 failed += 1;
-                json!({"index": i + 1, "tool": s.tool, "status": "error", "ms": s.ms, "error": evidence})
+                json!({"index": i + 1, "tool": s.tool, "status": "error", "ms": s.ms, "budgetMs": s.budget_ms, "error": evidence})
             } else {
                 match assertion_outcome(&s.tool, &evidence) {
                     StepAssertion::Failed => {
                         failed += 1;
                         assertion_failed += 1;
-                        json!({"index": i + 1, "tool": s.tool, "status": "assert_failed", "ms": s.ms, "result": evidence})
+                        json!({"index": i + 1, "tool": s.tool, "status": "assert_failed", "ms": s.ms, "budgetMs": s.budget_ms, "result": evidence})
                     }
                     StepAssertion::Passed => {
                         passed += 1;
-                        json!({"index": i + 1, "tool": s.tool, "status": "ok", "ms": s.ms, "result": evidence})
+                        json!({"index": i + 1, "tool": s.tool, "status": "ok", "ms": s.ms, "budgetMs": s.budget_ms, "result": evidence})
                     }
                     StepAssertion::NotAssertion => {
-                        json!({"index": i + 1, "tool": s.tool, "status": "ok", "ms": s.ms, "result": evidence})
+                        json!({"index": i + 1, "tool": s.tool, "status": "ok", "ms": s.ms, "budgetMs": s.budget_ms, "result": evidence})
                     }
                 }
             }
@@ -7790,12 +7950,13 @@ async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             }
         },
     };
+    let max_steps = derive_max_run_steps();
     let steps = match args.get("steps").and_then(|v| v.as_array()) {
-        Some(a) if !a.is_empty() && a.len() <= 64 => a,
+        Some(a) if !a.is_empty() && a.len() <= max_steps => a,
         _ => {
             return Err(ToolErr::typed(
-                "run: 'steps' must hold 1 to 64 steps".to_string(),
-                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "run", "arg": "steps"}),
+                format!("run: 'steps' must hold 1 to {max_steps} steps (the admitted maximum derives from the measured payload/RTT budget)"),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "run", "arg": "steps", "maxSteps": max_steps}),
             ))
         }
     };
@@ -7803,15 +7964,22 @@ async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         .get("continueOnError")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    const MAX_STEP_TIMEOUT_MS: u64 = 120_000;
     let timeout_ms = match args.get("timeoutMs") {
-        None => 30_000u64,
+        None => {
+            let mut rtt = browser.measured_rtt_ms().await;
+            if rtt == 0 {
+                let t0 = std::time::Instant::now();
+                let _ = browser.eval("1").await;
+                rtt = t0.elapsed().as_millis() as u64;
+            }
+            derive_run_step_default_ms(rtt)
+        }
         Some(v) => match v.as_u64() {
-            Some(n) if (1..=MAX_STEP_TIMEOUT_MS).contains(&n) => n,
+            Some(n) if n >= 1 => n,
             _ => {
                 return Err(ToolErr::typed(
-                    format!("run: 'timeoutMs' must be an integer in 1..={MAX_STEP_TIMEOUT_MS}ms (a larger budget leaves a stalled step unbounded and burns the caller's time)"),
-                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "run", "arg": "timeoutMs", "maxMs": MAX_STEP_TIMEOUT_MS}),
+                    "run: 'timeoutMs' must be a positive integer (the outer tool budget bounds a stalled step)".to_string(),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "run", "arg": "timeoutMs"}),
                 ))
             }
         },
@@ -7852,10 +8020,9 @@ async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             ));
         }
         let begun = std::time::Instant::now();
+        let step_budget_ms = effective_step_budget_ms(timeout_ms, tool, &step_args);
         let reply = tokio::time::timeout(
-            std::time::Duration::from_millis(effective_step_budget_ms(
-                timeout_ms, tool, &step_args,
-            )),
+            std::time::Duration::from_millis(step_budget_ms),
             Box::pin(call(tool, &step_args, browser)),
         )
         .await;
@@ -7868,6 +8035,7 @@ async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         ran.push(RunStep {
             tool: tool.to_string(),
             ms,
+            budget_ms: step_budget_ms as i64,
             reply: reply_value,
             timed_out,
         });
@@ -8221,6 +8389,7 @@ async fn tool_drop(
     frame: Option<&str>,
     data: Option<&Value>,
     paths: &[String],
+    agent_max_bytes: Option<u64>,
 ) -> Result<Value, ToolErr> {
     let fid = frame_id_ok("drag", frame)?;
     let to_pt = match to_point {
@@ -8252,7 +8421,9 @@ async fn tool_drop(
             items.push(json!({"mimeType": k, "data": s, "title": "", "baseURL": ""}));
         }
     }
-    const DROP_FILE_CAP: u64 = 32 * 1024 * 1024;
+    // K21/C29: cap derived from the payload ceiling and RAM (agent
+    // `maxBytes` wins); the refusal names the effective cap.
+    let drop_cap = derive_file_cap_bytes(agent_max_bytes);
     let mut files = Vec::with_capacity(paths.len());
     for p in paths {
         let path = std::path::Path::new(p);
@@ -8264,13 +8435,13 @@ async fn tool_drop(
         }
         let meta = std::fs::metadata(path)
             .map_err(|e| ToolErr::fallback(format!("drop: reading '{p}' metadata failed: {e}")))?;
-        if meta.len() > DROP_FILE_CAP {
+        if meta.len() > drop_cap {
             return Err(ToolErr::typed(
                 format!(
-                    "drop: file too large: {p} ({} bytes over the {DROP_FILE_CAP} byte cap)",
+                    "drop: file too large: {p} ({} bytes over the {drop_cap} byte cap)",
                     meta.len()
                 ),
-                json!({"code": ToolCode::TooLarge.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "drag", "path": p}),
+                json!({"code": ToolCode::TooLarge.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "drag", "path": p, "capBytes": drop_cap}),
             ));
         }
         // CDP DragData.files is an array of path strings on this engine
@@ -8288,7 +8459,20 @@ async fn tool_drop(
     let restore = guard.disable().await;
     let drag_events = dispatched.map_err(ToolErr::from)?;
     restore.map_err(ToolErr::from)?;
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    // C32: settle derived from the measured RTT instead of a blind
+    // 80ms â”œÃ³Ã”Ã©Â¼Ã”Ã‡Ã˜ poll the page until a probe answers twice at poll pace
+    // or the derived settle window (8x RTT) elapses.
+    {
+        let rtt = browser.measured_rtt_ms().await;
+        let settle_ms = (rtt * 8).max(50);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(settle_ms);
+        while std::time::Instant::now() < deadline {
+            let _ = browser.eval("document.readyState").await;
+            let remain = deadline.saturating_duration_since(std::time::Instant::now());
+            let poll = derive_poll_ms(rtt, remain.as_millis() as u64);
+            tokio::time::sleep(remain.min(std::time::Duration::from_millis(poll))).await;
+        }
+    }
     let mut out = json!({
         "ok": true,
         "dropped": true,
@@ -8838,12 +9022,43 @@ async fn tool_upload(
     element: &str,
     paths: &[String],
     frame: Option<&str>,
+    agent_max_bytes: Option<u64>,
 ) -> Result<Value, ToolErr> {
+    // K20/C31: per-file cap derived like K21 (agent maxBytes wins);
+    // the chooser poll budget derives from the measured RTT.
+    let file_cap = derive_file_cap_bytes(agent_max_bytes);
+    let check_files = |tool: &str, paths: &[String]| -> Result<(), ToolErr> {
+        for p in paths {
+            let path = std::path::Path::new(p);
+            if !path.is_file() {
+                return Err(ToolErr::typed(
+                    format!("{tool}: file not found: {p}"),
+                    json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::MissingPath.as_str(), "tool": tool, "path": p}),
+                ));
+            }
+            let len = std::fs::metadata(path)
+                .map_err(|e| {
+                    ToolErr::fallback(format!("{tool}: reading '{p}' metadata failed: {e}"))
+                })?
+                .len();
+            if len > file_cap {
+                return Err(ToolErr::typed(
+                    format!(
+                        "{tool}: file too large: {p} ({len} bytes over the {file_cap} byte cap)"
+                    ),
+                    json!({"code": ToolCode::TooLarge.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": tool, "path": p, "capBytes": file_cap}),
+                ));
+            }
+        }
+        Ok(())
+    };
     if element.is_empty() {
         // Chooser flow: a trusted click opened Page.fileChooserOpened;
         // answer it (empty paths dismisses it). Poll briefly because
         // the opening event can lag the click that triggered it.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2000);
+        let rtt = browser.measured_rtt_ms().await;
+        let poll_budget_ms = (rtt * 8).max(250);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(poll_budget_ms);
         loop {
             if browser.pending_file_chooser().await.is_some() {
                 break;
@@ -8856,16 +9071,11 @@ async fn tool_upload(
                     json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "upload", "arg": "element"}),
                 ));
             }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let remain = deadline.saturating_duration_since(std::time::Instant::now());
+            let poll = derive_poll_ms(rtt, remain.as_millis() as u64);
+            tokio::time::sleep(remain.min(std::time::Duration::from_millis(poll))).await;
         }
-        for p in paths {
-            if !std::path::Path::new(p).is_file() {
-                return Err(ToolErr::typed(
-                    format!("upload: file not found: {p}"),
-                    json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::MissingPath.as_str(), "tool": "upload", "path": p}),
-                ));
-            }
-        }
+        check_files("upload", paths)?;
         let chooser = browser
             .answer_file_chooser(paths)
             .await
@@ -8873,7 +9083,7 @@ async fn tool_upload(
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         return Ok(ok_text(
             json!({"ok": true, "files": paths.len(), "chooser": chooser,
-                   "cancelled": paths.is_empty()})
+                   "cancelled": paths.is_empty(), "maxBytes": file_cap})
             .to_string(),
         ));
     }
@@ -8883,14 +9093,7 @@ async fn tool_upload(
             json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "upload"}),
         ));
     }
-    for p in paths {
-        if !std::path::Path::new(p).is_file() {
-            return Err(ToolErr::typed(
-                format!("upload: file not found: {p}"),
-                json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::MissingPath.as_str(), "tool": "upload", "path": p}),
-            ));
-        }
-    }
+    check_files("upload", paths)?;
     let fid = frame_id_ok("upload", frame)?;
     if let Some(sel) = ax_sel_parse("upload", element)? {
         let hit = ax_resolve(browser, "upload", &sel, element, fid.as_deref()).await?;
@@ -9128,10 +9331,34 @@ async fn tool_wait_for(
     idle_ms: Option<i64>,
     expression: Option<&str>,
 ) -> Result<Value, ToolErr> {
-    let budget_ms: i64 = ms
-        .or_else(|| time_secs.map(|t| (t * 1000.0) as i64))
-        .unwrap_or(5000)
-        .clamp(0, 30000);
+    let wait_started = std::time::Instant::now();
+    // K15/C16: an agent `ms`/`time` is used as given (no 30000 clamp â”œÃ³Ã”Ã©Â¼Ã”Ã‡Ã˜
+    // the outer tool budget is the bound). Omitted derives from the
+    // measured navigation settle and eval-RTT EMA.
+    let budget_ms: i64 = match ms.or_else(|| time_secs.map(|t| (t * 1000.0) as i64)) {
+        Some(v) => v.max(0),
+        None => {
+            let mut rtt = browser.measured_rtt_ms().await;
+            if rtt == 0 {
+                let t0 = std::time::Instant::now();
+                let _ = browser.eval("1").await;
+                rtt = t0.elapsed().as_millis() as u64;
+            }
+            let settle = browser.measured_nav_settle_ms().await;
+            if network_idle {
+                // C17: the idle budget derives from the observed
+                // inter-request gaps (8x the hint), floored at 2s so
+                // a quiet window can actually be observed.
+                let hint = browser.measured_idle_hint_ms().await;
+                (hint * 8)
+                    .max(rtt * 16)
+                    .max(settle * 2)
+                    .clamp(2_000, 120_000) as i64
+            } else {
+                derive_wait_default_ms(rtt, settle) as i64
+            }
+        }
+    };
     let budget = std::time::Duration::from_millis(budget_ms.max(0) as u64);
     if expression.is_some() && (selector.is_some() || text.is_some() || text_gone.is_some()) {
         return Err(ToolErr::typed(
@@ -9139,8 +9366,11 @@ async fn tool_wait_for(
             json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "wait_for"}),
         ));
     }
+    let waited_ms = |started: std::time::Instant| started.elapsed().as_millis() as i64;
     if budget_ms == 0 && !network_idle {
-        return Ok(ok_text(json!({"ok": true}).to_string()));
+        return Ok(ok_text(
+            json!({"ok": true, "budgetMs": budget_ms, "waitedMs": 0}).to_string(),
+        ));
     }
     let deadline = std::time::Instant::now() + budget;
     let mut pinned: Option<String> = None;
@@ -9260,12 +9490,19 @@ async fn tool_wait_for(
                 return Err(wait_timeout());
             }
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            tokio::time::sleep(remaining.min(std::time::Duration::from_millis(100))).await;
+            let poll_ms = derive_poll_ms(
+                browser.measured_rtt_ms().await,
+                remaining.as_millis() as u64,
+            );
+            tokio::time::sleep(remaining.min(std::time::Duration::from_millis(poll_ms))).await;
         }
     } else if !network_idle && expression.is_none() {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         tokio::time::sleep(remaining).await;
-        return Ok(ok_text(json!({"ok": true}).to_string()));
+        return Ok(ok_text(
+            json!({"ok": true, "budgetMs": budget_ms, "waitedMs": waited_ms(wait_started)})
+                .to_string(),
+        ));
     }
     if let Some(expr) = expression {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -9276,8 +9513,21 @@ async fn tool_wait_for(
         }
     }
     if network_idle {
-        let idle_win =
-            std::time::Duration::from_millis(idle_ms.unwrap_or(500).clamp(0, 5000).max(0) as u64);
+        // C17: omitted idle window derives from the observed
+        // inter-request gaps in the net ring (median x2), falling
+        // back to 8x the measured RTT.
+        let idle_ms = match idle_ms {
+            Some(v) => v.max(0),
+            None => {
+                let hint = browser.measured_idle_hint_ms().await;
+                if hint > 0 {
+                    hint as i64
+                } else {
+                    (browser.measured_rtt_ms().await * 8).max(100) as i64
+                }
+            }
+        };
+        let idle_win = std::time::Duration::from_millis(idle_ms as u64);
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         match tokio::time::timeout(remaining, browser.ensure_network()).await {
             Ok(Ok(())) => {
@@ -9301,7 +9551,9 @@ async fn tool_wait_for(
             return Err(ToolErr::from(msg));
         }
     }
-    Ok(ok_text(json!({"ok": true}).to_string()))
+    Ok(ok_text(
+        json!({"ok": true, "budgetMs": budget_ms, "waitedMs": waited_ms(wait_started)}).to_string(),
+    ))
 }
 
 fn wait_timeout() -> ToolErr {
@@ -9619,6 +9871,16 @@ fn key_map(key: &str) -> Option<(String, String, u32, Option<String>)> {
     })
 }
 
+/// K18: measured post-key readback {activeElement, selectionStart,
+/// selectionEnd, valueLength} â”œÃ³Ã”Ã©Â¼Ã”Ã‡Ã˜ lengths only, never the value text.
+async fn key_readback(browser: &Browser) -> Value {
+    let expr = "(() => { const el = document.activeElement; if (!el) return JSON.stringify({activeElement:null,selectionStart:null,selectionEnd:null,valueLength:null}); const g = (f) => { try { return f(); } catch (e) { return null; } }; const vl = g(() => typeof el.value === 'string' ? el.value.length : null); return JSON.stringify({activeElement: el.tagName || null, selectionStart: g(() => el.selectionStart), selectionEnd: g(() => el.selectionEnd), valueLength: vl}); })()";
+    match browser.eval(expr).await {
+        Ok(Value::String(s)) => serde_json::from_str::<Value>(&s).unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
+}
+
 async fn tool_key(browser: &Browser, key: &str) -> Result<Value, ToolErr> {
     if key.is_empty() {
         return Err(ToolErr::typed(
@@ -9664,7 +9926,9 @@ async fn tool_key(browser: &Browser, key: &str) -> Result<Value, ToolErr> {
     browser
         .command("Input.dispatchKeyEvent", Value::Object(up), true)
         .await?;
-    Ok(ok_text(json!({"ok": true}).to_string()))
+    Ok(ok_text(
+        json!({"ok": true, "readback": key_readback(browser).await}).to_string(),
+    ))
 }
 
 async fn tool_key_combo(browser: &Browser, key: &str) -> Result<Value, ToolErr> {
@@ -9800,7 +10064,9 @@ async fn tool_key_combo(browser: &Browser, key: &str) -> Result<Value, ToolErr> 
             .await
             .map_err(ToolErr::from)?;
     }
-    Ok(ok_text(json!({"ok": true}).to_string()))
+    Ok(ok_text(
+        json!({"ok": true, "readback": key_readback(browser).await}).to_string(),
+    ))
 }
 
 async fn tool_key_single(
@@ -9837,7 +10103,9 @@ async fn tool_key_single(
     browser
         .command("Input.dispatchKeyEvent", Value::Object(up), true)
         .await?;
-    Ok(ok_text(json!({"ok": true}).to_string()))
+    Ok(ok_text(
+        json!({"ok": true, "readback": key_readback(browser).await}).to_string(),
+    ))
 }
 
 async fn tool_storage(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
@@ -9960,7 +10228,7 @@ async fn read_storage_maps(
 fn shape_cookie(c: &Value, redact: bool) -> Value {
     json!({
         "name": c.get("name").cloned().unwrap_or(Value::Null),
-        "value": if redact { json!("ÔÇóÔÇóÔÇóÔÇó") } else { c.get("value").cloned().unwrap_or(Value::Null) },
+        "value": if redact { json!("Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³") } else { c.get("value").cloned().unwrap_or(Value::Null) },
         "domain": c.get("domain").cloned().unwrap_or(Value::Null),
         "path": c.get("path").cloned().unwrap_or(Value::Null),
         "secure": c.get("secure").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -10019,7 +10287,7 @@ async fn storage_get(r: &StorageReq<'_>, all_sites: bool, redact: bool) -> Resul
         if redact {
             json!(m
                 .keys()
-                .map(|k| (k.clone(), json!("ÔÇóÔÇóÔÇóÔÇó")))
+                .map(|k| (k.clone(), json!("Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³")))
                 .collect::<serde_json::Map<String, Value>>())
         } else {
             json!(m)
@@ -10855,6 +11123,36 @@ async fn tool_emulate_media(browser: &Browser, args: &Value) -> Result<Value, To
             None => unreachable!("contains_key checked above"),
         }
     }
+    // K26: generic passthrough â”œÃ³Ã”Ã©Â¼Ã”Ã‡Ã˜ `features` is a {name: value|null}
+    // map of arbitrary media features (prefers-reduced-data, inverted-
+    // colors, ...). null clears that feature. Names/values are the
+    // agent's; the readback below proves each one in-page.
+    if let Some(obj) = args.get("features").and_then(Value::as_object) {
+        for (name, v) in obj {
+            match v {
+                Value::Null => {
+                    if let Some((_, prev)) = features.iter().find(|(n, _)| n == name).cloned() {
+                        want_false.push((name.clone(), prev));
+                    }
+                    features.retain(|(n, _)| n != name);
+                    cleared.push(name);
+                }
+                Value::String(value) => {
+                    set_feature(&mut features, name, value);
+                    want_true.push((name.clone(), value.clone()));
+                    applied.insert(name.clone(), json!(value));
+                }
+                _ => {
+                    return Err(bad(
+                        "features",
+                        format!(
+                            "features['{name}'] must be a string value or null to clear, got {v}"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
     let params = json!({
         "media": media,
         "features": features.iter().map(|(n, v)| json!({"name": n, "value": v})).collect::<Vec<_>>(),
@@ -10863,27 +11161,48 @@ async fn tool_emulate_media(browser: &Browser, args: &Value) -> Result<Value, To
         .emulate_media_set(params)
         .await
         .map_err(ToolErr::from)?;
-    // Read back every candidate query so `matched` is measured, not assumed.
-    let rb = browser.eval("[matchMedia('(prefers-color-scheme: dark)').matches, matchMedia('(prefers-color-scheme: light)').matches, matchMedia('(prefers-reduced-motion: reduce)').matches, matchMedia('(prefers-reduced-motion: no-preference)').matches, matchMedia('(prefers-forced-colors: active)').matches, matchMedia('(prefers-forced-colors: none)').matches, matchMedia('(prefers-contrast: more)').matches, matchMedia('(prefers-contrast: no-preference)').matches, matchMedia('screen').matches, matchMedia('print').matches]").await.map_err(ToolErr::from)?;
+    // Read back every requested query so `matched` is measured, not
+    // assumed â”œÃ³Ã”Ã©Â¼Ã”Ã‡Ã˜ built from the want lists, so arbitrary features
+    // read back the same way the known four always have.
+    let queries: Vec<String> = want_true
+        .iter()
+        .chain(want_false.iter())
+        .map(|(feature, value)| {
+            if feature == "media" {
+                serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+            } else {
+                serde_json::to_string(&format!("({feature}: {value})"))
+                    .unwrap_or_else(|_| "\"\"".to_string())
+            }
+        })
+        .collect();
+    let rb_expr = format!(
+        "[{}]",
+        queries
+            .iter()
+            .map(|q| format!("matchMedia({q}).matches"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let rb = if queries.is_empty() {
+        json!([])
+    } else {
+        browser.eval(&rb_expr).await.map_err(ToolErr::from)?
+    };
     let read = |i: usize| {
         rb.as_array()
             .and_then(|a| a.get(i))
             .and_then(Value::as_bool)
             .unwrap_or(false)
     };
-    let holds = |(feature, value): &(String, String)| match (feature.as_str(), value.as_str()) {
-        ("prefers-color-scheme", "dark") => read(0),
-        ("prefers-color-scheme", "light") => read(1),
-        ("prefers-reduced-motion", "reduce") => read(2),
-        ("prefers-reduced-motion", "no-preference") => read(3),
-        ("prefers-forced-colors", "active") => read(4),
-        ("prefers-forced-colors", "none") => read(5),
-        ("prefers-contrast", "more") => read(6),
-        ("prefers-contrast", "no-preference") => read(7),
-        ("media", "screen") => read(8),
-        ("media", "print") => read(9),
-        _ => false,
+    let query_index = |feature: &str, value: &str| -> Option<usize> {
+        want_true
+            .iter()
+            .chain(want_false.iter())
+            .position(|(f, v)| f == feature && v == value)
     };
+    let holds =
+        |(feature, value): &(String, String)| query_index(feature, value).is_some_and(&read);
     let matched = want_true.iter().all(holds) && want_false.iter().all(|w| !holds(w));
     let mut readback = serde_json::Map::new();
     for (feature, value) in want_true.iter().chain(want_false.iter()) {
@@ -10918,6 +11237,7 @@ async fn tool_viewport(browser: &Browser, args: &Value) -> Result<Value, ToolErr
             "forcedColors",
             "contrast",
             "media",
+            "features",
         ],
     )?;
     let media_keys = [
@@ -10926,6 +11246,7 @@ async fn tool_viewport(browser: &Browser, args: &Value) -> Result<Value, ToolErr
         "forcedColors",
         "contrast",
         "media",
+        "features",
     ];
     if media_keys
         .iter()
@@ -10973,10 +11294,25 @@ async fn tool_viewport(browser: &Browser, args: &Value) -> Result<Value, ToolErr
         }
         Ok(n)
     };
-    let width = dim("width")?;
-    let height = dim("height")?;
+    // K37: a single-dimension call preserves the other dimension
+    // from the live readback; dsf omitted keeps the current DPR.
+    let (cur_w, cur_h, cur_dpr) = browser.viewport_readback().await?;
+    if args.get("width").is_none() && args.get("height").is_none() {
+        return Err(ToolErr::typed(
+            "viewport: missing required arg 'width' (pass width and/or height; an omitted dimension keeps its current value)".to_string(),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "viewport"}),
+        ));
+    }
+    let width = match args.get("width") {
+        Some(_) => dim("width")?,
+        None => cur_w,
+    };
+    let height = match args.get("height") {
+        Some(_) => dim("height")?,
+        None => cur_h,
+    };
     let dsf = match args.get("deviceScaleFactor") {
-        None | Some(Value::Null) => 1.0,
+        None | Some(Value::Null) => cur_dpr,
         Some(v) => match v.as_f64() {
             Some(f) if f > 0.0 => f,
             _ => {
@@ -11019,6 +11355,8 @@ async fn tool_tabs(
     action: &str,
     url: Option<&str>,
     index: Option<i64>,
+    target_id: Option<&str>,
+    title_contains: Option<&str>,
 ) -> Result<Value, ToolErr> {
     let to_usize = |i: Option<i64>| -> Result<usize, ToolErr> {
         match i {
@@ -11033,15 +11371,80 @@ async fn tool_tabs(
             )),
         }
     };
+    // K37: select (and close) may name the tab by targetId or a
+    // title substring instead of its volatile index.
+    let named_index: Option<usize> = if index.is_none()
+        && (target_id.is_some() || title_contains.is_some())
+    {
+        let list = browser.tabs_list().await.map_err(tabs_err)?;
+        let tabs = list
+            .get("tabs")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let by_tid: Vec<&Value> = tabs
+            .iter()
+            .filter(|t| {
+                target_id
+                    .is_some_and(|want| t.get("targetId").and_then(Value::as_str) == Some(want))
+            })
+            .collect();
+        if target_id.is_some() && by_tid.is_empty() {
+            return Err(ToolErr::typed(
+                format!("tabs: no tab with targetId '{target_id:?}'"),
+                json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "tabs"}),
+            ));
+        }
+        let by_title: Vec<&Value> = tabs
+            .iter()
+            .filter(|t| {
+                title_contains.is_some_and(|want| {
+                    t.get("title")
+                        .and_then(Value::as_str)
+                        .is_some_and(|title| title.to_lowercase().contains(&want.to_lowercase()))
+                })
+            })
+            .collect();
+        if title_contains.is_some() && by_title.is_empty() {
+            return Err(ToolErr::typed(
+                format!("tabs: no tab title contains '{title_contains:?}'"),
+                json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::NotFound.as_str(), "tool": "tabs"}),
+            ));
+        }
+        let pool: Vec<&Value> = if !by_tid.is_empty() {
+            by_tid
+        } else if !by_title.is_empty() {
+            by_title
+        } else {
+            tabs.iter().collect()
+        };
+        match pool.len() {
+            1 => Some(pool[0].get("index").and_then(Value::as_u64).unwrap_or(0) as usize),
+            n => {
+                return Err(ToolErr::typed(
+                    format!("tabs: {n} tabs match; pass index or a unique targetId/titleContains"),
+                    json!({"code": ToolCode::InvalidTarget.as_str(), "reason": ToolReason::AmbiguousTarget.as_str(), "tool": "tabs"}),
+                ))
+            }
+        }
+    } else {
+        None
+    };
+    let era_index = |idx: Option<i64>, named: Option<usize>| -> Result<usize, ToolErr> {
+        match named {
+            Some(n) => Ok(n),
+            None => to_usize(idx),
+        }
+    };
     let inner = match action {
         "list" => browser.tabs_list().await.map_err(tabs_err)?,
         "new" => browser.tabs_new(url).await.map_err(tabs_err)?,
         "select" => browser
-            .tabs_select(to_usize(index)?)
+            .tabs_select(era_index(index, named_index)?)
             .await
             .map_err(tabs_err)?,
         "close" => browser
-            .tabs_close(to_usize(index)?)
+            .tabs_close(era_index(index, named_index)?)
             .await
             .map_err(tabs_err)?,
         other => {
@@ -11127,21 +11530,23 @@ async fn tool_dialog(
     accept: Option<bool>,
     prompt_text: Option<&str>,
     hold: Option<bool>,
+    hold_timeout_ms: Option<u64>,
 ) -> Result<Value, ToolErr> {
     match action {
         "get" => {
             let last = browser.last_dialog().await;
             let held = last.as_ref().is_some_and(|d| d.held);
+            let expired = last.as_ref().is_some_and(|d| d.held_expired);
             let last = match last {
                 Some(d) => {
-                    json!({"type": d.dtype, "message": d.message, "url": d.url, "held": d.held})
+                    json!({"type": d.dtype, "message": d.message, "url": d.url, "held": d.held, "heldExpired": d.held_expired})
                 }
                 None => Value::Null,
             };
             let p = browser.dialog_policy_get().await;
             Ok(ok_text(
-                json!({"dialog": last, "held": held,
-                       "policy": {"accept": p.accept, "promptText": p.prompt_text, "hold": p.hold}})
+                json!({"dialog": last, "held": held, "heldExpired": expired,
+                       "policy": {"accept": p.accept, "promptText": p.prompt_text, "hold": p.hold, "holdTimeoutMs": p.hold_timeout_ms}})
                 .to_string(),
             ))
         }
@@ -11156,11 +11561,11 @@ async fn tool_dialog(
                 }
             };
             let p = browser
-                .dialog_policy_set(a, prompt_text.map(|s| s.to_string()), hold)
+                .dialog_policy_set(a, prompt_text.map(|s| s.to_string()), hold, hold_timeout_ms)
                 .await
                 .map_err(ToolErr::fallback)?;
             Ok(ok_text(
-                json!({"policy": {"accept": p.accept, "promptText": p.prompt_text, "hold": p.hold}}).to_string(),
+                json!({"policy": {"accept": p.accept, "promptText": p.prompt_text, "hold": p.hold, "holdTimeoutMs": p.hold_timeout_ms}}).to_string(),
             ))
         }
         "resolve" => {

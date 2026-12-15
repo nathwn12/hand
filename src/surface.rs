@@ -691,7 +691,7 @@ fn route_browser_observe(obj: &mut Map<String, Value>) -> Result<Routed, String>
         if let Some(r) = &regex {
             if find_regex_parse(r).is_none() {
                 return Err(format!(
-                    "browser_observe: mode=find 'regex' {r:?} is not a supported pattern (want /pattern/flags or a bare pattern using literals, ., *, +, ?, ^, $, [classes], groups and | alternation)"
+                    "browser_observe: mode=find 'regex' {r:?} is not a supported pattern (want /pattern/flags or a bare pattern using literals, ., *, +, ?, ^, $, [classes], groups, | alternation and (?=)/(?!) lookahead)"
                 ));
             }
         }
@@ -1330,6 +1330,10 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                 ("forcedColors", json!({"enum": ["active", "none", null]})),
                 ("contrast", json!({"enum": ["more", "no-preference", null]})),
                 ("media", json!({"enum": ["screen", "print", null]})),
+                (
+                    "features",
+                    json!({"type": "object", "additionalProperties": {"type": ["string", "null"]}, "description": "action=emulate_media: arbitrary media features {name: value}, null clears one"}),
+                ),
             ],
         },
         ToolSpec {
@@ -1373,6 +1377,31 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                 ),
                 ("allowPrivateNetwork", json!({"type": "boolean"})),
                 ("allowFileAccess", json!({"type": "boolean"})),
+                (
+                    "caps",
+                    json!({"type": "string", "enum": ["render", "dom-only"]}),
+                ),
+                ("startupTimeoutMs", json!({"type": "integer", "minimum": 0})),
+                ("retries", json!({"type": "integer", "minimum": 0})),
+                ("headed", json!({"type": "boolean"})),
+                ("gpu", json!({"type": "boolean"})),
+                ("mute", json!({"type": "boolean"})),
+                ("sitePerProcess", json!({"type": "boolean"})),
+                ("obscuraWorkers", json!({"type": "integer", "minimum": 1})),
+                (
+                    "obscuraMaxConnections",
+                    json!({"type": "integer", "minimum": 1}),
+                ),
+                ("obscuraStealth", json!({"type": "boolean"})),
+                ("obscuraUserAgent", json!({"type": "string"})),
+                ("obscuraProxy", json!({"type": "string"})),
+                ("obscuraObeyRobots", json!({"type": "boolean"})),
+                ("obscuraStorageDir", json!({"type": "string"})),
+                (
+                    "obscuraFontDirs",
+                    json!({"type": "array", "items": {"type": "string"}}),
+                ),
+                ("obscuraVerbose", json!({"type": "boolean"})),
                 (
                     "viewport",
                     json!({
@@ -2026,6 +2055,11 @@ enum FindNode {
         min: u32,
         max: Option<u32>,
     },
+    /// K17 zero-width lookahead: `(?=...)` / `(?!...)`.
+    LookAhead {
+        negated: bool,
+        node: Box<FindNode>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -2156,22 +2190,42 @@ impl FindParser {
             '^' => Some(FindNode::Start),
             '$' => Some(FindNode::End),
             '(' => {
+                let mut lookahead: Option<bool> = None;
                 if self.peek() == Some('?') {
-                    // Only the non-capturing spelling is supported.
                     let save = self.pos;
                     self.pos += 1;
-                    if self.peek() == Some(':') {
-                        self.pos += 1;
-                    } else {
-                        self.pos = save;
-                        return None;
+                    match self.peek() {
+                        Some(':') => {
+                            self.pos += 1;
+                        }
+                        // K17: `(?=...)` positive / `(?!...)` negative
+                        // lookahead — full JS semantics for the subset
+                        // (zero-width assertion at the current position).
+                        Some('=') => {
+                            self.pos += 1;
+                            lookahead = Some(false);
+                        }
+                        Some('!') => {
+                            self.pos += 1;
+                            lookahead = Some(true);
+                        }
+                        _ => {
+                            self.pos = save;
+                            return None;
+                        }
                     }
                 }
                 let inner = self.parse_alt()?;
                 if self.bump() != Some(')') {
                     return None;
                 }
-                Some(inner)
+                match lookahead {
+                    Some(negated) => Some(FindNode::LookAhead {
+                        negated,
+                        node: Box::new(inner),
+                    }),
+                    None => Some(inner),
+                }
             }
             '[' => self.parse_class(),
             '\\' => self.parse_escape(false),
@@ -2376,6 +2430,13 @@ fn find_match_ends(node: &FindNode, text: &[char], pos: usize, ci: bool, out: &m
         FindNode::Alt(branches) => {
             for b in branches {
                 find_match_ends(b, text, pos, ci, out);
+            }
+        }
+        FindNode::LookAhead { negated, node } => {
+            let mut ends = Vec::new();
+            find_match_ends(node, text, pos, ci, &mut ends);
+            if ends.is_empty() == *negated {
+                out.push(pos);
             }
         }
         FindNode::Repeat {

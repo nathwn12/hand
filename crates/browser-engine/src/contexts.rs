@@ -15,9 +15,48 @@ pub const TOOL: &str = "context";
 
 pub const MAX_NAME_LEN: usize = 64;
 
-const SETTLE_CAP: Duration = Duration::from_secs(10);
+/// C40–C42 measured per-process EMAs (ms) of context settle and
+/// close durations; 0 = unmeasured. Caps derive from these and the
+/// browser RTT EMA, never a fixed 10s/5s.
+static CONTEXT_SETTLE_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CONTEXT_CLOSE_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-const CLOSE_CAP: Duration = Duration::from_secs(5);
+fn context_observe(slot: &std::sync::atomic::AtomicU64, sample_ms: u64) {
+    let cur = slot.load(Ordering::SeqCst);
+    slot.store(
+        crate::browser::rtt_observe(cur, sample_ms),
+        Ordering::SeqCst,
+    );
+}
+
+pub(crate) fn derive_context_settle_cap_ms(rtt_ms: u64, ema_ms: u64, nav_settle_ms: u64) -> u64 {
+    if ema_ms > 0 {
+        (ema_ms * 4).clamp(1_000, 30_000)
+    } else {
+        (rtt_ms * 16 + nav_settle_ms).clamp(1_000, 30_000)
+    }
+}
+
+pub(crate) fn derive_context_close_cap_ms(rtt_ms: u64, ema_ms: u64) -> u64 {
+    if ema_ms > 0 {
+        (ema_ms * 4).clamp(500, 15_000)
+    } else {
+        (rtt_ms * 8).clamp(500, 15_000)
+    }
+}
+
+async fn context_settle_cap(browser: &Browser) -> Duration {
+    let rtt = browser.measured_rtt_ms().await;
+    let ema = CONTEXT_SETTLE_EMA_MS.load(Ordering::SeqCst);
+    let nav = browser.measured_nav_settle_ms().await;
+    Duration::from_millis(derive_context_settle_cap_ms(rtt, ema, nav))
+}
+
+async fn context_close_cap(browser: &Browser) -> Duration {
+    let rtt = browser.measured_rtt_ms().await;
+    let ema = CONTEXT_CLOSE_EMA_MS.load(Ordering::SeqCst);
+    Duration::from_millis(derive_context_close_cap_ms(rtt, ema))
+}
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -659,11 +698,12 @@ impl ContextRegistry {
             }
         }
         hook_slow("after-attach").await;
+        let settle_cap = context_settle_cap(&self.browser).await;
         let (settled, ready_state) = match settle_page(
             &self.browser,
             &target_id,
             &mut session,
-            SETTLE_CAP,
+            settle_cap,
             Some(url),
         )
         .await
@@ -744,6 +784,7 @@ impl ContextRegistry {
             "title": title,
             "source": title_origin.as_str(),
             "settled": settled,
+            "settleCapMs": settle_cap.as_millis() as u64,
             "readyState": ready_state,
             "selected": name,
             "selectedAffects": SELECT_AFFECTS,
@@ -1044,11 +1085,12 @@ impl ContextRegistry {
             }
         }
         hook_slow("open-after-attach").await;
+        let settle_cap = context_settle_cap(&self.browser).await;
         let (settled, ready_state) = match settle_page(
             &self.browser,
             &target_id,
             &mut session,
-            SETTLE_CAP,
+            settle_cap,
             Some(url),
         )
         .await
@@ -1106,6 +1148,7 @@ impl ContextRegistry {
             "url": info.url,
             "title": title,
             "settled": settled,
+            "settleCapMs": settle_cap.as_millis() as u64,
             "readyState": ready_state,
             "source": title_origin.as_str(),
             "sessionSource": "hand-tracked (not a live probe)",
@@ -1724,7 +1767,8 @@ impl ContextRegistry {
         emulation_send(&self.browser, session.as_deref(), "Page.reload", json!({}))
             .await
             .map_err(ToolErr::from)?;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let settle_cap = context_settle_cap(&self.browser).await;
+        let deadline = Instant::now() + settle_cap;
         loop {
             match emulation_eval(&self.browser, session.as_deref(), "document.readyState").await {
                 Ok(v) if v.as_str() == Some("complete") => break,
@@ -1751,10 +1795,18 @@ impl ContextRegistry {
                 return Err(err(
                     ToolCode::Timeout,
                     ToolReason::Unsettled,
-                    "context: clock: the page did not finish reloading within 10 s",
+                    format!(
+                        "context: clock: the page did not finish reloading within {}ms (derived settle cap)",
+                        settle_cap.as_millis()
+                    ),
                 ));
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            let remain = deadline.saturating_duration_since(Instant::now());
+            let poll = crate::browser::derive_poll_ms(
+                self.browser.measured_rtt_ms().await,
+                remain.as_millis() as u64,
+            );
+            tokio::time::sleep(remain.min(Duration::from_millis(poll))).await;
         }
         let observed = emulation_eval(&self.browser, session.as_deref(), "Date.now()").await;
         let _ = emulation_send(
@@ -2408,6 +2460,7 @@ pub fn tool_schema() -> Value {
             "source": {"type": "string"},
             "titleNote": {"type": "string"},
             "settled": {"type": "boolean"},
+            "settleCapMs": {"type": "integer"},
             "readyState": {"type": "string"},
             "gone": {"type": "boolean"},
             "disposedBy": {"type": "string"},
@@ -3467,7 +3520,8 @@ async fn settle_page(
     cap: Duration,
     requested: Option<&str>,
 ) -> Result<(bool, String), String> {
-    let deadline = Instant::now() + cap;
+    let started = Instant::now();
+    let deadline = started + cap;
     let mut state = String::from("unobserved");
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -3489,6 +3543,10 @@ async fn settle_page(
                     if commit_pending(requested, document) {
                         state = "about:blank (the requested page has not committed)".to_string();
                     } else {
+                        context_observe(
+                            &CONTEXT_SETTLE_EMA_MS,
+                            started.elapsed().as_millis() as u64,
+                        );
                         return Ok((true, state));
                     }
                 }
@@ -3504,7 +3562,11 @@ async fn settle_page(
         if left.is_zero() {
             return Ok((false, state));
         }
-        tokio::time::sleep(left.min(Duration::from_millis(50))).await;
+        let poll = crate::browser::derive_poll_ms(
+            browser.measured_rtt_ms().await,
+            left.as_millis() as u64,
+        );
+        tokio::time::sleep(left.min(Duration::from_millis(poll))).await;
     }
 }
 
@@ -3549,13 +3611,16 @@ async fn close_target_verified(
     {
         return Err(not_live("closing a page"));
     }
-    let deadline = Instant::now() + CLOSE_CAP;
+    let started = Instant::now();
+    let cap = context_close_cap(browser).await;
+    let deadline = started + cap;
     loop {
         let gone = !targets_in_context(browser, context_id)
             .await?
             .iter()
             .any(|t| t.get("targetId").and_then(|v| v.as_str()) == Some(target_id));
         if gone {
+            context_observe(&CONTEXT_CLOSE_EMA_MS, started.elapsed().as_millis() as u64);
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -3567,7 +3632,12 @@ async fn close_target_verified(
                 ),
             ));
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let remain = deadline.saturating_duration_since(Instant::now());
+        let poll = crate::browser::derive_poll_ms(
+            browser.measured_rtt_ms().await,
+            remain.as_millis() as u64,
+        );
+        tokio::time::sleep(remain.min(Duration::from_millis(poll))).await;
     }
 }
 

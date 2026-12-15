@@ -343,8 +343,15 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
                 .collect()
         })
         .unwrap_or_default();
+    // K22/C30: agent timeoutMs wins; otherwise the base cap derives
+    // from the measured RTT-to-first-byte signal (eval RTT EMA x8,
+    // floored) and the wait extends while progress flows.
+    let agent_timeout = args.get("timeoutMs").is_some();
     let timeout_ms = match args.get("timeoutMs") {
-        None => 15_000u64,
+        None => {
+            let rtt = browser.measured_rtt_ms().await;
+            (rtt * 8).max(2_000)
+        }
         Some(v) => v.as_u64().ok_or_else(|| {
             invalid(
                 "browser_download: 'timeoutMs' must be an integer >= 0".to_string(),
@@ -418,7 +425,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     }
 
     let record = browser
-        .download_wait(Duration::from_millis(timeout_ms), max_bytes)
+        .download_wait(Duration::from_millis(timeout_ms), max_bytes, !agent_timeout)
         .await
         .map_err(ToolErr::fallback)?;
     let _ = browser
