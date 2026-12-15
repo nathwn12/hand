@@ -11,7 +11,7 @@ repo_root=$(git rev-parse --show-toplevel) || exit 1
 cd "$repo_root" || exit 1
 
 # Cap cargo parallelism so the gate never saturates an 8-core machine.
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 
 fail() {
   printf 'pre-push: %s failed; push blocked (HAND_SKIP_PREPUSH=1 to bypass)\n' "$1"

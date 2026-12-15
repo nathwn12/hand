@@ -471,6 +471,22 @@ unsafe fn clear_private_desk(hdesk: HANDLE, skip: &[i64]) -> bool {
     }
 }
 
+/// SetThreadDesktop can refuse transiently while teardown settles.
+/// Retry until TEARDOWN_TIMEOUT, like the CloseDesktop probe in
+/// shutdown, instead of failing the proof on one refused attempt.
+unsafe fn restore_thread_desktop(hdesk: HANDLE) -> bool {
+    let deadline = Instant::now() + TEARDOWN_TIMEOUT;
+    loop {
+        if SetThreadDesktop(hdesk) != 0 {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 unsafe fn destroy_created(windows: &[i64]) -> ThreadTeardown {
     let created = windows.len();
     for &h in windows {
@@ -588,7 +604,7 @@ fn thread_main(name: String, owner_raw: usize, desk_raw: usize, rx: Receiver<Com
                     let mut done = destroy_created(&windows);
                     pump();
                     let _ = clear_private_desk(desk, &windows);
-                    done.restored = SetThreadDesktop(owner) != 0;
+                    done.restored = restore_thread_desktop(owner);
                     pump();
                     done.desktop_empty = enum_desktop(desk).is_empty();
                     let _ = reply.send(done);
@@ -1024,7 +1040,7 @@ impl PrivateDesk {
         }
         let mut caller_restored = true;
         if self.entered.get() {
-            caller_restored = unsafe { SetThreadDesktop(self.owner) } != 0;
+            caller_restored = unsafe { restore_thread_desktop(self.owner) };
             self.entered.set(false);
         }
         let mut thread_done = ThreadTeardown {
