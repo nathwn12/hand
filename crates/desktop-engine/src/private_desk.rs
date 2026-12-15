@@ -473,11 +473,13 @@ unsafe fn clear_private_desk(hdesk: HANDLE, skip: &[i64]) -> bool {
     }
 }
 
-/// SetThreadDesktop can refuse transiently while teardown settles.
-/// Retry until TEARDOWN_TIMEOUT, like the CloseDesktop probe in
-/// shutdown, instead of failing the proof on one refused attempt.
+/// SetThreadDesktop can refuse transiently while teardown settles, and
+/// with ERROR_BUSY (170) for as long as a peer thread holds an entered
+/// desktop switch in this process. Under parallel load that busy window
+/// outlasts one TEARDOWN_TIMEOUT, so the restore budget is three of them;
+/// the common case still succeeds on the first attempt.
 unsafe fn restore_thread_desktop(hdesk: HANDLE) -> (bool, u32, u32) {
-    let deadline = Instant::now() + TEARDOWN_TIMEOUT;
+    let deadline = Instant::now() + TEARDOWN_TIMEOUT * 3;
     let mut attempts = 0u32;
     loop {
         attempts += 1;
@@ -1069,10 +1071,10 @@ impl PrivateDesk {
         if let Some(tx) = self.tx.take() {
             let (reply_tx, reply_rx) = mpsc::channel();
             if tx.send(Command::Shutdown { reply: reply_tx }).is_ok() {
-                // Owner shutdown runs destroy, clear, and restore against
-                // this same deadline in sequence, so its reply can legally
-                // arrive at three timeouts. Judge it only after all three.
-                if let Ok(done) = reply_rx.recv_timeout(TEARDOWN_TIMEOUT * 3) {
+                // Owner shutdown runs destroy (1x), clear (1x), and restore
+                // (3x) against TEARDOWN_TIMEOUT in sequence, so its reply
+                // can legally arrive at five timeouts. Judge it at six.
+                if let Ok(done) = reply_rx.recv_timeout(TEARDOWN_TIMEOUT * 6) {
                     thread_done = done;
                     received = true;
                 }
