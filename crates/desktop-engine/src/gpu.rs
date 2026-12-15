@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
+    CreateDXGIFactory1, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
 };
 
 fn gpu_err<T>(what: &str, e: impl std::fmt::Display) -> Result<T, String> {
@@ -92,8 +92,8 @@ fn should_try_adapter(candidate: AdapterCandidate) -> bool {
 /// candidate has failed. Errors are typed `gpu_unavailable` so
 /// callers can fall back to CPU paths.
 pub(crate) fn hardware_device() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
-    let factory: IDXGIFactory1 =
-        unsafe { CreateDXGIFactory1() }.map_err(|e| format!("error: gpu_unavailable: factory: {e}"))?;
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }
+        .map_err(|e| format!("error: gpu_unavailable: factory: {e}"))?;
     let levels = [D3D_FEATURE_LEVEL_11_0];
     let mut tried: u32 = 0;
     let mut last_failure: Option<String> = None;
@@ -106,7 +106,10 @@ pub(crate) fn hardware_device() -> Result<(ID3D11Device, ID3D11DeviceContext), S
             .cast::<IDXGIAdapter1>()
             .ok()
             .and_then(|a1| unsafe { a1.GetDesc1() }.ok())
-            .map(|d| AdapterInfo { flags: d.Flags, vendor_id: d.VendorId });
+            .map(|d| AdapterInfo {
+                flags: d.Flags,
+                vendor_id: d.VendorId,
+            });
         if !should_try_adapter(classify_adapter(info)) {
             continue; // software adapter: not a detected hardware GPU
         }
@@ -147,17 +150,29 @@ pub(crate) fn hardware_device() -> Result<(ID3D11Device, ID3D11DeviceContext), S
     }
 }
 
-fn bgra_texture(dev: &ID3D11Device, w: u32, h: u32, usage: D3D11_USAGE) -> Result<ID3D11Texture2D, String> {
+fn bgra_texture(
+    dev: &ID3D11Device,
+    w: u32,
+    h: u32,
+    usage: D3D11_USAGE,
+) -> Result<ID3D11Texture2D, String> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w,
         Height: h,
         MipLevels: 1,
         ArraySize: 1,
         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Usage: usage,
         BindFlags: 0,
-        CPUAccessFlags: if usage == D3D11_USAGE_STAGING { D3D11_CPU_ACCESS_READ.0 as u32 } else { 0 },
+        CPUAccessFlags: if usage == D3D11_USAGE_STAGING {
+            D3D11_CPU_ACCESS_READ.0 as u32
+        } else {
+            0
+        },
         MiscFlags: 0,
     };
     let mut tex: Option<ID3D11Texture2D> = None;
@@ -190,7 +205,11 @@ fn readback_rgba(
         }
     }
     unsafe { ctx.Unmap(&staging, 0) };
-    Ok(Img { w: w as i32, h: h as i32, px })
+    Ok(Img {
+        w: w as i32,
+        h: h as i32,
+        px,
+    })
 }
 
 /// Scale an RGB24 image to exact pixels on the GPU (ID3D11VideoProcessor),
@@ -200,14 +219,18 @@ pub fn gpu_scale(img: &Img, tw: i32, th: i32) -> Result<Img, String> {
         return Err("error: bad_region: exact size must be positive".to_string());
     }
     if img.w == tw && img.h == th {
-        return Ok(Img { w: img.w, h: img.h, px: img.px.clone() });
+        return Ok(Img {
+            w: img.w,
+            h: img.h,
+            px: img.px.clone(),
+        });
     }
     use windows::Win32::Graphics::Direct3D11::{
         ID3D11VideoContext, ID3D11VideoDevice, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV,
-        D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
-        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
-        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
-        D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+        D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
+        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
+        D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
         D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_RATIONAL;
@@ -232,20 +255,35 @@ pub fn gpu_scale(img: &Img, tw: i32, th: i32) -> Result<Img, String> {
     };
     let mut src_tex: Option<ID3D11Texture2D> = None;
     let src_desc = D3D11_TEXTURE2D_DESC {
-        Width: sw, Height: sh, MipLevels: 1, ArraySize: 1,
+        Width: sw,
+        Height: sh,
+        MipLevels: 1,
+        ArraySize: 1,
         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT, BindFlags: 0, CPUAccessFlags: 0, MiscFlags: 0,
+        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: 0,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
     };
     unsafe { dev.CreateTexture2D(&src_desc, Some(&sub), Some(&mut src_tex)) }
         .map_err(|e| format!("error: gpu_unavailable: upload texture: {e}"))?;
     let src_tex = src_tex.expect("src texture");
     let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
         InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-        InputFrameRate: DXGI_RATIONAL { Numerator: 60, Denominator: 1 },
+        InputFrameRate: DXGI_RATIONAL {
+            Numerator: 60,
+            Denominator: 1,
+        },
         InputWidth: sw,
         InputHeight: sh,
-        OutputFrameRate: DXGI_RATIONAL { Numerator: 60, Denominator: 1 },
+        OutputFrameRate: DXGI_RATIONAL {
+            Numerator: 60,
+            Denominator: 1,
+        },
         OutputWidth: twu,
         OutputHeight: thu,
         Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
@@ -258,10 +296,14 @@ pub fn gpu_scale(img: &Img, tw: i32, th: i32) -> Result<Img, String> {
         FourCC: 0,
         ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
         Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-            Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: 0 },
+            Texture2D: D3D11_TEX2D_VPIV {
+                MipSlice: 0,
+                ArraySlice: 0,
+            },
         },
     };
-    let mut in_view: Option<windows::Win32::Graphics::Direct3D11::ID3D11VideoProcessorInputView> = None;
+    let mut in_view: Option<windows::Win32::Graphics::Direct3D11::ID3D11VideoProcessorInputView> =
+        None;
     unsafe {
         video.CreateVideoProcessorInputView(
             &src_tex,
@@ -279,7 +321,8 @@ pub fn gpu_scale(img: &Img, tw: i32, th: i32) -> Result<Img, String> {
             Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
         },
     };
-    let mut out_view: Option<windows::Win32::Graphics::Direct3D11::ID3D11VideoProcessorOutputView> = None;
+    let mut out_view: Option<windows::Win32::Graphics::Direct3D11::ID3D11VideoProcessorOutputView> =
+        None;
     unsafe {
         video.CreateVideoProcessorOutputView(
             &dst_tex,
@@ -313,8 +356,7 @@ const IID_IDIRECT3D_DXGI_INTERFACE_ACCESS: GUID =
 
 #[repr(C)]
 struct UnkVtbl {
-    query_interface:
-        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> ComHr,
+    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> ComHr,
     _add_ref: usize,
     _release: usize,
 }
@@ -344,7 +386,8 @@ struct CaptureItemInteropVtbl {
     _query_interface: usize,
     _add_ref: usize,
     _release: usize,
-    create_for_window: unsafe extern "system" fn(*mut c_void, *mut c_void, *const GUID, *mut *mut c_void) -> ComHr,
+    create_for_window:
+        unsafe extern "system" fn(*mut c_void, *mut c_void, *const GUID, *mut *mut c_void) -> ComHr,
 }
 
 #[repr(C)]
@@ -363,17 +406,19 @@ extern "system" {
     fn CreateDirect3D11DeviceFromDXGIDevice(device: *mut c_void, out: *mut *mut c_void) -> ComHr;
 }
 
-fn capture_item_for_window(hwnd: i64) -> Result<windows::Graphics::Capture::GraphicsCaptureItem, String> {
+fn capture_item_for_window(
+    hwnd: i64,
+) -> Result<windows::Graphics::Capture::GraphicsCaptureItem, String> {
     use windows::Win32::System::WinRT::RoGetActivationFactory;
     let name = windows::core::HSTRING::from("Windows.Graphics.Capture.GraphicsCaptureItem");
     let factory: windows::core::IUnknown =
-        unsafe { RoGetActivationFactory::<windows::core::IUnknown>(&name) }
-            .map_err(|e| format!("error: gpu_unavailable: RoGetActivationFactory(GraphicsCaptureItem): {e}"))?;
+        unsafe { RoGetActivationFactory::<windows::core::IUnknown>(&name) }.map_err(|e| {
+            format!("error: gpu_unavailable: RoGetActivationFactory(GraphicsCaptureItem): {e}")
+        })?;
     let factory_raw = Interface::as_raw(&factory);
     let interop_raw = qi_to(factory_raw, &IID_GRAPHICS_CAPTURE_ITEM_INTEROP)?;
-    let create_for_window = unsafe {
-        (*(*(interop_raw as *const *const CaptureItemInteropVtbl))).create_for_window
-    };
+    let create_for_window =
+        unsafe { (*(*(interop_raw as *const *const CaptureItemInteropVtbl))).create_for_window };
     let mut raw: *mut c_void = std::ptr::null_mut();
     let hr = unsafe {
         create_for_window(
@@ -425,8 +470,7 @@ pub fn capture_window_graphics(hwnd: i64, timeout_ms: u64) -> Result<Img, String
     // Capturing a window that lives on any other desktop yields black
     // frames (and can fault inside DWM capture), so refuse typed here
     // and let the caller take its CPU/PrintWindow lane.
-    let win_desk =
-        crate::window_desktop_name(hwnd as windows_sys::Win32::Foundation::HWND);
+    let win_desk = crate::window_desktop_name(hwnd as windows_sys::Win32::Foundation::HWND);
     match win_desk.as_deref() {
         Some(name) if name.eq_ignore_ascii_case("Default") => {}
         other => {
@@ -452,7 +496,9 @@ pub fn capture_window_graphics(hwnd: i64, timeout_ms: u64) -> Result<Img, String
         .cast()
         .map_err(|e| format!("error: gpu_unavailable: winrt device cast: {e}"))?;
     let item = capture_item_for_window(hwnd)?;
-    let size = item.Size().map_err(|e| format!("error: gpu_unavailable: item size: {e}"))?;
+    let size = item
+        .Size()
+        .map_err(|e| format!("error: gpu_unavailable: item size: {e}"))?;
     if size.Width <= 0 || size.Height <= 0 {
         return Err(format!(
             "error: gpu_unavailable: capture item size {}x{}",
@@ -550,7 +596,11 @@ mod tests {
     fn software_adapter_is_skipped_for_every_vendor() {
         for vendor_id in REPRESENTATIVE_VENDORS {
             let candidate = classify_adapter(Some(info(ADAPTER_FLAG_SOFTWARE, vendor_id)));
-            assert_eq!(candidate, AdapterCandidate::Software, "vendor 0x{vendor_id:04x}");
+            assert_eq!(
+                candidate,
+                AdapterCandidate::Software,
+                "vendor 0x{vendor_id:04x}"
+            );
             assert!(!should_try_adapter(candidate), "vendor 0x{vendor_id:04x}");
         }
         // The software bit alone decides, whatever other bits are set.

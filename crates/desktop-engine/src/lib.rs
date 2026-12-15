@@ -1448,11 +1448,11 @@ pub mod claims;
 pub mod deadline;
 pub mod diff;
 pub mod dxgi;
-pub mod gpu;
 pub mod fileop;
 #[cfg(test)]
 pub mod fixture;
 pub mod gate;
+pub mod gpu;
 pub mod hidden;
 pub mod no_steal;
 pub mod screen;

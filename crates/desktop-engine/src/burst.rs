@@ -10019,7 +10019,9 @@ mod tests {
             let (bare, berr, _) = match_element(&entries, Some(&Value::from(key.clone())), None);
             assert!(berr.is_none(), "bare {key} must resolve: {berr:?}");
             assert_eq!(
-                bare.expect("bare key hit").get("path").and_then(Value::as_str),
+                bare.expect("bare key hit")
+                    .get("path")
+                    .and_then(Value::as_str),
                 Some(entries[i]["path"].as_str().unwrap())
             );
         }

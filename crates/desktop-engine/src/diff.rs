@@ -129,7 +129,7 @@ fn resolve_operand(side: &str, v: &Value) -> Result<(Img, Value), String> {
                 region,
                 window,
                 max_px: None,
-            exact: None,
+                exact: None,
                 fmt: "png".to_string(),
                 quality: None,
                 grid: false,
@@ -443,10 +443,11 @@ pub fn dispatch_diff_overwrite(a: &DiffArgs, overwrite: bool) -> String {
                     px
                 },
             };
-            let (data, iw, ih, scale, f, q) = match finalize(flat, a.max_px, "png", None, false, None) {
-                Ok(v) => v,
-                Err(e) => return err_payload(vec![("error", Value::from(e))]),
-            };
+            let (data, iw, ih, scale, f, q) =
+                match finalize(flat, a.max_px, "png", None, false, None) {
+                    Ok(v) => v,
+                    Err(e) => return err_payload(vec![("error", Value::from(e))]),
+                };
             payload.insert("image".to_string(), image_object(iw, ih, &f, q));
             payload.insert("scale".to_string(), Value::from(scale));
             match crate::cap::write_bytes_out_overwrite(path, &data, overwrite) {

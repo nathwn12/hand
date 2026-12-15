@@ -1548,7 +1548,9 @@ pub fn finalize(
             return Err("error: bad_region: exact width/height must be positive".to_string());
         }
         if ew > 8192 || eh > 8192 {
-            return Err(format!("error: too_large: exact size absurd (>8192): {ew}x{eh}"));
+            return Err(format!(
+                "error: too_large: exact size absurd (>8192): {ew}x{eh}"
+            ));
         }
         if ew != sw as i64 || eh != sh as i64 {
             img = scale_preferred(&img, ew as i32, eh as i32)
@@ -1623,8 +1625,15 @@ mod tests {
 
     #[test]
     fn finalize_rejects_absurd_max_px() {
-        let err = finalize(tiny(), Some(1_000_000_000_000), "jpeg", Some(80), false, None)
-            .expect_err("absurd max_px must be rejected");
+        let err = finalize(
+            tiny(),
+            Some(1_000_000_000_000),
+            "jpeg",
+            Some(80),
+            false,
+            None,
+        )
+        .expect_err("absurd max_px must be rejected");
         assert!(
             err.contains("too_large"),
             "absurd max_px must be typed too_large, got: {err}"

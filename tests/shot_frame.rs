@@ -95,6 +95,7 @@ fn shot_args(hwnd: i64, out: Option<&str>) -> desktop_engine::screen::ShotArgs {
         region: None,
         window: None,
         max_px: None,
+        exact: None,
         fmt: "png".to_string(),
         quality: None,
         grid: false,

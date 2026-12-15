@@ -585,9 +585,7 @@ fn owner(
                 Ok(true) => {}
                 verified => {
                     let why = match verified {
-                        Ok(_) => {
-                            "the launched process is not in the kill-on-close job".to_string()
-                        }
+                        Ok(_) => "the launched process is not in the kill-on-close job".to_string(),
                         Err(e) => e,
                     };
                     kill_target(&pi, hdesk, original, set_ok);

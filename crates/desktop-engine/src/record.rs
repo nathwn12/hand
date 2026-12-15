@@ -528,9 +528,9 @@ pub(crate) fn dispatch_record(args: &Map<String, Value>) -> String {
             false,
             None,
         ) {
-                Ok(v) => v,
-                Err(e) => return Capture::Unavailable(e),
-            };
+            Ok(v) => v,
+            Err(e) => return Capture::Unavailable(e),
+        };
         if fmt != "jpeg" || jpeg.is_empty() {
             return Capture::Unavailable(format!(
                 "error: capture_unavailable: frame {ts} encoded as {fmt} with {} bytes",
