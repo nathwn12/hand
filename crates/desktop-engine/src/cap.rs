@@ -473,6 +473,7 @@ pub fn bitblt_grab(l: i32, t: i32, w: i32, h: i32) -> Result<Img, String> {
     })
 }
 
+#[derive(Debug)]
 pub struct Verdict {
     pub rejected: bool,
     pub reason: Option<String>,
@@ -578,9 +579,18 @@ pub fn detector_verdict(img: &Img) -> Verdict {
             black += 1;
         }
     }
+    // A perfectly uniform frame carries no content at any brightness: the
+    // blank-white client a GL/DirectComposition surface yields to
+    // PrintWindow (var == 0, max == 255) must refuse typed, not pass as
+    // content. Real frames (chrome, borders, text) are never pixel-uniform.
+    let uniform = var == 0.0;
     Verdict {
-        rejected: false,
-        reason: None,
+        rejected: uniform,
+        reason: if uniform {
+            Some("uniform_frame".to_string())
+        } else {
+            None
+        },
         mean: py_round_n(mean, 2),
         var: py_round_n(var, 2),
         black_ratio: py_round_n(black as f64 / 4096.0, 4),
@@ -1476,12 +1486,36 @@ pub fn out_object_with_sha(
 }
 type Finalized = (Vec<u8>, i64, i64, f64, String, i64);
 
+/// Preferred scaling: GPU first, CPU bilinear fallback on any
+/// capability/device/operation failure. Invalid dimensions stay
+/// errors (finalize validates before calling); only GPU failures
+/// fall back silently, so a missing or incompatible GPU never
+/// fails solely because the GPU is unavailable.
+fn scale_preferred_with<F>(img: &Img, tw: i32, th: i32, gpu: F) -> Result<Img, String>
+where
+    F: FnOnce(&Img, i32, i32) -> Result<Img, String>,
+{
+    if tw <= 0 || th <= 0 {
+        return Err("error: bad_region: exact size must be positive".to_string());
+    }
+    match gpu(img, tw, th) {
+        Ok(v) => Ok(v),
+        Err(e) if e.contains("bad_region:") => Err(e),
+        Err(_) => Ok(pillow_resample(img, tw, th, ResF::Bilinear)),
+    }
+}
+
+fn scale_preferred(img: &Img, tw: i32, th: i32) -> Result<Img, String> {
+    scale_preferred_with(img, tw, th, crate::gpu::gpu_scale)
+}
+
 pub fn finalize(
     mut img: Img,
     max_px: Option<i64>,
     fmt: &str,
     quality: Option<i64>,
     grid: bool,
+    exact: Option<(i64, i64)>,
 ) -> Result<Finalized, String> {
     let mp = match max_px {
         None => None,
@@ -1509,7 +1543,20 @@ pub fn finalize(
     q = q.clamp(1, 100);
     let (sw, sh) = (img.w, img.h);
     let (mut iw, mut ih) = (sw as i64, sh as i64);
-    if let Some(m) = mp {
+    if let Some((ew, eh)) = exact {
+        if ew <= 0 || eh <= 0 {
+            return Err("error: bad_region: exact width/height must be positive".to_string());
+        }
+        if ew > 8192 || eh > 8192 {
+            return Err(format!("error: too_large: exact size absurd (>8192): {ew}x{eh}"));
+        }
+        if ew != sw as i64 || eh != sh as i64 {
+            img = scale_preferred(&img, ew as i32, eh as i32)
+                .map_err(|e| format!("error: capture_failed: exact scale: {e}"))?;
+            iw = ew;
+            ih = eh;
+        }
+    } else if let Some(m) = mp {
         if sw.max(sh) as i64 > m {
             let k = m as f64 / sw.max(sh) as f64;
             iw = py_round_half_even(sw as f64 * k) as i64;
@@ -1520,7 +1567,8 @@ pub fn finalize(
             if ih < 1 {
                 ih = 1;
             }
-            img = pillow_resample(&img, iw as i32, ih as i32, ResF::Bilinear);
+            img = scale_preferred(&img, iw as i32, ih as i32)
+                .map_err(|e| format!("error: capture_failed: gpu scale: {e}"))?;
         }
     }
     let scale = iw as f64 / sw as f64;
@@ -1536,15 +1584,17 @@ pub fn finalize(
 }
 
 pub const SCALE_KIND_CLAMP: &str = "clamp";
+pub const SCALE_KIND_EXACT: &str = "exact";
 
 pub fn scale_notice(
+    kind: &str,
     scale: f64,
     max_px: Option<i64>,
     native: (i64, i64),
     image: (i64, i64),
 ) -> Map<String, Value> {
     let mut m = Map::new();
-    m.insert("kind".to_string(), Value::from(SCALE_KIND_CLAMP));
+    m.insert("kind".to_string(), Value::from(kind));
     m.insert(
         "max_px".to_string(),
         match max_px {
@@ -1573,7 +1623,7 @@ mod tests {
 
     #[test]
     fn finalize_rejects_absurd_max_px() {
-        let err = finalize(tiny(), Some(1_000_000_000_000), "jpeg", Some(80), false)
+        let err = finalize(tiny(), Some(1_000_000_000_000), "jpeg", Some(80), false, None)
             .expect_err("absurd max_px must be rejected");
         assert!(
             err.contains("too_large"),
@@ -1631,15 +1681,15 @@ mod tests {
 
     #[test]
     fn finalize_rejects_nonpositive_max_px() {
-        assert!(finalize(tiny(), Some(0), "jpeg", Some(80), false).is_err());
-        assert!(finalize(tiny(), Some(-5), "jpeg", Some(80), false).is_err());
+        assert!(finalize(tiny(), Some(0), "jpeg", Some(80), false, None).is_err());
+        assert!(finalize(tiny(), Some(-5), "jpeg", Some(80), false, None).is_err());
     }
 
     #[test]
     fn finalize_none_max_px_preserves_a_large_native_frame() {
         let big = solid_rgb(2000, 10, 40, 80, 120);
         let (data, iw, ih, scale, f, _) =
-            finalize(big, None, "png", None, false).expect("pristine finalize");
+            finalize(big, None, "png", None, false, None).expect("pristine finalize");
         assert_eq!((iw, ih), (2000, 10));
         assert_eq!(scale, 1.0);
         assert_eq!(f, "png");
@@ -1649,11 +1699,97 @@ mod tests {
     #[test]
     fn finalize_accepts_sane_max_px() {
         let (data, iw, ih, _, f, q) =
-            finalize(tiny(), Some(1280), "jpeg", Some(80), false).expect("sane max_px");
+            finalize(tiny(), Some(1280), "jpeg", Some(80), false, None).expect("sane max_px");
         assert_eq!((iw, ih), (4, 4));
         assert_eq!(f, "jpeg");
         assert_eq!(q, 80);
         assert!(!data.is_empty());
+    }
+
+    #[test]
+    fn preferred_scale_falls_back_to_cpu_on_gpu_failure() {
+        fn failing_gpu(_: &Img, _: i32, _: i32) -> Result<Img, String> {
+            Err("error: gpu_unavailable: stub device failure".to_string())
+        }
+        // Exact branch target dimensions.
+        let out = scale_preferred_with(&tiny(), 8, 2, failing_gpu).expect("cpu fallback");
+        assert_eq!((out.w, out.h), (8, 2));
+        assert_eq!(out.px.len(), 8 * 2 * 3);
+        // Clamp branch target dimensions.
+        let out = scale_preferred_with(&tiny(), 7, 3, failing_gpu).expect("cpu fallback");
+        assert_eq!((out.w, out.h), (7, 3));
+        assert_eq!(out.px.len(), 7 * 3 * 3);
+        // Same-size behavior preserved through the fallback seams.
+        let out = scale_preferred_with(&tiny(), 4, 4, failing_gpu).expect("cpu fallback");
+        assert_eq!((out.w, out.h), (4, 4));
+        assert_eq!(out.px, tiny().px);
+    }
+
+    #[test]
+    fn preferred_scale_uses_gpu_result_when_available() {
+        fn ok_gpu(_: &Img, tw: i32, th: i32) -> Result<Img, String> {
+            Ok(Img {
+                w: tw,
+                h: th,
+                px: vec![9u8; (tw * th * 3) as usize],
+            })
+        }
+        let out = scale_preferred_with(&tiny(), 8, 2, ok_gpu).expect("gpu result");
+        assert_eq!((out.w, out.h), (8, 2));
+        assert!(out.px.iter().all(|&v| v == 9));
+    }
+
+    #[test]
+    fn preferred_scale_preserves_bad_region_errors() {
+        fn bad_region_gpu(_: &Img, _: i32, _: i32) -> Result<Img, String> {
+            Err("error: bad_region: stub".to_string())
+        }
+        let err = match scale_preferred_with(&tiny(), 8, 2, bad_region_gpu) {
+            Err(e) => e,
+            Ok(_) => panic!("bad_region must not fall back"),
+        };
+        assert!(err.contains("bad_region"), "got: {err}");
+        let err = match scale_preferred_with(&tiny(), 0, 2, bad_region_gpu) {
+            Err(e) => e,
+            Ok(_) => panic!("nonpositive target must fail before scaling"),
+        };
+        assert!(err.contains("bad_region"), "got: {err}");
+    }
+
+    #[test]
+    fn detector_rejects_uniform_white_and_gray_frames() {
+        // DEFECT B: a GL surface that PrintWindow cannot render yields a
+        // perfectly uniform white client; max_channel alone calls that
+        // "content". Uniform at any brightness must refuse typed.
+        for (name, img) in [
+            ("white", solid_rgb(64, 64, 255, 255, 255)),
+            ("gray", solid_rgb(64, 64, 128, 128, 128)),
+            ("red", solid_rgb(64, 64, 255, 0, 0)),
+        ] {
+            let v = detector_verdict(&img);
+            assert!(v.rejected, "uniform {name} must be rejected");
+            assert_eq!(v.reason.as_deref(), Some("uniform_frame"), "{name}");
+            assert_eq!(v.var, 0.0, "{name}");
+        }
+        let black = detector_verdict(&solid_rgb(64, 64, 0, 0, 0));
+        assert!(black.rejected);
+        assert_eq!(black.reason.as_deref(), Some("all-black"));
+    }
+
+    #[test]
+    fn detector_accepts_a_two_tone_frame() {
+        let mut img = solid_rgb(64, 64, 255, 255, 255);
+        for y in 32..64 {
+            for x in 0..64usize {
+                let i = (y * 64 + x) * 3;
+                img.px[i] = 200;
+                img.px[i + 1] = 0;
+                img.px[i + 2] = 0;
+            }
+        }
+        let v = detector_verdict(&img);
+        assert!(!v.rejected, "two-tone content must pass: {v:?}");
+        assert!(v.var > 0.0);
     }
 
     fn solid_rgb(w: i32, h: i32, r: u8, g: u8, b: u8) -> Img {

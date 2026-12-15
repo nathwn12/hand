@@ -1,5 +1,5 @@
 use serde_json::{Map, Value};
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -340,10 +340,12 @@ fn row_of(hwnd: i64) -> Option<Row> {
     }
     let h = hwnd as HWND;
     unsafe {
-        if IsWindow(h) == 0 {
+        // IsWindow reads false for foreign-desktop windows once the
+        // desktop handle closes; pid_of (kernel lookup) stays truthful.
+        let pid = crate::pid_of(h);
+        if pid == 0 {
             return None;
         }
-        let pid = crate::pid_of(h);
         let row = Row {
             hwnd,
             pid,
@@ -371,6 +373,170 @@ pub fn rows() -> Vec<Row> {
         }
         if let Some(r) = row_of(h as i64) {
             out.push(r);
+        }
+    }
+    out
+}
+
+unsafe extern "system" fn enum_desktop_windows_cb(hwnd: HWND, lp: LPARAM) -> i32 {
+    let v = &mut *(lp as *mut Vec<i64>);
+    v.push(hwnd as i64);
+    1
+}
+
+unsafe extern "system" fn enum_desktops_cb(name: *const u16, lp: LPARAM) -> i32 {
+    let v = &mut *(lp as *mut Vec<String>);
+    let mut units = Vec::new();
+    let mut p = name;
+    while !p.is_null() && *p != 0 {
+        units.push(*p);
+        p = p.add(1);
+    }
+    v.push(String::from_utf16_lossy(&units));
+    1
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Desktop handles retained for the process lifetime. user32 reads on a
+/// foreign-desktop window (GetWindowThreadProcessId, GetWindowTextW,
+/// GetWindowRect, PrintWindow) only succeed while an HDESK handle to
+/// that desktop is open in this process; closing it after enumeration
+/// makes every later read on those windows fail. The set is bounded by
+/// the number of desktops on the station (a handful), so retaining is
+/// cheaper than re-opening per call and keeps later ops truthful.
+static RETAINED_DESKTOPS: std::sync::Mutex<Option<std::collections::HashMap<String, isize>>> =
+    std::sync::Mutex::new(None);
+
+fn retained_desktop(name: &str) -> Option<windows_sys::Win32::System::StationsAndDesktops::HDESK> {
+    use windows_sys::Win32::System::StationsAndDesktops::{OpenDesktopW, DESKTOP_READOBJECTS};
+    let mut guard = RETAINED_DESKTOPS.lock().ok()?;
+    let map = guard.get_or_insert_with(std::collections::HashMap::new);
+    if let Some(&h) = map.get(name) {
+        return Some(h as windows_sys::Win32::System::StationsAndDesktops::HDESK);
+    }
+    let nw = wide(name);
+    let hd = unsafe { OpenDesktopW(nw.as_ptr(), 0, 0, DESKTOP_READOBJECTS) };
+    if hd.is_null() {
+        return None;
+    }
+    map.insert(name.to_string(), hd as isize);
+    Some(hd)
+}
+
+/// Close and forget a retained desktop handle. Retention is deliberate for
+/// live desktops (later cross-desktop reads need it), but teardown proofs
+/// must be able to release it: a destroyed desktop held only by our cache
+/// would otherwise stay alive and fail every open-after-close probe.
+pub(crate) fn release_retained_desktop(name: &str) {
+    use windows_sys::Win32::System::StationsAndDesktops::CloseDesktop;
+    let removed = {
+        let Ok(mut guard) = RETAINED_DESKTOPS.lock() else {
+            return;
+        };
+        match guard.as_mut() {
+            Some(map) => map.remove(name),
+            None => None,
+        }
+    };
+    if let Some(h) = removed {
+        unsafe {
+            CloseDesktop(h as windows_sys::Win32::System::StationsAndDesktops::HDESK);
+        }
+    }
+}
+
+/// Visible top-level rows that live on OTHER desktops of this process's
+/// window station (hidden/private desktops included), excluding every hwnd
+/// already in `owner_hwnds`.
+///
+/// Enumeration only: `EnumDesktopWindows` takes the desktop handle, so the
+/// calling thread never switches desktops (no `SetThreadDesktop`, hence no
+/// ERROR_BUSY risk and no desktop state to restore). Cross-desktop reads
+/// (`GetWindowTextW`, `GetWindowRect`, PrintWindow, UIA) work from the owner
+/// thread for GDI windows; this was proven live against a Notepad launched
+/// on a hidden desktop (capture + element walk from the owner desktop).
+/// Desktops that refuse `OpenDesktopW` (Winlogon) are skipped silently.
+pub fn rows_foreign(owner_hwnds: &std::collections::HashSet<i64>) -> Vec<Row> {
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        EnumDesktopWindows, EnumDesktopsW, GetProcessWindowStation,
+    };
+    let mut out = Vec::new();
+    let dbg = std::env::var_os("HAND_DEBUG_FOREIGN").is_some();
+    let log = |m: String| {
+        if dbg {
+            eprintln!("[rows_foreign] {m}");
+        }
+    };
+    unsafe {
+        let station = GetProcessWindowStation();
+        if station.is_null() {
+            log("station null".to_string());
+            return out;
+        }
+        let mut names: Vec<String> = Vec::new();
+        if EnumDesktopsW(
+            station,
+            Some(enum_desktops_cb),
+            &mut names as *mut Vec<String> as LPARAM,
+        ) == 0
+        {
+            log(format!(
+                "EnumDesktopsW failed err={}",
+                std::io::Error::last_os_error()
+            ));
+            return out;
+        }
+        log(format!("desktops={names:?}"));
+        let own = crate::thread_desktop_name();
+        log(format!("own={own:?}"));
+        for name in names {
+            if own
+                .as_deref()
+                .is_some_and(|o| o.eq_ignore_ascii_case(&name))
+            {
+                continue;
+            }
+            let hd = match retained_desktop(&name) {
+                Some(hd) => hd,
+                None => {
+                    log(format!(
+                        "open {name:?} failed err={}",
+                        std::io::Error::last_os_error()
+                    ));
+                    continue;
+                }
+            };
+            let mut hwnds: Vec<i64> = Vec::new();
+            EnumDesktopWindows(
+                hd,
+                Some(enum_desktop_windows_cb),
+                &mut hwnds as *mut Vec<i64> as LPARAM,
+            );
+            log(format!("desktop {name:?} hwnds={}", hwnds.len()));
+            for h in hwnds {
+                if owner_hwnds.contains(&h) {
+                    continue;
+                }
+                // IsWindowVisible reads false for foreign-desktop windows
+                // once our handle to that desktop is closed (and can read
+                // false cross-process generally), so test the WS_VISIBLE
+                // style bit directly while the handle is still open.
+                let style = GetWindowLongPtrW(h as HWND, GWL_STYLE);
+                if style & WS_VISIBLE as isize == 0 {
+                    log(format!("skip invisible hwnd={h}"));
+                    continue;
+                }
+                if let Some(r) = row_of(h) {
+                    out.push(r);
+                } else {
+                    log(format!("row_of none hwnd={h}"));
+                }
+            }
+            // Handle retained in RETAINED_DESKTOPS on purpose: later
+            // user32 reads on these windows need it open (see above).
         }
     }
     out
@@ -407,7 +573,10 @@ pub struct TargetLock {
 impl TargetLock {
     pub fn revalidate(&self) -> Result<(), TargetError> {
         let h = self.hwnd as HWND;
-        if self.hwnd == 0 || unsafe { IsWindow(h) } == 0 {
+        // pid_of is desktop-agnostic; IsWindow is not (foreign-desktop
+        // windows read false). Recycle safety comes from the pid /
+        // creation-time / exe / class rechecks below.
+        if self.hwnd == 0 || crate::pid_of(h) == 0 {
             return Err(TargetError::new(
                 GONE,
                 format!("target hwnd {} no longer exists", self.hwnd),
@@ -472,7 +641,7 @@ impl TargetLock {
         }
         if let Some(host) = &self.host {
             let hh = host.hwnd as HWND;
-            if host.hwnd == 0 || unsafe { IsWindow(hh) } == 0 {
+            if host.hwnd == 0 || crate::pid_of(hh) == 0 {
                 return Err(TargetError::new(
                     GONE,
                     format!("hosted frame hwnd {} no longer exists", host.hwnd),
@@ -566,12 +735,18 @@ pub fn lock(spec: &TargetSpec) -> Result<TargetLock, TargetError> {
     }
     let row = match spec.hwnd {
         Some(h) => {
-            let mut r = row_of(h).ok_or_else(|| {
-                TargetError::new(
-                    GONE,
-                    format!("no window with hwnd {h} (closed or recycled)"),
-                )
-            })?;
+            let mut r = match row_of(h) {
+                Some(r) => r,
+                None => rows_foreign(&std::collections::HashSet::new())
+                    .into_iter()
+                    .find(|r| r.hwnd == h)
+                    .ok_or_else(|| {
+                        TargetError::new(
+                            GONE,
+                            format!("no window with hwnd {h} (closed or recycled)"),
+                        )
+                    })?,
+            };
             if r.app_id.is_none() {
                 r.app_id = app_id_of(r.hwnd);
             }
@@ -587,7 +762,26 @@ pub fn lock(spec: &TargetSpec) -> Result<TargetLock, TargetError> {
             r
         }
         None => {
-            let mut r = resolve_from(spec, rows())?;
+            let owner_rows = rows();
+            let owner_hwnds: std::collections::HashSet<i64> =
+                owner_rows.iter().map(|r| r.hwnd).collect();
+            let mut r = match resolve_from(spec, owner_rows) {
+                Ok(r) => r,
+                Err(owner_err) if owner_err.code == GONE => {
+                    // Foreign-desktop fallback (DEFECT A): windows on hidden
+                    // or private desktops are invisible to EnumWindows on
+                    // this thread's desktop. Owner hits and owner ambiguity
+                    // stay byte-identical; only a clean owner miss consults
+                    // other desktops, and a foreign miss returns the
+                    // original owner GONE error unchanged.
+                    match resolve_from(spec, rows_foreign(&owner_hwnds)) {
+                        Ok(r) => r,
+                        Err(e) if e.code == AMBIGUOUS => return Err(e),
+                        Err(_) => return Err(owner_err),
+                    }
+                }
+                Err(e) => return Err(e),
+            };
             if r.app_id.is_none() {
                 r.app_id = app_id_of(r.hwnd);
             }
@@ -910,6 +1104,46 @@ mod tests {
             .expect_err("forged host must be refused");
         assert_eq!(e.code, GONE, "{}", e.text());
         assert!(e.text().contains("hosted frame"), "{}", e.text());
+    }
+
+    #[test]
+    fn foreign_desktop_window_is_found_from_the_owner_thread() {
+        let _g = crate::fixture::desktop();
+        let desk = crate::private_desk::PrivateDesk::start().expect("private desk starts");
+        let fx = desk
+            .fixture(crate::private_desk::WindowKind::Paint)
+            .expect("paint fixture on the private desktop");
+        let owner_rows = rows();
+        assert!(
+            !owner_rows.iter().any(|r| r.hwnd == fx.hwnd),
+            "owner enumeration must not see the private-desktop window"
+        );
+        let owner_set: std::collections::HashSet<i64> = owner_rows.iter().map(|r| r.hwnd).collect();
+        let foreign = rows_foreign(&owner_set);
+        assert!(
+            foreign.iter().any(|r| r.hwnd == fx.hwnd),
+            "foreign enumeration must find the private-desktop window"
+        );
+        let by_title = lock(&TargetSpec {
+            title_contains: Some(fx.title.clone()),
+            ..TargetSpec::default()
+        })
+        .expect("title lock resolves the foreign window");
+        assert_eq!(by_title.hwnd, fx.hwnd);
+        by_title.revalidate().expect("foreign lock revalidates");
+        let by_hwnd = lock(&TargetSpec {
+            hwnd: Some(fx.hwnd),
+            ..TargetSpec::default()
+        })
+        .expect("hwnd lock resolves the foreign window");
+        assert_eq!(by_hwnd.hwnd, fx.hwnd);
+        // app_id_of above RPCs into the desk thread (property store); give
+        // its queue a settle beat so the teardown desktop restore is not
+        // raced (SetThreadDesktop ERROR_BUSY) under parallel test load.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let proof = desk.close();
+        assert!(proof.proven, "teardown proven: {proof:?}");
+        println!("FOREIGN_DESKTOP_OK hwnd={} title={}", fx.hwnd, fx.title);
     }
 
     #[test]

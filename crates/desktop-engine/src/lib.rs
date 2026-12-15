@@ -1448,6 +1448,7 @@ pub mod claims;
 pub mod deadline;
 pub mod diff;
 pub mod dxgi;
+pub mod gpu;
 pub mod fileop;
 #[cfg(test)]
 pub mod fixture;

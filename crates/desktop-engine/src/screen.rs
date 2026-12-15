@@ -1,4 +1,4 @@
-use crate::cap::{bitblt_grab, finalize, scale_notice, Img, SCALE_KIND_CLAMP};
+use crate::cap::{bitblt_grab, finalize, scale_notice, Img, SCALE_KIND_CLAMP, SCALE_KIND_EXACT};
 use crate::dxgi::{dxgi_grab, dxgi_outputs, pick_output};
 use crate::shot::{capture_window_with_frame_opts, elements_block, CaptureFrame, REUSE_WINDOW_MS};
 use crate::{
@@ -21,6 +21,7 @@ pub struct ShotArgs {
     pub region: Option<Vec<Value>>,
     pub window: Option<String>,
     pub max_px: Option<i64>,
+    pub exact: Option<(i64, i64)>,
     pub fmt: String,
     pub quality: Option<i64>,
     pub grid: bool,
@@ -749,7 +750,7 @@ pub fn screenshot_window_with_frame_overwrite(
     };
     apply_privacy_masks(&mut img, (cx0, cy0), &resolved_masks);
     let (src_w, src_h) = (cx1 - cx0, cy1 - cy0);
-    let (data, iw, ih, scale, f, q) = match finalize(img, a.max_px, &a.fmt, a.quality, a.grid) {
+    let (data, iw, ih, scale, f, q) = match finalize(img, a.max_px, &a.fmt, a.quality, a.grid, a.exact) {
         Ok(v) => v,
         Err(e) => return shot_err_restore(&witness, vec![e]),
     };
@@ -865,7 +866,7 @@ pub fn screenshot_window_with_frame_overwrite(
         "dpi".to_string(),
         Value::from(crate::target::dpi_of(cap.hwnd)),
     );
-    capt.insert("scale_kind".to_string(), Value::from(SCALE_KIND_CLAMP));
+    capt.insert("scale_kind".to_string(), Value::from(if a.exact.is_some() { SCALE_KIND_EXACT } else { SCALE_KIND_CLAMP }));
     capt.insert(
         "max_px".to_string(),
         match a.max_px {
@@ -876,7 +877,7 @@ pub fn screenshot_window_with_frame_overwrite(
     capt.insert("scaled".to_string(), Value::from(scaled));
     capt.insert(
         "scale_notice".to_string(),
-        Value::from(scale_notice(scale, a.max_px, (src_w, src_h), (iw, ih))),
+        Value::from(scale_notice(if a.exact.is_some() { SCALE_KIND_EXACT } else { SCALE_KIND_CLAMP }, scale, a.max_px, (src_w, src_h), (iw, ih))),
     );
     capt.insert(
         "z_index".to_string(),
@@ -1325,7 +1326,7 @@ pub fn screenshot_desktop_overwrite(a: &ShotArgs, overwrite: bool) -> String {
     let (sw, sh) = (img.w, img.h);
     let blank_check = crate::cap::blank_check_json(crate::cap::max_channel_of(&img));
     apply_privacy_masks(&mut img, (cx0, cy0), &resolved_masks);
-    let (data, iw, ih, scale, f, q) = match finalize(img, a.max_px, &a.fmt, a.quality, a.grid) {
+    let (data, iw, ih, scale, f, q) = match finalize(img, a.max_px, &a.fmt, a.quality, a.grid, a.exact) {
         Ok(v) => v,
         Err(e) => return shot_err_restore(&witness, vec![e]),
     };
@@ -1337,7 +1338,7 @@ pub fn screenshot_desktop_overwrite(a: &ShotArgs, overwrite: bool) -> String {
             Err(e) => return shot_err_restore(&witness, vec![e]),
         },
     };
-    if (scale - ih as f64 / sh as f64).abs() * (sw.max(sh) as f64) > 1.0 {
+    if a.exact.is_none() && (scale - ih as f64 / sh as f64).abs() * (sw.max(sh) as f64) > 1.0 {
         return shot_err_restore(
             &witness,
             vec!["error: capture_failed: non-uniform scale after resize".to_string()],
@@ -1390,7 +1391,7 @@ pub fn screenshot_desktop_overwrite(a: &ShotArgs, overwrite: bool) -> String {
     capt.insert("reused".to_string(), Value::from(false));
     capt.insert("probe_ms".to_string(), Value::from(0.0));
     capt.insert("reuse_window_ms".to_string(), Value::from(REUSE_WINDOW_MS));
-    capt.insert("scale_kind".to_string(), Value::from(SCALE_KIND_CLAMP));
+    capt.insert("scale_kind".to_string(), Value::from(if a.exact.is_some() { SCALE_KIND_EXACT } else { SCALE_KIND_CLAMP }));
     capt.insert(
         "max_px".to_string(),
         match a.max_px {
@@ -1402,6 +1403,7 @@ pub fn screenshot_desktop_overwrite(a: &ShotArgs, overwrite: bool) -> String {
     capt.insert(
         "scale_notice".to_string(),
         Value::from(scale_notice(
+            if a.exact.is_some() { SCALE_KIND_EXACT } else { SCALE_KIND_CLAMP },
             scale,
             a.max_px,
             (sw as i64, sh as i64),
@@ -1513,6 +1515,7 @@ mod tests {
                 region: None,
                 window: None,
                 max_px: None,
+                exact: None,
                 fmt: "png".to_string(),
                 quality: None,
                 grid: false,
@@ -1538,6 +1541,7 @@ mod tests {
                 region: None,
                 window: None,
                 max_px: None,
+                exact: None,
                 fmt: "png".to_string(),
                 quality: None,
                 grid: false,
@@ -1568,6 +1572,7 @@ mod tests {
             region: None,
             window: None,
             max_px: None,
+            exact: None,
             fmt: "png".to_string(),
             quality: None,
             grid: false,
@@ -1608,6 +1613,7 @@ mod tests {
             region: Some(bad),
             window: None,
             max_px: None,
+            exact: None,
             fmt: "png".to_string(),
             quality: None,
             grid: false,
@@ -1707,6 +1713,7 @@ mod tests {
             region: None,
             window: Some(format!("hwnd:{hwnd}")),
             max_px: Some(320),
+            exact: None,
             fmt: "png".to_string(),
             quality: Some(80),
             grid: false,
@@ -1739,6 +1746,7 @@ mod tests {
             region: None,
             window: None,
             max_px: Some(320),
+            exact: None,
             fmt: "png".to_string(),
             quality: Some(80),
             grid: false,
@@ -1914,6 +1922,7 @@ mod tests {
             region: None,
             window: None,
             max_px,
+            exact: None,
             fmt: "png".to_string(),
             quality: Some(80),
             grid: false,
@@ -2024,6 +2033,7 @@ mod tests {
             ]),
             window: None,
             max_px: Some(64),
+            exact: None,
             fmt: "png".to_string(),
             quality: Some(80),
             grid: false,
@@ -2074,6 +2084,7 @@ mod tests {
             ]),
             window: None,
             max_px: Some(64),
+            exact: None,
             fmt: "png".to_string(),
             quality: Some(80),
             grid: false,
@@ -2186,6 +2197,7 @@ mod tests {
             region: None,
             window: None,
             max_px: None,
+            exact: None,
             fmt: "png".to_string(),
             quality: None,
             grid: false,

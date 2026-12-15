@@ -64,6 +64,7 @@ fn resolve_operand(side: &str, v: &Value) -> Result<(Img, Value), String> {
             region: None,
             window: Some(s.clone()),
             max_px: None,
+            exact: None,
             fmt: "png".to_string(),
             quality: None,
             grid: false,
@@ -128,6 +129,7 @@ fn resolve_operand(side: &str, v: &Value) -> Result<(Img, Value), String> {
                 region,
                 window,
                 max_px: None,
+            exact: None,
                 fmt: "png".to_string(),
                 quality: None,
                 grid: false,
@@ -441,7 +443,7 @@ pub fn dispatch_diff_overwrite(a: &DiffArgs, overwrite: bool) -> String {
                     px
                 },
             };
-            let (data, iw, ih, scale, f, q) = match finalize(flat, a.max_px, "png", None, false) {
+            let (data, iw, ih, scale, f, q) = match finalize(flat, a.max_px, "png", None, false, None) {
                 Ok(v) => v,
                 Err(e) => return err_payload(vec![("error", Value::from(e))]),
             };
@@ -465,7 +467,7 @@ pub fn dispatch_diff_overwrite(a: &DiffArgs, overwrite: bool) -> String {
         Ok(im) => im,
         Err(e) => return err_payload(vec![("error", Value::from(e))]),
     };
-    let (data, iw, ih, scale, f, q) = match finalize(viz, a.max_px, "png", None, false) {
+    let (data, iw, ih, scale, f, q) = match finalize(viz, a.max_px, "png", None, false, None) {
         Ok(v) => v,
         Err(e) => return err_payload(vec![("error", Value::from(e))]),
     };

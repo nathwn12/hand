@@ -1014,6 +1014,8 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
             "region",
             "window",
             "max_px",
+            "width",
+            "height",
             "fmt",
             "quality",
             "grid",
@@ -1081,6 +1083,33 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
             }
         },
     };
+    // Exact output size (GPU-scaled by finalize); width+height together.
+    let width = opt_int(args, &mut errs, "width");
+    let height = opt_int(args, &mut errs, "height");
+    let exact: Option<(i64, i64)> = match (width.flatten(), height.flatten()) {
+        (Some(w), Some(h)) => Some((w, h)),
+        (None, None) => None,
+        (Some(_), None) => {
+            errs.push(crate::VErr {
+                loc: "height".to_string(),
+                msg: "width requires height for an exact-size capture".to_string(),
+                typ: "missing_argument".to_string(),
+                iv: crate::render_iv(&Value::Null),
+                it: "int".to_string(),
+            });
+            None
+        }
+        (None, Some(_)) => {
+            errs.push(crate::VErr {
+                loc: "width".to_string(),
+                msg: "height requires width for an exact-size capture".to_string(),
+                typ: "missing_argument".to_string(),
+                iv: crate::render_iv(&Value::Null),
+                it: "int".to_string(),
+            });
+            None
+        }
+    };
     let out = opt_str(args, &mut errs, "out");
     let fmt = req_str(args, &mut errs, "fmt", "png");
     let quality_supplied = !matches!(args.get("quality"), None | Some(Value::Null));
@@ -1123,6 +1152,7 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
             region: region.unwrap(),
             window: window.unwrap(),
             max_px: max_px_eff,
+            exact,
             fmt: fmt.unwrap(),
             quality: if quality_supplied {
                 Some(quality.unwrap())

@@ -520,9 +520,14 @@ pub(crate) fn dispatch_record(args: &Map<String, Value>) -> String {
             Ok(c) => c,
             Err(e) => return Capture::Unavailable(e),
         };
-        let (jpeg, iw, ih, _, fmt, _) =
-            match crate::cap::finalize(cap.img, Some(cfg.max_px), "jpeg", Some(cfg.quality), false)
-            {
+        let (jpeg, iw, ih, _, fmt, _) = match crate::cap::finalize(
+            cap.img,
+            Some(cfg.max_px),
+            "jpeg",
+            Some(cfg.quality),
+            false,
+            None,
+        ) {
                 Ok(v) => v,
                 Err(e) => return Capture::Unavailable(e),
             };

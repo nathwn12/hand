@@ -314,6 +314,18 @@ unsafe fn capture_window_inner(
             return Err("error: capture_unavailable: the window is excluded from capture (WDA_EXCLUDEFROMCAPTURE)".to_string());
         }
     }
+    // GPU-first: DWM-composed GraphicsCapture yields true pixels for
+    // swapchain-rendered windows (which PrintWindow reads blank).
+    // Exact frame-size match required; otherwise the PrintWindow lane
+    // below runs and reports its own backend honestly.
+    let gpu_img = crate::gpu::capture_window_graphics(h, 1500)
+        .ok()
+        .filter(|im| im.w == ww && im.h == wh);
+    let mut backend_label = if gpu_img.is_some() {
+        "graphics_capture".to_string()
+    } else {
+        "printwindow".to_string()
+    };
     {
         let visible = unsafe { IsWindowVisible(hwnd) != 0 };
         let hit = REUSE
@@ -401,18 +413,20 @@ unsafe fn capture_window_inner(
             }
         }
     }
-    let mut img: Option<Img> = None;
+    let mut img: Option<Img> = gpu_img;
     let mut print_flags: Option<u32> = None;
     let mut last_err = String::from("PrintWindow refused");
-    for flags in crate::cap::PW_ATTEMPT_ORDER {
-        match printwindow_grab(hwnd, ww, wh, flags) {
-            Ok(im) => {
-                img = Some(im);
-                print_flags = Some(flags);
-                break;
-            }
-            Err(e) => {
-                last_err = e;
+    if img.is_none() {
+        for flags in crate::cap::PW_ATTEMPT_ORDER {
+            match printwindow_grab(hwnd, ww, wh, flags) {
+                Ok(im) => {
+                    img = Some(im);
+                    print_flags = Some(flags);
+                    break;
+                }
+                Err(e) => {
+                    last_err = e;
+                }
             }
         }
     }
@@ -464,7 +478,7 @@ unsafe fn capture_window_inner(
             if same {
                 if memo_ok {
                     reused = true;
-                } else {
+                } else if backend_label == "printwindow" {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                     let pf = print_flags.unwrap();
                     match printwindow_grab(hwnd, ww, wh, pf) {
@@ -520,6 +534,7 @@ unsafe fn capture_window_inner(
                                 rect = reported_rect(post, last);
                                 source = if last_fb { "gwr_fallback" } else { "dwm" }.to_string();
                             }
+                            backend_label = "printwindow".to_string();
                             recaptured = Some((rect, source));
                         }
                     }
@@ -592,7 +607,7 @@ unsafe fn capture_window_inner(
                     detector: detector_json(&verdict),
                     blank_check: blank_check_json(verdict.max_channel),
                     verdict_rejected: verdict.rejected,
-                    backend: "printwindow".to_string(),
+                    backend: backend_label.clone(),
                     print_flags: print_flags.map(|f| f as i64),
                     rect_source: rect_source.clone(),
                     rect_delta,
@@ -611,7 +626,7 @@ unsafe fn capture_window_inner(
             frame_rect,
             client_rect,
             img,
-            backend: "printwindow".to_string(),
+            backend: backend_label.clone(),
             ms,
             print_flags: print_flags.map(|f| f as i64),
             rect_source,

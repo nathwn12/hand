@@ -1609,6 +1609,7 @@ fn verify_capture_once(hwnd: i64) -> Result<crate::cap::Img, String> {
         region: None,
         window: None,
         max_px: None,
+        exact: None,
         fmt: "png".to_string(),
         quality: None,
         grid: false,
@@ -3020,6 +3021,18 @@ fn positional_collision_refusal(
     None
 }
 
+fn is_bare_element_key(s: &str) -> bool {
+    match s.split_once('#') {
+        Some((fp, ord)) => {
+            fp.len() == 16
+                && fp.bytes().all(|b| b.is_ascii_hexdigit())
+                && !ord.is_empty()
+                && ord.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
 fn match_element(
     entries: &[Map<String, Value>],
     spec: Option<&Value>,
@@ -3051,7 +3064,16 @@ fn match_element(
                 body[..p].trim().to_lowercase(),
                 body[p + 1..].trim().to_string(),
             ),
-            None => ("name".to_string(), body.trim().to_string()),
+            None => {
+                let b = body.trim();
+                // Observe returns bare durable keys ("<fp>#<ordinal>");
+                // accept that exact form without the "key:" prefix.
+                if is_bare_element_key(b) {
+                    ("key".to_string(), b.to_string())
+                } else {
+                    ("name".to_string(), b.to_string())
+                }
+            }
         }
     };
     let mut hits: Vec<Map<String, Value>> = if kind == "role" {
@@ -9991,6 +10013,13 @@ mod tests {
             assert!(err.is_none(), "{key} must resolve: {err:?}");
             assert_eq!(
                 hit.expect("key hit").get("path").and_then(Value::as_str),
+                Some(entries[i]["path"].as_str().unwrap())
+            );
+            // The bare durable key observe returns must resolve too.
+            let (bare, berr, _) = match_element(&entries, Some(&Value::from(key.clone())), None);
+            assert!(berr.is_none(), "bare {key} must resolve: {berr:?}");
+            assert_eq!(
+                bare.expect("bare key hit").get("path").and_then(Value::as_str),
                 Some(entries[i]["path"].as_str().unwrap())
             );
         }
