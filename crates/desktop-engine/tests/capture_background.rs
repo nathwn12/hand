@@ -852,3 +852,150 @@ fn elements_walk_leaves_thread_able_to_switch_desktop_immediately() {
     assert_eq!(shot["noSteal"]["stolen"], json!(false), "{shot}");
     let _ = std::fs::remove_file(&shot_path);
 }
+
+// ---- lane hand-2: foreign-desktop resolution from the owner thread ----
+
+#[test]
+fn foreign_desktop_window_captures_by_title_and_pid_from_owner() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let cursor_before = cursor();
+    let tick_before = input_tick();
+    let mark = delivery_mark();
+    let desk = private_desk::PrivateDesk::start().expect("private desk");
+    let fixture = desk.fixture(WindowKind::Paint).expect("paint fixture");
+    // No desk.enter(): every call below runs on the owner desktop thread.
+    let membership = desk.membership(fixture.hwnd);
+    assert!(
+        membership.absent_from_owner_enum_windows
+            && membership.present_in_private_enum_desktop_windows,
+        "fixture lives only on the private desktop: {membership:?}"
+    );
+
+    // Title carries the in-process legs: this process also owns transient
+    // UAC-indicator top-levels, so a bare pid/exe spec is honestly
+    // ambiguous here. The pid field still participates via the combined
+    // spec, and the hidden-process test below proves a bare foreign pid.
+    let targets = [
+        json!({"titleContains": fixture.title}),
+        json!({"titleContains": fixture.title, "pid": std::process::id()}),
+    ];
+    for target in &targets {
+        let path = out_path();
+        let out = structured(&call(
+            "screenshot",
+            json!({"target": target, "fmt": "png", "max_px": null, "out": path.to_string_lossy()}),
+        ));
+        assert_eq!(
+            out["capture"]["backend"],
+            json!("printwindow"),
+            "{target}: {out}"
+        );
+        assert_eq!(out["capture"]["frame"], json!("window"), "{target}: {out}");
+        assert_eq!(out["foregroundUnchanged"], json!(true), "{target}: {out}");
+        assert_eq!(out["cursorUnchanged"], json!(true), "{target}: {out}");
+        assert_eq!(out["noSteal"]["stolen"], json!(false), "{target}: {out}");
+        let img = desktop_engine::cap::decode_png(&std::fs::read(&path).expect("out file"))
+            .expect("decode png");
+        let verdict = desktop_engine::cap::detector_verdict(&img);
+        assert!(
+            !verdict.rejected,
+            "{target}: real pixels, not blank: {verdict:?}"
+        );
+        assert!(verdict.var > 0.0, "{target}: fixture bands are content");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    let elements = structured(&call(
+        "elements",
+        json!({"target": {"titleContains": fixture.title}}),
+    ));
+    assert_reply_unchanged(&elements, false, "foreign elements");
+    assert!(
+        !elements["elements"]
+            .as_array()
+            .map(|a| a.is_empty())
+            .unwrap_or(true),
+        "foreign window yields elements from the owner thread: {elements}"
+    );
+
+    assert_ne!(
+        foreground(),
+        fixture.hwnd,
+        "harness never made its window foreground"
+    );
+    assert_no_unattributed_pointer_move(cursor_before, tick_before, mark);
+    // Settle beat for the property-store RPC aftermath on the desk thread
+    // (see the target.rs unit twin) so teardown restore is not raced.
+    std::thread::sleep(Duration::from_millis(250));
+    let proof = desk.close();
+    assert!(proof.proven, "teardown proven: {proof:?}");
+}
+
+#[test]
+fn hidden_process_window_resolves_and_captures_from_owner() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let cursor_before = cursor();
+    let tick_before = input_tick();
+    let mark = delivery_mark();
+
+    let hidden = desktop_engine::hidden::spawn("notepad.exe", &[]);
+    let ready = &hidden.ready;
+    assert!(
+        ready.created && ready.on_desktop,
+        "hidden notepad ready: error={:?}",
+        ready.error
+    );
+    let hwnd = ready.hwnd.expect("hidden notepad hwnd");
+    let window_pid = ready.hwnd_pid;
+    assert_ne!(window_pid, 0, "hidden notepad window pid");
+    let target = json!({"titleContains": ready.hwnd_title, "pid": window_pid});
+
+    let spec = desktop_engine::target::TargetSpec::parse(&target).expect("spec parses");
+    let locked =
+        desktop_engine::target::lock(&spec).expect("foreign-process window locks from owner");
+    assert_eq!(
+        locked.hwnd, hwnd,
+        "the lock names the hidden-desktop window"
+    );
+
+    let path = out_path();
+    let out = structured(&call(
+        "screenshot",
+        json!({"target": target, "fmt": "png", "max_px": null, "out": path.to_string_lossy()}),
+    ));
+    assert_eq!(out["capture"]["backend"], json!("printwindow"), "{out}");
+    assert_eq!(out["foregroundUnchanged"], json!(true), "{out}");
+    assert_eq!(out["cursorUnchanged"], json!(true), "{out}");
+    assert_eq!(out["noSteal"]["stolen"], json!(false), "{out}");
+    let img = desktop_engine::cap::decode_png(&std::fs::read(&path).expect("out file"))
+        .expect("decode png");
+    let verdict = desktop_engine::cap::detector_verdict(&img);
+    assert!(
+        !verdict.rejected && verdict.var > 0.0,
+        "real Notepad pixels from the owner thread: {verdict:?}"
+    );
+    let _ = std::fs::remove_file(&path);
+
+    let elements = structured(&call("elements", json!({"target": target})));
+    assert_reply_unchanged(&elements, false, "hidden-process elements");
+    assert!(
+        !elements["elements"]
+            .as_array()
+            .map(|a| a.is_empty())
+            .unwrap_or(true),
+        "hidden-process window yields elements from the owner thread: {elements}"
+    );
+
+    let done = hidden.teardown();
+    assert!(
+        done.teardown_proven,
+        "hidden teardown proven: close={} exited={} empty={} err={:?}",
+        done.close_posted, done.process_exited, done.desktop_empty, done.error
+    );
+    assert_ne!(
+        foreground(),
+        hwnd,
+        "harness never made its window foreground"
+    );
+    assert_no_unattributed_pointer_move(cursor_before, tick_before, mark);
+}

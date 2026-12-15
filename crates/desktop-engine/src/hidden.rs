@@ -522,7 +522,47 @@ fn owner(
             start.startup(),
             &mut pi,
         ) != 0;
-        if !created {
+        // ERROR_ACCESS_DENIED (5): packaged/stub programs (e.g. the Win11
+        // Notepad stub) can refuse creation inside a job list. Retry once
+        // jobless; containment then rests on the explicit teardown below
+        // (close + terminate by pid) and hard_kill_cover reports false.
+        let mut jobless = false;
+        if !created && GetLastError() == 5 {
+            use windows_sys::Win32::System::Threading::STARTUPINFOW;
+            let mut si: STARTUPINFOW = std::mem::zeroed();
+            si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+            si.lpDesktop = name_w.as_ptr() as PWSTR;
+            let mut cmd2 = build_command_line(&program, &args);
+            pi = std::mem::zeroed();
+            jobless = CreateProcessW(
+                std::ptr::null(),
+                cmd2.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+                &si,
+                &mut pi,
+            ) != 0;
+            if !jobless {
+                let e = GetLastError();
+                drop(start);
+                close_desktop(hdesk, original, set_ok);
+                let _ = tx_ready.send(setup_error(
+                    name,
+                    false,
+                    set_ok,
+                    format!(
+                        "CreateProcessW failed for \"{program}\" (GetLastError={e}; \
+                         jobless retry after access-denied also failed)"
+                    ),
+                ));
+                return;
+            }
+        }
+        if !created && !jobless {
             let e = GetLastError();
             close_desktop(hdesk, original, set_ok);
             let _ = tx_ready.send(setup_error(
@@ -535,42 +575,51 @@ fn owner(
         }
         drop(start);
 
-        match job::contains(cover.raw(), pi.hProcess) {
-            Ok(true) => {}
-            verified => {
-                let why = match verified {
-                    Ok(_) => "the launched process is not in the kill-on-close job".to_string(),
-                    Err(e) => e,
-                };
+        if jobless {
+            // No cover to hand over: dropping the sender makes the parent
+            // record hard_kill_cover=false instead of waiting out a timeout.
+            drop(tx_cover);
+            drop(cover);
+        } else {
+            match job::contains(cover.raw(), pi.hProcess) {
+                Ok(true) => {}
+                verified => {
+                    let why = match verified {
+                        Ok(_) => {
+                            "the launched process is not in the kill-on-close job".to_string()
+                        }
+                        Err(e) => e,
+                    };
+                    kill_target(&pi, hdesk, original, set_ok);
+                    let _ = tx_ready.send(setup_error(
+                        name,
+                        false,
+                        set_ok,
+                        format!(
+                            "job membership could not be verified ({why}); the launched process was \
+                             terminated"
+                        ),
+                    ));
+                    return;
+                }
+            }
+
+            let handed_over = match tx_cover.send(cover) {
+                Ok(()) => rx_ack.recv_timeout(Duration::from_secs(5)).is_ok(),
+                Err(_) => false,
+            };
+            if !handed_over {
                 kill_target(&pi, hdesk, original, set_ok);
                 let _ = tx_ready.send(setup_error(
                     name,
                     false,
                     set_ok,
-                    format!(
-                        "job membership could not be verified ({why}); the launched process was \
-                         terminated"
-                    ),
+                    "the kill-on-close job could not be handed to this call; the launched process was \
+                     terminated"
+                        .to_string(),
                 ));
                 return;
             }
-        }
-
-        let handed_over = match tx_cover.send(cover) {
-            Ok(()) => rx_ack.recv_timeout(Duration::from_secs(5)).is_ok(),
-            Err(_) => false,
-        };
-        if !handed_over {
-            kill_target(&pi, hdesk, original, set_ok);
-            let _ = tx_ready.send(setup_error(
-                name,
-                false,
-                set_ok,
-                "the kill-on-close job could not be handed to this call; the launched process was \
-                 terminated"
-                    .to_string(),
-            ));
-            return;
         }
 
         let pid = pi.dwProcessId;
@@ -640,6 +689,10 @@ fn owner(
         CloseHandle(pi.hProcess);
         let restored = SetThreadDesktop(original) != 0;
         let closed = CloseDesktop(hdesk) != 0;
+        // Release any engine-retained handle to this desktop (rows_foreign
+        // retains for later foreign reads) so the probe measures leaks,
+        // not the deliberate cache.
+        crate::target::release_retained_desktop(&name);
         let open_null = wait_open_null(&name_w, 2000);
         let _ = tx_done.send(Done {
             alive,

@@ -1065,6 +1065,10 @@ impl PrivateDesk {
                 }
                 thread::sleep(Duration::from_millis(25));
             }
+            // rows_foreign may hold a retained handle to this desktop for
+            // later cross-desktop reads; release it first so the probe
+            // measures leaked handles, not the deliberate cache.
+            crate::target::release_retained_desktop(&self.name);
             let probe_deadline = Instant::now() + TEARDOWN_TIMEOUT;
             loop {
                 let reopen = unsafe { OpenDesktopW(name_w.as_ptr(), 0, 0, DESKTOP_READOBJECTS) };
