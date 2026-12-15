@@ -97,10 +97,6 @@ struct RawSession {
 }
 
 impl RawSession {
-    fn spawn() -> Self {
-        Self::spawn_with_env(&[])
-    }
-
     fn spawn_with_env(env: &[(&str, &str)]) -> Self {
         use std::io::{BufRead, BufReader};
         use std::process::{Command, Stdio};
