@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { obscuraBundleFailures, obscuraPinFileProblems, releaseTagFromRef, statusConflicts, tagReleaseDecision } from "./release.mjs";
+import { obscuraBundleFailures, obscuraPinFileProblems, parityRegisterProblems, releaseTagFromRef, statusConflicts, tagReleaseDecision } from "./release.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = dirname(HERE);
@@ -186,6 +186,44 @@ test("a Windows command shim is refused before the launcher is spawned", () => {
 test("obscuraBundleFailures names pinned files missing from the tarball", () => {
   assert.deepEqual(obscuraBundleFailures(["package/bin/hand-mcp.js"], ["obscura.exe"]), ["obscura.exe"]);
   assert.deepEqual(obscuraBundleFailures(["package/obscura.exe"], ["obscura.exe"]), []);
+});
+
+const ACCEPTED_ROW = '| `browser_drop` | drop | ACCEPTED-REDUCTION | Impact: drops refuse on Obscura. Workaround: Chromium backend. Acceptance: "I accept browser_drop is unavailable on Obscura pinned 0.2.7; file/MIME drops use the Chromium backend." Audit: tests/parity_rows.rs parity_rows_over_the_public_tools (line 135). |';
+
+test("parityRegisterProblems counts a fully-formed ACCEPTED-REDUCTION row as resolved", () => {
+  const result = parityRegisterProblems(ACCEPTED_ROW);
+  assert.equal(result.accepted, 1);
+  assert.equal(result.unresolved, 0);
+  assert.deepEqual(result.problems, []);
+});
+
+test("parityRegisterProblems fails closed on a half-converted ACCEPTED-REDUCTION row", () => {
+  for (const broken of [
+    ACCEPTED_ROW.replace('Acceptance: "I accept', 'Acceptance: "we accept'),
+    ACCEPTED_ROW.replace("Impact: drops refuse on Obscura. ", ""),
+    ACCEPTED_ROW.replace("Workaround: Chromium backend. ", ""),
+    ACCEPTED_ROW.replace("Audit: tests/parity_rows.rs parity_rows_over_the_public_tools (line 135)", "Audit: see the test file"),
+  ]) {
+    const result = parityRegisterProblems(broken);
+    assert.equal(result.accepted, 1);
+    assert.equal(result.unresolved, 1, broken);
+    assert.match(result.problems[0], /incomplete/, broken);
+  }
+});
+
+test("parityRegisterProblems still counts GAP-TO-IMPLEMENT rows as unresolved", () => {
+  const result = parityRegisterProblems(ACCEPTED_ROW.replace("ACCEPTED-REDUCTION", "GAP-TO-IMPLEMENT"));
+  assert.equal(result.accepted, 0);
+  assert.equal(result.unresolved, 1);
+  assert.match(result.problems[0], /GAP-TO-IMPLEMENT/);
+});
+
+test("the shipped PLAYWRIGHT-PARITY register has zero unresolved rows and eight accepted reductions", () => {
+  const text = readFileSync(join(REPO, "docs", "PLAYWRIGHT-PARITY.md"), "utf8");
+  const result = parityRegisterProblems(text);
+  assert.deepEqual(result.problems, [], result.problems.join("; "));
+  assert.equal(result.unresolved, 0);
+  assert.equal(result.accepted, 8);
 });
 
 test("obscuraPinFileProblems reports size and hash drift by name", () => {

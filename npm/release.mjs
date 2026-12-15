@@ -497,24 +497,56 @@ export function obscuraPinFileProblems(entries, pins) {
   return problems;
 }
 
+// Parity register: GAP-TO-IMPLEMENT rows are always unresolved. An
+// ACCEPTED-REDUCTION row counts as resolved only when the same row carries
+// all four fields: Acceptance: "I accept ...", Impact:, Workaround:, and
+// Audit: tests/<file>.rs <test_name> (line <n>). A half-converted accepted
+// row fails closed exactly like a GAP row.
+export function parityRegisterProblems(text) {
+  const problems = [];
+  let accepted = 0;
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const status = /\|\s*(GAP-TO-IMPLEMENT|ACCEPTED-REDUCTION)\s*\|/.exec(line);
+    if (!status) continue;
+    const label = line.split('|')[1]?.trim() ?? '(unknown row)';
+    if (status[1] === 'GAP-TO-IMPLEMENT') {
+      problems.push(`${label}: GAP-TO-IMPLEMENT row is unresolved`);
+      continue;
+    }
+    accepted += 1;
+    const missing = [];
+    if (!/Acceptance:\s*"I accept [^"]+"/.test(line)) missing.push('acceptance sentence');
+    if (!/Impact:\s*\S/.test(line)) missing.push('Impact');
+    if (!/Workaround:\s*\S/.test(line)) missing.push('Workaround');
+    if (!/Audit:\s*tests\/[A-Za-z0-9_./-]+\.rs\s+[a-z][a-z0-9_]*\s*\(lines?\s*\d+/.test(line)) missing.push('audit pointer');
+    if (missing.length) problems.push(`${label}: ACCEPTED-REDUCTION row incomplete (missing ${missing.join(', ')})`);
+  }
+  return { problems, accepted, unresolved: problems.length };
+}
+
 // One pack-and-prove path shared by --publish and --check. Nothing here
 // logs in, publishes, tags or writes to the registry.
 async function packAndVerify(head, noBuild = false, binLauncher = null) {
   // Prod ladder rung 0 (forced, fail-closed, no sign-off bypass): the
   // capability registers must carry zero unresolved items before anything
   // reaches GitHub. KNOB-AUDIT section 5 U-rows count unless marked
-  // RESOLVED/verified-placed; PLAYWRIGHT-PARITY GAP-TO-IMPLEMENT rows
-  // count. A missing register fails closed. Agents audit; no nod
-  // substitutes (harness mandate: no broken ships, no unaudited downgrades).
+  // RESOLVED/verified-placed; PLAYWRIGHT-PARITY GAP-TO-IMPLEMENT rows and
+  // half-converted ACCEPTED-REDUCTION rows count. A fully-formed
+  // ACCEPTED-REDUCTION row (acceptance sentence, Impact, Workaround, Audit
+  // pointer in-row) counts as resolved. A missing register fails closed.
+  // Agents audit; no nod substitutes (harness mandate: no broken ships,
+  // no unaudited downgrades).
   const registerPath = join(repo, 'docs', 'KNOB-AUDIT.md');
   if (!existsSync(registerPath)) fail('prod-ladder-register', 'docs/KNOB-AUDIT.md missing; release blocked until the knob register exists and is clear');
   const knobAudit = readFileSync(registerPath, 'utf8');
   const unresolvedSection = knobAudit.split(/##\s*5\.\s*UNRESOLVED/i)[1]?.split(/\n##\s/)[0] ?? '';
   const openU = unresolvedSection.split(/\r?\n/).filter((l) => /^\|\s*U\d+\s*\|/.test(l) && !/RESOLVED by|verified-placed/i.test(l)).length;
   const parityPath = join(repo, 'docs', 'PLAYWRIGHT-PARITY.md');
-  const gapRows = existsSync(parityPath) ? (readFileSync(parityPath, 'utf8').match(/\|\s*GAP-TO-IMPLEMENT\s*\|/g) ?? []).length : 0;
-  console.log(`prod-ladder-register: knob-unresolved=${openU} parity-gap-rows=${gapRows}`);
-  if (openU || gapRows) fail('prod-ladder-register', `unresolved register items block release (knob U-rows=${openU}, parity GAP rows=${gapRows}); clear them with live proof or do not ship`);
+  if (!existsSync(parityPath)) fail('prod-ladder-register', 'docs/PLAYWRIGHT-PARITY.md missing; release blocked until the parity register exists and is clear');
+  const parity = parityRegisterProblems(readFileSync(parityPath, 'utf8'));
+  const gapRows = parity.unresolved;
+  console.log(`prod-ladder-register: knob-unresolved=${openU} parity-gap-rows=${gapRows} parity-accepted-rows=${parity.accepted}`);
+  if (openU || gapRows) fail('prod-ladder-register', `unresolved register items block release (knob U-rows=${openU}, parity GAP rows=${gapRows}: ${parity.problems.join('; ')}); clear them with live proof or do not ship`);
   let work, tarballName, tarball, launcher, version, bytes, sha256, files;
   const bundleObscura = (process.env.HAND_BUNDLE_OBSCURA || '').trim() !== '0';
   if (binLauncher) {
