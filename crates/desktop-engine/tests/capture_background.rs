@@ -551,7 +551,7 @@ fn occluded_observe_act_and_shot_leave_owner_state_unchanged() {
     let clip_before = clipboard_text();
     let desk = private_desk::PrivateDesk::start().expect("private desk");
     let lower = desk.fixture(WindowKind::Controls).expect("lower fixture");
-    let upper = desk.fixture(WindowKind::Paint).expect("upper fixture");
+    let _upper = desk.fixture(WindowKind::Paint).expect("upper fixture");
     desk.enter().expect("enter private desktop");
     let private_fg = foreground();
     std::thread::sleep(Duration::from_millis(200));
@@ -575,10 +575,15 @@ fn occluded_observe_act_and_shot_leave_owner_state_unchanged() {
     let row = listed_row(&list, lower.hwnd).expect("occluded window must stay listed");
     assert_eq!(row["occluded"], json!(true), "listing row: {row}");
     assert_eq!(row["minimized"], json!(false), "listing row: {row}");
-    // The elements walk runs LAST in this test (see the tail): a UIA walk
-    // leaves the calling thread unable to switch back to the owner desktop
-    // (SetThreadDesktop ERROR_BUSY), which would break the cursor/foreground
-    // samples below. Isolated by lane-C probe: list/do/shot leave clean.
+    // The elements walk runs inline here: it used to leave the calling
+    // thread unable to switch desktops (SetThreadDesktop ERROR_BUSY 170),
+    // which forced it last in this test. The `uia_available` probe now runs
+    // on a helper thread, and
+    // `elements_walk_leaves_thread_able_to_switch_desktop_immediately`
+    // pins the immediate-switch behaviour.
+    let els = structured(&call("elements", json!({"target": {"hwnd": lower.hwnd}})));
+    assert_eq!(els["backend"], json!("uia"), "elements: {els}");
+    assert_reply_unchanged(&els, false, "occluded elements");
 
     // Act: posted delivery only, zero injected events, no clipboard write.
     let act = structured(&call(
@@ -625,11 +630,6 @@ fn occluded_observe_act_and_shot_leave_owner_state_unchanged() {
         assert_eq!(foreground(), owner_fg, "owner foreground never changed");
     }
     assert_no_unattributed_pointer_move(cursor_before, tick_before, mark);
-
-    // Observe tail: the covered window's tree still walks by explicit hwnd.
-    let els = structured(&call("elements", json!({"target": {"hwnd": lower.hwnd}})));
-    assert_eq!(els["backend"], json!("uia"), "elements: {els}");
-    assert_reply_unchanged(&els, false, "occluded elements");
 }
 
 #[test]
@@ -658,7 +658,11 @@ fn minimized_observe_act_and_shot_never_restore_or_steal() {
     let list = structured(&call("list_windows", json!({})));
     let row = listed_row(&list, f.hwnd).expect("minimized window must stay listed");
     assert_eq!(row["minimized"], json!(true), "listing row: {row}");
-    // Elements walk runs last (see occluded test tail for the reason).
+    // Elements walk runs inline (see the regression test at the end of
+    // this file for the thread-desktop defect it used to trigger).
+    let els = structured(&call("elements", json!({"target": {"hwnd": f.hwnd}})));
+    assert_eq!(els["backend"], json!("uia"), "elements: {els}");
+    assert_reply_unchanged(&els, false, "minimized elements");
 
     // Shot: typed window_minimized refusal, never a restore.
     let shot = call(
@@ -721,11 +725,6 @@ fn minimized_observe_act_and_shot_never_restore_or_steal() {
         assert_eq!(foreground(), owner_fg, "owner foreground never changed");
     }
     assert_no_unattributed_pointer_move(cursor_before, tick_before, mark);
-
-    // Observe tail: the minimized window's tree still walks by explicit hwnd.
-    let els = structured(&call("elements", json!({"target": {"hwnd": f.hwnd}})));
-    assert_eq!(els["backend"], json!("uia"), "elements: {els}");
-    assert_reply_unchanged(&els, false, "minimized elements");
 }
 
 #[test]
@@ -755,7 +754,11 @@ fn hidden_window_unlisted_typed_shot_and_posted_act_without_steal() {
         listed_row(&list, f.hwnd).is_none(),
         "hidden window must not appear in the default listing"
     );
-    // Elements walk runs last (see occluded test tail for the reason).
+    // Elements walk runs inline (see the regression test at the end of
+    // this file for the thread-desktop defect it used to trigger).
+    let els = structured(&call("elements", json!({"target": {"hwnd": f.hwnd}})));
+    assert_eq!(els["backend"], json!("uia"), "elements by hwnd: {els}");
+    assert_reply_unchanged(&els, false, "hidden elements");
 
     // Shot: a typed refusal (the memory-DC frame is blank while hidden),
     // never a show/restore/activate to make pixels appear.
@@ -806,9 +809,46 @@ fn hidden_window_unlisted_typed_shot_and_posted_act_without_steal() {
         assert_eq!(foreground(), owner_fg, "owner foreground never changed");
     }
     assert_no_unattributed_pointer_move(cursor_before, tick_before, mark);
+}
 
-    // Observe tail: the hidden window's tree still walks by explicit hwnd.
+/// Regression: a full `elements` call (target lock, then a UIA walk of a
+/// window on another desktop) used to leave the calling thread unable to
+/// switch desktops afterwards (`SetThreadDesktop` ERROR_BUSY 170,
+/// persisting past 2 s), forcing lane-C tests to run `elements` last.
+/// The caller-thread `uia_available` probe was the trigger; it now runs
+/// on a helper thread. This pins the immediate switch in both
+/// configurations plus a following list/screenshot on the same thread.
+#[test]
+fn elements_walk_leaves_thread_able_to_switch_desktop_immediately() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let desk = private_desk::PrivateDesk::start().expect("private desk");
+    let f = desk.fixture(WindowKind::Controls).expect("fixture");
+
+    // From the owner desktop (the original repro): elements on the
+    // cross-desktop fixture, then enter the private desktop immediately.
     let els = structured(&call("elements", json!({"target": {"hwnd": f.hwnd}})));
-    assert_eq!(els["backend"], json!("uia"), "elements by hwnd: {els}");
-    assert_reply_unchanged(&els, false, "hidden elements");
+    assert_eq!(els["backend"], json!("uia"), "elements: {els}");
+    assert_reply_unchanged(&els, false, "elements from owner");
+    desk.enter()
+        .expect("enter private desktop immediately after elements walk");
+
+    // Entered: elements again on the target desktop, then leave at once.
+    let els2 = structured(&call("elements", json!({"target": {"hwnd": f.hwnd}})));
+    assert_eq!(els2["backend"], json!("uia"), "elements entered: {els2}");
+    assert_reply_unchanged(&els2, false, "elements entered");
+    desk.leave()
+        .expect("leave to owner desktop immediately after elements walk");
+
+    // Following calls on the same thread still work.
+    let list = structured(&call("list_windows", json!({})));
+    assert!(
+        list["windows"].is_array(),
+        "list_windows after elements: {list}"
+    );
+    let shot_path = out_path();
+    let shot = capture_to(f.hwnd, &shot_path);
+    assert_eq!(shot["capture"]["backend"], json!("printwindow"), "{shot}");
+    assert_eq!(shot["foregroundUnchanged"], json!(true), "{shot}");
+    assert_eq!(shot["noSteal"]["stolen"], json!(false), "{shot}");
+    let _ = std::fs::remove_file(&shot_path);
 }

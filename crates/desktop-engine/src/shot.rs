@@ -273,12 +273,12 @@ unsafe fn capture_window_inner(
     }
     let title = unsafe { win_text(hwnd) };
     if unsafe { IsIconic(hwnd) } != 0 {
-        return Err("error: window_minimized: the target window is minimized; capturing it would need a restore, which puppet refuses. Restore it yourself, or capture another window.".to_string());
+        return Err("error: window_minimized: the target window is minimized; capturing it would need a restore, which hand refuses. Restore it yourself, or capture another window.".to_string());
     }
     let cloak = cloaked(hwnd);
     if cloak != 0 {
         return Err(format!(
-            "error: bad_window: cloaked (cloak={cloak}); the window is not rendered on this desktop (another desktop or suspended), and puppet never decloaks, restores, or activates it to capture"
+            "error: bad_window: cloaked (cloak={cloak}); the window is not rendered on this desktop (another desktop or suspended), and hand never decloaks, restores, or activates it to capture"
         ));
     }
     // A fully hidden (WS_VISIBLE off) window is still attempted via
