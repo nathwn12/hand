@@ -11525,8 +11525,12 @@ mod tests {
         let fg_before = crate::fixture::foreground_now();
         let owned = crate::fixture::OwnedWindows::new().with_fixture(&fx);
         let cur_before = cursor_now();
+        // Click point is empty client area (fixture is 400x360, controls
+        // end at x=270): a plain click over an invokable control is
+        // snap-activated via UIA and posts nothing, which would defeat
+        // this test's posted-delivery purpose.
         let actions = vec![
-            serde_json::json!({"type": "click", "x": 20, "y": 90}),
+            serde_json::json!({"type": "click", "x": 350, "y": 340}),
             serde_json::json!({"type": "type", "text": "hi"}),
         ];
         let out = do_burst(&DoArgs {
@@ -11536,6 +11540,11 @@ mod tests {
         let payload = sc(&out);
         let results = payload["results"].as_array().expect("results");
         assert_eq!(results[0]["ok"], Value::from(true), "click: {results:?}");
+        assert_eq!(
+            results[0]["delivered"],
+            Value::from("posted"),
+            "empty-area click must take the posted path: {results:?}"
+        );
         assert_eq!(
             results[1]["ok"],
             Value::from(true),
