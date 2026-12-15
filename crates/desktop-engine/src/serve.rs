@@ -2019,7 +2019,7 @@ fn patch_tool_schemas(v: &mut Value) {
             "list_windows" => " Filters exe/titleContains/class_contains narrow the list; every reply carries windows_hash; since_hash equal to the current hash returns {unchanged:true, windows:[]} tiny.",
             "elements" => " since_hash/since_generation with delta returns a tiny {unchanged:true, tree_hash, generation} reply when the walked tree hash is unchanged; fields/projection project entry keys; terse:true drops the noSteal audit block.",
             "screenshot" => " When out is set the reply carries path+sha256 only and no base64 image block; purpose view defaults max_px to 1024 when omitted, purpose proof keeps native pixels.",
-            "do" => " auto_postcondition (default true) appends a bounded stable wait after a posted click whose effect is unverified; a settle timeout reports ok:false code effect_unverified with next_action; pass auto_postcondition:false to skip. max_depth sets element resolution depth (0=auto 8, auto-deepens on not-found up to 20).",
+            "do" => " auto_postcondition (default true) appends a bounded stable wait after a posted click whose effect is unverified; a settle timeout reports ok:false code effect_unverified with next_action; pass auto_postcondition:false to skip. max_depth sets element resolution depth (0=auto 8, auto-deepens on not-found up to MAX_DEPTH (32)).",
             _ => "",
         };
         if let Some(obj) = tool.as_object_mut() {
