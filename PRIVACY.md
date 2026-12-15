@@ -16,11 +16,11 @@ This notice does not cover the host agent, the MCP client, the model provider, n
 
 | Data | Source | When |
 | --- | --- | --- |
-| Page URL, title, DOM, accessibility tree, computed styles, boxes | Browser tools such as `browser_navigate`, `browser_snapshot`, `browser_layout` | On call |
+| Page URL, title, DOM, accessibility tree, computed styles, boxes | Browser tools such as `browser_act` (goto), `browser_observe`, `browser_shot` | On call |
 | Network URL, method, status, MIME, timestamp | CDP network ring, cap 500 entries | On call; headers and bodies are not captured by that ring |
 | Console messages | CDP console ring, cap 200 entries | On call |
 | Cookies and web storage | `browser_storage`, `browser_context` state export | On call |
-| Page or window pixels, clips, diffs, video frames | `browser_screenshot`, `desktop_screenshot`, `desktop_diff`, `browser_trace`, `desktop_record` | On call |
+| Page or window pixels, clips, diffs, video frames | `browser_shot`, `desktop_shot` (screenshot/diff/record), `browser_shot` (trace) | On call |
 | OCR words, boxes, centre points, and layout classes | `desktop_text` | On call; needs an installed Windows OCR language pack |
 | Window handle, pid, exe, title, class, rects, dpi, elevated flag | `desktop_list_windows` | On call; read-only |
 | UI Automation names, automation ids, roles, rects, fingerprints | `desktop_elements` | On call |
@@ -50,7 +50,7 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 
 - hand sends tool replies to the MCP client on stdio. That client is the recipient.
 - hand operates no collection server. No third party receives data from hand by default.
-- Three outbound paths are caller-driven: a page URL in `browser_navigate`, `browser_fetch_text`, `browser_tabs` `open`, `browser_context` `open`, or a raw `browser_cdp` call; the pinned Chrome download from Google storage, only when Chromium is forced with `HAND_BROWSER=chromium` or `GLADIUS_CHROMIUM` (the bundled Obscura default downloads nothing); and an external CDP endpoint named by `GLADIUS_CDP_URL`.
+- Three outbound paths are caller-driven: a page URL in `browser_act` goto, `browser_observe` fetch mode, `browser_session` tab or context open, or a raw `browser_act` cdp call; the pinned Chrome download from Google storage, only when Chromium is forced with `HAND_BROWSER=chromium` or `GLADIUS_CHROMIUM` (the bundled Obscura default downloads nothing); and an external CDP endpoint named by `GLADIUS_CDP_URL`.
 - Use `GLADIUS_CDP_URL` only with a trusted endpoint. Its browser state can be exposed.
 - The host agent may send tool output to a model provider. hand does not control that step. **OWNER-CONFIRM:** name the model providers, state what they receive, and link their notices.
 
@@ -84,6 +84,6 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 
 ## 9. Changes
 
-This file is versioned with the repository. The owner publishes changes with a release. This draft was written for hand 0.6.6 and aligned to hand 0.8.0.
+This file is versioned with the repository. The owner publishes changes with a release. This draft was written for hand 0.6.6 and aligned to hand 0.9.0.
 
 **OWNER-CONFIRM before publication:** controller, contact address, host and model-provider disclosure, and legal review. Remove this status line only after those items are settled.

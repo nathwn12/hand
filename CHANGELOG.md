@@ -2,6 +2,39 @@
 
 All notable changes to this project will be documented in this file.
 
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+
+## [0.9.0] - 2026-12-15
+
+### Added
+
+- GPU-agnostic desktop capture and scaling: any compatible DXGI adapter
+  is enumerated and tried in turn (no vendor or model checks), exact-size
+  `width`/`height` output scales on the GPU via D3D11, and the CPU path
+  remains as a labeled fallback.
+- Interactive-desktop guard for GPU capture (typed `gpu_unavailable` with
+  PrintWindow fallthrough elsewhere) and black warmup-frame skipping.
+- Foreign-desktop windows resolve, capture, and expose elements from the
+  owner thread (`capture_background` coverage, 11/11), including the
+  exact-size shot proof (500×400) on a hidden desktop.
+
+### Changed
+
+- Teardown proofs release the retained-desktop cache before the
+  open-after-close probe, so destroyed desktops can be proven gone
+  instead of being kept alive by the engine's own handle cache.
+
+### Fixed
+
+- Hidden launch of packaged/stub programs (e.g. the Win11 Notepad stub),
+  which refused creation inside a kill-on-close job list with error 5:
+  launch now retries once jobless and reports `hard_kill_cover=false`;
+  explicit teardown (close + terminate by pid) is unchanged.
+- `live_target_post_delivers_without_stealing` pointed its click at the
+  fixture OK button, which snap-activates via UIA and posts nothing; the
+  click now targets empty client area and pins `delivered="posted"`.
 
 ## [0.8.0] - 2026-12-13
 
@@ -166,8 +199,6 @@ Desktop gains perception and real input, and both say what they did. Every numbe
 - Text actually landing in a third-party app is unproven: the fixture swallows characters, so only `changed:0`/`bbox:null` was exercised.
 - The focus-change half of the ten-second lock test could not run here; `SetForegroundWindow` returned 0 in this session, so identity and dimension stability are proven across ten seconds and across a foreground switch are not.
 - `desktop_screenshot`'s public arguments still default to the window frame; the frame request is reachable at the engine entry point and is not yet exposed on the tool.
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.6.0] - 2026-12-01
 

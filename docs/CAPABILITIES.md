@@ -4,7 +4,30 @@ Scope: the initial integration slice. A checked item was exercised on this
 machine in this working tree; an unchecked item is missing or unverified and is
 not to be claimed.
 
-## Environment used
+## Current release: `0.9.0` (2026-12-15)
+
+Receipts for the current tree (`main` at the 0.9.0 release commit). Each
+row names its command; re-run on the tree you ship. Historical sections
+below keep their original dates and tool names as receipts.
+
+| Claim | Evidence |
+| --- | --- |
+| Desktop lib suite green serially | `cargo test --locked -p desktop-engine --lib -- --test-threads=1` → 443 passed, 0 failed, 12 ignored. Parallel runs on an owner-active machine flake ~1 focus-sensitive live test per run; every such test passes solo repeatedly |
+| Hidden-desktop observe/act/readback | Farm probe (hidden Notepad): observe 53 elements cross-desktop, UIA `type` verified ~95 ms background, readback contains marker, foreground unchanged |
+| Exact-size shot | Same farm: native 1044×946; `width:500,height:400` → PNG IHDR exactly 500×400, backend honestly `printwindow` on the hidden desktop (GPU gate refuses non-interactive desktops) |
+| GPU capture, occluded real window | ArcInstaller window occluded below the foreground window, captured via `graphics_capture` (602×572 DWM frame, not blank); foreground/cursor unchanged, clean close. Shipped as the repo screenshot |
+| Browser headless loop | Dev exe: launch ~0.8 s, goto example.com ~0.2 s wall (200), AX observe, eval inject, type, click, title readback, 1280×720 shot, close; foreground/cursor unchanged |
+| GPU-agnostic adapters | Multi-adapter DXGI discovery with per-candidate device creation, software-adapter classification tests, no vendor/model branching; exact-size GPU scaling with labeled CPU fallback (`gpu_scale_exact_sizes` green) |
+| Hidden launch | `hidden_process_window_resolves_and_captures_from_owner` green after the jobless fallback: packaged stubs that refuse job-list creation (error 5) retry jobless with `hard_kill_cover=false` |
+| Wiring | `settings.json` spawns the dev `hand.exe` + pinned obscura; fresh-spawn `hand_status` returns `hand 0.9.0 tools=11 aliases=46 browser backend=obscura chromiumProvisioned=true` |
+
+Known remaining gaps are unchanged from the sections below (no
+crash-isolation between domains, no callback files, no macOS/Linux).
+The owner-thread elements walk no longer leaves the thread unable to
+switch desktops (`elements_walk_leaves_thread_able_to_switch_desktop_immediately`
+green; restore landed in `6d7328e`).
+
+## Environment used (historical: 0.4.0 receipts)
 
 | | |
 | --- | --- |

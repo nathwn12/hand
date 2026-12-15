@@ -12,7 +12,9 @@ records only how the agreement applies locally, using relative paths.
   is .nstack/plan.yaml and the decision is adr/0001-vendor-docs-gate.yaml.
 - One fact has one home. The checker pin is declared in [docs-check.json](../docs-check.json),
   not restated here; verify it with `node docs-check.mjs --print-hash`.
-- Existing README and docs/ content is preserved unchanged.
+- README and docs/ content was remastered on 2026-12-15 to this
+  conventional, de-duplicated shape (one fact, one home); receipts keep
+  their original dates and tool names.
 
 ## Phase 1 here
 

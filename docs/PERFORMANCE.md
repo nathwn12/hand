@@ -5,6 +5,27 @@ reading taken by benchmarks/perf/run.mjs (Node process.hrtime.bigint()), every s
 a byte count from a real file or a real protocol frame, and nothing is estimated.
 Reproduce with "node benchmarks/perf/run.mjs" (optionally --exe <path> --reps N --json).
 
+## Current release: 0.9.0 (2026-12-15)
+
+Wall-clock timings from the live probes on the release exe (owner's
+machine, RX 9070 XT, interactive desktop with owner activity present).
+These are receipts for the stated operations, not the ≥100-request gate
+below; the gate tables remain the historical record.
+
+| Operation | Measured |
+| --- | --- |
+| Browser launch (obscura, cold stdio server) | 0.81–0.87 s wall |
+| `browser_act goto` https://example.com | 0.22–0.24 s wall (HTTP 200) |
+| `browser_observe` AX | ~0.01 s wall |
+| `browser_act` eval / type / click | 0.01 s / 0.06 s / 0.18–0.19 s wall |
+| `browser_shot` 1280×720 | 0.04 s wall |
+| Hidden-desktop `type` (UIA SetValue, verified) | 95–96 ms tool-reported |
+| Desktop lib suite (serial, 443 tests) | 217 s wall total |
+
+Tool-reported browser timings inside pooled replies (`0.0` request/
+response spans on the obscura backend) are not used as numbers; wall
+clock around the stdio call is the receipt.
+
 ## Method
 
 - Repetitions. Every timing row is a median of 10 independent runs; min and max are the

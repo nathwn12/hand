@@ -5,6 +5,8 @@ drives a product's own stdio server, sends one request at a time, and writes a
 receipt that keeps every attempt, including failures. Nothing here runs on
 install, save or a hook; a run starts only when you invoke `bench.mjs`.
 
+Receipts in this document are dated (2026-10-26 harness runs); current measurements live in ../docs/PERFORMANCE.md.
+
 The spec's p95 numbers are thresholds, not results. This driver does not change
 them and has no flag to override them.
 
@@ -96,40 +98,11 @@ set run.
 
 ## What a receipt contains
 
-`benchmarks/receipts/<product>-<scenario>-<UTC>.json` plus a `.sha256` sidecar:
-
-- `product`: id, resolved command/args, executable SHA-256, `--version` output,
-  `releaseIdentity` (path claim, `verified: false`, basis and reason), and the
-  fake entrypoint hash when test-only.
-- `scenario`: tool or method, params, and a stable params hash with the ephemeral
-  fixture port normalized.
-- `fingerprint.machine`: host, OS release/version, CPU, memory, display
-  resolution/DPI, Node version, and a stable hash.
-- `fingerprint.fixture`: the `SHA256SUMS` pin path and entries, per-file SHA-256,
-  manifest version/viewport/control bounds, exact label count/bounds, and a
-  stable hash of the bytes actually served.
-- `fingerprint.browser`: headless-shell path, size, SHA-256 and cache version,
-  plus `launch`: whether the product's logged chromium path was re-hashed and
-  matched the fingerprint.
-- `fingerprint.desktopTarget`: matcher, matched window identity, hwnd, and a hash
-  of the stable identity (not the runtime hwnd). Capture attempts must repeat and
-  match that identity.
-- `protocol` and `samples`: warmup and measured attempt lists, each with
-  `elapsedMs`, `ok`, `dispatched`, and an error when failed. Every measured
-  attempt is present.
-- `stats`: attempted/observed/passed/failed counts, nearest-rank p50/p95/max,
-  and the percentile base (`observed/attempted`).
-- `verdict`: `pass`, `fail`, `blocked` or `unsupported`, the target, failures and
-  every reason; `releaseBlocked` is true for anything but a measured pass.
-- `phases`: cold server start, initialize round trip, setup steps (the browser
-  navigate includes lazy cold browser launch and is not thresholded), warmups,
-  and the measured set.
-- `load`: machine CPU busy percentage across the run, free memory at start/end,
-  max concurrent requests (always 1), and an explicit note that unrelated load
-  is not externally audited.
-- `setup`, `coldStart`, `catalog`, `process`: precondition evidence, tool
-  catalogue hash/count/names, exit state, stderr tail, protocol violations and
-  notification count.
+A receipt is `benchmarks/receipts/<product>-<scenario>-<UTC>.json` plus a
+`.sha256` sidecar. Its contents are summarized here rather than enumerated: an
+environment block, per-URL rows with npm and chromium provenance, and a
+synopsis. The schema home is `makeReceipt` in `benchmarks/modern-web/run.mjs`
+together with `validate-receipt.mjs`; read those for the exact fields.
 
 Percentiles are **nearest-rank over all measured attempts that produced a
 duration**. A failed request that returned a reply stays in the distribution. A

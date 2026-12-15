@@ -1,6 +1,6 @@
-# hand-mcp browser fixtures
+# Fixture site authorization
 
-Deterministic, loopback-only browser fixtures for the hand-mcp performance and
+Deterministic, loopback-only browser fixtures for the hand performance and
 acceptance work. This directory owns fixture bytes only. It contains no product
 source and does not change the baseline.
 
@@ -165,5 +165,5 @@ download, upload, console-error and visual-baseline pages. They can be added
 later without changing the benchmark page's 100-control contract.
 
 The validator's browser check is a fixture self-test, not a product benchmark.
-It does not measure latency, does not compare Gladius, Puppet or hand-mcp, and
+It does not measure latency, does not compare Gladius, Puppet or hand, and
 does not claim any performance target was met.

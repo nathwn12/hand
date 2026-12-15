@@ -9,15 +9,17 @@ reproduce, taken from the revisions the specification pins:
 | Puppet | `0f790be` | 8.0.0 | 7 | `desktop_` |
 
 32 tools in total, which is the specification's first-release floor
-([specification](../docs/SPEC.md), "Initial public surface and lifecycle").
+([SPEC](../docs/SPEC.md)).
 
-The floor is what `hand` must serve; it is not the whole surface. The current
-build publishes **38** tools — those 32 plus `browser_context`,
-`browser_wheel`, `browser_drag`, `browser_form`, `browser_download` and
-`browser_assert` — and `hand-catalog.json` records both
-halves: `counts` is the derived floor, `live` is what the binary answered
-`tools/list` with. Quoting `counts.total` as "the catalogue" is the mistake the
-`live` block exists to prevent.
+The floor is what `hand` must serve; it is not the whole surface. The
+current build publishes **11 tools**, and the 46 legacy names — the 32
+above plus 14 hand additions (`browser_context`, `browser_wheel`,
+`browser_drag`, `browser_form`, `browser_download`, `browser_assert`, and
+their desktop counterparts) — remain as deprecated aliases routing to the
+11 with a `deprecated:true` marker. `hand-catalog.json` records both
+halves as captured: `counts` is the derived floor, `live` is what the
+binary answered `tools/list` with at capture time. Quoting `counts.total`
+as "the catalogue" is the mistake the `live` block exists to prevent.
 
 This directory captures catalog evidence and provides a compatibility gate. It
 does not by itself prove the implementation's behavior or the complete suite.
