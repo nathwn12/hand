@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [Unreleased]
+
+### Changed
+
+- Pending, not yet released or pushed: the owned Obscura engine now
+  allows private-network (loopback and private-IP) navigation and file
+  access by default, behind the loopback bind; re-lock either per launch
+  or with `HAND_OBSCURA_ALLOW_PRIVATE_NETWORK` or
+  `HAND_OBSCURA_ALLOW_FILE_ACCESS` set to `0` or `false`.
+- Pending, not yet released or pushed: `docs/KNOB-AUDIT.md` register
+  items U1, U2, U4, U7, and U8 are closed with live evidence.
+
+## [0.9.1] - 2026-12-15
+
+### Changed
+
+- Version bump to 0.9.1 (version lines only in `Cargo.toml`,
+  `Cargo.lock`, and `npm/package.json`). It carries the main-only
+  teardown hardening (ERROR_BUSY restore budget, owner shutdown wait)
+  into the npm artifact.
+
 ## [0.9.0] - 2026-12-15
 
 ### Added

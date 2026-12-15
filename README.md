@@ -87,7 +87,10 @@ npx -y hand-mcp --version
 
 A global install is refused by design; the client spawns npx and hand runs in
 the client's process tree. Build from source with `cargo build --release`;
-check the build with `.\target\release\hand.exe doctor`.
+check the build with `.\target\release\hand.exe doctor`. A direct
+`hand.exe` defaults to the Chromium cache backend. The bundled Obscura
+engine is wired by default only through the npm tarball launcher
+(`npm/bin/hand-mcp.js` conditions).
 
 ## MCP hosts
 
@@ -147,9 +150,13 @@ verified against `obscura-manifest.json` before launch. Set
 `chrome-headless-shell` build (158.0.8127.36): the launcher then downloads
 it on first use, verifies size and SHA-256, and caches it. `GLADIUS_CDP_URL`
 wins over both and attaches to a browser you already run; `initialize`
-reports the backend selected. Measured Obscura limits: private-IP
-navigation is blocked, context destruction reports a still-tracked leak
-until the engine exits, and mute is unverified. Details and pins:
+reports the backend selected. For the owned loopback-bound Obscura
+engine, private-network and file access are on by default. Re-lock
+either one per launch with its launch arg, or set
+`HAND_OBSCURA_ALLOW_PRIVATE_NETWORK` or
+`HAND_OBSCURA_ALLOW_FILE_ACCESS` to `0` or `false`. Measured Obscura
+limits: context destruction reports a still-tracked leak until the
+engine exits, and mute is unverified. Details and pins:
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 ## Safety and limits
@@ -197,7 +204,7 @@ Run the desktop suite serially on an interactive machine: live tests assert
 foreground and focus state, and owner activity during a parallel run can
 flake them. Receipts, dates, and limits for every capability claim live in
 [docs/CAPABILITIES.md](docs/CAPABILITIES.md); re-run them on the tree you ship.
-Pre-push hook: run `git config core.hooksPath .githooks` once per clone; the hook runs `cargo fmt --check`, clippy with `-D warnings`, and `node docs-check.mjs --strict` before every push.
+Pre-push hook: run `git config core.hooksPath .githooks` once per clone; the hook always forces `node npm/release.mjs --check` first (the prod ladder, including the register gate, with no bypass), then runs `cargo fmt --check`, clippy with `-D warnings`, and `node docs-check.mjs --strict`. `HAND_SKIP_PREPUSH=1` skips the static legs only, never the prod ladder.
 Manual check: run `.\scripts\precheck.ps1` (add `-Full` for the serial desktop-engine suite) to run the same gates locally.
 
 ## Documentation

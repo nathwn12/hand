@@ -19,7 +19,7 @@ npx -y hand-mcp --version
 
 A global install is refused by design (`preinstall` enforces it); the server
 belongs in the client's process tree. Pin an exact version when you need a
-repeatable build, e.g. `npx -y hand-mcp@0.9.0`. A healthy run prints nothing
+repeatable build, e.g. `npx -y hand-mcp@0.9.1`. A healthy run prints nothing
 during MCP work.
 
 ## Wire it to a client
@@ -75,8 +75,12 @@ Skip flags: `GLADIUS_CHROMIUM` (existing exe), `HAND_SKIP_PROVISION=1`,
 `GLADIUS_CHROMIUM_CACHE` (cache root) — see the
 [repository README](https://github.com/nathwn12/hand#configuration). `GLADIUS_CDP_URL` attaches to a browser you
 already run and wins over both; `initialize` reports the backend selected.
-Measured Obscura limits: private-IP navigation blocked, context destruction
-reports a still-tracked leak until the engine exits, mute unverified.
+For the owned loopback-bound Obscura engine, private-network and file
+access are on by default. Re-lock either one per launch with its launch
+arg, or set `HAND_OBSCURA_ALLOW_PRIVATE_NETWORK` or
+`HAND_OBSCURA_ALLOW_FILE_ACCESS` to `0` or `false`. Measured Obscura
+limits: context destruction reports a still-tracked leak until the
+engine exits, mute unverified.
 
 ## Defaults and limits
 
