@@ -189,10 +189,19 @@ pub fn do_window(a: &WinArgs) -> String {
         unsafe {
             if act == "focus" {
                 SetForegroundWindow(h);
+                let ok = GetForegroundWindow() == h;
                 let mut o = Map::new();
-                o.insert("ok".to_string(), Value::from(true));
+                o.insert("ok".to_string(), Value::from(ok));
                 o.insert("action".to_string(), Value::from(act));
                 o.insert("hwnd".to_string(), Value::from(hi));
+                if !ok {
+                    o.insert(
+                        "error".to_string(),
+                        Value::from(
+                            "SetForegroundWindow was refused by Windows; no other window was changed",
+                        ),
+                    );
+                }
                 return Ok(crate::py_dumps(&Value::Object(o)));
             }
             if act == "move" {
@@ -447,11 +456,20 @@ pub fn do_window(a: &WinArgs) -> String {
                 return Ok(crate::py_dumps(&Value::Object(o)));
             }
             if act == "close" {
-                PostMessageW(h, WM_CLOSE, 0, 0);
+                let ok = PostMessageW(h, WM_CLOSE, 0, 0) != 0;
                 let mut o = Map::new();
-                o.insert("ok".to_string(), Value::from(true));
+                o.insert("ok".to_string(), Value::from(ok));
                 o.insert("action".to_string(), Value::from(act));
                 o.insert("hwnd".to_string(), Value::from(hi));
+                if !ok {
+                    o.insert(
+                        "error".to_string(),
+                        Value::from(format!(
+                            "close_post_failed: PostMessage WM_CLOSE failed for hwnd {hi}: {}",
+                            crate::win32_text(GetLastError())
+                        )),
+                    );
+                }
                 return Ok(crate::py_dumps(&Value::Object(o)));
             }
             if act == "topmost" {

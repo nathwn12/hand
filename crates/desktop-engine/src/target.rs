@@ -614,6 +614,23 @@ fn app_user_model_pkey() -> windows::Win32::Foundation::PROPERTYKEY {
 }
 
 pub fn app_id_of(hwnd: i64) -> Option<String> {
+    // Run the COM property-store query on a short-lived helper thread,
+    // never on the caller. Initializing an STA apartment (and querying a
+    // cross-desktop window's store) on the calling thread leaves that
+    // thread unable to switch desktops after a later cross-desktop UIA
+    // walk (SetThreadDesktop ERROR_BUSY 170); see the regression test in
+    // capture_background.rs. The helper is joined before returning, on
+    // every exit, so the caller's apartment/desktop state is untouched.
+    match std::thread::Builder::new()
+        .name("hand-appid".to_string())
+        .spawn(move || app_id_of_direct(hwnd))
+    {
+        Ok(handle) => handle.join().ok().flatten(),
+        Err(_) => None,
+    }
+}
+
+fn app_id_of_direct(hwnd: i64) -> Option<String> {
     use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PROPVARIANT};
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Shell::PropertiesSystem::{

@@ -366,6 +366,20 @@ fn grab_bits(
     }
 }
 
+/// PrintWindow flag asking the window to render its full content,
+/// including parts outside the visible region. This is what makes
+/// occluded and background capture possible without activating
+/// the window: the app paints into our memory DC, never the screen.
+pub const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
+
+/// PrintWindow with no flags; the fallback attempt when an app
+/// refuses [`PW_RENDERFULLCONTENT`].
+pub const PW_DEFAULT: u32 = 0;
+
+/// Flag attempt order for background capture: full-content first,
+/// default second. No attempt ever activates or restores the window.
+pub const PW_ATTEMPT_ORDER: [u32; 2] = [PW_RENDERFULLCONTENT, PW_DEFAULT];
+
 /// # Safety
 /// `hwnd` must be a live window handle; it is passed to `PrintWindow` as a raw pointer.
 pub unsafe fn printwindow_grab(hwnd: HWND, w: i32, h: i32, flags: u32) -> Result<Img, String> {
@@ -388,6 +402,17 @@ pub enum Occlusion {
     Partial,
     Full,
     Unknown,
+}
+
+impl Occlusion {
+    pub fn label(self) -> &'static str {
+        match self {
+            Occlusion::Unoccluded => "unoccluded",
+            Occlusion::Partial => "partial",
+            Occlusion::Full => "full",
+            Occlusion::Unknown => "unknown",
+        }
+    }
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]

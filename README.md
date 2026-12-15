@@ -43,6 +43,8 @@ hand drives headless Chrome over CDP through its browser tools. Extension loadin
 ## Defaults and non-capabilities
 
 - Desktop input is posted by default. hand does not move the pointer, take focus, or write the clipboard without an opt-in.
+- Occluded windows stay listed, observable, and actionable by posted messages, and they capture through PrintWindow to a memory DC without being uncovered or activated. When an app does not honor PrintWindow, the shot refuses typed (`occluded_unavailable` or `capture_unavailable`) instead of raising the window.
+- Minimized windows stay listed and observable, but screenshots refuse `window_minimized` and no verb restores a minimized window to reach it. Cloaked windows refuse screenshots as `bad_window`. Fully hidden windows stay out of window listings and are reachable only by an explicit `target:{hwnd}`; no verb shows one.
 - `desktop_act` burst uses `allow_cursor`, `allow_foreground`, and `allow_clipboard`. Its `window` action and `desktop_session` focus use `allow_foreground` for focus and maximize. A point outside the locked target is refused as `point_not_target`.
 - Clipboard reads return text. Do not put secrets on the clipboard before a read. Blind clipboard and file transfer are goals, not current behavior.
 - hand has no credential tool, payment tool, or UAC bypass. Do not pass credentials or payment data in tool arguments. Named challenges and consent steps are not bypassed. Elevated windows are not escalated. Secure-desktop capture is unverified.

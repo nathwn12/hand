@@ -223,7 +223,16 @@ fn disable_auto_set_focus(auto: &Iface) -> Result<(), String> {
 }
 
 pub fn uia_available() -> bool {
-    automation().is_ok()
+    // Probe on a deadline helper thread, never on the caller: initializing
+    // COM (or creating the UIAutomation object) on the calling thread can
+    // leave that thread unable to switch desktops after a later
+    // cross-desktop walk (SetThreadDesktop ERROR_BUSY 170). The helper is
+    // joined on the success path, so the caller thread's COM-apartment and
+    // desktop state are untouched on every exit.
+    crate::deadline::bound(crate::deadline::Family::Uia, "uia_available", || {
+        automation().is_ok()
+    })
+    .unwrap_or(false)
 }
 
 fn element_from_handle(auto: &Iface, hwnd: HWND) -> Result<Iface, HRESULT> {

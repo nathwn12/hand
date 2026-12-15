@@ -5123,14 +5123,14 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                     let tgt = match (bg_mode, bg_hwnd) {
                         (true, Some(h)) => h,
-                        _ => fg_now(),
+                        _ => 0,
                     };
                     d.insert("target_hwnd".to_string(), Value::from(tgt));
                     if tgt == 0 {
                         d.insert(
                             "error".to_string(),
                             Value::from(
-                                "bad_window: scroll element needs a background target or a foreground window",
+                                "bad_window: scroll element needs an explicit background target window; this server never falls back to the foreground window",
                             ),
                         );
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));

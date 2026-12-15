@@ -905,15 +905,7 @@ pub fn screenshot_window_with_frame_overwrite(
             crate::cap::Occlusion::Full | crate::cap::Occlusion::Partial
         )),
     );
-    capt.insert(
-        "occlusion".to_string(),
-        Value::from(match cap.occluded {
-            crate::cap::Occlusion::Unoccluded => "unoccluded",
-            crate::cap::Occlusion::Partial => "partial",
-            crate::cap::Occlusion::Full => "full",
-            crate::cap::Occlusion::Unknown => "unknown",
-        }),
-    );
+    capt.insert("occlusion".to_string(), Value::from(cap.occluded.label()));
     capt.insert("stale".to_string(), Value::from(cap.stale));
     capt.insert("reused".to_string(), Value::from(cap.reused));
     capt.insert(

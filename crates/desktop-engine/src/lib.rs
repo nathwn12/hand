@@ -1270,7 +1270,10 @@ fn window_info(hwnd: HWND, include_app_ids: bool) -> Option<Map<String, Value>> 
             Value::from(GetForegroundWindow() == hwnd),
         );
         m.insert("cloaked".to_string(), Value::from(cloaked(hwnd)));
-        m.insert("visible".to_string(), Value::from(true));
+        m.insert(
+            "visible".to_string(),
+            Value::from(IsWindowVisible(hwnd) != 0),
+        );
         let dpi = win_dpi(hwnd);
         m.insert("dpi".to_string(), Value::from(dpi));
         if dpi > 0 {
@@ -1298,6 +1301,7 @@ fn window_info(hwnd: HWND, include_app_ids: bool) -> Option<Map<String, Value>> 
                     crate::cap::Occlusion::Full | crate::cap::Occlusion::Partial
                 )),
             );
+            m.insert("occlusion".to_string(), Value::from(occlusion.label()));
         }
         if let Some(name) = window_desktop_name(hwnd) {
             m.insert(
