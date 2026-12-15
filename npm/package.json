@@ -1,6 +1,6 @@
 {
   "name": "hand-mcp",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "11-tool MCP server for headless Chrome (CDP) and background Windows desktop automation.",
   "keywords": [
     "mcp",
