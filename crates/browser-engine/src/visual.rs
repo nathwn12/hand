@@ -12,6 +12,98 @@ const DIFF_BUDGET: Duration = Duration::from_secs(20);
 
 const AA_EDGE_CONTRAST: i64 = 32;
 
+/// C44/C45/C48/C49: measured diff-path signals. DECODE_MS_PER_MP is
+/// the EMA milliseconds-per-megapixel of the in-page decode+diff;
+/// NOISE_EMA is the EMA max-channel-delta cluster floor observed on
+/// real compares. Both start unmeasured (legacy constants stand).
+static DECODE_MS_PER_MP_EMA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static NOISE_EMA_X10: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_MP_X100: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn ema_note(slot: &std::sync::atomic::AtomicU64, v: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let prev = slot.load(Relaxed);
+    let next = if prev == 0 {
+        v
+    } else {
+        (prev * 7 + v.max(1)) / 8
+    };
+    slot.store(next, Relaxed);
+}
+
+pub fn note_diff_noise(max_channel_delta: i64) {
+    if max_channel_delta > 0 {
+        ema_note(&NOISE_EMA_X10, (max_channel_delta as u64) * 10);
+    }
+}
+
+pub fn note_decode_ms(megapixels_x100: u64, elapsed_ms: u64) {
+    if megapixels_x100 > 0 {
+        LAST_MP_X100.store(megapixels_x100, std::sync::atomic::Ordering::Relaxed);
+        ema_note(
+            &DECODE_MS_PER_MP_EMA,
+            elapsed_ms.saturating_mul(100) / megapixels_x100,
+        );
+    }
+}
+
+/// C44: diff budget from image megapixels x measured decode rate,
+/// banded 2s..120s; 20s until a decode has been measured.
+pub fn derived_diff_budget_ms(width: i64, height: i64) -> u64 {
+    let rate = DECODE_MS_PER_MP_EMA.load(std::sync::atomic::Ordering::Relaxed);
+    if rate == 0 {
+        return DIFF_BUDGET.as_millis() as u64;
+    }
+    let mut mp_x100 = (width.max(0) as u64).saturating_mul(height.max(0) as u64) / 10_000;
+    if mp_x100 == 0 {
+        // Pre-run the pixel size is known only after the in-page
+        // decode; budget from the last measured image instead.
+        mp_x100 = LAST_MP_X100.load(std::sync::atomic::Ordering::Relaxed);
+    }
+    let est = mp_x100.saturating_mul(rate) / 100;
+    (est + 2000).clamp(2000, 120_000)
+}
+
+/// C45: AA edge contrast from measured baseline noise.
+pub fn derived_aa_contrast() -> i64 {
+    let noise_x10 = NOISE_EMA_X10.load(std::sync::atomic::Ordering::Relaxed);
+    if noise_x10 == 0 {
+        AA_EDGE_CONTRAST
+    } else {
+        ((noise_x10 / 10) * 2 + 8).clamp(8, 128) as i64
+    }
+}
+
+/// C48: default diff threshold from measured baseline noise
+/// (single source; tools.rs mirrors through this function).
+pub fn derived_threshold_default() -> f64 {
+    let noise_x10 = NOISE_EMA_X10.load(std::sync::atomic::Ordering::Relaxed);
+    if noise_x10 == 0 {
+        0.1
+    } else {
+        let frac = (noise_x10 as f64 / 10.0) / 255.0;
+        (0.05 + frac * 0.45).clamp(0.05, 0.5)
+    }
+}
+
+/// C49: default min-diff-cluster floor from measured noise
+/// clusters (noisier baselines demand larger real-change runs).
+pub fn derived_min_diff_cluster() -> i64 {
+    let noise_x10 = NOISE_EMA_X10.load(std::sync::atomic::Ordering::Relaxed);
+    if noise_x10 == 0 {
+        2
+    } else {
+        let noise = noise_x10 / 10;
+        if noise > 64 {
+            8
+        } else if noise > 24 {
+            4
+        } else {
+            2
+        }
+    }
+}
+
 pub fn visual_dir() -> PathBuf {
     match std::env::var("GLADIUS_VISUAL_DIR") {
         Ok(v) if !v.trim().is_empty() => PathBuf::from(v.trim()),
@@ -27,12 +119,76 @@ pub fn visual_dir() -> PathBuf {
     }
 }
 
+/// C46: baseline cap derived from free disk / measured average
+/// baseline bytes (banded 50..5000); GLADIUS_VISUAL_CAP overrides;
+/// 500 until the store is measurable.
 pub fn visual_cap() -> i64 {
-    std::env::var("GLADIUS_VISUAL_CAP")
-        .ok()
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(500)
+    if let Ok(v) = std::env::var("GLADIUS_VISUAL_CAP") {
+        if let Ok(n) = v.trim().parse::<i64>() {
+            if n > 0 {
+                return n;
+            }
+        }
+    }
+    derived_visual_cap()
+}
+
+pub fn derived_visual_cap() -> i64 {
+    let dir = visual_dir();
+    let (mut total_bytes, mut count) = (0u64, 0u64);
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".png") && !name.ends_with(".diff.png") {
+                count += 1;
+                total_bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+    }
+    if count == 0 {
+        return 500;
+    }
+    let free = free_disk_bytes(&dir).unwrap_or(0);
+    if free == 0 {
+        return 500;
+    }
+    let avg = (total_bytes / count).max(1);
+    ((free / 10) / avg).clamp(50, 5000) as i64
+}
+
+fn free_disk_bytes(dir: &std::path::Path) -> Option<u64> {
+    #[repr(C)]
+    struct RawString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *mut u16,
+    }
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            directory_name: *const u16,
+            free_bytes_available: *mut u64,
+            total_number_of_bytes: *mut u64,
+            total_number_of_free_bytes: *mut u64,
+        ) -> i32;
+    }
+    let wide: Vec<u16> = dir
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let _ = RawString {
+        length: 0,
+        maximum_length: 0,
+        buffer: std::ptr::null_mut(),
+    };
+    let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+    if ok != 0 && avail > 0 {
+        Some(avail)
+    } else {
+        None
+    }
 }
 
 fn store_counts(dir: &std::path::Path) -> (i64, i64) {
@@ -120,8 +276,10 @@ pub fn sanitise_name(raw: &str) -> Result<String, String> {
             "visual: name '{raw}' sanitises to dots only; refused"
         ));
     }
-    if out.len() > 120 {
-        out.truncate(120);
+    // C47: name length follows the reply token budget share.
+    let name_budget = (crate::browser::token_char_budget() / 16).clamp(64, 512);
+    if out.len() > name_budget {
+        out.truncate(name_budget);
     }
     Ok(out)
 }
@@ -673,7 +831,7 @@ pub struct DiffOpts {
 impl Default for DiffOpts {
     fn default() -> Self {
         DiffOpts {
-            threshold: 0.1,
+            threshold: derived_threshold_default(),
             max_diff_pixels: 0,
             max_diff_ratio: 0.0,
             mask_rects: Vec::new(),
@@ -681,7 +839,7 @@ impl Default for DiffOpts {
             clip: None,
             update: false,
             antialias: true,
-            min_diff_cluster: 2,
+            min_diff_cluster: derived_min_diff_cluster(),
             require_environment_match: false,
             allow_ignored_aa: false,
         }
@@ -800,7 +958,7 @@ fn harness_html(a: &str, b: &str, opts: &DiffOpts) -> String {
         "maskRects": opts.mask_rects,
         "antialias": opts.antialias,
         "minDiffCluster": opts.min_diff_cluster,
-        "edgeContrast": AA_EDGE_CONTRAST,
+        "edgeContrast": derived_aa_contrast(),
     });
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><title>gladius-diff</title></head><body>
@@ -1032,6 +1190,7 @@ pub async fn png_diff(
     let mut value: Option<Value> = None;
     let mut last: Option<String> = None;
     crate::capture::maybe_test_delay().await;
+    let diff_t0 = Instant::now();
     if let Some(sid) = sid.clone() {
         match browser
             .cdp_raw(
@@ -1050,7 +1209,7 @@ pub async fn png_diff(
             }
             Err(e) => last = Some(format!("navigate failed: {e}")),
         }
-        let deadline = Instant::now() + DIFF_BUDGET;
+        let deadline = Instant::now() + Duration::from_millis(derived_diff_budget_ms(0, 0));
         loop {
             let probe = browser
                 .cdp_raw(
@@ -1150,6 +1309,13 @@ pub async fn png_diff(
         });
     }
     let num = |k: &str| v.get(k).and_then(|n| n.as_i64()).unwrap_or(0);
+    // C44/C45: record measured decode rate and baseline noise for
+    // the derived budget/threshold/cluster defaults.
+    note_diff_noise(num("maxChannelDelta"));
+    note_decode_ms(
+        (num("w").max(0) as u64).saturating_mul(num("h").max(0) as u64) / 10_000,
+        diff_t0.elapsed().as_millis() as u64,
+    );
     Ok(PixelDiff {
         width: num("w"),
         height: num("h"),
@@ -1431,6 +1597,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn batch3_visual_derivations_fallbacks_and_noise() {
+        // Unmeasured: legacy constants stand.
+        assert_eq!(derived_aa_contrast(), AA_EDGE_CONTRAST);
+        assert_eq!(derived_threshold_default(), 0.1);
+        assert_eq!(derived_min_diff_cluster(), 2);
+        assert_eq!(derived_diff_budget_ms(800, 600), 20_000);
+        // Noise moves all three.
+        note_diff_noise(100);
+        assert!(derived_aa_contrast() > 32);
+        assert!(derived_threshold_default() > 0.1);
+        assert_eq!(derived_min_diff_cluster(), 8);
+        // Decode rate: 400ms for 0.48MP -> ~833ms/MP; budget for
+        // 0.48MP ~= 400ms + 2s floor band.
+        note_decode_ms(48, 400);
+        let b = derived_diff_budget_ms(800, 600);
+        assert!((2000..20_000).contains(&b), "derived budget {b}");
+        // Name budget follows the token budget band.
+        let nb = (crate::browser::token_char_budget() / 16).clamp(64, 512);
+        assert!((64..=512).contains(&nb));
+    }
+
+    #[test]
     fn civil_from_days_is_exact() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(1), (1970, 1, 2));
@@ -1475,11 +1663,19 @@ mod tests {
     fn harness_receives_the_antialias_rule() {
         let opts = DiffOpts::default();
         assert!(opts.antialias, "AA is ignored by default");
-        assert_eq!(opts.min_diff_cluster, 2, "default cluster budget");
+        // C49: the default cluster budget derives from measured noise
+        // (2 unmeasured); assert the derived contract, not the legacy
+        // literal, so sibling tests feeding the noise EMA cannot
+        // contaminate this wiring check.
+        let expected_cluster = derived_min_diff_cluster();
+        assert_eq!(
+            opts.min_diff_cluster, expected_cluster,
+            "default cluster budget follows the derived default"
+        );
         let html = harness_html("AAA", "BBB", &opts);
         assert!(html.contains("\"antialias\":true"), "flag reaches the page");
         assert!(
-            html.contains("\"minDiffCluster\":2"),
+            html.contains(&format!("\"minDiffCluster\":{expected_cluster}")),
             "budget reaches the page"
         );
         assert!(

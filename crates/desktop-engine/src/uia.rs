@@ -330,13 +330,23 @@ fn current_desktop_name() -> Option<String> {
         }
         let mut buf = vec![0u16; 256];
         let mut needed: u32 = 0;
-        let ok = GetUserObjectInformationW(
+        let mut ok = GetUserObjectInformationW(
             hdesk as *mut _,
             UOI_NAME,
             buf.as_mut_ptr() as *mut _,
             (buf.len() * 2) as u32,
             &mut needed,
         );
+        if ok == 0 && needed > (buf.len() * 2) as u32 && needed <= 65536 {
+            buf = vec![0u16; (needed as usize / 2 + 1).max(buf.len())];
+            ok = GetUserObjectInformationW(
+                hdesk as *mut _,
+                UOI_NAME,
+                buf.as_mut_ptr() as *mut _,
+                (buf.len() * 2) as u32,
+                &mut needed,
+            );
+        }
         if ok == 0 {
             return None;
         }

@@ -481,9 +481,72 @@ pub struct Verdict {
     pub var: f64,
     pub black_ratio: f64,
     pub max_channel: u8,
+    pub threshold: u8,
 }
 
 pub const BLANK_THRESHOLD: u8 = 8;
+
+/// C91: blank threshold derived from the frame histogram:
+/// mean + 2*sigma banded 2..32 (a noisy dark frame raises the bar,
+/// a clean frame lowers it). BLANK_THRESHOLD stays the fallback.
+pub fn derived_blank_threshold(mean: f64, var: f64) -> u8 {
+    let thr = mean + 2.0 * var.sqrt();
+    (thr.round() as i64).clamp(2, 32) as u8
+}
+
+/// C92: grayscale entropy (bits/pixel, 0..8) of an image histogram.
+pub fn frame_entropy(img: &Img) -> f64 {
+    let n = img.w as usize * img.h as usize;
+    if n == 0 || img.px.len() < n * 3 {
+        return 0.0;
+    }
+    let mut hist = [0u64; 256];
+    for i in 0..n {
+        hist[gray(img.px[3 * i], img.px[3 * i + 1], img.px[3 * i + 2]) as usize] += 1;
+    }
+    let nf = n as f64;
+    let mut ent = 0.0f64;
+    for c in hist.iter() {
+        if *c > 0 {
+            let pr = *c as f64 / nf;
+            ent -= pr * pr.log2();
+        }
+    }
+    ent
+}
+
+/// C92: default jpeg quality from content entropy (flat frames need
+/// less; photographic frames get more), banded 60..92.
+pub fn derived_quality_default(img: &Img) -> i64 {
+    let ent = frame_entropy(img);
+    (60.0 + ent * 4.0).round().clamp(60.0, 92.0) as i64
+}
+
+/// C89/C90: effective max grab edge = min(protocol ceiling 8192,
+/// virtual-screen union long edge, RAM-derived edge sqrt(ram/24)
+/// for a w*h*3 buffer within 1/8 of RAM). Single source for both
+/// the max_px and exact-size validations.
+pub fn effective_max_edge() -> i64 {
+    let mut edge: i64 = 8192;
+    let rects = crate::display_monitors();
+    if !rects.is_empty() {
+        let minx = rects.iter().map(|r| r[0]).min().unwrap_or(0);
+        let miny = rects.iter().map(|r| r[1]).min().unwrap_or(0);
+        let maxx = rects.iter().map(|r| r[0] + r[2]).max().unwrap_or(0);
+        let maxy = rects.iter().map(|r| r[1] + r[3]).max().unwrap_or(0);
+        let union = (maxx - minx).max(maxy - miny) as i64;
+        if union > 0 {
+            edge = edge.min(union);
+        }
+    }
+    if let Some(ram) = crate::shot::total_ram_bytes() {
+        let ram_edge = (((ram / 8) / 3) as f64).sqrt() as i64;
+        if ram_edge > 0 {
+            edge = edge.min(ram_edge);
+        }
+    }
+    edge.max(320)
+}
 
 pub fn max_channel_of(img: &Img) -> u8 {
     let mut hi = 0u8;
@@ -499,17 +562,21 @@ pub fn max_channel_of(img: &Img) -> u8 {
 }
 
 pub fn blank_check_json(max_channel: u8) -> Map<String, Value> {
+    blank_check_json_thr(max_channel, BLANK_THRESHOLD)
+}
+
+pub fn blank_check_json_thr(max_channel: u8, threshold: u8) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("max_channel".to_string(), Value::from(max_channel));
     m.insert(
         "verdict".to_string(),
-        Value::from(if max_channel < BLANK_THRESHOLD {
+        Value::from(if max_channel < threshold {
             "full_blank"
         } else {
             "content"
         }),
     );
-    m.insert("threshold".to_string(), Value::from(BLANK_THRESHOLD));
+    m.insert("threshold".to_string(), Value::from(threshold));
     m
 }
 
@@ -532,6 +599,7 @@ pub fn detector_verdict(img: &Img) -> Verdict {
             var: 0.0,
             black_ratio: 1.0,
             max_channel: 0,
+            threshold: BLANK_THRESHOLD,
         };
     }
     let n = w * h;
@@ -562,7 +630,8 @@ pub fn detector_verdict(img: &Img) -> Verdict {
         var += *c as f64 * d * d;
     }
     var /= nf;
-    if hi < BLANK_THRESHOLD {
+    let threshold = derived_blank_threshold(mean, var);
+    if hi < threshold {
         return Verdict {
             rejected: true,
             reason: Some("all-black".to_string()),
@@ -570,6 +639,7 @@ pub fn detector_verdict(img: &Img) -> Verdict {
             var: py_round_n(var, 2),
             black_ratio: 1.0,
             max_channel: hi,
+            threshold,
         };
     }
     let thumb = pillow_resample(img, 64, 64, ResF::Bicubic);
@@ -595,6 +665,7 @@ pub fn detector_verdict(img: &Img) -> Verdict {
         var: py_round_n(var, 2),
         black_ratio: py_round_n(black as f64 / 4096.0, 4),
         max_channel: hi,
+        threshold,
     }
 }
 
@@ -620,7 +691,7 @@ pub fn detector_tag(v: &Verdict) -> String {
         v.mean,
         v.var,
         v.black_ratio,
-        tag_of(&blank_check_json(v.max_channel))
+        tag_of(&blank_check_json_thr(v.max_channel, v.threshold))
     )
 }
 
@@ -1523,8 +1594,11 @@ pub fn finalize(
             if m <= 0 {
                 return Err("error: bad_region: max_px must be a positive int or null".to_string());
             }
-            if m > 8192 {
-                return Err(format!("error: too_large: max_px absurd (>8192): {m}"));
+            let cap_edge = effective_max_edge();
+            if m > cap_edge {
+                return Err(format!(
+                    "error: too_large: max_px absurd (>{cap_edge}; derived from display union and RAM, protocol ceiling 8192): {m}"
+                ));
             }
             Some(m)
         }
@@ -1539,7 +1613,7 @@ pub fn finalize(
     if f != "png" && f != "jpeg" {
         return Err("error: bad_fmt: fmt must be \"png\" or \"jpeg\"".to_string());
     }
-    let mut q: i64 = quality.unwrap_or(80);
+    let mut q: i64 = quality.unwrap_or_else(|| derived_quality_default(&img));
     q = q.clamp(1, 100);
     let (sw, sh) = (img.w, img.h);
     let (mut iw, mut ih) = (sw as i64, sh as i64);
@@ -1547,9 +1621,10 @@ pub fn finalize(
         if ew <= 0 || eh <= 0 {
             return Err("error: bad_region: exact width/height must be positive".to_string());
         }
-        if ew > 8192 || eh > 8192 {
+        let cap_edge = effective_max_edge();
+        if ew > cap_edge || eh > cap_edge {
             return Err(format!(
-                "error: too_large: exact size absurd (>8192): {ew}x{eh}"
+                "error: too_large: exact size absurd (>{cap_edge}; derived from display union and RAM, protocol ceiling 8192): {ew}x{eh}"
             ));
         }
         if ew != sw as i64 || eh != sh as i64 {
@@ -1621,6 +1696,21 @@ mod tests {
             h: 4,
             px: vec![128u8; 4 * 4 * 3],
         }
+    }
+
+    #[test]
+    fn batch3_blank_and_quality_derivations() {
+        assert_eq!(derived_blank_threshold(0.0, 0.0), 2);
+        assert!(derived_blank_threshold(100.0, 400.0) > derived_blank_threshold(10.0, 4.0));
+        let flat = Img {
+            w: 8,
+            h: 8,
+            px: vec![128u8; 8 * 8 * 3],
+        };
+        assert!(frame_entropy(&flat) < 0.01);
+        assert_eq!(derived_quality_default(&flat), 60);
+        let edge = effective_max_edge();
+        assert!((320..=8192).contains(&edge), "edge {edge}");
     }
 
     #[test]

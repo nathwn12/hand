@@ -6,8 +6,8 @@ use serde_json::{Map, Value};
 pub struct DiffArgs {
     pub base: Value,
     pub next: Value,
-    pub threshold: i64,
-    pub max_px: Option<i64>,
+    pub threshold: Option<i64>,
+    pub max_px: Option<Option<i64>>,
     pub out: Option<String>,
     pub bbox: bool,
     pub mask: Option<Value>,
@@ -315,17 +315,69 @@ pub fn dispatch_diff(a: &DiffArgs) -> String {
     dispatch_diff_overwrite(a, false)
 }
 
-pub fn dispatch_diff_overwrite(a: &DiffArgs, overwrite: bool) -> String {
-    if !(0..=255).contains(&a.threshold) {
-        return err_payload(vec![(
-            "error",
-            Value::from(format!(
-                "error: bad_diff: threshold must be 0-255 (got {})",
-                a.threshold
-            )),
-        )]);
+/// C94: derived diff threshold from the operand pair's noise floor.
+pub fn derived_diff_threshold(base: &Img, next: &Img) -> u8 {
+    let n = (base.w as usize * base.h as usize).min(next.w as usize * next.h as usize);
+    if n == 0 {
+        return 0;
     }
-    let thr = a.threshold as u8;
+    let stride = (n / 65_536).max(1);
+    let mut deltas: Vec<u16> = Vec::new();
+    let mut i = 0usize;
+    while i < n && deltas.len() < 65_536 {
+        for c in 0..3 {
+            let d = (base.px[3 * i + c] as i16 - next.px[3 * i + c] as i16).unsigned_abs();
+            deltas.push(d);
+        }
+        i += stride;
+    }
+    if deltas.is_empty() {
+        return 0;
+    }
+    deltas.sort_unstable();
+    let med = deltas[deltas.len() / 2] as i64;
+    (med * 2).clamp(0, 32) as u8
+}
+
+/// C93: measured finalize (encode) latency EMA for the diff path.
+static ENCODE_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn note_encode_ms(ms: u64) {
+    let prev = ENCODE_EMA_MS.load(std::sync::atomic::Ordering::Relaxed);
+    let next = if prev == 0 {
+        ms
+    } else {
+        (prev * 7 + ms.max(1)) / 8
+    };
+    ENCODE_EMA_MS.store(next, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// C93: derived diff max_px from the native frame long edge, scaled
+/// down when measured encode latency is high (banded 320..4096).
+pub fn derived_diff_max_px(img: &Img) -> i64 {
+    let native = img.w.max(img.h) as i64;
+    let ema = ENCODE_EMA_MS.load(std::sync::atomic::Ordering::Relaxed);
+    let scaled = if ema == 0 {
+        native * 3 / 4
+    } else {
+        let factor = (100.0 / ema as f64).clamp(0.25, 1.0);
+        (native as f64 * 0.75 * factor) as i64
+    };
+    scaled.clamp(320, 4096)
+}
+
+pub fn dispatch_diff_overwrite(a: &DiffArgs, overwrite: bool) -> String {
+    if let Some(tv) = a.threshold {
+        if !(0..=255).contains(&tv) {
+            return err_payload(vec![(
+                "error",
+                Value::from(format!(
+                    "error: bad_diff: threshold must be 0-255 (got {})",
+                    tv
+                )),
+            )]);
+        }
+    }
     let (base, base_source) = match resolve_operand("base", &a.base) {
         Ok(v) => v,
         Err(e) => return err_payload(vec![("error", Value::from(e))]),
@@ -333,6 +385,18 @@ pub fn dispatch_diff_overwrite(a: &DiffArgs, overwrite: bool) -> String {
     let (next, next_source) = match resolve_operand("next", &a.next) {
         Ok(v) => v,
         Err(e) => return err_payload(vec![("error", Value::from(e))]),
+    };
+    // C94: omitted threshold derives from the pair's own noise floor
+    // (2x median absolute channel delta, sampled); identical pairs
+    // derive 0. C93: omitted max_px derives from the native frame
+    // size scaled by the measured encode-latency EMA.
+    let thr: u8 = match a.threshold {
+        Some(tv) => tv as u8,
+        None => derived_diff_threshold(&base, &next),
+    };
+    let eff_max_px: Option<i64> = match a.max_px {
+        Some(m) => m,
+        None => Some(derived_diff_max_px(&base)),
     };
     let mut mask_rects: Vec<[i64; 4]> = Vec::new();
     let mask = match a.mask.as_ref() {
@@ -416,7 +480,14 @@ pub fn dispatch_diff_overwrite(a: &DiffArgs, overwrite: bool) -> String {
     next_o.insert("w".to_string(), Value::from(next.w as i64));
     next_o.insert("h".to_string(), Value::from(next.h as i64));
     payload.insert("next".to_string(), Value::from(next_o));
-    payload.insert("threshold".to_string(), Value::from(a.threshold));
+    payload.insert("threshold".to_string(), Value::from(thr));
+    payload.insert(
+        "max_px".to_string(),
+        match eff_max_px {
+            Some(m) => Value::from(m),
+            None => Value::Null,
+        },
+    );
     payload.insert("bbox_space".to_string(), Value::from("native"));
     payload.insert("base_source".to_string(), base_source);
     payload.insert("next_source".to_string(), next_source);
@@ -443,11 +514,14 @@ pub fn dispatch_diff_overwrite(a: &DiffArgs, overwrite: bool) -> String {
                     px
                 },
             };
+            let enc_t0 = std::time::Instant::now();
             let (data, iw, ih, scale, f, q) =
-                match finalize(flat, a.max_px, "png", None, false, None) {
+                match finalize(flat, eff_max_px, "png", None, false, None) {
                     Ok(v) => v,
                     Err(e) => return err_payload(vec![("error", Value::from(e))]),
                 };
+            note_encode_ms(enc_t0.elapsed().as_millis() as u64);
+            note_encode_ms(enc_t0.elapsed().as_millis() as u64);
             payload.insert("image".to_string(), image_object(iw, ih, &f, q));
             payload.insert("scale".to_string(), Value::from(scale));
             match crate::cap::write_bytes_out_overwrite(path, &data, overwrite) {
@@ -468,10 +542,12 @@ pub fn dispatch_diff_overwrite(a: &DiffArgs, overwrite: bool) -> String {
         Ok(im) => im,
         Err(e) => return err_payload(vec![("error", Value::from(e))]),
     };
-    let (data, iw, ih, scale, f, q) = match finalize(viz, a.max_px, "png", None, false, None) {
+    let enc_t0 = std::time::Instant::now();
+    let (data, iw, ih, scale, f, q) = match finalize(viz, eff_max_px, "png", None, false, None) {
         Ok(v) => v,
         Err(e) => return err_payload(vec![("error", Value::from(e))]),
     };
+    note_encode_ms(enc_t0.elapsed().as_millis() as u64);
     payload.insert("image".to_string(), image_object(iw, ih, &f, q));
     payload.insert("scale".to_string(), Value::from(scale));
     if let Some(path) = a.out.as_deref() {
@@ -645,8 +721,8 @@ mod tests {
         let sc = structured_of_dispatch(&DiffArgs {
             base: path_arg(&base_p),
             next: path_arg(&next_p),
-            threshold: 0,
-            max_px: None,
+            threshold: Some(0),
+            max_px: Some(None),
             out: None,
             bbox: true,
             mask: None,
@@ -665,8 +741,8 @@ mod tests {
         let sc2 = structured_of_dispatch(&DiffArgs {
             base: path_arg(&base_p),
             next: path_arg(&alt_p),
-            threshold: 0,
-            max_px: None,
+            threshold: Some(0),
+            max_px: Some(None),
             out: None,
             bbox: true,
             mask: None,
@@ -746,8 +822,8 @@ mod tests {
         DiffArgs {
             base,
             next,
-            threshold: 0,
-            max_px: None,
+            threshold: Some(0),
+            max_px: Some(None),
             out,
             bbox: true,
             mask: None,

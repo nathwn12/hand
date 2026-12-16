@@ -36,6 +36,89 @@ const PUMP_BUDGET: Duration = Duration::from_millis(20);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// C120: measured private-desktop op-latency EMAs (ms):
+/// 0=command reply, 1=paint, 2=teardown. Derived budgets follow
+/// 4x EMA banded around the legacy values.
+static PRIV_EMA_MS: [std::sync::atomic::AtomicU64; 3] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+fn note_priv_ms(slot: usize, ms: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let prev = PRIV_EMA_MS[slot].load(Relaxed);
+    let next = if prev == 0 {
+        ms
+    } else {
+        (prev * 7 + ms.max(1)) / 8
+    };
+    PRIV_EMA_MS[slot].store(next, Relaxed);
+}
+
+fn priv_ema(slot: usize) -> u64 {
+    PRIV_EMA_MS[slot].load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn command_timeout() -> Duration {
+    let ema = priv_ema(0);
+    if ema == 0 {
+        COMMAND_TIMEOUT
+    } else {
+        Duration::from_millis((ema * 4 + 500).clamp(1000, 120_000))
+    }
+}
+
+pub fn paint_timeout_ms() -> u32 {
+    let ema = priv_ema(1);
+    if ema == 0 {
+        PAINT_TIMEOUT_MS
+    } else {
+        (ema * 4 + 250).clamp(500, 30_000) as u32
+    }
+}
+
+pub fn teardown_timeout() -> Duration {
+    let ema = priv_ema(2);
+    if ema == 0 {
+        TEARDOWN_TIMEOUT
+    } else {
+        Duration::from_millis((ema * 4 + 500).clamp(1000, 120_000))
+    }
+}
+
+pub fn pump_budget() -> Duration {
+    let ema = priv_ema(0);
+    if ema == 0 {
+        PUMP_BUDGET
+    } else {
+        Duration::from_millis((ema / 2).clamp(5, 250))
+    }
+}
+
+/// C120: pump/teardown poll sleeps derive from the command EMA
+/// (legacy value stands until measured).
+pub fn derived_pump_poll_ms(legacy: u64) -> u64 {
+    let ema = priv_ema(0);
+    if ema == 0 {
+        legacy
+    } else {
+        (ema / 20).clamp(1, 50)
+    }
+}
+
+fn timed_recv_priv<T>(
+    rx: &std::sync::mpsc::Receiver<T>,
+    dur: Duration,
+) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
+    let t0 = Instant::now();
+    let r = rx.recv_timeout(dur);
+    if r.is_ok() {
+        note_priv_ms(0, t0.elapsed().as_millis() as u64);
+    }
+    r
+}
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static NAMES: LazyLock<Mutex<HashMap<i64, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -282,7 +365,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: usize, l: isize) -> i
         InvalidateRect(hwnd, std::ptr::null(), 1);
         UpdateWindow(hwnd);
         let mut msg: MSG = std::mem::zeroed();
-        let deadline = Instant::now() + PUMP_BUDGET;
+        let deadline = Instant::now() + pump_budget();
         while Instant::now() < deadline {
             if PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) == 0 {
                 break;
@@ -449,7 +532,7 @@ unsafe fn create_fixture(
 }
 
 unsafe fn clear_private_desk(hdesk: HANDLE, skip: &[i64]) -> bool {
-    let deadline = Instant::now() + TEARDOWN_TIMEOUT;
+    let deadline = Instant::now() + teardown_timeout();
     loop {
         let all = enum_desktop(hdesk);
         let extra: Vec<i64> = all.into_iter().filter(|h| !skip.contains(h)).collect();
@@ -469,7 +552,7 @@ unsafe fn clear_private_desk(hdesk: HANDLE, skip: &[i64]) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(derived_pump_poll_ms(10)));
     }
 }
 
@@ -479,7 +562,7 @@ unsafe fn clear_private_desk(hdesk: HANDLE, skip: &[i64]) -> bool {
 /// outlasts one TEARDOWN_TIMEOUT, so the restore budget is three of them;
 /// the common case still succeeds on the first attempt.
 unsafe fn restore_thread_desktop(hdesk: HANDLE) -> (bool, u32, u32) {
-    let deadline = Instant::now() + TEARDOWN_TIMEOUT * 3;
+    let deadline = Instant::now() + teardown_timeout() * 3;
     let mut attempts = 0u32;
     loop {
         attempts += 1;
@@ -491,7 +574,7 @@ unsafe fn restore_thread_desktop(hdesk: HANDLE) -> (bool, u32, u32) {
             return (false, error, attempts);
         }
         pump();
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(derived_pump_poll_ms(10)));
     }
 }
 
@@ -500,7 +583,7 @@ unsafe fn destroy_created(windows: &[i64]) -> ThreadTeardown {
     for &h in windows {
         PostMessageW(h as HWND, WM_CLOSE, 0, 0);
     }
-    let deadline = Instant::now() + TEARDOWN_TIMEOUT;
+    let deadline = Instant::now() + teardown_timeout();
     loop {
         pump();
         if windows.iter().all(|&h| IsWindow(h as HWND) == 0) {
@@ -515,7 +598,7 @@ unsafe fn destroy_created(windows: &[i64]) -> ThreadTeardown {
             pump();
             break;
         }
-        thread::sleep(Duration::from_millis(5));
+        thread::sleep(Duration::from_millis(derived_pump_poll_ms(5)));
     }
     let destroyed = windows
         .iter()
@@ -813,7 +896,7 @@ impl PrivateDesk {
             .unwrap()
             .send(Command::Handshake { reply: reply_tx })
         {
-            Ok(()) => reply_rx.recv_timeout(COMMAND_TIMEOUT).unwrap_or(false),
+            Ok(()) => timed_recv_priv(&reply_rx, command_timeout()).unwrap_or(false),
             Err(_) => false,
         };
         if !ok {
@@ -865,8 +948,7 @@ impl PrivateDesk {
                 "window thread stopped",
             )
         })?;
-        let data = reply_rx
-            .recv_timeout(COMMAND_TIMEOUT)
+        let data = timed_recv_priv(&reply_rx, command_timeout())
             .map_err(|_| {
                 err(
                     PrivateDeskErrorKind::Window,
@@ -918,8 +1000,7 @@ impl PrivateDesk {
                 "window thread stopped",
             )
         })?;
-        let (dwm, _) = reply_rx
-            .recv_timeout(COMMAND_TIMEOUT)
+        let (dwm, _) = timed_recv_priv(&reply_rx, command_timeout())
             .map_err(|_| err(PrivateDeskErrorKind::Window, "move_to", "move timed out"))?
             .map_err(|e| err(PrivateDeskErrorKind::Window, "move_to", e))?;
         Ok(dwm)
@@ -942,8 +1023,7 @@ impl PrivateDesk {
                 "window thread stopped",
             )
         })?;
-        reply_rx
-            .recv_timeout(COMMAND_TIMEOUT)
+        timed_recv_priv(&reply_rx, command_timeout())
             .map_err(|_| err(PrivateDeskErrorKind::Focus, "focus", "focus timed out"))?
             .map_err(|e| err(PrivateDeskErrorKind::Focus, "focus", e))
     }
@@ -961,7 +1041,7 @@ impl PrivateDesk {
                 "window thread stopped",
             )
         })?;
-        reply_rx.recv_timeout(COMMAND_TIMEOUT).map_err(|_| {
+        timed_recv_priv(&reply_rx, command_timeout()).map_err(|_| {
             err(
                 PrivateDeskErrorKind::Focus,
                 "focused",
@@ -987,8 +1067,7 @@ impl PrivateDesk {
                 "window thread stopped",
             )
         })?;
-        reply_rx
-            .recv_timeout(COMMAND_TIMEOUT)
+        timed_recv_priv(&reply_rx, command_timeout())
             .map_err(|_| err(PrivateDeskErrorKind::Window, "hide", "hide timed out"))?
             .map_err(|e| err(PrivateDeskErrorKind::Window, "hide", e))?;
         Ok(())
@@ -1074,7 +1153,7 @@ impl PrivateDesk {
                 // Owner shutdown runs destroy (1x), clear (1x), and restore
                 // (3x) against TEARDOWN_TIMEOUT in sequence, so its reply
                 // can legally arrive at five timeouts. Judge it at six.
-                if let Ok(done) = reply_rx.recv_timeout(TEARDOWN_TIMEOUT * 6) {
+                if let Ok(done) = reply_rx.recv_timeout(teardown_timeout() * 6) {
                     thread_done = done;
                     received = true;
                 }
@@ -1089,7 +1168,7 @@ impl PrivateDesk {
         let mut open_null = false;
         if received {
             let name_w = wide(&self.name);
-            let deadline = Instant::now() + TEARDOWN_TIMEOUT;
+            let deadline = Instant::now() + teardown_timeout();
             loop {
                 closed = unsafe { CloseDesktop(self.desk) } != 0;
                 if closed {
@@ -1100,13 +1179,13 @@ impl PrivateDesk {
                 if Instant::now() >= deadline {
                     break;
                 }
-                thread::sleep(Duration::from_millis(25));
+                thread::sleep(Duration::from_millis(derived_pump_poll_ms(25)));
             }
             // rows_foreign may hold a retained handle to this desktop for
             // later cross-desktop reads; release it first so the probe
             // measures leaked handles, not the deliberate cache.
             crate::target::release_retained_desktop(&self.name);
-            let probe_deadline = Instant::now() + TEARDOWN_TIMEOUT;
+            let probe_deadline = Instant::now() + teardown_timeout();
             loop {
                 let reopen = unsafe { OpenDesktopW(name_w.as_ptr(), 0, 0, DESKTOP_READOBJECTS) };
                 if reopen.is_null() {
@@ -1117,7 +1196,7 @@ impl PrivateDesk {
                 if Instant::now() >= probe_deadline {
                     break;
                 }
-                thread::sleep(Duration::from_millis(25));
+                thread::sleep(Duration::from_millis(derived_pump_poll_ms(25)));
             }
         }
         self.proof = Some(
@@ -1148,6 +1227,7 @@ impl Drop for PrivateDesk {
 
 pub fn request_paint(hwnd: i64) -> Result<(), PrivateDeskError> {
     let mut result = 0usize;
+    let paint_t0 = Instant::now();
     let answered = unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::SendMessageTimeoutW(
             hwnd as HWND,
@@ -1155,10 +1235,13 @@ pub fn request_paint(hwnd: i64) -> Result<(), PrivateDeskError> {
             0,
             0,
             SMTO_ABORTIFHUNG,
-            PAINT_TIMEOUT_MS,
+            paint_timeout_ms(),
             &mut result,
         )
     };
+    if answered != 0 {
+        note_priv_ms(1, paint_t0.elapsed().as_millis() as u64);
+    }
     if answered == 0 {
         return Err(err(
             PrivateDeskErrorKind::Window,

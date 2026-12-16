@@ -32,7 +32,9 @@ fn gpu_err<T>(what: &str, e: impl std::fmt::Display) -> Result<T, String> {
 /// Upper bound on DXGI adapters inspected per call. Enumeration normally
 /// ends far sooner (`EnumAdapters` fails past the last adapter); the
 /// bound only guards against a factory that never ends enumeration.
-const MAX_ADAPTERS: u32 = 64;
+/// C122: enumeration safety bound only; the reported count is the
+/// actually-enumerated adapter count (EnumAdapters ends the walk).
+const MAX_ADAPTERS: u32 = 4096;
 
 /// Raw `DXGI_ADAPTER_FLAG_SOFTWARE` bit as stored in
 /// `DXGI_ADAPTER_DESC1::Flags` (`u32` there, `i32` in the flag wrapper).
@@ -96,12 +98,14 @@ pub(crate) fn hardware_device() -> Result<(ID3D11Device, ID3D11DeviceContext), S
         .map_err(|e| format!("error: gpu_unavailable: factory: {e}"))?;
     let levels = [D3D_FEATURE_LEVEL_11_0];
     let mut tried: u32 = 0;
+    let mut enumerated: u32 = 0;
     let mut last_failure: Option<String> = None;
     for i in 0..MAX_ADAPTERS {
         let adapter = match unsafe { factory.EnumAdapters(i) } {
             Ok(a) => a,
             Err(_) => break, // enumeration ended: no more adapters
         };
+        enumerated = i + 1;
         let info = adapter
             .cast::<IDXGIAdapter1>()
             .ok()
@@ -141,11 +145,11 @@ pub(crate) fn hardware_device() -> Result<(ID3D11Device, ID3D11DeviceContext), S
     match last_failure {
         Some(detail) => Err(format!(
             "error: gpu_unavailable: no compatible hardware adapter among {tried} tried \
-             (up to {MAX_ADAPTERS} enumerated): {detail}"
+             ({enumerated} enumerated): {detail}"
         )),
         None => Err(format!(
             "error: gpu_unavailable: no hardware adapter \
-             (up to {MAX_ADAPTERS} enumerated, {tried} tried)"
+             ({enumerated} enumerated, {tried} tried)"
         )),
     }
 }

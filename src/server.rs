@@ -95,6 +95,120 @@ fn budget_ema_update(old: u64, sample_ms: u64) -> u64 {
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
+/// C63-C69: measured teardown-latency EMAs (ms) drive the shutdown
+/// graces. Each grace is 4x its measured latency, banded; the
+/// legacy constant stands until a latency has been measured.
+static WRITER_FLUSH_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CLOSE_EMA_MS: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+static CTX_CLOSE_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CLEANUP_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ABORT_SETTLE_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn note_teardown(slot: &std::sync::atomic::AtomicU64, ms: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let old = slot.load(Relaxed);
+    slot.store(budget_ema_update(old, ms), Relaxed);
+}
+
+fn teardown_grace(ema_ms: u64, legacy: Duration, lo_ms: u64, hi_ms: u64) -> Duration {
+    if ema_ms == 0 {
+        legacy
+    } else {
+        Duration::from_millis((ema_ms.saturating_mul(4)).clamp(lo_ms, hi_ms))
+    }
+}
+
+/// C63: writer-flush grace from measured flush latency.
+pub fn shutdown_grace() -> Duration {
+    teardown_grace(
+        WRITER_FLUSH_EMA_MS.load(std::sync::atomic::Ordering::Relaxed),
+        SHUTDOWN_GRACE,
+        500,
+        10_000,
+    )
+}
+
+/// C64: engine-cleanup join grace from measured cleanup latency.
+pub fn engine_cleanup_grace() -> Duration {
+    teardown_grace(
+        CLEANUP_EMA_MS.load(std::sync::atomic::Ordering::Relaxed),
+        ENGINE_CLEANUP_GRACE,
+        5_000,
+        120_000,
+    )
+}
+
+fn close_ema_slot() -> usize {
+    let info = browser_engine::backend_info();
+    let name = info
+        .get("backend")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    if name.to_ascii_lowercase().contains("obscura") {
+        1
+    } else {
+        0
+    }
+}
+
+/// C68: per-backend browser-close grace from measured close RTT.
+pub fn browser_close_grace() -> Duration {
+    let slot = close_ema_slot();
+    teardown_grace(
+        CLOSE_EMA_MS[slot].load(std::sync::atomic::Ordering::Relaxed),
+        BROWSER_CLOSE_GRACE,
+        5_000,
+        120_000,
+    )
+}
+
+/// C65: owned EOF drain grace from measured close latency.
+pub fn eof_drain_owned() -> Duration {
+    let slot = close_ema_slot();
+    teardown_grace(
+        CLOSE_EMA_MS[slot].load(std::sync::atomic::Ordering::Relaxed),
+        EOF_DRAIN_OWNED,
+        2_000,
+        60_000,
+    )
+}
+
+/// C66: attached drain grace. Externally owned engines are never
+/// killed on our say-so: the floor stays at the legacy 30s and the
+/// grace only grows with measured close latency.
+pub fn eof_drain_attached() -> Duration {
+    let slot = close_ema_slot();
+    let ema = CLOSE_EMA_MS[slot].load(std::sync::atomic::Ordering::Relaxed);
+    if ema == 0 {
+        EOF_DRAIN_ATTACHED
+    } else {
+        Duration::from_millis((ema.saturating_mul(8)).clamp(30_000, 300_000))
+    }
+}
+
+/// C67: abort-settle grace from measured abort-confirm latency.
+pub fn abort_settle() -> Duration {
+    teardown_grace(
+        ABORT_SETTLE_EMA_MS.load(std::sync::atomic::Ordering::Relaxed),
+        ABORT_SETTLE,
+        250,
+        10_000,
+    )
+}
+
+/// C69: context-dispose grace from measured dispose latency.
+pub fn context_close_grace() -> Duration {
+    teardown_grace(
+        CTX_CLOSE_EMA_MS.load(std::sync::atomic::Ordering::Relaxed),
+        CONTEXT_CLOSE_GRACE,
+        2_000,
+        60_000,
+    )
+}
+
 const ENGINE_CLEANUP_GRACE: Duration = Duration::from_secs(30);
 
 const EOF_DRAIN_OWNED: Duration = Duration::from_secs(5);
@@ -870,7 +984,9 @@ impl State {
         for worker in abandoned.iter_mut() {
             worker.handle.abort();
         }
-        let settle_deadline = Instant::now() + ABORT_SETTLE;
+        let settle_grace = abort_settle();
+        let settle_t0 = Instant::now();
+        let settle_deadline = Instant::now() + settle_grace;
         let mut unsettled = 0usize;
         for worker in abandoned.iter_mut() {
             let left = settle_deadline.saturating_duration_since(Instant::now());
@@ -885,11 +1001,13 @@ impl State {
                 unsettled += 1;
             }
         }
-        if unsettled > 0 {
+        if unsettled == 0 {
+            note_teardown(&ABORT_SETTLE_EMA_MS, settle_t0.elapsed().as_millis() as u64);
+        } else {
             err_eprintln!(
                 "EABORT",
                 "[hand] shutdown ({}): {unsettled} aborted wrapper(s) did not settle within \
-                 {ABORT_SETTLE:?}; closing anyway (their cleanup is UNVERIFIED)",
+                 {settle_grace:?}; closing anyway (their cleanup is UNVERIFIED)",
                 kind.label()
             );
         }
@@ -991,7 +1109,10 @@ pub async fn serve() -> Result<(), String> {
 
     shutdown(&state).await;
     drop(tx);
-    let _ = tokio::time::timeout(SHUTDOWN_GRACE, writer).await;
+    let flush_t0 = Instant::now();
+    if tokio::time::timeout(shutdown_grace(), writer).await.is_ok() {
+        note_teardown(&WRITER_FLUSH_EMA_MS, flush_t0.elapsed().as_millis() as u64);
+    }
     Ok(())
 }
 
@@ -1015,28 +1136,38 @@ async fn shutdown(state: &Arc<State>) {
     }
     let kind = EngineKind::of(&browser_engine::backend_info());
     let grace = match kind {
-        EngineKind::Owned => EOF_DRAIN_OWNED,
-        EngineKind::Attached => EOF_DRAIN_ATTACHED,
+        EngineKind::Owned => eof_drain_owned(),
+        EngineKind::Attached => eof_drain_attached(),
     };
     state.drain_tasks(grace, kind).await;
-    if tokio::time::timeout(CONTEXT_CLOSE_GRACE, state.contexts.shutdown())
+    let ctx_grace = context_close_grace();
+    let ctx_t0 = Instant::now();
+    if tokio::time::timeout(ctx_grace, state.contexts.shutdown())
         .await
-        .is_err()
+        .is_ok()
     {
-        err_eprintln!("ECONTEXT", 
-            "[hand] shutdown ({}): context disposal did not finish within {CONTEXT_CLOSE_GRACE:?}; \
+        note_teardown(&CTX_CLOSE_EMA_MS, ctx_t0.elapsed().as_millis() as u64);
+    } else {
+        err_eprintln!(
+            "ECONTEXT",
+            "[hand] shutdown ({}): context disposal did not finish within {ctx_grace:?}; \
              what the registry still tracks is reported by a later `browser_context list`, and any \
              context it had already removed from tracking is not claimed as disposed",
             kind.label()
         );
     }
-    if tokio::time::timeout(BROWSER_CLOSE_GRACE, state.browser.close())
+    let close_grace = browser_close_grace();
+    let close_t0 = Instant::now();
+    if tokio::time::timeout(close_grace, state.browser.close())
         .await
-        .is_err()
+        .is_ok()
     {
+        let slot = close_ema_slot();
+        note_teardown(&CLOSE_EMA_MS[slot], close_t0.elapsed().as_millis() as u64);
+    } else {
         err_eprintln!(
             "ECLOSE",
-            "[hand] shutdown ({}): {} did not finish within {BROWSER_CLOSE_GRACE:?}; continuing",
+            "[hand] shutdown ({}): {} did not finish within {close_grace:?}; continuing",
             kind.label(),
             if kind == EngineKind::Attached {
                 "detaching from the attached engine"
@@ -1586,19 +1717,24 @@ async fn dispatch_call(
                     }
                 }
 
-                if timed_out
-                    && tokio::time::timeout(ENGINE_CLEANUP_GRACE, &mut worker.0)
+                if timed_out {
+                    let cleanup_grace = engine_cleanup_grace();
+                    let cleanup_t0 = Instant::now();
+                    if tokio::time::timeout(cleanup_grace, &mut worker.0)
                         .await
-                        .is_err()
-                {
-                    worker.abort();
-                    let _ = (&mut worker.0).await;
-                    err_eprintln!(
-                        "ECLEANUP",
-                        "[hand] browser call '{legacy}': engine cleanup did not finish \
-                         within {ENGINE_CLEANUP_GRACE:?} after the budget answer; aborted \
-                         (its started restore is UNVERIFIED)"
-                    );
+                        .is_ok()
+                    {
+                        note_teardown(&CLEANUP_EMA_MS, cleanup_t0.elapsed().as_millis() as u64);
+                    } else {
+                        worker.abort();
+                        let _ = (&mut worker.0).await;
+                        err_eprintln!(
+                            "ECLEANUP",
+                            "[hand] browser call '{legacy}': engine cleanup did not finish \
+                             within {cleanup_grace:?} after the budget answer; aborted \
+                             (its started restore is UNVERIFIED)"
+                        );
+                    }
                 }
             });
             state.track(WorkerKind::Browser, task).await;
@@ -2314,5 +2450,27 @@ mod tests {
             state.desktop_calls.lock().await.contains_key(&key),
             "the earlier call keeps its own answer"
         );
+    }
+}
+
+#[cfg(test)]
+mod batch3_grace_tests {
+    use super::*;
+
+    #[test]
+    fn batch3_teardown_grace_fallback_and_scaling() {
+        let legacy = Duration::from_secs(30);
+        assert_eq!(teardown_grace(0, legacy, 5000, 120_000), legacy);
+        // 10s EMA -> 40s derived.
+        assert_eq!(
+            teardown_grace(10_000, legacy, 5000, 120_000),
+            Duration::from_secs(40)
+        );
+        // Clamped at hi.
+        assert_eq!(
+            teardown_grace(10_000_000, legacy, 5000, 120_000),
+            Duration::from_secs(120)
+        );
+        assert_eq!(eof_drain_attached(), EOF_DRAIN_ATTACHED);
     }
 }

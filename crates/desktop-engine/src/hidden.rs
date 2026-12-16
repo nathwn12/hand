@@ -15,10 +15,9 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, GetGUIThreadInfo, GetWindow, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsChild, IsWindow, IsWindowVisible, PostMessageW,
-    SendMessageTimeoutW, GUITHREADINFO, GW_OWNER, SMTO_ABORTIFHUNG, WM_CLOSE, WM_GETTEXT,
-    WM_SETTEXT,
+    EnumChildWindows, GetGUIThreadInfo, GetWindow, GetWindowRect, GetWindowThreadProcessId,
+    IsChild, IsWindow, IsWindowVisible, PostMessageW, SendMessageTimeoutW, GUITHREADINFO, GW_OWNER,
+    SMTO_ABORTIFHUNG, WM_CLOSE, WM_GETTEXT, WM_SETTEXT,
 };
 
 use crate::cap::{encode_png, Img};
@@ -27,6 +26,90 @@ const DESKTOP_ALL_ACCESS: u32 = 0x000F_01FF;
 const SETUP_TIMEOUT_MS: u64 = 8000;
 const TITLE_STEM_TIMEOUT_MS: u64 = 1000;
 const TEARDOWN_TIMEOUT_MS: u32 = 3000;
+
+/// C118/C119: measured hidden-desktop op-latency EMAs (ms) per recv
+/// family: 0=cover handoff, 1=ready, 2=ack. Derived budgets follow
+/// 4x EMA banded around the legacy values; polls follow EMA/20.
+static HIDDEN_EMA_MS: [std::sync::atomic::AtomicU64; 3] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+fn note_hidden_ms(slot: usize, ms: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let prev = HIDDEN_EMA_MS[slot].load(Relaxed);
+    let next = if prev == 0 {
+        ms
+    } else {
+        (prev * 7 + ms.max(1)) / 8
+    };
+    HIDDEN_EMA_MS[slot].store(next, Relaxed);
+}
+
+fn hidden_ema(slot: usize) -> u64 {
+    HIDDEN_EMA_MS[slot].load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn derived_family_ms(slot: usize, legacy: u64, lo: u64, hi: u64) -> u64 {
+    let ema = hidden_ema(slot);
+    if ema == 0 {
+        legacy
+    } else {
+        (ema * 4 + 1000).clamp(lo, hi)
+    }
+}
+
+pub fn setup_timeout_ms() -> u64 {
+    derived_family_ms(1, SETUP_TIMEOUT_MS, 2000, 120_000)
+}
+
+pub fn title_stem_timeout_ms() -> u64 {
+    let ema = hidden_ema(1);
+    if ema == 0 {
+        TITLE_STEM_TIMEOUT_MS
+    } else {
+        (ema * 2 + 250).clamp(250, 10_000)
+    }
+}
+
+pub fn teardown_timeout_ms() -> u32 {
+    derived_family_ms(2, TEARDOWN_TIMEOUT_MS as u64, 1000, 60_000) as u32
+}
+
+pub fn derived_cover_timeout() -> Duration {
+    Duration::from_millis(derived_family_ms(0, 5000, 2000, 60_000))
+}
+
+pub fn derived_ready_timeout() -> Duration {
+    Duration::from_millis(derived_family_ms(1, 20_000, 5000, 180_000))
+}
+
+pub fn derived_ack_timeout() -> Duration {
+    Duration::from_millis(derived_family_ms(2, 5000, 2000, 60_000))
+}
+
+pub fn derived_hidden_poll_ms() -> u64 {
+    let ema = hidden_ema(1);
+    if ema == 0 {
+        50
+    } else {
+        (ema / 20).clamp(5, 100)
+    }
+}
+
+fn timed_recv<T>(
+    rx: &mpsc::Receiver<T>,
+    dur: Duration,
+    slot: usize,
+) -> Result<T, mpsc::RecvTimeoutError> {
+    let t0 = Instant::now();
+    let r = rx.recv_timeout(dur);
+    if r.is_ok() {
+        note_hidden_ms(slot, t0.elapsed().as_millis() as u64);
+    }
+    r
+}
 
 fn unique_desktop_name() -> String {
     let pid = std::process::id();
@@ -373,14 +456,14 @@ pub fn spawn(program: &str, args: &[String]) -> Hidden {
     let join = std::thread::spawn(move || {
         owner(prog, argv, nm, tx_ready, tx_cover, rx_ack, rx_go, tx_done)
     });
-    let job = match rx_cover.recv_timeout(Duration::from_secs(5)) {
+    let job = match timed_recv(&rx_cover, derived_cover_timeout(), 0) {
         Ok(c) => {
             let _ = tx_ack.send(());
             Some(c)
         }
         Err(_) => None,
     };
-    let ready = match rx_ready.recv_timeout(Duration::from_secs(20)) {
+    let ready = match timed_recv(&rx_ready, derived_ready_timeout(), 1) {
         Ok(r) => r,
         Err(_) => Ready {
             created: false,
@@ -433,7 +516,7 @@ fn close_desktop(hdesk: HDESK, original: HDESK, set_desktop: bool) {
 fn kill_target(pi: &PROCESS_INFORMATION, hdesk: HDESK, original: HDESK, set_desktop: bool) {
     unsafe {
         TerminateProcess(pi.hProcess, 1);
-        WaitForSingleObject(pi.hProcess, TEARDOWN_TIMEOUT_MS);
+        WaitForSingleObject(pi.hProcess, teardown_timeout_ms());
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         close_desktop(hdesk, original, set_desktop);
@@ -603,7 +686,7 @@ fn owner(
             }
 
             let handed_over = match tx_cover.send(cover) {
-                Ok(()) => rx_ack.recv_timeout(Duration::from_secs(5)).is_ok(),
+                Ok(()) => timed_recv(&rx_ack, derived_ack_timeout(), 2).is_ok(),
                 Err(_) => false,
             };
             if !handed_over {
@@ -624,7 +707,7 @@ fn owner(
         let hwnd = wait_for_window(hdesk, pid);
         if let Some(h) = hwnd {
             wait_for_text_target(h as HWND, 3000);
-            wait_for_title_stem(h as HWND, &args, TITLE_STEM_TIMEOUT_MS);
+            wait_for_title_stem(h as HWND, &args, title_stem_timeout_ms());
         }
         let mut pre_text: Vec<TextSnapshot> = Vec::new();
         if let Some(h) = hwnd {
@@ -670,7 +753,7 @@ fn owner(
             None => false,
         };
         let mut process_exited =
-            WaitForSingleObject(pi.hProcess, TEARDOWN_TIMEOUT_MS) == WAIT_OBJECT_0;
+            WaitForSingleObject(pi.hProcess, teardown_timeout_ms()) == WAIT_OBJECT_0;
         let mut terminated = false;
         if !wait_desktop_empty(hdesk, 2000) {
             for p in desktop_pids(hdesk) {
@@ -680,7 +763,8 @@ fn owner(
         }
         if !process_exited {
             terminated |= TerminateProcess(pi.hProcess, 1) != 0;
-            process_exited = WaitForSingleObject(pi.hProcess, TEARDOWN_TIMEOUT_MS) == WAIT_OBJECT_0;
+            process_exited =
+                WaitForSingleObject(pi.hProcess, teardown_timeout_ms()) == WAIT_OBJECT_0;
         }
         let desktop_empty = wait_desktop_empty(hdesk, 1000);
         CloseHandle(pi.hThread);
@@ -724,23 +808,13 @@ unsafe extern "system" fn enum_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
 }
 
 fn window_class(hwnd: HWND) -> String {
-    let mut buf = vec![0u16; 256];
-    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-    if n <= 0 {
-        String::new()
-    } else {
-        String::from_utf16_lossy(&buf[..n as usize])
-    }
+    // C125: measured/grown buffer in the shared lib helper.
+    unsafe { crate::win_class(hwnd) }
 }
 
 fn window_title(hwnd: HWND) -> String {
-    let mut buf = vec![0u16; 512];
-    let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-    if n <= 0 {
-        String::new()
-    } else {
-        String::from_utf16_lossy(&buf[..n as usize])
-    }
+    // C125: buffer sized by GetWindowTextLength in the lib helper.
+    unsafe { crate::win_text(hwnd) }
 }
 
 fn is_noise_class(cls: &str) -> bool {
@@ -805,7 +879,7 @@ fn wait_desktop_empty(hdesk: HDESK, ms: u64) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(derived_hidden_poll_ms()));
     }
 }
 
@@ -899,7 +973,7 @@ fn wait_for_text_target(h: HWND, ms: u64) {
         if unsafe { IsWindow(h) } == 0 || Instant::now() >= deadline {
             break;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(derived_hidden_poll_ms()));
     }
 }
 
@@ -916,7 +990,7 @@ fn wait_open_null(name_w: &[u16], ms: u64) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(derived_hidden_poll_ms()));
     }
 }
 
@@ -944,12 +1018,12 @@ fn wait_for_title_stem(h: HWND, args: &[String], ms: u64) {
         if Instant::now() >= deadline {
             break;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(derived_hidden_poll_ms()));
     }
 }
 
 fn wait_for_window(hdesk: HDESK, pid: u32) -> Option<i64> {
-    let deadline = Instant::now() + Duration::from_millis(SETUP_TIMEOUT_MS);
+    let deadline = Instant::now() + Duration::from_millis(setup_timeout_ms());
     let mut weak: Option<(i64, u8)> = None;
     loop {
         let mut ctx = EnumCtx {
@@ -968,7 +1042,7 @@ fn wait_for_window(hdesk: HDESK, pid: u32) -> Option<i64> {
         if Instant::now() >= deadline {
             return weak.map(|(h, _)| h);
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(derived_hidden_poll_ms()));
     }
 }
 

@@ -30,6 +30,92 @@ const ALLOWED: &[&str] = &[
 ];
 const MAX_REDACTIONS: usize = 64;
 const DEFAULT_VIDEO_MS: u64 = 3000;
+
+/// C50/C51/C53: measured screencast signals from completed traces.
+static FPS_EMA_X10: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FRAME_ENTROPY_X100: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn ema_note_t(slot: &std::sync::atomic::AtomicU64, v: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let prev = slot.load(Relaxed);
+    let next = if prev == 0 {
+        v
+    } else {
+        (prev * 7 + v.max(1)) / 8
+    };
+    slot.store(next, Relaxed);
+}
+
+pub fn note_screencast_fps(fps: u32) {
+    if fps > 0 {
+        ema_note_t(&FPS_EMA_X10, fps as u64 * 10);
+    }
+}
+
+/// Byte-histogram entropy (bits/byte) of a JPEG frame payload.
+pub fn byte_entropy(bytes: &[u8]) -> f64 {
+    if bytes.is_empty() {
+        return 0.0;
+    }
+    let mut hist = [0u64; 256];
+    for b in bytes {
+        hist[*b as usize] += 1;
+    }
+    let n = bytes.len() as f64;
+    let mut ent = 0.0f64;
+    for c in hist.iter() {
+        if *c > 0 {
+            let pr = *c as f64 / n;
+            ent -= pr * pr.log2();
+        }
+    }
+    ent
+}
+
+pub fn note_frame_entropy(ent: f64) {
+    ema_note_t(&FRAME_ENTROPY_X100, (ent * 100.0) as u64);
+}
+
+/// C51: default video duration = 3s at the measured fps EMA scaled
+/// to ~180 frames, banded to the trace range; 3000ms until measured.
+pub fn derived_video_default_ms() -> u64 {
+    let fps_x10 = FPS_EMA_X10.load(std::sync::atomic::Ordering::Relaxed);
+    if fps_x10 == 0 {
+        DEFAULT_VIDEO_MS
+    } else {
+        let fps = (fps_x10 as f64 / 10.0).max(1.0);
+        ((180.0 / fps) * 1000.0) as u64
+    }
+    .clamp(MIN_VIDEO_MS, MAX_VIDEO_MS)
+}
+
+/// C53: screencast jpeg quality from measured frame entropy.
+pub fn derived_screencast_quality() -> u64 {
+    let ent100 = FRAME_ENTROPY_X100.load(std::sync::atomic::Ordering::Relaxed);
+    if ent100 == 0 {
+        80
+    } else {
+        (60.0 + (ent100 as f64 / 100.0) * 4.0)
+            .round()
+            .clamp(60.0, 92.0) as u64
+    }
+}
+
+/// C53: everyNthFrame from measured fps (dense streams thin out).
+pub fn derived_every_nth() -> u64 {
+    let fps_x10 = FPS_EMA_X10.load(std::sync::atomic::Ordering::Relaxed);
+    if fps_x10 > 300 {
+        2
+    } else {
+        1
+    }
+}
+
+/// C50: redaction literal cap follows the HAR entry count
+/// (one literal per entry of scan work, banded 16..1024).
+pub fn derived_max_redactions(har_entries: usize) -> usize {
+    (har_entries.max(16)).clamp(16, 1024)
+}
 const MIN_VIDEO_MS: u64 = 250;
 const MAX_VIDEO_MS: u64 = 15_000;
 
@@ -37,7 +123,7 @@ pub fn schema() -> Value {
     json!({
         "name": "trace",
         "title": "Browser trace",
-        "description": "Write an opt-in trace bundle into a caller-supplied ABSOLUTE directory. har writes one HAR 1.2 file that wraps the existing CDP Network observation (the same ring browser_network reads, cap 500); the ring holds url, method, status, mime and a timestamp, so headers, bodies and HAR timings are reported as unknown (-1/0) and the entry names its source. screenshots writes one deterministic PNG per recorded step (one step per start, the page as it stands at the call). redact[] replaces every literal substring in the HAR text with [REDACTED] and counts each literal; it is literal-only, not regex or automatic secret detection, and does not touch screenshot pixels. video writes one playable MJPEG AVI (`trace.avi`) from CDP Page.startScreencast (jpeg quality 80, everyNthFrame 1); every Page.screencastFrame is acknowledged and recorded for videoDurationMs (default 3000, clamped to 250..15000) before Page.stopScreencast. No ffmpeg or external binary is used: a small RIFF AVI writer is in-repo. Missing slots (late frames and the tail) are filled by repeating the previous frame so the constant-rate AVI spans videoDurationMs; manifest.json lists every artifact and the video facts (path, frames, capturedFrames, paddedFrames, durationMs, fps, bytes, container, firstFrameTsMs, lastFrameTsMs), where frames includes repeats, capturedFrames counts fresh screencast frames and paddedFrames counts repeats. action cancel removes only the files this tool created; start refuses when any target name already exists in dir, so a pre-existing file is never overwritten or deleted. No upload and no default recording.",
+        "description": "Write an opt-in trace bundle into a caller-supplied ABSOLUTE directory. har writes one HAR 1.2 file that wraps the existing CDP Network observation (the same ring browser_network reads, cap 500); the ring holds url, method, status, mime and a timestamp, so headers, bodies and HAR timings are reported as unknown (-1/0) and the entry names its source. screenshots writes one deterministic PNG per recorded step (one step per start, the page as it stands at the call). redact[] replaces every literal substring in the HAR text with [REDACTED] and counts each literal; it is literal-only, not regex or automatic secret detection, and does not touch screenshot pixels. video writes one playable MJPEG AVI (`trace.avi`) from CDP Page.startScreencast (jpeg quality and everyNthFrame derived from measured frame entropy and fps; legacy defaults 80/1 until measured); every Page.screencastFrame is acknowledged and recorded for videoDurationMs (default derived from measured screencast fps, clamped to 250..15000; 3000 until measured) before Page.stopScreencast. No ffmpeg or external binary is used: a small RIFF AVI writer is in-repo. Missing slots (late frames and the tail) are filled by repeating the previous frame so the constant-rate AVI spans videoDurationMs; manifest.json lists every artifact and the video facts (path, frames, capturedFrames, paddedFrames, durationMs, fps, bytes, container, firstFrameTsMs, lastFrameTsMs), where frames includes repeats, capturedFrames counts fresh screencast frames and paddedFrames counts repeats. action cancel removes only the files this tool created; start refuses when any target name already exists in dir, so a pre-existing file is never overwritten or deleted. No upload and no default recording.",
         "inputSchema": {"type": "object", "properties": {
             "dir": {"type": "string", "description": "Absolute directory for the trace bundle. Required for action:\"start\"; a relative path is refused. action:\"cancel\" needs none when there is no active trace (it only removes files this tool created)."},
             "screenshots": {"type": "boolean"},
@@ -244,7 +330,7 @@ fn bool_arg(args: &Value, key: &str) -> Result<bool, ToolErr> {
 
 fn video_duration_arg(args: &Value) -> Result<(u64, u64), ToolErr> {
     let requested = match args.get("videoDurationMs") {
-        None | Some(Value::Null) => DEFAULT_VIDEO_MS,
+        None | Some(Value::Null) => derived_video_default_ms(),
         Some(Value::Number(n)) => n.as_u64().ok_or_else(|| {
             invalid(
                 ToolReason::BadValue,
@@ -359,6 +445,10 @@ async fn record_video(
             } else {
                 10
             };
+            note_screencast_fps(fps);
+            if let Some(first) = frames.first() {
+                note_frame_entropy(byte_entropy(first));
+            }
             (first, last, fps, "cdp-metadata")
         }
         _ => (
@@ -557,6 +647,23 @@ async fn produce(
     let mut redactions = Vec::new();
     if har {
         let mut text = har_text(browser).await;
+        // C50: effective cap follows the HAR entry count (one
+        // startedDateTime per entry plus one for the page).
+        let har_entries = text
+            .matches("\"startedDateTime\"")
+            .count()
+            .saturating_sub(1);
+        let eff_cap = derived_max_redactions(har_entries);
+        if literals.len() > eff_cap {
+            return Err(invalid(
+                ToolReason::BadValue,
+                "redact",
+                format!(
+                    "{TOOL}: 'redact' accepts at most {eff_cap} literals for {har_entries} HAR entries (derived cap), got {}",
+                    literals.len()
+                ),
+            ));
+        }
         redactions = apply_redactions(&mut text, literals);
         let n = text.len();
         std::fs::write(dir.join(HAR_NAME), text.as_bytes())
@@ -720,11 +827,31 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_redactions, avi_mjpeg, clamp_note, handle, iso_utc, pad_slots, rollback_error,
-        traces, video_duration_arg, video_slots, ToolErr, TraceState, DEFAULT_VIDEO_MS, MARKER,
+        apply_redactions, avi_mjpeg, byte_entropy, clamp_note, derived_every_nth,
+        derived_max_redactions, derived_screencast_quality, derived_video_default_ms, handle,
+        iso_utc, note_frame_entropy, note_screencast_fps, pad_slots, rollback_error, traces,
+        video_duration_arg, video_slots, ToolErr, TraceState, DEFAULT_VIDEO_MS, MARKER,
         MAX_VIDEO_MS, MIN_VIDEO_MS, ROW,
     };
     use serde_json::json;
+
+    #[test]
+    fn batch3_trace_derivations_follow_measurements() {
+        assert_eq!(derived_max_redactions(0), 16);
+        assert_eq!(derived_max_redactions(500), 500);
+        assert_eq!(derived_max_redactions(5000), 1024);
+        assert_eq!(derived_video_default_ms(), DEFAULT_VIDEO_MS);
+        assert_eq!(derived_screencast_quality(), 80);
+        assert_eq!(derived_every_nth(), 1);
+        note_screencast_fps(60);
+        assert_eq!(derived_every_nth(), 2);
+        assert_eq!(derived_video_default_ms(), 3000);
+        note_frame_entropy(7.5);
+        let q = derived_screencast_quality();
+        assert!((60..=92).contains(&q), "quality {q}");
+        assert!(byte_entropy(&[7u8; 100]) < 0.01);
+        assert!(byte_entropy(&(0u8..=255).collect::<Vec<u8>>()) > 7.0);
+    }
 
     #[test]
     fn row_is_b6() {

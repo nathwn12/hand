@@ -839,8 +839,18 @@ pub fn tool_err_blocks(blocks: &[String]) -> String {
     format!("{{\"content\":[{}],\"isError\":true}}", blocks.join(","))
 }
 
+/// C125: text buffer sized by the measured text length
+/// (GetWindowTextLengthW + 1), floored at `floor` chars.
+pub(crate) fn measured_text_buf(measured_chars: usize, floor: usize) -> Vec<u16> {
+    vec![0u16; (measured_chars + 1).max(floor)]
+}
+
 pub(crate) unsafe fn win_text(hwnd: HWND) -> String {
-    let mut buf = vec![0u16; 512];
+    extern "system" {
+        fn GetWindowTextLengthW(hwnd: HWND) -> i32;
+    }
+    let measured = GetWindowTextLengthW(hwnd).max(0) as usize;
+    let mut buf = measured_text_buf(measured, 512);
     let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
     if n <= 0 {
         return String::new();
@@ -849,12 +859,21 @@ pub(crate) unsafe fn win_text(hwnd: HWND) -> String {
 }
 
 pub(crate) unsafe fn win_class(hwnd: HWND) -> String {
-    let mut buf = vec![0u16; 256];
-    let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-    if n <= 0 {
-        return String::new();
+    // C125: no length-only class API exists, so grow from the floor
+    // whenever the fetch exactly fills the buffer (truncation
+    // heuristic), up to an 8k-char safety bound.
+    let mut cap = 256usize;
+    loop {
+        let mut buf = vec![0u16; cap];
+        let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if n <= 0 {
+            return String::new();
+        }
+        if (n as usize) < cap || cap >= 8192 {
+            return String::from_utf16_lossy(&buf[..n as usize]);
+        }
+        cap *= 2;
     }
-    String::from_utf16_lossy(&buf[..n as usize])
 }
 
 unsafe extern "system" fn enum_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
@@ -983,9 +1002,14 @@ pub(crate) fn exe_of_pid(pid: u32) -> String {
         if h.is_null() {
             return "unknown".to_string();
         }
+        // C125: grow until the measured path fits (size is in/out).
         let mut size: u32 = 512;
         let mut buf = vec![0u16; 512];
-        let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size);
+        let mut r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size);
+        while r == 0 && size > buf.len() as u32 && size <= 65536 {
+            buf = vec![0u16; size as usize];
+            r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size);
+        }
         CloseHandle(h);
         if r != 0 {
             let path = String::from_utf16_lossy(&buf[..size as usize]);
@@ -1056,13 +1080,25 @@ fn desktop_name_of(
     unsafe {
         let mut buf = vec![0u16; 256];
         let mut needed: u32 = 0;
-        let ok = GetUserObjectInformationW(
+        // C125: on failure `needed` carries the measured size;
+        // retry once with a buffer sized by it.
+        let mut ok = GetUserObjectInformationW(
             hdesk as *mut _,
             UOI_NAME,
             buf.as_mut_ptr() as *mut _,
             (buf.len() * 2) as u32,
             &mut needed,
         );
+        if ok == 0 && needed > (buf.len() * 2) as u32 && needed <= 65536 {
+            buf = vec![0u16; (needed as usize / 2 + 1).max(buf.len())];
+            ok = GetUserObjectInformationW(
+                hdesk as *mut _,
+                UOI_NAME,
+                buf.as_mut_ptr() as *mut _,
+                (buf.len() * 2) as u32,
+                &mut needed,
+            );
+        }
         if ok == 0 {
             return None;
         }
@@ -1493,6 +1529,13 @@ pub fn baseline_snapshot() -> Value {
         "walk_count": uia::WALK_COUNT.load(Relaxed),
         "path_walk_count": uia::PATH_WALK_COUNT.load(Relaxed),
         "walk_ns": uia::WALK_NS.load(Relaxed),
+        "uiaTimeoutMs": deadline::effective_limit_ms(deadline::Family::Uia),
+        "captureTimeoutMs": deadline::effective_limit_ms(deadline::Family::Capture),
+        "memoEvictMs": shot::memo_evict_after().as_millis() as u64,
+        "memoCap": shot::memo_cap(),
+        "walkCap": shot::walk_cap(),
+        "serveWorkers": serve::worker_count(),
+        "serveMaxInFlight": serve::max_in_flight(),
         "expect_fp_refusal_count": burst::EXPECT_FP_REFUSAL_COUNT.load(Relaxed),
         "ambiguous_refusal_count": burst::AMBIGUOUS_REFUSAL_COUNT.load(Relaxed),
         "ocr_engine_count": vision::OCR_ENGINE_COUNT.load(Relaxed),
@@ -1522,6 +1565,15 @@ pub fn provenance() -> Value {
             .and_then(|t| t.as_array())
             .map(|a| a.len())
             .unwrap_or(0),
+        // K35/C74/C75/C83-C85: effective derived knobs, echoed so a
+        // stranger can see what the engine actually resolved.
+        "uiaTimeoutMs": deadline::effective_limit_ms(deadline::Family::Uia),
+        "captureTimeoutMs": deadline::effective_limit_ms(deadline::Family::Capture),
+        "memoEvictMs": shot::memo_evict_after().as_millis() as u64,
+        "memoCap": shot::memo_cap(),
+        "walkCap": shot::walk_cap(),
+        "serveWorkers": serve::worker_count(),
+        "serveMaxInFlight": serve::max_in_flight(),
     })
 }
 

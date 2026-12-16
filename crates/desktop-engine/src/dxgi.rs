@@ -30,10 +30,19 @@ struct Session {
 
 enum Slot {
     Live(Session),
-    Dead(Instant),
+    Dead(Instant, u32),
 }
 
 const DEAD_COOLDOWN: Duration = Duration::from_secs(5);
+
+/// C121: exponential backoff from the consecutive-death count:
+/// 5s, 10s, 20s, ... capped at 120s. The remaining cooldown and
+/// the death count are echoed in the refusal text.
+pub fn dead_cooldown(failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(5);
+    let secs = DEAD_COOLDOWN.as_secs().saturating_mul(1 << shift).min(120);
+    Duration::from_secs(secs.max(5))
+}
 
 thread_local! {
     static SLOTS: RefCell<HashMap<(u32, u32), Slot>> = RefCell::new(HashMap::new());
@@ -304,10 +313,23 @@ pub fn dxgi_grab(adapter: u32, output: u32, w: i32, h: i32) -> Result<Img, Strin
     let key = (adapter, output);
     SLOTS.with(|cell| {
         let mut slots = cell.borrow_mut();
-        if let Some(Slot::Dead(t)) = slots.get(&key) {
-            if t.elapsed() < DEAD_COOLDOWN {
-                return Err("dxgi unavailable (cooldown)".to_string());
+        let prior_deaths = match slots.get(&key) {
+            Some(Slot::Dead(t, n)) => {
+                let cd = dead_cooldown(*n);
+                if t.elapsed() < cd {
+                    let remain = cd.saturating_sub(t.elapsed());
+                    return Err(format!(
+                        "dxgi unavailable (cooldown {}s remaining, {} consecutive deaths; backoff {}s)",
+                        remain.as_secs(),
+                        n,
+                        cd.as_secs()
+                    ));
+                }
+                *n
             }
+            _ => 0,
+        };
+        if prior_deaths > 0 {
             slots.remove(&key);
         }
         if let std::collections::hash_map::Entry::Vacant(e) = slots.entry(key) {
@@ -316,7 +338,7 @@ pub fn dxgi_grab(adapter: u32, output: u32, w: i32, h: i32) -> Result<Img, Strin
                     e.insert(Slot::Live(s));
                 }
                 Err(err) => {
-                    e.insert(Slot::Dead(Instant::now()));
+                    e.insert(Slot::Dead(Instant::now(), prior_deaths + 1));
                     return Err(format!("dxgi session unavailable: {err}"));
                 }
             }
@@ -363,7 +385,7 @@ pub fn dxgi_grab(adapter: u32, output: u32, w: i32, h: i32) -> Result<Img, Strin
                         ses.cached = None;
                     }
                     if attempt == 0 {
-                        std::thread::sleep(Duration::from_millis(20));
+                        std::thread::sleep(dead_cooldown(1) / 250);
                         continue;
                     }
                     return Err("dxgi grab returned None (no new frame after retry)".to_string());
@@ -385,6 +407,14 @@ mod tests {
             h,
             px: vec![0u8; (w as usize) * (h as usize) * 3],
         }
+    }
+
+    #[test]
+    fn batch3_cooldown_grows_exponentially_and_caps() {
+        assert_eq!(dead_cooldown(1), Duration::from_secs(5));
+        assert_eq!(dead_cooldown(2), Duration::from_secs(10));
+        assert_eq!(dead_cooldown(3), Duration::from_secs(20));
+        assert_eq!(dead_cooldown(99), Duration::from_secs(120));
     }
 
     #[test]

@@ -4004,7 +4004,7 @@ impl Browser {
         send_session(&shared, "Page.enable", json!({})).await?;
         self.command(
             "Page.startScreencast",
-            json!({"format": "jpeg", "quality": 80, "everyNthFrame": 1}),
+            json!({"format": "jpeg", "quality": crate::trace::derived_screencast_quality(), "everyNthFrame": crate::trace::derived_every_nth()}),
             true,
         )
         .await?;
@@ -6173,6 +6173,26 @@ fn find_verified_obscura() -> Result<VerifiedObscuraExe, String> {
                  expected the pinned obscura.exe (see {OBSCURA_MANIFEST})",
                 cand.display()
             ));
+        }
+    }
+    // K36: exe-adjacent bundled probe (parity with the JS
+    // BUNDLED_OBSCURA_FILES layout): obscura.exe beside this binary
+    // or under an `obscura/` sibling directory is verified against
+    // the same pin before the cache chain is consulted.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for cand in [
+                dir.join(OBSCURA_EXE_NAME),
+                dir.join("obscura").join(OBSCURA_EXE_NAME),
+            ] {
+                if cand.is_file() {
+                    let verified = open_verified_obscura(&cand)?;
+                    if let Some(sdir) = cand.parent() {
+                        verify_obscura_siblings(sdir)?;
+                    }
+                    return Ok(verified);
+                }
+            }
         }
     }
     let root = match std::env::var(OBSCURA_CACHE_ENV) {

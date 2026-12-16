@@ -20,6 +20,98 @@ const MAX_MAX_PX: i64 = 1280;
 const DEFAULT_QUALITY: i64 = 75;
 const LATE_TOLERANCE: Duration = Duration::from_millis(2);
 
+/// K31/C96-C100: measured capture+encode frame-ms EMA, frame-period
+/// jitter EMA, and content-entropy EMA drive the record defaults.
+static FRAME_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static JITTER_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ENTROPY_EMA_X100: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn ema_note(slot: &std::sync::atomic::AtomicU64, v: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let prev = slot.load(Relaxed);
+    let next = if prev == 0 {
+        v
+    } else {
+        (prev * 7 + v.max(1)) / 8
+    };
+    slot.store(next, Relaxed);
+}
+
+fn note_frame_ms(ms: u64) {
+    ema_note(&FRAME_EMA_MS, ms);
+}
+
+fn note_jitter_ms(ms: u64) {
+    ema_note(&JITTER_EMA_MS, ms);
+}
+
+fn note_entropy(ent: f64) {
+    ema_note(&ENTROPY_EMA_X100, (ent * 100.0) as u64);
+}
+
+/// C97: default fps from sustainable capture+encode rate EMA.
+pub fn derived_fps_default() -> i64 {
+    let ema = FRAME_EMA_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if ema == 0 {
+        DEFAULT_FPS
+    } else {
+        (1000 / (ema + 5)).clamp(MIN_FPS as u64, MAX_FPS as u64) as i64
+    }
+}
+
+/// C98: default max_px from the display union long edge (halved,
+/// banded to the record range); 960 until measurable.
+pub fn derived_record_max_px_default() -> i64 {
+    let rects = crate::display_monitors();
+    if rects.is_empty() {
+        return DEFAULT_MAX_PX;
+    }
+    let minx = rects.iter().map(|r| r[0]).min().unwrap_or(0);
+    let miny = rects.iter().map(|r| r[1]).min().unwrap_or(0);
+    let maxx = rects.iter().map(|r| r[0] + r[2]).max().unwrap_or(0);
+    let maxy = rects.iter().map(|r| r[1] + r[3]).max().unwrap_or(0);
+    let long_edge = (maxx - minx).max(maxy - miny) as i64;
+    if long_edge <= 0 {
+        DEFAULT_MAX_PX
+    } else {
+        (long_edge / 2).clamp(MIN_MAX_PX, MAX_MAX_PX)
+    }
+}
+
+/// C99/C92 family: default quality from measured content entropy.
+pub fn derived_record_quality_default() -> i64 {
+    let ent100 = ENTROPY_EMA_X100.load(std::sync::atomic::Ordering::Relaxed);
+    if ent100 == 0 {
+        DEFAULT_QUALITY
+    } else {
+        (60.0 + (ent100 as f64 / 100.0) * 4.0)
+            .round()
+            .clamp(60.0, 92.0) as i64
+    }
+}
+
+/// C96: default duration = 24 frames at the derived fps, banded to
+/// the record range; 3000ms until a frame rate is measured.
+pub fn derived_duration_default_ms() -> i64 {
+    let ema = FRAME_EMA_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if ema == 0 {
+        DEFAULT_DURATION_MS
+    } else {
+        let fps = derived_fps_default().max(1);
+        (24 * 1000 / fps).clamp(MIN_DURATION_MS, MAX_DURATION_MS)
+    }
+}
+
+/// C100: late tolerance from measured frame-period jitter EMA.
+pub fn late_tolerance() -> Duration {
+    let j = JITTER_EMA_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if j == 0 {
+        LATE_TOLERANCE
+    } else {
+        Duration::from_millis(j.clamp(1, 50))
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Args {
     pub target: Value,
@@ -168,21 +260,35 @@ pub(crate) fn parse(args: &Map<String, Value>) -> Result<Args, Value> {
     let duration_ms = clamp_arg(
         args,
         "duration_ms",
-        DEFAULT_DURATION_MS,
+        derived_duration_default_ms(),
         MIN_DURATION_MS,
         MAX_DURATION_MS,
         &mut warnings,
     )? as u64;
-    let fps = clamp_arg(args, "fps", DEFAULT_FPS, MIN_FPS, MAX_FPS, &mut warnings)? as u32;
+    let fps = clamp_arg(
+        args,
+        "fps",
+        derived_fps_default(),
+        MIN_FPS,
+        MAX_FPS,
+        &mut warnings,
+    )? as u32;
     let max_px = clamp_arg(
         args,
         "max_px",
-        DEFAULT_MAX_PX,
+        derived_record_max_px_default(),
         MIN_MAX_PX,
         MAX_MAX_PX,
         &mut warnings,
     )?;
-    let quality = clamp_arg(args, "quality", DEFAULT_QUALITY, 1, 100, &mut warnings)?;
+    let quality = clamp_arg(
+        args,
+        "quality",
+        derived_record_quality_default(),
+        1,
+        100,
+        &mut warnings,
+    )?;
     Ok(Args {
         target,
         duration_ms,
@@ -345,7 +451,11 @@ where
                 };
             }
             let late = now.saturating_duration_since(target);
-            if late < LATE_TOLERANCE {
+            if late < late_tolerance() {
+                // C100: only accepted-slot lateness feeds the jitter
+                // EMA, so the tolerance tracks real scheduling jitter
+                // without letting overrun slots widen it unboundedly.
+                note_jitter_ms(late.as_millis() as u64);
                 if now < target {
                     clock.sleep(target - now);
                     if clock.now() >= deadline {
@@ -427,6 +537,17 @@ fn record_fields(
         Value::from(cfg.duration_ms as i64),
     );
     m.insert("fps".to_string(), Value::from(cfg.fps as i64));
+    m.insert(
+        "derived".to_string(),
+        serde_json::json!({
+            "fpsDefault": derived_fps_default(),
+            "maxPxDefault": derived_record_max_px_default(),
+            "qualityDefault": derived_record_quality_default(),
+            "durationMsDefault": derived_duration_default_ms(),
+            "frameMsEma": FRAME_EMA_MS.load(std::sync::atomic::Ordering::Relaxed),
+            "lateToleranceMs": late_tolerance().as_millis() as u64,
+        }),
+    );
     m.insert("width".to_string(), Value::from(dims.0 as i64));
     m.insert("height".to_string(), Value::from(dims.1 as i64));
     m.insert("container".to_string(), Value::from("mjpeg-avi"));
@@ -516,10 +637,12 @@ pub(crate) fn dispatch_record(args: &Map<String, Value>) -> String {
         if let Err(e) = lock.revalidate() {
             return Capture::Gone(e.text());
         }
+        let frame_t0 = Instant::now();
         let cap = match unsafe { capture_window(lock.hwnd as HWND, false) } {
             Ok(c) => c,
             Err(e) => return Capture::Unavailable(e),
         };
+        note_entropy(crate::cap::frame_entropy(&cap.img));
         let (jpeg, iw, ih, _, fmt, _) = match crate::cap::finalize(
             cap.img,
             Some(cfg.max_px),
@@ -541,6 +664,7 @@ pub(crate) fn dispatch_record(args: &Map<String, Value>) -> String {
             dims = jpeg_dimensions(&jpeg).unwrap_or((iw as u32, ih as u32));
             first_frame = false;
         }
+        note_frame_ms(frame_t0.elapsed().as_millis() as u64);
         Capture::Captured(jpeg)
     });
 
@@ -877,10 +1001,11 @@ mod tests {
         assert!(cfg.warnings.iter().all(|w| w["field"].is_string()));
 
         let defaults = parse(&args(out.to_string_lossy().as_ref())).expect("defaults");
-        assert_eq!(defaults.duration_ms, DEFAULT_DURATION_MS as u64);
-        assert_eq!(defaults.fps, DEFAULT_FPS as u32);
-        assert_eq!(defaults.max_px, DEFAULT_MAX_PX);
-        assert_eq!(defaults.quality, DEFAULT_QUALITY);
+        // C96-C99: omitted knobs take the measured-signal defaults.
+        assert_eq!(defaults.duration_ms, derived_duration_default_ms() as u64);
+        assert_eq!(defaults.fps, derived_fps_default() as u32);
+        assert_eq!(defaults.max_px, derived_record_max_px_default());
+        assert_eq!(defaults.quality, derived_record_quality_default());
         assert!(defaults.warnings.is_empty());
         std::fs::remove_dir_all(&dir).expect("scratch cleanup");
     }

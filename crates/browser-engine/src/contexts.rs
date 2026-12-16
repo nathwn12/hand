@@ -2582,7 +2582,10 @@ impl ParsedCookie {
                        "httpOnly": c["httpOnly"], "secure": c["secure"]})
             })
             .collect();
-        same_name.truncate(8);
+        // C43: candidate list cap from the reply token budget
+        // (each candidate serializes to roughly 160 chars).
+        let cand_cap = (crate::browser::token_char_budget() / 160).clamp(4, 32);
+        same_name.truncate(cand_cap);
         let identity = json!({"name": self.name, "domain": domain, "path": path,
                               "derivedPath": self.path.is_none()});
         let matches_identity = |c: &&Value| {

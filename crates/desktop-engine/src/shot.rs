@@ -100,11 +100,76 @@ fn frame_sig(img: &Img, title: &str, dwm: &[i32; 4]) -> (String, (i32, i32, i32,
     )
 }
 
+/// C83/C84/C88: total physical RAM via GlobalMemoryStatusEx; None
+/// when the call fails (callers fall back to their legacy caps).
+pub fn total_ram_bytes() -> Option<u64> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+    extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+    let mut st = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+    let ok = unsafe { GlobalMemoryStatusEx(&mut st) };
+    if ok != 0 && st.ull_total_phys > 0 {
+        Some(st.ull_total_phys)
+    } else {
+        None
+    }
+}
+
+/// C86: reuse window from measured capture latency (deadline Capture
+/// EMA): static windows reuse longer, slow captures reuse shorter.
+pub fn reuse_window_ms() -> u64 {
+    let rtt = crate::deadline::measured_rtt_ms(crate::deadline::Family::Capture);
+    if rtt == 0 {
+        2000
+    } else {
+        (rtt * 2).clamp(250, 10_000)
+    }
+}
+
 pub const REUSE_WINDOW_MS: u64 = 2000;
-const PROBE_ROWS: usize = 8;
-const PROBE_COLS: usize = 24;
 
 const REUSE_MAX_PX_BYTES: usize = 32 * 1024 * 1024;
+
+/// C87: probe grid from image size; cells ~ sqrt(pixels)/16 per side,
+/// banded. Deterministic in (w,h) so frame comparisons stay stable.
+pub fn probe_grid(w: usize, h: usize) -> (usize, usize) {
+    let side = ((w.saturating_mul(h) as f64).sqrt() / 16.0) as usize;
+    let side = side.clamp(4, 128);
+    let rows = (side * h.max(1) / w.max(1).max(h.max(1))).clamp(4, 128);
+    let cols = side.clamp(4, 128);
+    (rows.max(4), cols.max(4))
+}
+
+/// C88: reuse pixel byte ceiling from a RAM fraction (1/64 of RAM,
+/// banded 4MiB..256MiB); legacy 32MiB when RAM is unmeasurable.
+pub fn reuse_max_px_bytes() -> usize {
+    match total_ram_bytes() {
+        Some(ram) => ((ram / 64) as usize).clamp(4 * 1024 * 1024, 256 * 1024 * 1024),
+        None => REUSE_MAX_PX_BYTES,
+    }
+}
 
 #[derive(Clone)]
 struct ReuseMemo {
@@ -136,10 +201,11 @@ fn probe_of(img: &Img) -> u64 {
     let mut h = DefaultHasher::new();
     let w = img.w.max(1) as usize;
     let ht = img.h.max(1) as usize;
-    for r in 0..PROBE_ROWS {
-        let y = (r * ht / PROBE_ROWS).min(ht - 1);
-        for c in 0..PROBE_COLS {
-            let x = (c * w / PROBE_COLS).min(w - 1);
+    let (rows, cols) = probe_grid(w, ht);
+    for r in 0..rows {
+        let y = (r * ht / rows).min(ht - 1);
+        for c in 0..cols {
+            let x = (c * w / cols).min(w - 1);
             let p = (y * w + x) * 3;
             if p + 2 < img.px.len() {
                 img.px[p].hash(&mut h);
@@ -339,7 +405,7 @@ unsafe fn capture_window_inner(
                     && m.rect == frame_rect
                     && m.title == title
                     && m.pid == pid_of(hwnd)
-                    && m.at.elapsed() <= Duration::from_millis(REUSE_WINDOW_MS)
+                    && m.at.elapsed() <= Duration::from_millis(reuse_window_ms())
                     && (!m.verdict_rejected || allow_blank)
             })
             .cloned();
@@ -453,7 +519,7 @@ unsafe fn capture_window_inner(
         let memo_ok = memo_entry.as_ref().is_some_and(|m| {
             m.probe == first_probe
                 && m.rect == frame_rect
-                && m.at.elapsed() <= Duration::from_millis(REUSE_WINDOW_MS)
+                && m.at.elapsed() <= Duration::from_millis(reuse_window_ms())
         });
         let mut img = im;
         let prev = STALE.lock().unwrap().get(&h).cloned();
@@ -597,7 +663,7 @@ unsafe fn capture_window_inner(
                     frame,
                     title: title.clone(),
                     sig_hash: Some(sig.2),
-                    pixels: (img.px.len() <= REUSE_MAX_PX_BYTES).then(|| {
+                    pixels: (img.px.len() <= reuse_max_px_bytes()).then(|| {
                         Arc::new(Img {
                             w: img.w,
                             h: img.h,
@@ -886,11 +952,37 @@ pub fn rect4_of(entry: &Map<String, Value>) -> [i64; 4] {
 
 pub const ELEMENT_TEXT_CAP: usize = 4000;
 
+static TEXT_LEN_EMA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn note_text_len(n: usize) {
+    let prev = TEXT_LEN_EMA.load(Ordering::Relaxed);
+    let next = if prev == 0 {
+        n as u64
+    } else {
+        (prev * 7 + n as u64) / 8
+    };
+    TEXT_LEN_EMA.store(next, Ordering::Relaxed);
+}
+
+/// C82: element text cap follows the measured average element text
+/// length (2x EMA, banded 1k..64k chars); 4000 until measured.
+pub fn element_text_cap() -> usize {
+    let ema = TEXT_LEN_EMA.load(Ordering::Relaxed) as usize;
+    if ema == 0 {
+        ELEMENT_TEXT_CAP
+    } else {
+        (ema * 2).clamp(1000, 64_000)
+    }
+}
+
 pub fn cap_text(s: &str) -> (String, bool) {
-    if s.chars().count() <= ELEMENT_TEXT_CAP {
+    let n = s.chars().count();
+    note_text_len(n);
+    let cap = element_text_cap();
+    if n <= cap {
         (s.to_string(), false)
     } else {
-        (s.chars().take(ELEMENT_TEXT_CAP).collect(), true)
+        (s.chars().take(cap).collect(), true)
     }
 }
 
@@ -1229,6 +1321,76 @@ static SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const MEMO_CAP: usize = 4;
 const MEMO_EVICT_AFTER_MS_DEFAULT: u64 = 30000;
+const WALK_CAP_DEFAULT: usize = 8;
+
+/// C83/C84: measured average model bytes (serialized entries) EMA.
+static MODEL_BYTES_EMA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn note_model_bytes(n: usize) {
+    let prev = MODEL_BYTES_EMA.load(Ordering::Relaxed);
+    let next = if prev == 0 {
+        n as u64
+    } else {
+        (prev * 7 + n as u64) / 8
+    };
+    MODEL_BYTES_EMA.store(next, Ordering::Relaxed);
+}
+
+fn approx_model_bytes(model: &ElementModel) -> usize {
+    model
+        .entries
+        .iter()
+        .map(|e| serde_json::to_string(e).map(|s| s.len()).unwrap_or(256) + 64)
+        .sum()
+}
+
+/// C83: memo entry cap from RAM fraction / measured model bytes
+/// (budget 1/128 of RAM, banded 1..64); legacy 4 until measured.
+pub fn memo_cap() -> usize {
+    let avg = MODEL_BYTES_EMA.load(Ordering::Relaxed) as usize;
+    match (total_ram_bytes(), avg) {
+        (Some(ram), avg) if avg > 0 => (((ram / 128) as usize) / avg).clamp(1, 64),
+        _ => MEMO_CAP,
+    }
+}
+
+/// C84: walk-cache entry cap, same RAM/measured-bytes derivation.
+pub fn walk_cap() -> usize {
+    let avg = MODEL_BYTES_EMA.load(Ordering::Relaxed) as usize;
+    match (total_ram_bytes(), avg) {
+        (Some(ram), avg) if avg > 0 => (((ram / 64) as usize) / avg).clamp(1, 128),
+        _ => WALK_CAP_DEFAULT,
+    }
+}
+
+/// C85: inter-mutation gap EMA (ms) for the derived evict TTL.
+static MUTATION_GAP_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_MUTATION_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn note_mutation() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let last = LAST_MUTATION_MS.swap(now, Ordering::Relaxed);
+    if last > 0 && now > last {
+        let gap = now - last;
+        let prev = MUTATION_GAP_EMA_MS.load(Ordering::Relaxed);
+        let next = if prev == 0 { gap } else { (prev * 7 + gap) / 8 };
+        MUTATION_GAP_EMA_MS.store(next, Ordering::Relaxed);
+    }
+}
+
+/// C85: derived evict TTL = 4x measured inter-mutation gap, banded
+/// 1s..300s; 30s until mutations are measured.
+pub fn derived_memo_evict_ms() -> u64 {
+    let gap = MUTATION_GAP_EMA_MS.load(Ordering::Relaxed);
+    if gap == 0 {
+        MEMO_EVICT_AFTER_MS_DEFAULT
+    } else {
+        (gap * 4).clamp(1000, 300_000)
+    }
+}
 
 fn parse_memo_evict_ms(raw: Option<&str>) -> Duration {
     match raw.map(str::trim).and_then(|s| s.parse::<u64>().ok()) {
@@ -1237,8 +1399,11 @@ fn parse_memo_evict_ms(raw: Option<&str>) -> Duration {
     }
 }
 
-fn memo_evict_after() -> Duration {
-    parse_memo_evict_ms(std::env::var("MEMO_EVICT_AFTER_MS").ok().as_deref())
+pub fn memo_evict_after() -> Duration {
+    match std::env::var("MEMO_EVICT_AFTER_MS").ok() {
+        Some(raw) => parse_memo_evict_ms(Some(&raw)),
+        None => Duration::from_millis(derived_memo_evict_ms()),
+    }
 }
 
 struct MemoEntry {
@@ -1328,9 +1493,10 @@ pub fn cached_model(hwnd: HWND, max_depth: i64) -> Arc<ElementModel> {
     }
     let model = Arc::new(all_elements_model(hwnd, max_depth));
     if !has_walk_error(&model) {
+        note_model_bytes(approx_model_bytes(&model));
         let mut cache = walk_cache_lock();
         cache.retain(|e| e.stored.elapsed() < memo_evict_after());
-        while cache.len() >= 8 {
+        while cache.len() >= walk_cap() {
             cache.pop_front();
         }
         cache.push_back(WalkCacheEntry {
@@ -1426,11 +1592,13 @@ fn memo_lookup(id: u64, hwnd: i64, max_depth: i64, generation: u64) -> Option<Ar
 }
 
 fn memo_store(hwnd: i64, max_depth: i64, generation: u64, model: Arc<ElementModel>) -> u64 {
+    note_model_bytes(approx_model_bytes(&model));
+    note_mutation();
     let (pid, created) = window_process_identity(hwnd as HWND);
     let mut memo = memo_lock();
     memo.retain(|s| s.stored.elapsed() < memo_evict_after());
     memo.retain(|s| !(s.hwnd == hwnd && (s.pid != pid || s.created != created)));
-    while memo.len() >= MEMO_CAP {
+    while memo.len() >= memo_cap() {
         memo.pop_front();
     }
     let id = SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1671,6 +1839,18 @@ pub fn elements_block(hwnd: HWND) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch3_probe_grid_scales_with_image() {
+        let (r_small, c_small) = probe_grid(320, 240);
+        let (r_big, c_big) = probe_grid(2560, 1440);
+        assert!(c_big > c_small && r_big >= r_small);
+        assert!(probe_grid(0, 0).1 >= 4);
+        let ram_cap = reuse_max_px_bytes();
+        assert!((4 * 1024 * 1024..=256 * 1024 * 1024).contains(&ram_cap));
+        assert!(element_text_cap() >= 1000);
+    }
+
     #[test]
     fn blank_refusal_is_explicitly_overridable_on_the_real_path() {
         let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/shot.rs"))
@@ -2139,12 +2319,13 @@ mod tests {
         assert_eq!((s.as_str(), t), ("", false));
         let (s, t) = cap_text("hello");
         assert_eq!((s.as_str(), t), ("hello", false));
-        let exact: String = "x".repeat(ELEMENT_TEXT_CAP);
+        let cap_now = element_text_cap();
+        let exact: String = "x".repeat(cap_now);
         let (s, t) = cap_text(&exact);
         assert_eq!((s, t), (exact, false));
-        let long: String = "y".repeat(ELEMENT_TEXT_CAP + 1);
+        let long: String = "y".repeat(cap_now + 1);
         let (s, t) = cap_text(&long);
-        assert_eq!(s.chars().count(), ELEMENT_TEXT_CAP);
+        assert_eq!(s.chars().count(), cap_now);
         assert!(t, "over-cap text must set the truncated flag");
     }
 
@@ -2363,10 +2544,9 @@ mod tests {
             Duration::from_millis(30000)
         );
         assert_eq!(parse_memo_evict_ms(Some("0")), Duration::from_millis(30000));
-        assert_eq!(
-            memo_evict_after(),
-            parse_memo_evict_ms(std::env::var("MEMO_EVICT_AFTER_MS").ok().as_deref())
-        );
+        std::env::set_var("MEMO_EVICT_AFTER_MS", "5000");
+        assert_eq!(memo_evict_after(), Duration::from_millis(5000));
+        std::env::remove_var("MEMO_EVICT_AFTER_MS");
     }
 
     #[test]
