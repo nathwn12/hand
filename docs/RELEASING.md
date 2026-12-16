@@ -106,8 +106,8 @@ A published version is immutable. If a number is burned by a bad publish or a co
 
 ## Trusted publishing
 
-`npm-release.yml` needs `contents: read` on every job and `id-token: write` on the publishing job; its publish step runs A3, which adds `--provenance`. There is no tag mode anywhere in the lane: no step or helper creates or moves a tag; the human pushed it. Both A4 and A3 apply the same fail-closed guard in `npm/release.mjs`, which refuses a tag whose version disagrees with `npm/package.json` or `Cargo.toml`, whose commit is not on main, or which names a commit other than the published source. No token, OTP or manual publish belongs in that workflow.
+`release.yml` needs `contents: read` on every job and `id-token: write` on the publishing job; its publish step runs A3, which adds `--provenance`. There is no tag mode anywhere in the lane: no step or helper creates or moves a tag; the human pushed it. Both A4 and A3 apply the same fail-closed guard in `npm/release.mjs`, which refuses a tag whose version disagrees with `npm/package.json` or `Cargo.toml`, whose commit is not on main, or which names a commit other than the published source. No token, OTP or manual publish belongs in that workflow.
 
-The bind is one-time: O3 registers `npm-release.yml` and `nathwn12/hand` as the trusted publisher for the package. Verify it with V3: the listing must name both the repository and the workflow file. If V3 asks for a passkey, A2 reports `trust: needs-passkey` as a finding and still exits 0.
+The bind is one-time: O3 registers `release.yml` and `nathwn12/hand` as the trusted publisher for the package. Verify it with V3: the listing must name both the repository and the workflow file. If V3 asks for a passkey, A2 reports `trust: needs-passkey` as a finding and still exits 0.
 
 Trust breaks if the workflow file is renamed, the repository moves, or the workflow path in the binding no longer matches the file that runs. Restore the name and path or redo the one-time bind with O3; a signing failure in CI usually means this binding, not the build.

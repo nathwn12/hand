@@ -204,7 +204,7 @@ reported by the `effect` read, not by the write verdict.
   runner environment (loopback aborts, no interactive desktop) would block
   every PR, so it stays as a named residual. The publish lane is not
   advisory: `desktop_matrix` required rows and the serial fileop step run
-  blocking in CI (`ci.yml`), which `npm-release.yml` gates on.
+  blocking in CI (`ci.yml`), which `release.yml` gates on.
 - `crates/desktop-engine/src/fixture.rs:1263` `assert_foreground_held_owned`
   re-baselines third-party foreground changes (by design, so owner activity
   is not blamed on the tool), and `fixture.rs:1364`

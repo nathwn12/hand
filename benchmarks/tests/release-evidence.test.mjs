@@ -731,7 +731,7 @@ test("a pending publish resumes on retry with a skip at the verified gitHead", a
 // The decision is a human-owned v* tag. A merge to main never starts this lane;
 // the workflow only publishes the tag that was already pushed.
 test("the workflow publishes only a human-owned v* tag, never a merge to main", async () => {
-  const workflow = await readFile(join(REPO_ROOT, ".github", "workflows", "npm-release.yml"), "utf8");
+  const workflow = await readFile(join(REPO_ROOT, ".github", "workflows", "release.yml"), "utf8");
   const published = {
     version: "9.9.9",
     head: SOURCE,
@@ -742,7 +742,7 @@ test("the workflow publishes only a human-owned v* tag, never a merge to main", 
   const jobBlock = (name) => {
     const lines = workflow.split(/\r?\n/);
     const start = lines.findIndex((line) => line === `  ${name}:`);
-    assert.notEqual(start, -1, `job ${name} exists in npm-release.yml`);
+    assert.notEqual(start, -1, `job ${name} exists in release.yml`);
     const end = lines.findIndex((line, index) => index > start && /^  [a-z][a-z0-9_-]*:$/.test(line));
     return lines.slice(start, end < 0 ? undefined : end).join("\n");
   };
