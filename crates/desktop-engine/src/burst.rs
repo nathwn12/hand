@@ -8326,13 +8326,19 @@ mod tests {
         let clicks = effective_max_click_count();
         assert!((2..=100).contains(&clicks), "click cap {clicks}");
         // Feeding a slow per-action EMA shrinks the admitted count
-        // and the derived budget band engages.
+        // and the derived budget band engages. Save/restore around
+        // the seed: ACTION_EMA_MS is process-global, and leaving
+        // 2000ms behind makes sibling burst tests see a ~150-action
+        // derived cap instead of the unmeasured 256 protocol cap.
+        let saved_ema = ACTION_EMA_MS.swap(0, Ordering::Relaxed);
         note_action_ms(2000);
         let budget = derived_burst_budget();
-        assert!((30_000..=300_000).contains(&budget.as_millis()));
         let cap = effective_max_actions(budget);
+        let key_hold = derived_key_hold_ms();
+        ACTION_EMA_MS.store(saved_ema, Ordering::Relaxed);
+        assert!((30_000..=300_000).contains(&budget.as_millis()));
         assert!((1..=256).contains(&cap));
-        assert!((10..=500).contains(&derived_key_hold_ms()));
+        assert!((10..=500).contains(&key_hold));
         // Postcondition/state derivations follow the UIA RTT EMA.
         crate::deadline::note_op_latency(crate::deadline::Family::Uia, 300);
         // Bands, not exact values: earlier tests in this binary may already
@@ -9833,10 +9839,16 @@ mod tests {
         let actions: Vec<Value> = (0..BURST_MAX_ACTIONS)
             .map(|_| serde_json::json!({"type": "wait", "ms": 0}))
             .collect();
+        // Deterministic seam: pin the per-action EMA at unmeasured
+        // (0) so the derived cap is the 256 protocol cap this test
+        // asserts, regardless of samples sibling tests noted into
+        // the process-global EMA. Restore before asserting.
+        let saved_ema = ACTION_EMA_MS.swap(0, Ordering::Relaxed);
         let out = do_burst(&DoArgs {
             settle_ms: 0,
             ..DoArgs::new(&actions)
         });
+        ACTION_EMA_MS.store(saved_ema, Ordering::Relaxed);
         let outer: Value = serde_json::from_str(&out).expect("outer frame");
         let sc = outer.get("structuredContent").expect("payload");
         assert_eq!(

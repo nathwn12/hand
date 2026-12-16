@@ -1404,13 +1404,17 @@ fn note_mutation() {
 }
 
 /// C85: derived evict TTL = 4x measured inter-mutation gap, banded
-/// 1s..300s; 30s until mutations are measured.
+/// 5s..300s; 30s until mutations are measured. The 5s floor (the
+/// derived-wait default quantum) must stay above the >2s reply
+/// cadence a snapshot pin exists to survive: under dense mutation
+/// traffic the gap EMA collapses toward 0, and a 1s floor evicted
+/// pins between replies while the generation was unchanged.
 pub fn derived_memo_evict_ms() -> u64 {
     let gap = MUTATION_GAP_EMA_MS.load(Ordering::Relaxed);
     if gap == 0 {
         MEMO_EVICT_AFTER_MS_DEFAULT
     } else {
-        (gap * 4).clamp(1000, 300_000)
+        (gap * 4).clamp(5000, 300_000)
     }
 }
 

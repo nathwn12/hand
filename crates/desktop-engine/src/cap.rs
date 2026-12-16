@@ -524,8 +524,9 @@ pub fn derived_quality_default(img: &Img) -> i64 {
 
 /// C89/C90: effective max grab edge = min(protocol ceiling 8192,
 /// virtual-screen union long edge, RAM-derived edge sqrt(ram/24)
-/// for a w*h*3 buffer within 1/8 of RAM). Single source for both
-/// the max_px and exact-size validations.
+/// for a w*h*3 buffer within 1/8 of RAM). Governs the exact-size
+/// validation (an allocation); max_px requests validate against
+/// the 8192 protocol ceiling in `finalize` instead.
 pub fn effective_max_edge() -> i64 {
     let mut edge: i64 = 8192;
     let rects = crate::display_monitors();
@@ -1594,11 +1595,14 @@ pub fn finalize(
             if m <= 0 {
                 return Err("error: bad_region: max_px must be a positive int or null".to_string());
             }
-            let cap_edge = effective_max_edge();
-            if m > cap_edge {
-                return Err(format!(
-                    "error: too_large: max_px absurd (>{cap_edge}; derived from display union and RAM, protocol ceiling 8192): {m}"
-                ));
+            // max_px only ever downscales (it never allocates beyond
+            // the native frame), so "absurd" is the 8192 protocol
+            // ceiling the schema declares. The derived display/RAM
+            // edge governs exact-size allocation below, not this
+            // request cap: a runner with a 1024px display must not
+            // refuse a sane 1280 request.
+            if m > 8192 {
+                return Err(format!("error: too_large: max_px absurd (>8192): {m}"));
             }
             Some(m)
         }

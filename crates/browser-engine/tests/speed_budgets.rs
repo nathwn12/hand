@@ -47,6 +47,12 @@ fn median_ms(samples: &[f64]) -> f64 {
     sorted[sorted.len() / 2]
 }
 
+/// Samples per timed op. Nine so the budget below can trim the two
+/// largest transient spikes and still assert a non-trivial tier (the
+/// third-largest sample) against the unchanged median-based budget.
+/// Mirrors the desktop speed_budgets fixture.
+const SAMPLES: usize = 9;
+
 fn report(op: &str, samples_ms: &[f64]) {
     let median = median_ms(samples_ms);
     let budget = (median * 1.5).max(median + 20.0);
@@ -58,7 +64,14 @@ fn report(op: &str, samples_ms: &[f64]) {
     eprintln!(
         "SPEED browser {op} samples_ms=[{joined}] median_ms={median:.3} budget_ms={budget:.3}"
     );
-    for s in samples_ms {
+    // Drop the two largest samples: transient host-scheduling spikes
+    // (a single 48ms sample against a 7.6ms median on a loaded CI
+    // runner) must not fail a systematic-speed budget, while every
+    // remaining sample still must fit the unchanged budget.
+    let mut sorted = samples_ms.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    sorted.truncate(sorted.len().saturating_sub(2));
+    for s in &sorted {
         assert!(
             s <= &budget,
             "SPEED browser {op} sample {s:.3}ms over budget {budget:.3}ms (median {median:.3}ms)"
@@ -90,15 +103,37 @@ fn node_ref(resp: &Value, name: &str) -> String {
         .to_string()
 }
 
-#[tokio::test]
-async fn speed_budgets_browser_fixture() {
+#[test]
+fn speed_budgets_browser_fixture() {
+    // Debug-stack guard, mirroring form_submit_click_survives_debug_stack
+    // in tools.rs: the click arm of `call()` polled on the default
+    // libtest thread overflows its stack in debug builds (observed
+    // STATUS_STACK_OVERFLOW at the first mousePressed command; the
+    // same fixture passes with RUST_MIN_STACK=4MiB). Run the fixture
+    // body on a thread with an explicit stack, 2x the measured need.
+    let worker = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("fixture runtime")
+                .block_on(speed_fixture_body())
+        })
+        .expect("spawn speed fixture thread");
+    if let Err(payload) = worker.join() {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+async fn speed_fixture_body() {
     let _serial = ONE_BROWSER.lock().await;
     std::env::remove_var("GLADIUS_CDP_URL");
     let browser = Browser::new();
 
     let mut full = Vec::new();
     let mut node_count = 0usize;
-    for i in 0..5 {
+    for i in 0..SAMPLES {
         let items = "<li>x</li>".repeat(3 + i);
         let page = format!(
             "data:text/html,<!doctype html><body style=\"margin:0\">\
@@ -126,7 +161,7 @@ async fn speed_budgets_browser_fixture() {
     report("snapshot_full", &full);
 
     let mut unchanged = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..SAMPLES {
         let t0 = Instant::now();
         let resp = snapshot(&browser).await;
         let took = t0.elapsed();
@@ -154,7 +189,7 @@ async fn speed_budgets_browser_fixture() {
     let resp = snapshot(&browser).await;
     let at_ref = node_ref(&resp, "Push");
     let mut clicks = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..SAMPLES {
         let t0 = Instant::now();
         let clicked = call("click", &json!({"element": format!("@{at_ref}")}), &browser).await;
         let took = t0.elapsed();
@@ -185,7 +220,7 @@ async fn speed_budgets_browser_fixture() {
         None => "#in".to_string(),
     };
     let mut types = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..SAMPLES {
         let cleared = call(
             "evaluate",
             &json!({"expression": "document.getElementById('in').value = ''"}),
