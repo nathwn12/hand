@@ -1117,13 +1117,25 @@ fn paint_canvas(hdc: windows_sys::Win32::Graphics::Gdi::HDC) {
     }
 }
 
+/// Fixture windows share one position and stay topmost, so parallel
+/// tests would cover each other's click points (the point guard
+/// refuses a sibling fixture). Serialize open..drop instead.
+static CANVAS_OPEN_SERIAL: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+
 pub struct CanvasWindow {
     pub hwnd: i64,
     thread: Option<std::thread::JoinHandle<()>>,
+    // Declared last so it drops last: the window is gone (Drop posts
+    // WM_CLOSE and joins the thread) before the next fixture opens.
+    _serial: std::sync::MutexGuard<'static, ()>,
 }
 
 impl CanvasWindow {
     pub fn open() -> Result<Self, String> {
+        let serial = CANVAS_OPEN_SERIAL
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DispatchMessageW, GetMessageW, RegisterClassW, SetWindowPos,
@@ -1195,6 +1207,7 @@ impl CanvasWindow {
         Ok(Self {
             hwnd,
             thread: Some(thread),
+            _serial: serial,
         })
     }
 

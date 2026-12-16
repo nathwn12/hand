@@ -897,9 +897,7 @@ unsafe extern "system" fn child_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
 }
 
 pub(crate) fn enum_child_windows(hwnd: HWND) -> Result<Vec<HWND>, String> {
-    use windows_sys::Win32::System::Diagnostics::Debug::{
-        FormatMessageW, FORMAT_MESSAGE_FROM_SYSTEM,
-    };
+    use windows_sys::Win32::System::Diagnostics::Debug::FORMAT_MESSAGE_FROM_SYSTEM;
     let mut v: Vec<isize> = Vec::new();
     unsafe {
         SetLastError(0);
@@ -907,22 +905,11 @@ pub(crate) fn enum_child_windows(hwnd: HWND) -> Result<Vec<HWND>, String> {
         if ok == 0 {
             let code = GetLastError();
             if code != 0 {
-                let mut buf = vec![0u16; 256];
-                let n = FormatMessageW(
-                    FORMAT_MESSAGE_FROM_SYSTEM,
-                    std::ptr::null(),
-                    code,
-                    0,
-                    buf.as_mut_ptr(),
-                    buf.len() as u32,
-                    std::ptr::null(),
-                );
-                let msg = if n > 0 {
-                    String::from_utf16_lossy(&buf[..n as usize])
-                        .trim()
-                        .to_string()
-                } else {
+                let raw = format_system_message(FORMAT_MESSAGE_FROM_SYSTEM, code);
+                let msg = if raw.trim().is_empty() {
                     "Unknown error".to_string()
+                } else {
+                    raw.trim().to_string()
                 };
                 return Err(format!(
                     "EnumChildWindows failed: ({code}, 'EnumChildWindows', '{msg}')"
@@ -1413,29 +1400,44 @@ fn cand_public(c: &Cand) -> Map<String, Value> {
     m
 }
 
+/// C125: system message sized by measured need — grow the buffer
+/// until FormatMessageW fits instead of truncating at a fixed cap.
+fn format_system_message(flags: u32, code: u32) -> String {
+    use windows_sys::Win32::System::Diagnostics::Debug::FormatMessageW;
+    let mut size = 512usize;
+    loop {
+        let mut buf = vec![0u16; size];
+        let n = unsafe {
+            FormatMessageW(
+                flags,
+                std::ptr::null(),
+                code,
+                0,
+                buf.as_mut_ptr(),
+                size as u32,
+                std::ptr::null(),
+            )
+        };
+        if n == 0 {
+            return String::new();
+        }
+        if (n as usize) < size || size >= 8192 {
+            return String::from_utf16_lossy(&buf[..n as usize]).to_string();
+        }
+        size *= 2;
+    }
+}
+
 pub(crate) fn hr_text(hr: i32) -> String {
     use windows_sys::Win32::System::Diagnostics::Debug::{
-        FormatMessageW, FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS,
+        FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS,
     };
-    unsafe {
-        let mut buf = vec![0u16; 512];
-        let n = FormatMessageW(
-            FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-            std::ptr::null(),
-            hr as u32,
-            0,
-            buf.as_mut_ptr(),
-            buf.len() as u32,
-            std::ptr::null(),
-        );
-        let msg = if n > 0 {
-            String::from_utf16_lossy(&buf[..n as usize])
-        } else {
-            String::new()
-        };
-        let msg = msg.trim_end_matches(|c: char| c.is_whitespace() || c == '\0');
-        format!("{msg} ({hr:#010X})")
-    }
+    let msg = format_system_message(
+        FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+        hr as u32,
+    );
+    let msg = msg.trim_end_matches(|c: char| c.is_whitespace() || c == '\0');
+    format!("{msg} ({hr:#010X})")
 }
 
 pub(crate) fn win32_text(code: u32) -> String {

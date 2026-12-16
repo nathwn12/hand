@@ -49,6 +49,17 @@ static CLIP_OPEN_EMA_MS: AtomicU64 = AtomicU64::new(0);
 /// C111: measured pixel-noise EMA (median abs delta of repeat grabs).
 static PIXEL_NOISE_EMA: AtomicU64 = AtomicU64::new(0);
 
+/// C111 sampler: median per-channel abs delta between repeat grabs.
+fn pixel_noise_sample(prev: [i64; 3], cur: [i64; 3]) -> u64 {
+    let mut deltas = [
+        (cur[0] - prev[0]).abs(),
+        (cur[1] - prev[1]).abs(),
+        (cur[2] - prev[2]).abs(),
+    ];
+    deltas.sort();
+    deltas[1] as u64
+}
+
 fn ema_obs(slot: &AtomicU64, v: u64) {
     let prev = slot.load(Ordering::Relaxed);
     let next = if prev == 0 {
@@ -538,8 +549,42 @@ fn echo_point(m: &mut Map<String, Value>, point: (i64, i64)) {
     m.insert("coordSpace".to_string(), Value::from("client"));
 }
 
+/// F3: verify settle cap from the derived wait poll (bounded band).
+fn derived_verify_settle_cap_ms() -> u64 {
+    (derived_wait_poll_ms() * 8).clamp(200, 1500) as u64
+}
+
 fn apply_pixel_verify(m: &mut Map<String, Value>, target: i64, before: &crate::cap::Img) {
-    match verify_capture(target) {
+    // F3: an async paint may not have landed when the first
+    // after-capture runs, which would misread as "unchanged".
+    // Poll until two consecutive captures are identical (paint
+    // settled) or the derived cap elapses; the last capture wins.
+    let started = Instant::now();
+    let cap = Duration::from_millis(derived_verify_settle_cap_ms());
+    let mut prev: Option<crate::cap::Img> = None;
+    let after_result = loop {
+        match verify_capture(target) {
+            Ok(img) => {
+                let settled = prev.as_ref().is_some_and(|p| {
+                    crate::cap::pixel_diff(p, &img, 0, None)
+                        .map(|d| d.identical)
+                        .unwrap_or(false)
+                });
+                if settled || started.elapsed() >= cap || crate::cancel::cancelled() {
+                    break Ok(img);
+                }
+                prev = Some(img);
+                std::thread::sleep(Duration::from_millis(derived_wait_poll_ms() as u64));
+            }
+            Err(e) => {
+                break match prev {
+                    Some(p) => Ok(p),
+                    None => Err(e),
+                }
+            }
+        }
+    };
+    match after_result {
         Ok(after) => match crate::cap::pixel_diff(before, &after, 0, None) {
             Ok(diff) => {
                 m.insert(
@@ -2689,13 +2734,23 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
                 Some("color values must be 0-255 and tolerance >= 0".to_string()),
             );
         }
+        let mut prev_px: Option<[i64; 3]> = None;
         loop {
             if crate::cancel::cancelled() {
                 return wf_done(t0, false, false, Some("cancelled".to_string()));
             }
             if let Ok(img) = bitblt_grab(x as i32, y as i32, 1, 1) {
-                if img.px.len() >= 3 && (0..3).all(|k| (img.px[k] as i64 - color[k]).abs() <= tol) {
-                    return wf_done(t0, true, true, None);
+                if img.px.len() >= 3 {
+                    let cur = [img.px[0] as i64, img.px[1] as i64, img.px[2] as i64];
+                    // C111: feed the pixel-noise EMA from repeat grabs
+                    // so the derived tolerance leaves the 12 fallback.
+                    if let Some(prev) = prev_px {
+                        ema_obs(&PIXEL_NOISE_EMA, pixel_noise_sample(prev, cur));
+                    }
+                    prev_px = Some(cur);
+                    if (0..3).all(|k| (cur[k] - color[k]).abs() <= tol) {
+                        return wf_done(t0, true, true, None);
+                    }
                 }
             }
             if t0.elapsed().as_secs_f64() >= timeout_s {
@@ -4739,6 +4794,34 @@ pub fn do_burst(args: &DoArgs) -> String {
         let typ = typ_v.as_str().unwrap_or("\u{0}");
         let has_element =
             matches!(ad.get("element"), Some(v) if py_truthy(v) && !py_str(v).trim().is_empty());
+        // K35: per-call UIA deadline override for this action. Scoped to
+        // the verbs whose schemas carry timeout_ms (invoke/set_value/
+        // click/type): other verbs keep legacy timeout_ms semantics
+        // (retarget lock budget where 0 = try-once, wait_for wait budget).
+        let overrides_deadline = matches!(typ, "invoke" | "set_value" | "click" | "type");
+        let action_timeout = if overrides_deadline {
+            match ad.get("timeout_ms") {
+                None | Some(Value::Null) => None,
+                Some(v) => match py_int(v) {
+                    Ok(n) if (50..=120000).contains(&n) => Some(n as u64),
+                    _ => {
+                        let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                        m.insert("code".to_string(), Value::from("invalid_args"));
+                        m.insert(
+                            "error".to_string(),
+                            Value::from(format!(
+                            "invalid_args: timeout_ms must be an integer in 50..120000 (got {v})"
+                        )),
+                        );
+                        st.results.push(m);
+                        continue;
+                    }
+                },
+            }
+        } else {
+            None
+        };
+        let _timeout_guard = crate::deadline::scope_timeout_override(action_timeout);
         if let Some(failed_at) = failed_retarget_index {
             if !retarget_allows(typ) {
                 let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
@@ -8219,6 +8302,19 @@ mod tests {
             }
             PointerTestDecision::Proceed => Some(attribution),
         }
+    }
+
+    #[test]
+    fn pixel_noise_sample_is_the_median_channel_delta() {
+        // C111 sampler: median of the three per-channel abs deltas.
+        assert_eq!(pixel_noise_sample([10, 20, 30], [11, 25, 29]), 1);
+        assert_eq!(pixel_noise_sample([0, 0, 0], [9, 3, 6]), 6);
+        assert_eq!(pixel_noise_sample([100, 100, 100], [100, 100, 100]), 0);
+        // Feeding the EMA moves the derived tolerance off the 12
+        // fallback (restore afterwards so siblings stay unmeasured).
+        let saved = PIXEL_NOISE_EMA.swap(20, Ordering::Relaxed);
+        assert_eq!(derived_pixel_tolerance(), 40);
+        PIXEL_NOISE_EMA.store(saved, Ordering::Relaxed);
     }
 
     #[test]

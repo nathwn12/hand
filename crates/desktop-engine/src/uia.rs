@@ -1,4 +1,3 @@
-use crate::ELEMENT_CAP;
 use serde_json::{Map, Value};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1155,8 +1154,12 @@ pub fn uia_element_list(hwnd: HWND, max_depth: i64, offset: usize) -> Result<Uia
         crate::deadline::Family::Uia,
         "uia_element_list",
         move || {
-            let (entries, _, truncated, depth_capped, next_offset) =
-                walk_page(h as HWND, max_depth, offset, ELEMENT_CAP)?;
+            let (entries, _, truncated, depth_capped, next_offset) = walk_page(
+                h as HWND,
+                max_depth,
+                offset,
+                crate::shot::derived_element_cap(),
+            )?;
             Ok((entries, truncated, depth_capped, next_offset))
         },
     )?
@@ -1180,7 +1183,8 @@ pub fn uia_element_walk_all(hwnd: HWND, max_depth: i64) -> Result<ElementWalk, S
 pub fn uia_walk_probe(hwnd: HWND, max_depth: i64) -> Result<(usize, i64), String> {
     let h = hwnd as i64;
     crate::deadline::bound(crate::deadline::Family::Uia, "uia_walk_probe", move || {
-        let (_, visited, _, _, _) = walk_page(h as HWND, max_depth, 0, ELEMENT_CAP)?;
+        let (_, visited, _, _, _) =
+            walk_page(h as HWND, max_depth, 0, crate::shot::derived_element_cap())?;
         Ok((visited, max_depth))
     })?
 }

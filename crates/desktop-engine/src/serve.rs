@@ -302,6 +302,7 @@ fn call_elements(args: &Map<String, Value>) -> String {
             "fields",
             "projection",
             "terse",
+            "timeout_ms",
         ],
     );
     let title = opt_str(args, &mut errs, "title");
@@ -315,6 +316,7 @@ fn call_elements(args: &Map<String, Value>) -> String {
     let snapshot_id = opt_int(args, &mut errs, "snapshot_id");
     let since_hash = opt_str(args, &mut errs, "since_hash");
     let since_generation = opt_int(args, &mut errs, "since_generation");
+    let timeout_ms = opt_int(args, &mut errs, "timeout_ms");
     let delta_flag = req_bool(args, &mut errs, "delta");
     let terse_flag = req_bool(args, &mut errs, "terse");
     let fields_arg: Option<Vec<String>> =
@@ -381,6 +383,23 @@ fn call_elements(args: &Map<String, Value>) -> String {
         );
         return wrapped_text(&py_dumps(&Value::Object(payload)));
     }
+    let timeout_ms_v = match timeout_ms.unwrap() {
+        None => None,
+        Some(v) if (50..=120000).contains(&v) => Some(v as u64),
+        Some(v) => {
+            let mut payload = Map::new();
+            payload.insert("ok".to_string(), Value::from(false));
+            payload.insert(
+                "error".to_string(),
+                Value::from(format!(
+                    "timeout_ms must be an integer 50..120000 (got {v})"
+                )),
+            );
+            return wrapped_text(&py_dumps(&Value::Object(payload)));
+        }
+    };
+    // K35: per-call UIA deadline override for this walk.
+    let _timeout_guard = crate::deadline::scope_timeout_override(timeout_ms_v);
     let mut locked: Option<crate::target::TargetLock> = None;
     let (hwnd_r, err, cands) = match tg {
         Some(v) => match crate::target::TargetSpec::parse(&v) {
@@ -2106,6 +2125,10 @@ fn patch_tool_schemas(v: &mut Value) {
                     "terse",
                     serde_json::json!({"type": "boolean", "default": false}),
                 ),
+                (
+                    "timeout_ms",
+                    serde_json::json!({"type": ["integer", "null"], "default": null, "minimum": 50, "maximum": 120000}),
+                ),
             ],
             "screenshot" => vec![(
                 "purpose",
@@ -2125,7 +2148,7 @@ fn patch_tool_schemas(v: &mut Value) {
         };
         let note = match name.as_str() {
             "list_windows" => " Filters exe/titleContains/class_contains narrow the list; every reply carries windows_hash; since_hash equal to the current hash returns {unchanged:true, windows:[]} tiny.",
-            "elements" => " since_hash/since_generation with delta returns a tiny {unchanged:true, tree_hash, generation} reply when the walked tree hash is unchanged; fields/projection project entry keys; terse:true drops the noSteal audit block.",
+            "elements" => " since_hash/since_generation with delta returns a tiny {unchanged:true, tree_hash, generation} reply when the walked tree hash is unchanged; fields/projection project entry keys; terse:true drops the noSteal audit block; timeout_ms (50..120000) overrides the derived UIA deadline for this walk.",
             "screenshot" => " When out is set the reply carries path+sha256 only and no base64 image block; purpose view defaults max_px to 1024 when omitted, purpose proof keeps native pixels.",
             "do" => " auto_postcondition (default true) appends a bounded stable wait after a posted click whose effect is unverified; a settle timeout reports ok:false code effect_unverified with next_action; pass auto_postcondition:false to skip. max_depth sets element resolution depth (0=auto 8, auto-deepens on not-found up to MAX_DEPTH (32)).",
             _ => "",

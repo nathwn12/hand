@@ -173,7 +173,40 @@ fn derived_for_op(f: Family, op: &str) -> Duration {
     }
 }
 
+thread_local! {
+    /// K35: per-call timeout override (ms), scoped by
+    /// TimeoutOverrideGuard for one call/action. None = no override.
+    static TIMEOUT_OVERRIDE_MS: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Restores the previous override on drop, including early returns.
+pub(crate) struct TimeoutOverrideGuard(Option<u64>);
+
+impl Drop for TimeoutOverrideGuard {
+    fn drop(&mut self) {
+        set_timeout_override(self.0);
+    }
+}
+
+fn set_timeout_override(ms: Option<u64>) -> Option<u64> {
+    TIMEOUT_OVERRIDE_MS.with(|c| {
+        let prev = c.get();
+        c.set(ms);
+        prev
+    })
+}
+
+pub(crate) fn scope_timeout_override(ms: Option<u64>) -> TimeoutOverrideGuard {
+    TimeoutOverrideGuard(set_timeout_override(ms))
+}
+
 fn limit_for_op(f: Family, op: &str) -> Duration {
+    // K35: an explicit per-call timeout_ms wins over the derived
+    // default and the env ceiling, clamped to the protocol band.
+    if let Some(ms) = TIMEOUT_OVERRIDE_MS.with(|c| c.get()) {
+        return Duration::from_millis(ms.clamp(50, MAX_TIMEOUT.as_millis() as u64));
+    }
     let derived = derived_for_op(f, op);
     match std::env::var(f.limit_var()).ok() {
         Some(raw) => {
@@ -391,6 +424,41 @@ mod tests {
             Duration::from_millis(800)
         );
         std::env::remove_var("PUPPET_UIA_TIMEOUT_MS");
+    }
+
+    #[test]
+    fn per_call_timeout_override_wins_and_restores() {
+        note_op_sample(Family::Uia, "test_override_op", 400);
+        {
+            let _g = scope_timeout_override(Some(777));
+            assert_eq!(
+                limit_for_op(Family::Uia, "test_override_op"),
+                Duration::from_millis(777)
+            );
+        }
+        // Guard drop restores the derived value.
+        assert_eq!(
+            limit_for_op(Family::Uia, "test_override_op"),
+            Duration::from_millis(3450)
+        );
+        // The env ceiling does not cap an explicit per-call override.
+        std::env::set_var("PUPPET_UIA_TIMEOUT_MS", "100");
+        {
+            let _g = scope_timeout_override(Some(777));
+            assert_eq!(
+                limit_for_op(Family::Uia, "test_override_op"),
+                Duration::from_millis(777)
+            );
+        }
+        std::env::remove_var("PUPPET_UIA_TIMEOUT_MS");
+        // Out-of-band values clamp to the protocol band.
+        {
+            let _g = scope_timeout_override(Some(10));
+            assert_eq!(
+                limit_for_op(Family::Uia, "test_override_op"),
+                Duration::from_millis(50)
+            );
+        }
     }
 
     #[test]

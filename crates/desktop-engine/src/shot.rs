@@ -879,7 +879,7 @@ fn win32_element_walk(hwnd: HWND, offset: usize, cap: usize) -> Result<ElementPa
 }
 
 fn win32_element_list(hwnd: HWND, offset: usize) -> Result<ElementPage, String> {
-    win32_element_walk(hwnd, offset, ELEMENT_CAP)
+    win32_element_walk(hwnd, offset, derived_element_cap())
 }
 
 #[derive(Clone)]
@@ -1270,8 +1270,9 @@ pub fn page_entries(
     offset: usize,
 ) -> (Vec<Map<String, Value>>, Option<usize>) {
     let total = entries.len();
-    let page = entries.into_iter().skip(offset).take(ELEMENT_CAP).collect();
-    let next = (total > offset.saturating_add(ELEMENT_CAP)).then_some(offset + ELEMENT_CAP);
+    let cap = derived_element_cap();
+    let page = entries.into_iter().skip(offset).take(cap).collect();
+    let next = (total > offset.saturating_add(cap)).then_some(offset + cap);
     (page, next)
 }
 
@@ -1326,7 +1327,10 @@ const WALK_CAP_DEFAULT: usize = 8;
 /// C83/C84: measured average model bytes (serialized entries) EMA.
 static MODEL_BYTES_EMA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn note_model_bytes(n: usize) {
+/// C78: measured average serialized entry bytes (EMA).
+static ENTRY_BYTES_EMA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn note_model_bytes(n: usize, count: usize) {
     let prev = MODEL_BYTES_EMA.load(Ordering::Relaxed);
     let next = if prev == 0 {
         n as u64
@@ -1334,6 +1338,14 @@ fn note_model_bytes(n: usize) {
         (prev * 7 + n as u64) / 8
     };
     MODEL_BYTES_EMA.store(next, Ordering::Relaxed);
+    let per = (n / count.max(1)) as u64;
+    let prev_e = ENTRY_BYTES_EMA.load(Ordering::Relaxed);
+    let next_e = if prev_e == 0 {
+        per.max(1)
+    } else {
+        (prev_e * 7 + per.max(1)) / 8
+    };
+    ENTRY_BYTES_EMA.store(next_e, Ordering::Relaxed);
 }
 
 fn approx_model_bytes(model: &ElementModel) -> usize {
@@ -1360,6 +1372,16 @@ pub fn walk_cap() -> usize {
     match (total_ram_bytes(), avg) {
         (Some(ram), avg) if avg > 0 => (((ram / 64) as usize) / avg).clamp(1, 128),
         _ => WALK_CAP_DEFAULT,
+    }
+}
+
+/// C78: element page cap from a 64KiB page budget over the measured
+/// average entry bytes, banded 20..2000; legacy 200 until measured.
+pub fn derived_element_cap() -> usize {
+    let avg = ENTRY_BYTES_EMA.load(Ordering::Relaxed) as usize;
+    match 65536usize.checked_div(avg) {
+        Some(n) => n.clamp(20, 2000),
+        None => ELEMENT_CAP,
     }
 }
 
@@ -1493,7 +1515,7 @@ pub fn cached_model(hwnd: HWND, max_depth: i64) -> Arc<ElementModel> {
     }
     let model = Arc::new(all_elements_model(hwnd, max_depth));
     if !has_walk_error(&model) {
-        note_model_bytes(approx_model_bytes(&model));
+        note_model_bytes(approx_model_bytes(&model), model.entries.len());
         let mut cache = walk_cache_lock();
         cache.retain(|e| e.stored.elapsed() < memo_evict_after());
         while cache.len() >= walk_cap() {
@@ -1592,7 +1614,7 @@ fn memo_lookup(id: u64, hwnd: i64, max_depth: i64, generation: u64) -> Option<Ar
 }
 
 fn memo_store(hwnd: i64, max_depth: i64, generation: u64, model: Arc<ElementModel>) -> u64 {
-    note_model_bytes(approx_model_bytes(&model));
+    note_model_bytes(approx_model_bytes(&model), model.entries.len());
     note_mutation();
     let (pid, created) = window_process_identity(hwnd as HWND);
     let mut memo = memo_lock();
@@ -1655,7 +1677,7 @@ fn view_model(
     model.truncated = if filtering {
         model.truncated || next_offset.is_some()
     } else {
-        model.truncated || total >= offset.saturating_add(ELEMENT_CAP)
+        model.truncated || total >= offset.saturating_add(derived_element_cap())
     };
     if filtering && raw_count > 0 && total == 0 {
         model
@@ -2004,6 +2026,15 @@ mod tests {
 
     #[test]
     fn page_entries_pages_the_200_entry_boundary_in_memory() {
+        // C78: pin the measured-bytes EMA so the boundary is deterministic
+        // regardless of which walk tests ran first (serial suite shares it).
+        let prev_ema = ENTRY_BYTES_EMA.load(Ordering::Relaxed);
+        ENTRY_BYTES_EMA.store(0, Ordering::Relaxed);
+        assert_eq!(
+            derived_element_cap(),
+            ELEMENT_CAP,
+            "unmeasured EMA keeps the legacy cap"
+        );
         let entries: Vec<Map<String, Value>> = (0..250)
             .map(|i| synthetic_entry("Button", &format!("OK{i}"), "", &i.to_string()))
             .collect();
@@ -2023,6 +2054,13 @@ mod tests {
         let (past, next) = page_entries(entries, 250);
         assert!(past.is_empty(), "an offset at the end returns no entries");
         assert_eq!(next, None, "no continuation past the last entry");
+        ENTRY_BYTES_EMA.store(131, Ordering::Relaxed);
+        assert_eq!(
+            derived_element_cap(),
+            500,
+            "cap derives from measured entry bytes (65536/131)"
+        );
+        ENTRY_BYTES_EMA.store(prev_ema, Ordering::Relaxed);
     }
 
     #[test]
@@ -2680,11 +2718,14 @@ mod tests {
     }
 
     #[test]
-    fn unfiltered_view_keeps_the_legacy_pager_flags_at_199_200_and_201() {
+    fn unfiltered_view_keeps_the_pager_flags_around_the_derived_cap() {
+        // C78: counts are relative to the derived cap, not the
+        // legacy 200 literal (legacy values when unmeasured).
+        let cap = derived_element_cap();
         for (count, truncated, next_offset) in [
-            (199usize, false, None),
-            (200, true, None),
-            (201, true, Some(200usize)),
+            (cap - 1, false, None),
+            (cap, true, None),
+            (cap + 1, true, Some(cap)),
         ] {
             let whole = ElementModel {
                 entries: (0..count)
@@ -2696,7 +2737,7 @@ mod tests {
                 next_offset: None,
             };
             let model = view_model(&whole, 0, None, None);
-            assert_eq!(model.entries.len(), count.min(ELEMENT_CAP), "count {count}");
+            assert_eq!(model.entries.len(), count.min(cap), "count {count}");
             assert_eq!(model.truncated, truncated, "truncated at {count}");
             assert_eq!(model.next_offset, next_offset, "next_offset at {count}");
         }

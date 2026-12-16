@@ -206,6 +206,31 @@ fn image_object(iw: i64, ih: i64, fmt: &str, quality: i64) -> Value {
 
 pub const REGION_CAP: usize = 128;
 
+/// C133: measured average serialized region-entry bytes (EMA).
+static REGION_BYTES_EMA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// C133: region-list cap from a 64KiB region budget over the
+/// measured average entry size, banded 16..512; the legacy 128
+/// stands until a diff has been measured.
+pub fn derived_region_cap() -> usize {
+    let avg = REGION_BYTES_EMA.load(std::sync::atomic::Ordering::Relaxed);
+    if avg == 0 {
+        REGION_CAP
+    } else {
+        ((65536 / avg.max(1)) as usize).clamp(16, 512)
+    }
+}
+
+fn note_region_bytes(avg: u64) {
+    let prev = REGION_BYTES_EMA.load(std::sync::atomic::Ordering::Relaxed);
+    let next = if prev == 0 {
+        avg.max(1)
+    } else {
+        (prev * 7 + avg.max(1)) / 8
+    };
+    REGION_BYTES_EMA.store(next, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn changed_pixels(base: &Img, next: &Img, thr: u8, mask_rects: &[[i64; 4]]) -> Vec<bool> {
     let w = base.w.max(0) as usize;
     let h = base.h.max(0) as usize;
@@ -232,7 +257,7 @@ fn changed_pixels(base: &Img, next: &Img, thr: u8, mask_rects: &[[i64; 4]]) -> V
     changed
 }
 
-fn compute_regions(changed: &[bool], w: i32, h: i32) -> (Vec<Value>, i64, bool) {
+fn compute_regions(changed: &[bool], w: i32, h: i32) -> (Vec<Value>, i64, bool, usize) {
     let wu = w.max(0) as usize;
     let mut visited = vec![false; changed.len()];
     let mut comps: Vec<([i64; 4], i64)> = Vec::new();
@@ -279,10 +304,11 @@ fn compute_regions(changed: &[bool], w: i32, h: i32) -> (Vec<Value>, i64, bool) 
             .then(a.0[0].cmp(&b.0[0]))
     });
     let total_count = comps.len() as i64;
-    let truncated = comps.len() > REGION_CAP;
-    let regions = comps
+    let cap = derived_region_cap();
+    let truncated = comps.len() > cap;
+    let regions: Vec<Value> = comps
         .into_iter()
-        .take(REGION_CAP)
+        .take(cap)
         .map(|(rect, changed_n)| {
             let area = rect[2] * rect[3];
             let mut m = Map::new();
@@ -308,7 +334,18 @@ fn compute_regions(changed: &[bool], w: i32, h: i32) -> (Vec<Value>, i64, bool) 
             Value::Object(m)
         })
         .collect();
-    (regions, total_count, truncated)
+    if !regions.is_empty() {
+        let total: u64 = regions
+            .iter()
+            .map(|r| {
+                serde_json::to_string(r)
+                    .map(|s| s.len() as u64)
+                    .unwrap_or(0)
+            })
+            .sum();
+        note_region_bytes(total / regions.len() as u64);
+    }
+    (regions, total_count, truncated, cap)
 }
 
 pub fn dispatch_diff(a: &DiffArgs) -> String {
@@ -464,7 +501,7 @@ pub fn dispatch_diff_overwrite(a: &DiffArgs, overwrite: bool) -> String {
     );
     payload.insert("identical".to_string(), Value::from(d.identical));
     let changed_map = changed_pixels(&base, &next, thr, &mask_rects);
-    let (region_values, region_count, regions_truncated) =
+    let (region_values, region_count, regions_truncated, region_cap) =
         compute_regions(&changed_map, base.w, base.h);
     payload.insert("regions".to_string(), Value::Array(region_values));
     payload.insert("region_count".to_string(), Value::from(region_count));
@@ -472,6 +509,7 @@ pub fn dispatch_diff_overwrite(a: &DiffArgs, overwrite: bool) -> String {
         "regions_truncated".to_string(),
         Value::from(regions_truncated),
     );
+    payload.insert("region_cap".to_string(), Value::from(region_cap as i64));
     let mut base_o = Map::new();
     base_o.insert("w".to_string(), Value::from(base.w as i64));
     base_o.insert("h".to_string(), Value::from(base.h as i64));
@@ -767,6 +805,20 @@ mod tests {
     }
 
     #[test]
+    fn derived_region_cap_follows_measured_entry_bytes() {
+        // C133: 64KiB budget / measured avg entry bytes, banded
+        // 16..512; legacy 128 unmeasured. Save/restore the EMA so
+        // sibling diff tests stay order-independent.
+        let saved = REGION_BYTES_EMA.swap(0, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(derived_region_cap(), REGION_CAP);
+        REGION_BYTES_EMA.store(1024, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(derived_region_cap(), 64);
+        REGION_BYTES_EMA.store(90, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(derived_region_cap(), 512);
+        REGION_BYTES_EMA.store(saved, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[test]
     fn regions_group_changed_pixels_into_connected_components() {
         let base = solid_img(12, 8, 60, 120, 200);
         let mut next = solid_img(12, 8, 60, 120, 200);
@@ -783,7 +835,7 @@ mod tests {
             set_px(&mut next, x, y);
         }
         let changed = changed_pixels(&base, &next, 0, &[]);
-        let (regions, count, truncated) = compute_regions(&changed, 12, 8);
+        let (regions, count, truncated, _cap) = compute_regions(&changed, 12, 8);
         assert_eq!(count, 4, "{regions:?}");
         assert!(!truncated);
         assert_eq!(regions.len(), 4, "{regions:?}");
@@ -812,9 +864,9 @@ mod tests {
             "{regions:?}"
         );
         let masked = changed_pixels(&base, &next, 0, &[[9, 5, 11, 7]]);
-        let (regions2, count2, _) = compute_regions(&masked, 12, 8);
+        let (regions2, count2, _, _cap2) = compute_regions(&masked, 12, 8);
         assert_eq!(count2, 3, "masked component excluded: {regions2:?}");
-        let (empty, empty_count, empty_trunc) = compute_regions(&[false; 96], 12, 8);
+        let (empty, empty_count, empty_trunc, _empty_cap) = compute_regions(&[false; 96], 12, 8);
         assert!(empty.is_empty() && empty_count == 0 && !empty_trunc);
     }
 

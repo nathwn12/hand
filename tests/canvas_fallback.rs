@@ -429,3 +429,39 @@ fn ocr_grounded_click_on_save_word_lands_at_centre() {
     );
     println!("OCR_CLICK_OK centre=({cx},{cy}) landed=({lx},{ly})");
 }
+
+/// K35: an out-of-band per-action timeout_ms typed-refuses before
+/// anything is resolved or sent.
+#[test]
+fn burst_invalid_timeout_ms_refuses_typed_before_any_send() {
+    let Some(win) = open_window() else { return };
+    let before = win.click_count();
+    let result = invoke(
+        "do",
+        json!({"target": {"hwnd": win.hwnd}, "actions": [{"type": "invoke", "element": "name:Save", "timeout_ms": 10}]}),
+    );
+    let r = payload(&result)["results"][0].clone();
+    assert_eq!(r["code"].as_str(), Some("invalid_args"), "{r}");
+    assert!(
+        r["error"].as_str().unwrap_or("").contains("timeout_ms"),
+        "{r}"
+    );
+    assert_eq!(
+        win.click_count(),
+        before,
+        "nothing may be sent on a typed refusal"
+    );
+}
+
+/// K35: an out-of-band elements timeout_ms typed-refuses.
+#[test]
+fn elements_invalid_timeout_ms_refuses_typed() {
+    let Some(win) = open_window() else { return };
+    let result = invoke("elements", json!({ "hwnd": win.hwnd, "timeout_ms": 10 }));
+    let p = payload(&result);
+    assert_eq!(p["ok"].as_bool(), Some(false), "{p}");
+    assert!(
+        p["error"].as_str().unwrap_or("").contains("timeout_ms"),
+        "{p}"
+    );
+}
