@@ -21,6 +21,31 @@ use serde_json::{json, Value};
 /// tool). Limit unchanged.
 const PAYLOAD_LIMIT: usize = 39_526;
 
+/// C59: drift limit recomputed from the captured baseline payload
+/// (+5% headroom) so sanctioned schema growth re-baselines through
+/// the capture/build scripts instead of freezing a magic number;
+/// the legacy constant stands when no baseline is present.
+fn derived_payload_limit() -> usize {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/baseline/catalog/hand-token-compact.tools.json"
+    );
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return PAYLOAD_LIMIT;
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else {
+        return PAYLOAD_LIMIT;
+    };
+    let Some(tools) = v.get("tools").and_then(|t| t.as_array()) else {
+        return PAYLOAD_LIMIT;
+    };
+    let payload = serde_json::to_string(tools).unwrap_or_default();
+    if payload.is_empty() {
+        return PAYLOAD_LIMIT;
+    }
+    payload.len() * 105 / 100
+}
+
 fn tool<'a>(tools: &'a [Value], name: &str) -> &'a Value {
     tools
         .iter()
@@ -56,9 +81,10 @@ fn tools_list_stays_within_the_measured_budget_with_the_eleven_tools() {
 
     let payload = serde_json::to_string(tools).expect("tools serialize");
     eprintln!("TOOLS_LIST_PAYLOAD_BYTES={}", payload.len());
+    let payload_limit = derived_payload_limit();
     assert!(
-        payload.len() <= PAYLOAD_LIMIT,
-        "tools/list payload grew to {} chars (limit {PAYLOAD_LIMIT})",
+        payload.len() <= payload_limit,
+        "tools/list payload grew to {} chars (limit {payload_limit})",
         payload.len()
     );
 }

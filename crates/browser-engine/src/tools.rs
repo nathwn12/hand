@@ -27,6 +27,7 @@ pub(crate) const RUN_TOOLS: &[&str] = &[
     "upload",
     "layout",
     "assert_layout",
+    "hit",
     "visual",
     "cdp",
     "fetch_text",
@@ -127,10 +128,10 @@ pub fn list() -> Value {
             "required": ["mimeType", "bytes"], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}},
         {"name": "click", "title": "Click",
-         "description": "Click an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). AX selector forms are also accepted and are uniqueness-mandatory: role=<role>, role=<role>[name=\"<accessible name>\"], name=\"<accessible name>\", text=\"<text>\" (exact visible text inside one element; when nested elements contain exactly that text the innermost one is the match) and label=\"<label text>\" (form control by its associated <label>). They are resolved fresh at action time on the accessibility tree browser_snapshot renders for the page itself (like a CSS selector, so a re-rendered element keeps answering while a snapshot-bound @eN would go stale; iframe content is not part of that tree - pass frame= to search inside a frame); names and text are whitespace-normalised and compared case-insensitively, and text= reads visible text while name=/label= read the accessible name. Zero matches is invalid_target/not_found naming the selector; more than one is invalid_target/ambiguous listing every candidate as @eN plus role and name - the first match is never taken. Every reply adds resolved {selector, ref, role, name}, where ref is that element's @eN in the current snapshot (null when the snapshot holds none). resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control), so a name copied out of a snapshot resolves. resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control). role= takes an ARIA role string such as button, generic, StaticText or Iframe (capital I), never a tag name; quote values with double quotes and escape an inner double quote as \". The click is exactly two CDP events at the element's exact float box centre: mousePressed then mouseReleased - no mouseMoved, no hover, no movement loop, no interpolation (with frame= pointing at a cross-process OOPIF, ONE positioning mouseMoved precedes the press, because the browser routes pointer input to a child renderer only after a move at that position; that is routing, not hover). hoverFirst:true sends ONE mouseMoved at that same point first, for pages whose handlers read hover state; the default is false. frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; a frame-scoped AX selector is resolved inside that frame's own accessibility tree and never against the page; a ref is actionable only in the frame whose own snapshot minted it (main-frame refs stay main-frame); an out-of-process frame with no mapped session is a typed error, never a main-frame click. button=left (default)|right|middle chooses the pointer button; a right click raises the engine's own contextmenu, and the page's menu (a DOM node it shows) is what the next snapshot reports. clickCount (default 1) is passed to the engine: 2 is a DOUBLE click, so the engine raises dblclick on the second press - no synthetic DOM event, no second-guessing. Existing calls are unchanged: no button and no clickCount is exactly the historic press+release pair with left/1). Pixel fallback: instead of a target, pass point={x,y} in viewport CSS pixels (for example coordinates read off a screenshot the caller took) and the click lands on whatever is under that point; point refuses combined with element/selector/target or frame, and outside the viewport, before any input is sent; a point reply echoes point {x,y,space:viewport_css}, effect:unverified and navigated instead of resolved, because no element was resolved.",
-         "inputSchema": {"type": "object", "properties": {"element": {"type": "string"}, "selector": {"type": "string"}, "target": {"type": "string"}, "timeoutMs": {"type": "integer", "minimum": 0}, "frame": {"type": "string"}, "hoverFirst": {"type": "boolean"}, "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"}, "clickCount": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}, "modifiers": {"type": "array", "items": {"type": "string", "enum": ["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]}, "description": "held keys during the press/release (Alt=1, Control=2, Meta=4, Shift=8; ControlOrMeta sends Control off macOS)"}, "point": {"type": "object", "properties": {"x": {"type": "number", "minimum": 0}, "y": {"type": "number", "minimum": 0}}, "required": ["x", "y"], "additionalProperties": false, "description": "viewport CSS pixel click (pixel-fallback grounding for surfaces with no resolvable element); mutually exclusive with element/selector/target and with frame"}}, "additionalProperties": false},
+         "description": "Click an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). AX selector forms are also accepted and are uniqueness-mandatory: role=<role>, role=<role>[name=\"<accessible name>\"], name=\"<accessible name>\", text=\"<text>\" (exact visible text inside one element; when nested elements contain exactly that text the innermost one is the match) and label=\"<label text>\" (form control by its associated <label>). They are resolved fresh at action time on the accessibility tree browser_snapshot renders for the page itself (like a CSS selector, so a re-rendered element keeps answering while a snapshot-bound @eN would go stale; iframe content is not part of that tree - pass frame= to search inside a frame); names and text are whitespace-normalised and compared case-insensitively, and text= reads visible text while name=/label= read the accessible name. Zero matches is invalid_target/not_found naming the selector; more than one is invalid_target/ambiguous listing every candidate as @eN plus role and name - the first match is never taken. Every reply adds resolved {selector, ref, role, name}, where ref is that element's @eN in the current snapshot (null when the snapshot holds none). resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control), so a name copied out of a snapshot resolves. resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control). role= takes an ARIA role string such as button, generic, StaticText or Iframe (capital I), never a tag name; quote values with double quotes and escape an inner double quote as \". The click is exactly two CDP events at the element's exact float box centre: mousePressed then mouseReleased - no mouseMoved, no hover, no movement loop, no interpolation (with frame= pointing at a cross-process OOPIF, ONE positioning mouseMoved precedes the press, because the browser routes pointer input to a child renderer only after a move at that position; that is routing, not hover). hoverFirst:true sends ONE mouseMoved at that same point first, for pages whose handlers read hover state; the default is false. frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; a frame-scoped AX selector is resolved inside that frame's own accessibility tree and never against the page; a ref is actionable only in the frame whose own snapshot minted it (main-frame refs stay main-frame); an out-of-process frame with no mapped session is a typed error, never a main-frame click. button=left (default)|right|middle chooses the pointer button; a right click raises the engine's own contextmenu, and the page's menu (a DOM node it shows) is what the next snapshot reports. clickCount (default 1) is passed to the engine: 2 is a DOUBLE click, so the engine raises dblclick on the second press - no synthetic DOM event, no second-guessing. Existing calls are unchanged: no button and no clickCount is exactly the historic press+release pair with left/1). Pixel fallback: instead of a target, pass point={x,y} in viewport CSS pixels (for example coordinates read off a screenshot the caller took) and the click lands on whatever is under that point; point refuses combined with element/selector/target, and outside the viewport (with frame=, bounds-checked against the frame then mapped), before any input is sent; a point reply echoes point {x,y,space:viewport_css}, effect:unverified and navigated instead of resolved, because no element was resolved.",
+         "inputSchema": {"type": "object", "properties": {"element": {"type": "string"}, "selector": {"type": "string"}, "target": {"type": "string"}, "timeoutMs": {"type": "integer", "minimum": 0}, "frame": {"type": "string"}, "hoverFirst": {"type": "boolean"}, "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"}, "clickCount": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}, "modifiers": {"type": "array", "items": {"type": "string", "enum": ["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]}, "description": "held keys during the press/release (Alt=1, Control=2, Meta=4, Shift=8; ControlOrMeta sends Control off macOS)"}, "point": {"type": "object", "properties": {"x": {"type": "number", "minimum": 0}, "y": {"type": "number", "minimum": 0}}, "required": ["x", "y"], "additionalProperties": false, "description": "viewport CSS pixel click (pixel-fallback grounding for surfaces with no resolvable element); mutually exclusive with element/selector/target; with frame= the point is frame-local CSS px (bounds-checked in-frame, then mapped)"}}, "additionalProperties": false},
          "outputSchema": {"type": "object",
-            "properties": {"ok": {"type": "boolean"}, "dialog": {"type": "object"}, "note": {"type": "string"}, "actionability": {"type": "object"}, "point": {"type": "object"}, "effect": {"type": "string"}, "navigated": {"type": "boolean"},
+            "properties": {"ok": {"type": "boolean"}, "dialog": {"type": "object"}, "note": {"type": "string"}, "actionability": {"type": "object"}, "point": {"type": "object"}, "frame": {"type": "string"}, "framePoint": {"type": "object"}, "effect": {"type": "string"}, "navigated": {"type": "boolean"},
                 "resolved": {"type": "object",
                     "properties": {"selector": {"type": "string"}, "ref": {"type": ["string", "null"]},
                         "role": {"type": "string"}, "name": {"type": "string"}},
@@ -247,10 +248,10 @@ pub fn list() -> Value {
             "required": ["text", "url", "chars"], "additionalProperties": false},
          "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}},
         {"name": "hover", "title": "Hover",
-         "description": "Hover over an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). AX selector forms are also accepted and are uniqueness-mandatory: role=<role>, role=<role>[name=\"<accessible name>\"], name=\"<accessible name>\", text=\"<text>\" (exact visible text inside one element; when nested elements contain exactly that text the innermost one is the match) and label=\"<label text>\" (form control by its associated <label>), resolved fresh at action time on the accessibility tree of the page itself (iframe content is not in that tree - pass frame= to search inside a frame) with whitespace-normalised, case-insensitive comparison; zero matches is invalid_target/not_found, more than one is invalid_target/ambiguous with every candidate as @eN plus role and name, and the reply adds resolved {selector, ref, role, name}. resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control). role= takes an ARIA role string such as button, generic, StaticText or Iframe (capital I), never a tag name; quote values with double quotes and escape an inner double quote as \". frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; a frame-scoped AX selector is resolved inside that frame's own accessibility tree and never against the page; refs are main-frame only - with frame= use a CSS or AX selector; OOPIF without a mapped target is a typed error, never a main-frame hover)",
-         "inputSchema": {"type": "object", "properties": {"element": {"type": "string"}, "frame": {"type": "string"}}, "additionalProperties": false},
+         "description": "Hover over an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). AX selector forms are also accepted and are uniqueness-mandatory: role=<role>, role=<role>[name=\"<accessible name>\"], name=\"<accessible name>\", text=\"<text>\" (exact visible text inside one element; when nested elements contain exactly that text the innermost one is the match) and label=\"<label text>\" (form control by its associated <label>), resolved fresh at action time on the accessibility tree of the page itself (iframe content is not in that tree - pass frame= to search inside a frame) with whitespace-normalised, case-insensitive comparison; zero matches is invalid_target/not_found, more than one is invalid_target/ambiguous with every candidate as @eN plus role and name, and the reply adds resolved {selector, ref, role, name}. resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control). role= takes an ARIA role string such as button, generic, StaticText or Iframe (capital I), never a tag name; quote values with double quotes and escape an inner double quote as \". frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; a frame-scoped AX selector is resolved inside that frame's own accessibility tree and never against the page; refs are main-frame only - with frame= use a CSS or AX selector; OOPIF without a mapped target is a typed error, never a main-frame hover). Pixel fallback: instead of an element, pass point={x,y} in viewport CSS pixels (with frame=, frame-local CSS px bounds-checked in-frame then mapped); point refuses combined with element/selector/target and outside the viewport",
+         "inputSchema": {"type": "object", "properties": {"element": {"type": "string"}, "frame": {"type": "string"}, "point": {"type": "object", "properties": {"x": {"type": "number", "minimum": 0}, "y": {"type": "number", "minimum": 0}}, "required": ["x", "y"], "additionalProperties": false, "description": "viewport CSS pixel hover (pixel-fallback grounding); mutually exclusive with element/selector/target; with frame= the point is frame-local CSS px"}}, "additionalProperties": false},
          "outputSchema": {"type": "object",
-            "properties": {"ok": {"type": "boolean"}, "resolved": {"type": "object",
+            "properties": {"ok": {"type": "boolean"}, "point": {"type": "object"}, "frame": {"type": "string"}, "framePoint": {"type": "object"}, "resolved": {"type": "object",
                 "properties": {"selector": {"type": "string"}, "ref": {"type": ["string", "null"]},
                     "role": {"type": "string"}, "name": {"type": "string"}},
                 "required": ["selector", "ref", "role", "name"], "additionalProperties": false}},
@@ -379,7 +380,17 @@ pub fn list() -> Value {
                  "requested": {"type": "integer"}},
              "required": ["elements", "overlaps", "viewport"], "additionalProperties": false},
           "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}));
-        tools.insert(at + 2, json!({"name": "visual", "title": "Visual Baselines",
+        tools.insert(at + 2, json!({"name": "hit", "title": "Hit Test",
+          "description": "Point hit-test (read-only): what would receive a trusted click at x/y WITHOUT sending input - document.elementFromPoint plus the elementsFromPoint stack (topmost first, capped by the derived misc take). Each entry: tag, id, class (120 chars), role attribute, aria-label, innerText snippet (80 chars), viewport rect (1dp), visible (a real box, not display:none/visibility:hidden), computed pointer-events. Elements with pointer-events:none are already excluded by elementsFromPoint, so the stack is click-receivable order. x/y are viewport CSS px; frame=<CDP frameId> makes them frame-relative and probes that frame's realm (the reply echoes frame and point.space=frame_css). Outside the viewport or frame is a typed refusal. Shadow-DOM internals are not pierced (document-level hit only). Headless + CDP only: no OS cursor, no input sent.",
+          "inputSchema": {"type": "object", "properties": {
+              "x": {"type": "number"}, "y": {"type": "number"}, "frame": {"type": "string"}},
+              "required": ["x", "y"], "additionalProperties": false},
+          "outputSchema": {"type": "object",
+             "properties": {"point": {"type": "object"}, "frame": {"type": "string"},
+                 "hit": {"type": "object"}, "stack": {"type": "array"}},
+             "required": ["point", "hit", "stack"], "additionalProperties": false},
+          "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}}));
+        tools.insert(at + 3, json!({"name": "visual", "title": "Visual Baselines",
           "description": "Deterministic visual-regression baselines under GLADIUS_VISUAL_DIR (default %LOCALAPPDATA%/gladius/visual on Windows, never the caller's cwd), names sanitised to [A-Za-z0-9._-]. The store is capped at 500 baselines and 500 .diff.png by-products (GLADIUS_VISUAL_CAP overrides both): a save at the cap is a typed refusal naming `visual delete` and GLADIUS_VISUAL_CAP, never a silent eviction, while overwriting a stored baseline is always allowed; .diff.png files are the only by-products aged out automatically (oldest first) and `list` reports dir, count, cap and diffCount. action save captures a deterministic PNG named <name> plus <name>.meta.json (browser, viewport, deviceScaleFactor, url, checksum, createdAt). frame=<CDP frameId> from targets scopes a save/compare capture to that iframe's box and reports the clip used; refs are main-frame only and the main frame is captured when frame is absent. element= (a CSS selector, an AX selector form, or an @eN ref) captures exactly that element's border box for save/compare, and clip={x,y,width,height} captures exactly that page-coordinate region (CSS px from the document origin, the same space element boxes report); the reply echoes element and the clip used. element and clip are two framings of one capture and are refused together, each is refused together with fullPage:true, and clip is refused together with frame= (a clip is already in main-frame page coordinates, so it cannot also scope to a frame); an @eN ref together with frame= is refused by name (refs are main-frame only - with frame= use a CSS or AX selector, which resolves inside that frame and maps to the main page clip). A hidden, detached or box-less element is a typed not_actionable/hidden refusal, an unknown ref a typed stale_ref, and a missing element a typed invalid_target/not_found - a region is never silently widened to the full page. element/clip are refused on list/delete, where they would mean nothing. compare captures the same deterministic shot and diffs it against the baseline in a scratch headless target created with background:true (the engine decodes both PNGs onto a canvas - no new runtime dependency), returning two separate verdicts plus the numbers: pixelsIdentical (checksum == baselineChecksum, a fact about the bytes, never a judgement) and passWithinTolerance (the whole predicate: no size mismatch, diffPixels/maxDiffPixels, ratio/maxDiffRatio, ignoredPixels when allowIgnoredAA is off, and environment.match when requireEnvironmentMatch is on). pass is an ALIAS of passWithinTolerance, always equal to it, kept for 0.7.x clients; it means 'the diff is within the requested tolerance', never 'the images are the same'. Also returned: diffPixels, totalPixels, ratio, bbox, maxChannelDelta, baselinePath, diffPath and environment {match, known, unknownAxes, baseline, current}; the environment compares browser major AND full version, viewport, deviceScaleFactor, platform, user agent, colour scheme, forced colours, contrast and reduced-motion preferences, the installed-font fingerprint and the scrollbar width - all read live - and any mismatch adds a baseline_environment_mismatch warning (not a failure unless requireEnvironmentMatch:true), while an axis a 0.7.x sidecar does not record is named in unknownAxes and reported as baseline_environment_unknown_axes, never as a silent match. Anti-aliasing is subtracted by a deterministic rule - a candidate whose 3x3 luminance neighbourhood has >=32 levels of contrast in BOTH images is suppressed when its 4-connected component is no larger than minDiffCluster (default 2) - and that subtraction does NOT pass by default: allowIgnoredAA:true is the explicit opt-in that re-admits it, and the warning always names the count and the flag. The threshold is never raised for tolerance. antialias (default true) and includeAA (default false) are inverses. threshold is a per-channel fraction of the 0-255 range (default 0.1), maxDiffPixels/maxDiffRatio set the pass bar (default 0/0), maskRects skip regions and are metered (maskRectsApplied echoes the clipped rects, maskedPixels counts their union, maskCoverageRatio is that over totalPixels, a rect that clips away is named mask_rect_dropped and coverage over 10% warns mask_coverage); update:true rewrites the baseline and its sidecar; list and delete manage them. compare opens and closes one scratch target on the connected engine, always created with background:true so it never activates (on an external attach that is a real extra tab for a moment); an engine that refuses a background target is refused with a typed scratch_background_unsupported error, never retried in the foreground. Headless + CDP only: no OS input, no window.",
           "inputSchema": {"type": "object", "properties": {
               "action": {"type": "string", "enum": ["save", "compare", "list", "delete"]},
@@ -1040,25 +1051,25 @@ fn modifier_mask(tool: &str, modifiers: Option<&Value>) -> Result<u32, ToolErr> 
     Ok(mask)
 }
 
-fn parse_click_point(args: &Value) -> Result<Option<(f64, f64)>, ToolErr> {
+fn parse_point_arg(tool: &str, args: &Value) -> Result<Option<(f64, f64)>, ToolErr> {
     let point_err = |msg: String| {
         ToolErr::typed(
             msg,
-            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "click", "arg": "point"}),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": tool, "arg": "point"}),
         )
     };
     let Some(p) = args.get("point") else {
         return Ok(None);
     };
     let Some(obj) = p.as_object() else {
-        return Err(point_err(
-            "click: 'point' must be an object {x, y} in viewport CSS pixels".to_string(),
-        ));
+        return Err(point_err(format!(
+            "{tool}: 'point' must be an object {{x, y}} in viewport CSS pixels"
+        )));
     };
     for k in obj.keys() {
         if k != "x" && k != "y" {
             return Err(point_err(format!(
-                "click: 'point' has unknown key '{k}' (only x and y)"
+                "{tool}: 'point' has unknown key '{k}' (only x and y)"
             )));
         }
     }
@@ -1069,13 +1080,94 @@ fn parse_click_point(args: &Value) -> Result<Option<(f64, f64)>, ToolErr> {
     };
     match (num("x"), num("y")) {
         (Some(x), Some(y)) => Ok(Some((x, y))),
-        _ => Err(point_err(
-            "click: 'point' needs finite, non-negative numeric x and y in viewport CSS pixels"
-                .to_string(),
-        )),
+        _ => Err(point_err(format!(
+            "{tool}: 'point' needs finite, non-negative numeric x and y in viewport CSS pixels"
+        ))),
     }
 }
 
+/// Iteration-2: map a frame-local CSS point to main-viewport
+/// coordinates: bounds-check inside the frame (typed refusal),
+/// then chain-map through frame-owner offsets.
+async fn map_frame_point(
+    browser: &Browser,
+    tool: &str,
+    fid: &str,
+    x: f64,
+    y: f64,
+) -> Result<(f64, f64), ToolErr> {
+    let size = frame_realm_eval(browser, tool, fid, "[innerWidth, innerHeight]").await?;
+    let fw = size.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let fh = size.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    if fw <= 0.0 || fh <= 0.0 || x >= fw || y >= fh {
+        return Err(ToolErr::typed(
+            format!(
+                "{tool}: 'point' ({x}, {y}) is outside frame {fid} ({fw} x {fh}); no input sent"
+            ),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": tool, "arg": "point", "frame": fid}),
+        ));
+    }
+    let levels = browser
+        .frame_chain_points(fid, x, y)
+        .await
+        .map_err(|e| frame_lookup_err(tool, fid, e))?;
+    Ok(levels
+        .last()
+        .map(|(_, px, py)| (*px, *py))
+        .unwrap_or((x, y)))
+}
+
+/// Iteration-2: hover by bare point (one mouseMoved, no press).
+async fn point_hover(
+    browser: &Browser,
+    x: f64,
+    y: f64,
+    frame_fid: Option<&str>,
+    lx: f64,
+    ly: f64,
+) -> Result<Value, ToolErr> {
+    browser.take_dialog().await;
+    let bounds_v = browser
+        .eval("JSON.stringify({w: innerWidth, h: innerHeight})")
+        .await
+        .map_err(ToolErr::from)?;
+    let bounds: Value =
+        serde_json::from_str(bounds_v.as_str().unwrap_or("{}")).unwrap_or(json!({}));
+    let (Some(bw), Some(bh)) = (bounds["w"].as_f64(), bounds["h"].as_f64()) else {
+        return Err(ToolErr::typed(
+            "hover: 'point' bounds unreadable (viewport size unknown); no input sent".to_string(),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "hover", "arg": "point"}),
+        ));
+    };
+    if x >= bw || y >= bh {
+        return Err(ToolErr::typed(
+            format!(
+                "hover: 'point' ({x}, {y}) is outside the viewport ({bw} x {bh}); no input sent"
+            ),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "hover", "arg": "point"}),
+        ));
+    }
+    let cross = match frame_fid {
+        Some(fid) => browser.oop_session_for_frame(fid).await.is_some(),
+        None => false,
+    };
+    if cross {
+        browser
+            .mouse_move_cross_process(x, y)
+            .await
+            .map_err(ToolErr::from)?;
+    } else {
+        browser.mouse_move(x, y).await.map_err(ToolErr::from)?;
+    }
+    let mut obj = json!({"ok": true, "point": {"x": x, "y": y, "space": "viewport_css"}});
+    if let Some(fid) = frame_fid {
+        obj["frame"] = Value::from(fid.to_string());
+        obj["framePoint"] = json!({"x": lx, "y": ly, "space": "frame_css"});
+    }
+    Ok(ok_text(obj.to_string()))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn point_click(
     browser: &Browser,
     x: f64,
@@ -1084,6 +1176,7 @@ async fn point_click(
     button: &str,
     click_count: i64,
     modifiers: u32,
+    cross_process_frame: bool,
 ) -> Result<Value, ToolErr> {
     browser.take_dialog().await;
     let bounds_v = browser
@@ -1120,7 +1213,7 @@ async fn point_click(
         hover_first,
         button,
         click_count,
-        false,
+        cross_process_frame,
         true,
         modifiers,
     )
@@ -1183,7 +1276,7 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
             "point",
         ],
     )?;
-    let point = parse_click_point(args)?;
+    let point = parse_point_arg("click", args)?;
     let hover_first = args
         .get("hoverFirst")
         .and_then(|v| v.as_bool())
@@ -1223,13 +1316,59 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
                 json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "click", "arg": "point"}),
             ));
         }
-        if args.get("frame").is_some_and(|v| !v.is_null()) {
-            return Err(ToolErr::typed(
-                "click: 'point' is main-frame only and cannot be combined with 'frame'".to_string(),
-                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "click", "arg": "point"}),
-            ));
+        // Iteration-2: frame= scopes the point to that iframe
+        // (frame-local CSS px, bounds-checked in-frame, mapped to
+        // main-viewport coordinates for dispatch).
+        let frame_fid = frame_id_ok("click", args.get("frame").and_then(|v| v.as_str()))?;
+        let (dx, dy) = match &frame_fid {
+            Some(fid) => map_frame_point(browser, "click", fid, x, y).await?,
+            None => (x, y),
+        };
+        let cross = match &frame_fid {
+            Some(fid) => browser.oop_session_for_frame(fid).await.is_some(),
+            None => false,
+        };
+        let mut reply = point_click(
+            browser,
+            dx,
+            dy,
+            hover_first,
+            button,
+            click_count,
+            modifiers,
+            cross,
+        )
+        .await?;
+        if let Some(fid) = &frame_fid {
+            // point_click returns a full envelope: mirror its extra fields
+            // into structuredContent and the text copy (same pattern).
+            let extra = json!({"frame": fid, "framePoint": {"x": x, "y": y, "space": "frame_css"}});
+            if let Some(sc) = reply
+                .get_mut("structuredContent")
+                .and_then(Value::as_object_mut)
+            {
+                for (k, val) in extra.as_object().expect("extra is an object") {
+                    sc.insert(k.clone(), val.clone());
+                }
+            }
+            if let Some(text_now) = reply
+                .pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .map(|s| s.to_string())
+            {
+                if let Ok(mut parsed) = serde_json::from_str::<Value>(&text_now) {
+                    if let (Some(po), Some(eo)) = (parsed.as_object_mut(), extra.as_object()) {
+                        for (k, val) in eo {
+                            po.insert(k.clone(), val.clone());
+                        }
+                        if let Some(slot) = reply.pointer_mut("/content/0/text") {
+                            *slot = json!(parsed.to_string());
+                        }
+                    }
+                }
+            }
         }
-        return point_click(browser, x, y, hover_first, button, click_count, modifiers).await;
+        return Ok(reply);
     }
     let el = match alias_target("click", args) {
         Ok(Some(target)) => target,
@@ -1575,6 +1714,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
             Box::pin(tool_assert_layout(browser, args)).await
         }
         "layout" => Box::pin(tool_layout(browser, args)).await,
+        "hit" => Box::pin(tool_hit(browser, args)).await,
         "visual" => Box::pin(tool_visual(browser, args)).await,
         "click" => dispatch_click(browser, args).await,
 
@@ -2011,8 +2151,43 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
             }
         }
         "hover" => {
-            if let Err(e) = check_unknown("hover", args, &["element", "selector", "target", "frame"]) {
+            if let Err(e) = check_unknown("hover", args, &["element", "selector", "target", "frame", "point"]) {
                 return e.envelope();
+            }
+            // Iteration-2: hover by bare point (no element needed).
+            let point = match parse_point_arg("hover", args) {
+                Ok(p) => p,
+                Err(e) => return e.envelope(),
+            };
+            if let Some((x, y)) = point {
+                let targeted = ["element", "selector", "target"]
+                    .iter()
+                    .any(|k| args.get(*k).is_some_and(|v| !v.is_null()));
+                if targeted {
+                    return ToolErr::typed(
+                        "hover: 'point' cannot be combined with element/selector/target; pass exactly one targeting form".to_string(),
+                        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "hover", "arg": "point"}),
+                    )
+                    .envelope();
+                }
+                let frame_fid = match frame_id_ok(
+                    "hover",
+                    args.get("frame").and_then(|v| v.as_str()),
+                ) {
+                    Ok(f) => f,
+                    Err(e) => return e.envelope(),
+                };
+                let (dx, dy) = match &frame_fid {
+                    Some(fid) => match map_frame_point(browser, "hover", fid, x, y).await {
+                        Ok(p) => p,
+                        Err(e) => return e.envelope(),
+                    },
+                    None => (x, y),
+                };
+                return match point_hover(browser, dx, dy, frame_fid.as_deref(), x, y).await {
+                    Ok(v) => v,
+                    Err(e) => e.envelope(),
+                };
             }
             let el = match alias_target("hover", args) {
                 Ok(Some(target)) => target,
@@ -2488,8 +2663,30 @@ fn ax_eq(a: &str, b: &str) -> bool {
     ax_norm(a).to_lowercase() == ax_norm(b).to_lowercase()
 }
 
+/// C55-C58: reply-slice caps derived from the token char budget
+/// (legacy values at the default budget: AX name 80, value 60,
+/// type 20, page text 12000, eval chunk 100, misc take 24).
+fn derived_ax_caps() -> (usize, usize, usize) {
+    let budget = crate::browser::token_char_budget();
+    let name = crate::browser::budget_slice(budget, 1600, 20).min(240);
+    (name, (name * 3 / 4).max(10), (name / 4).max(5))
+}
+
+fn derived_text_slice() -> usize {
+    let budget = crate::browser::token_char_budget();
+    crate::browser::budget_slice(budget, 11, 1000).min(budget)
+}
+
+fn derived_eval_chunk() -> usize {
+    crate::browser::budget_slice(crate::browser::token_char_budget(), 1024, 10).min(512)
+}
+
+fn derived_misc_take() -> usize {
+    crate::browser::budget_slice(crate::browser::token_char_budget(), 4096, 8).min(48)
+}
+
 fn ax_cap(s: &str) -> String {
-    ax_norm(s).chars().take(80).collect()
+    ax_norm(s).chars().take(derived_ax_caps().0).collect()
 }
 
 fn snapshot_name(ax_name: &str, tag: &str, sens: bool, info: Option<&Value>) -> String {
@@ -3847,11 +4044,11 @@ async fn tool_snapshot_legacy(
       else if (t === "SELECT") { try { const o = el.options[el.selectedIndex]; name = (o && o.text) || el.id || el.name || ""; } catch (e) { name = el.id || ""; } }
       else name = el.innerText || el.textContent || el.id || "";
     }
-    name = (name + "").replace(/\s+/g, " ").trim().slice(0, 80);
+    name = (name + "").replace(/\s+/g, " ").trim().slice(0, __NAME_CAP__);
     let value = "";
     try {
       const t = (el.tagName || "").toUpperCase();
-      if (t === "INPUT" || t === "TEXTAREA" || t === "SELECT") { if (t === "INPUT" && isSensitive(el)) value = "Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³"; else value = String(el.value).slice(0, 60); }
+      if (t === "INPUT" || t === "TEXTAREA" || t === "SELECT") { if (t === "INPUT" && isSensitive(el)) value = "Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³Ã”Ã‡Ã³"; else value = String(el.value).slice(0, __VALUE_CAP__); }
     } catch (e) {}
     n++;
     const ref = "e" + (base + n);
@@ -3859,9 +4056,14 @@ async fn tool_snapshot_legacy(
     items.push({ref: ref, role: role, name: name, value: value, selector: cssPath(el),
                 tag: (el.tagName || "").toLowerCase(), disabled: !!el.disabled});
   }
-  return {url: location.href, title: document.title, items: items, text: ((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000), vw: window.innerWidth, vh: window.innerHeight};
+  return {url: location.href, title: document.title, items: items, text: ((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, __TEXT_CAP__), vw: window.innerWidth, vh: window.innerHeight};
 })()"#;
-    let expr = raw_js.replace("__REF_BASE__", &start.to_string());
+    let (ax_name_cap, ax_value_cap, _ax_type_cap) = derived_ax_caps();
+    let expr = raw_js
+        .replace("__REF_BASE__", &start.to_string())
+        .replace("__NAME_CAP__", &ax_name_cap.to_string())
+        .replace("__VALUE_CAP__", &ax_value_cap.to_string())
+        .replace("__TEXT_CAP__", &derived_text_slice().to_string());
     let v = match frame {
         Some(fid) => browser.eval_in_frame(fid, &expr).await?,
         None => browser.eval(&expr).await?,
@@ -3980,9 +4182,17 @@ const ENRICH_FN: &str = r#"function(...rest) {
       return parts.join(" > ");
     } catch (e) { return ""; }
   };
-    return {tag: tag, disabled: !!el.disabled, value: rawVal.slice(0, 60), fullVal: rawVal, sens: sens, ph: String(ph || ""), eid: String(eid || ""), enm: String(enm || ""), selText: String(selText || ""), ty: String(ty || "").slice(0, 20), selector: cssPath(el)};
+    return {tag: tag, disabled: !!el.disabled, value: rawVal.slice(0, __VALUE_CAP__), fullVal: rawVal, sens: sens, ph: String(ph || ""), eid: String(eid || ""), enm: String(enm || ""), selText: String(selText || ""), ty: String(ty || "").slice(0, __TYPE_CAP__), selector: cssPath(el)};
   });
 }"#;
+
+/// C55: ENRICH_FN with derived AX slice caps substituted.
+fn enrich_fn() -> String {
+    let (_, value_cap, type_cap) = derived_ax_caps();
+    ENRICH_FN
+        .replace("__VALUE_CAP__", &value_cap.to_string())
+        .replace("__TYPE_CAP__", &type_cap.to_string())
+}
 
 async fn enrich_objects(browser: &Browser, ids: &[String]) -> Vec<Value> {
     enrich_objects_in(browser, None, ids).await
@@ -3990,9 +4200,10 @@ async fn enrich_objects(browser: &Browser, ids: &[String]) -> Vec<Value> {
 
 async fn enrich_objects_in(browser: &Browser, session: Option<&str>, ids: &[String]) -> Vec<Value> {
     let mut vals: Vec<Value> = vec![Value::Null; ids.len()];
+    let chunk_cap = derived_eval_chunk();
     let mut pending: Vec<(usize, usize)> = (0..ids.len())
-        .step_by(100)
-        .map(|s| (s, (ids.len() - s).min(100)))
+        .step_by(chunk_cap)
+        .map(|s| (s, (ids.len() - s).min(chunk_cap)))
         .collect();
     pending.reverse();
     while let Some((start, len)) = pending.pop() {
@@ -4004,7 +4215,7 @@ async fn enrich_objects_in(browser: &Browser, session: Option<&str>, ids: &[Stri
         let got = browser
             .call_function_on_in_session(
                 session,
-                json!({"objectId": receiver, "functionDeclaration": ENRICH_FN,
+                json!({"objectId": receiver, "functionDeclaration": enrich_fn(),
                        "returnByValue": true, "arguments": args}),
             )
             .await
@@ -4034,9 +4245,10 @@ async fn viewport_boxes_in(
     measure_js: &str,
 ) -> Vec<Option<(f64, f64, f64, f64)>> {
     let mut vals: Vec<Option<(f64, f64, f64, f64)>> = vec![None; ids.len()];
+    let chunk_cap = derived_eval_chunk();
     let mut pending: Vec<(usize, usize)> = (0..ids.len())
-        .step_by(100)
-        .map(|s| (s, (ids.len() - s).min(100)))
+        .step_by(chunk_cap)
+        .map(|s| (s, (ids.len() - s).min(chunk_cap)))
         .collect();
     pending.reverse();
     while let Some((start, len)) = pending.pop() {
@@ -5266,7 +5478,7 @@ async fn tool_snapshot_ax(
             .collect::<Vec<_>>()
             .join(" ")
             .chars()
-            .take(80)
+            .take(derived_ax_caps().0)
             .collect();
         let ax_value_raw = match n.get("value").and_then(|x| x.get("value")) {
             Some(Value::String(s)) => s.clone(),
@@ -5276,7 +5488,7 @@ async fn tool_snapshot_ax(
             }
             _ => String::new(),
         };
-        let ax_value: String = ax_value_raw.chars().take(60).collect();
+        let ax_value: String = ax_value_raw.chars().take(derived_ax_caps().1).collect();
         let mut disabled = n.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false);
         if let Some(props) = n.get("properties").and_then(|v| v.as_array()) {
             for p in props {
@@ -5562,7 +5774,7 @@ async fn tool_snapshot_ax(
             let folded = browser
                     .eval_in_session(
                         &cp.session,
-                        "[window.location.href, document.title, ((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000)]",
+                        &format!("[window.location.href, document.title, ((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, {})]", derived_text_slice()),
                     )
                     .await
                     .ok();
@@ -5595,7 +5807,7 @@ async fn tool_snapshot_ax(
                     browser,
                     "snapshot",
                     fid,
-                    "[window.location.href, document.title, ((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000)]",
+                    &format!("[window.location.href, document.title, ((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, {})]", derived_text_slice()),
                 )
                 .await
                 .ok();
@@ -5623,7 +5835,7 @@ async fn tool_snapshot_ax(
         }
         (None, None) => {
             let folded = browser
-                    .eval("[window.location.href, document.title, ((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000), window.innerWidth, window.innerHeight]")
+                    .eval(&format!("[window.location.href, document.title, ((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, {}), window.innerWidth, window.innerHeight]", derived_text_slice()))
                     .await
                     .ok();
             let u = folded
@@ -5753,11 +5965,11 @@ async fn tool_snapshot_text_frame(
     frame: Option<&str>,
     page: Option<&crate::browser::ContextPage>,
 ) -> Result<Value, ToolErr> {
-    const TEXT_JS: &str = "[((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, 12000), window.innerWidth, window.innerHeight]";
+    let text_js = format!("[((((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '')) + '').slice(0, {}), window.innerWidth, window.innerHeight]", derived_text_slice());
     let v = match (page, frame) {
-        (Some(cp), _) => browser.eval_in_session(&cp.session, TEXT_JS).await?,
-        (None, Some(fid)) => browser.eval_in_frame(fid, TEXT_JS).await?,
-        (None, None) => browser.eval(TEXT_JS).await?,
+        (Some(cp), _) => browser.eval_in_session(&cp.session, &text_js).await?,
+        (None, Some(fid)) => browser.eval_in_frame(fid, &text_js).await?,
+        (None, None) => browser.eval(&text_js).await?,
     };
     let raw = v.get(0).and_then(|x| x.as_str()).unwrap_or("").to_string();
     let viewport = if page.is_none() && frame.is_none() {
@@ -6411,6 +6623,80 @@ async fn tool_layout(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
     crate::layout::layout(browser, &specs, overlaps, fid.as_deref())
         .await
         .map(|v| ok_text(v.to_string()))
+}
+
+/// Iteration-2: elementFromPoint probe - the reverse of point click.
+/// What WOULD receive a trusted click at (x, y), answered without
+/// sending input. Read-only. __X__/__Y__/__CAP__ are substituted with
+/// already-parsed finite numbers only.
+const HIT_PROBE_JS: &str = "(() => { const X = __X__, Y = __Y__, CAP = __CAP__; \
+    const r1 = n => Math.round(n * 10) / 10; \
+    const desc = el => { if (!el) return null; \
+      const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); \
+      const cls = typeof el.className === 'string' ? el.className : ''; \
+      return { tag: el.tagName.toLowerCase(), id: el.id || '', \
+        class: cls.slice(0, 120), role: el.getAttribute('role') || '', \
+        label: el.getAttribute('aria-label') || '', \
+        text: (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 80), \
+        rect: {x: r1(r.x), y: r1(r.y), width: r1(r.width), height: r1(r.height)}, \
+        visible: r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden', \
+        pointerEvents: cs.pointerEvents }; }; \
+    if (X < 0 || Y < 0 || X >= innerWidth || Y >= innerHeight) \
+      return JSON.stringify({outside: true, width: innerWidth, height: innerHeight}); \
+    const stack = document.elementsFromPoint(X, Y).slice(0, CAP).map(desc); \
+    return JSON.stringify({outside: false, hit: stack.length ? stack[0] : null, stack}); })()";
+
+async fn tool_hit(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
+    check_unknown("hit", args, &["x", "y", "frame"])?;
+    let fid = frame_id_ok("hit", args.get("frame").and_then(|v| v.as_str()))?;
+    let pick = |k: &str| {
+        args.get(k)
+            .and_then(|v| v.as_f64())
+            .filter(|n| n.is_finite())
+    };
+    let (Some(x), Some(y)) = (pick("x"), pick("y")) else {
+        return Err(ToolErr::typed(
+            "hit: missing required numeric args 'x' and 'y' (viewport CSS px; frame-relative when 'frame' is given)".to_string(),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::MissingArg.as_str(), "tool": "hit"}),
+        ));
+    };
+    let expr = HIT_PROBE_JS
+        .replace("__X__", &x.to_string())
+        .replace("__Y__", &y.to_string())
+        .replace("__CAP__", &derived_misc_take().to_string());
+    let raw = match &fid {
+        Some(f) => frame_realm_eval(browser, "hit", f, &expr).await?,
+        None => browser.eval(&expr).await.map_err(ToolErr::from)?,
+    };
+    let probe: Value = serde_json::from_str(raw.as_str().unwrap_or("{}")).unwrap_or(json!({}));
+    if probe
+        .get("outside")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+    {
+        let w = probe.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let h = probe.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let (msg, ctx) = match &fid {
+            Some(f) => (
+                format!("hit: 'point' ({x}, {y}) is outside frame {f} ({w} x {h})"),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "hit", "arg": "point", "frame": f}),
+            ),
+            None => (
+                format!("hit: 'point' ({x}, {y}) is outside the viewport ({w} x {h})"),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "hit", "arg": "point"}),
+            ),
+        };
+        return Err(ToolErr::typed(msg, ctx));
+    }
+    let mut obj = json!({
+        "point": {"x": x, "y": y, "space": if fid.is_some() { "frame_css" } else { "viewport_css" }},
+        "hit": probe.get("hit").cloned().unwrap_or(Value::Null),
+        "stack": probe.get("stack").cloned().unwrap_or(json!([])),
+    });
+    if let Some(f) = &fid {
+        obj["frame"] = Value::from(f.clone());
+    }
+    Ok(ok_text(obj.to_string()))
 }
 
 fn visual_clip_json(clip: &crate::capture::Clip) -> Value {
@@ -7860,14 +8146,22 @@ async fn tool_wheel(
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(settle_cap_ms);
     let mut last = before;
     let mut stable = 0u32;
+    let mut moved_seen = false;
     loop {
         let remain0 = deadline.saturating_duration_since(std::time::Instant::now());
         let poll0 = derive_poll_ms(rtt, remain0.as_millis() as u64);
         tokio::time::sleep(remain0.min(std::time::Duration::from_millis(poll0))).await;
         let cur = scroll_offsets(browser).await.unwrap_or(last);
+        if cur != before {
+            moved_seen = true;
+        }
         if cur == last {
             stable += 1;
-            if stable >= 2 {
+            // Early stable-break only once movement was seen: two stable
+            // reads before the first scroll frame lands would report
+            // moved:false for a scroll that arrives a poll later. With no
+            // movement observed, the full settle window is the evidence.
+            if stable >= 2 && moved_seen {
                 break;
             }
         } else {
@@ -7913,7 +8207,7 @@ async fn step_evidence(browser: &Browser, field: &str) -> Value {
     let seq = EVIDENCE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let safe: String = field
         .chars()
-        .take(24)
+        .take(derived_misc_take())
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
     let stamp = format!("{nanos}-{seq}-{safe}");

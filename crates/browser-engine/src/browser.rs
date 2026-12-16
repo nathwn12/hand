@@ -1915,6 +1915,16 @@ impl Browser {
             .await
     }
 
+    /// Cross-process routing settle for a bare move (point hover into an
+    /// OOPIF): mirror mouse_click_cross_process - the move routes into
+    /// the child renderer asynchronously, so the settle belongs to the
+    /// dispatch, not to caller timing luck.
+    pub async fn mouse_move_cross_process(&self, x: f64, y: f64) -> Result<(), String> {
+        self.mouse_move(x, y).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        Ok(())
+    }
+
     pub async fn mouse_click_button(
         &self,
         x: f64,

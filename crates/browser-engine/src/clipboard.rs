@@ -9,9 +9,26 @@ use base64::Engine as _;
 use crate::browser::Browser;
 use crate::tools::{check_unknown, ok_text, optional_string_arg, ToolCode, ToolErr, ToolReason};
 
-pub(crate) const CLIPBOARD_CAP_BYTES: usize = 1024 * 1024;
+const CLIPBOARD_CAP_LEGACY: usize = 1024 * 1024;
 
-pub(crate) const CLIPBOARD_IMAGE_CAP_BYTES: usize = 8 * 1024 * 1024;
+const CLIPBOARD_IMAGE_CAP_LEGACY: usize = 8 * 1024 * 1024;
+
+/// C131: effective browser-clipboard caps from RAM headroom
+/// (C12/C106 family), floored at the legacy constants; refusals
+/// echo the effective cap.
+pub(crate) fn clipboard_cap_bytes() -> usize {
+    match crate::browser::system_ram_bytes() {
+        Some(ram) => ((ram / 4096) as usize).clamp(CLIPBOARD_CAP_LEGACY, 64 * 1024 * 1024),
+        None => CLIPBOARD_CAP_LEGACY,
+    }
+}
+
+pub(crate) fn clipboard_image_cap_bytes() -> usize {
+    match crate::browser::system_ram_bytes() {
+        Some(ram) => ((ram / 512) as usize).clamp(CLIPBOARD_IMAGE_CAP_LEGACY, 256 * 1024 * 1024),
+        None => CLIPBOARD_IMAGE_CAP_LEGACY,
+    }
+}
 
 const PNG_MIME: &str = "image/png";
 const UNSUPPORTED_CLIPBOARD_TYPE: &str = "unsupported_clipboard_type";
@@ -26,7 +43,7 @@ pub fn schema() -> Value {
     json!({
         "name": "clipboard",
         "title": "Clipboard",
-        "description": "Read or write the system clipboard through the page's own navigator.clipboard (Runtime.evaluate with awaitPromise:true and userGesture:true; CDP Browser.grantPermissions scoped to the page's browser context and real origin (reads grant only clipboardReadWrite; writes, after the allow_clipboard gate, grant clipboardReadWrite+clipboardSanitizedWrite)). In Chromium navigator.clipboard IS the Windows clipboard: action=read returns the system clipboard text through the page API capped at 1 MiB with truncated when it was cut, while action=write REPLACES the owner's current system clipboard text - the previous contents are not snapshotted and are not restored. No Windows clipboard API is called by hand and no desktop input is synthesised. Because a write is destructive it is opt-in: pass allow_clipboard:true (default false); without it action=write is refused with typed no_clipboard_policy before any permission grant or page evaluation, and nothing is written. A write requires non-empty text capped at 1 MiB (a larger value is typed too_large before the page is touched); a rejected clipboard call is typed clipboard_unavailable with the page's own error message. action=write_image writes one image/png ClipboardItem (exactly one of path=<absolute PNG file> or image_base64=<raw or data:image/png;base64,... PNG bytes>, optional mime_type image/png only) and action=read_image writes the clipboard image/png to path=<absolute PNG file>, returning path, bytes, sha256 and width/height - pixels go to that file, never into the reply text; image bytes are capped at 8388608 with typed too_large naming capBytes, a non-PNG or other mime is typed unsupported_clipboard_type, and image writes need allow_clipboard:true like text writes. context=<name> reads or writes a page of that NAMED isolated browser context (page= selects a specific page); without context= the active legacy page is used. about:blank and data: pages have no real origin and are refused.",
+        "description": "Read or write the system clipboard through the page's own navigator.clipboard (Runtime.evaluate with awaitPromise:true and userGesture:true; CDP Browser.grantPermissions scoped to the page's browser context and real origin (reads grant only clipboardReadWrite; writes, after the allow_clipboard gate, grant clipboardReadWrite+clipboardSanitizedWrite)). In Chromium navigator.clipboard IS the Windows clipboard: action=read returns the system clipboard text through the page API capped at a RAM-derived cap (floor 1 MiB) with truncated when it was cut, while action=write REPLACES the owner's current system clipboard text - the previous contents are not snapshotted and are not restored. No Windows clipboard API is called by hand and no desktop input is synthesised. Because a write is destructive it is opt-in: pass allow_clipboard:true (default false); without it action=write is refused with typed no_clipboard_policy before any permission grant or page evaluation, and nothing is written. A write requires non-empty text capped at a RAM-derived cap (floor 1 MiB) (a larger value is typed too_large naming the effective cap before the page is touched); a rejected clipboard call is typed clipboard_unavailable with the page's own error message. action=write_image writes one image/png ClipboardItem (exactly one of path=<absolute PNG file> or image_base64=<raw or data:image/png;base64,... PNG bytes>, optional mime_type image/png only) and action=read_image writes the clipboard image/png to path=<absolute PNG file>, returning path, bytes, sha256 and width/height - pixels go to that file, never into the reply text; image bytes are capped at a RAM-derived cap (floor 8388608) with typed too_large naming capBytes, a non-PNG or other mime is typed unsupported_clipboard_type, and image writes need allow_clipboard:true like text writes. context=<name> reads or writes a page of that NAMED isolated browser context (page= selects a specific page); without context= the active legacy page is used. about:blank and data: pages have no real origin and are refused.",
         "inputSchema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": ["read", "write", "read_image", "write_image"]},
             "text": {"type": "string", "description": "required and non-empty for write; must be absent for read, read_image and write_image"},
@@ -199,10 +216,11 @@ async fn evaluate_clipboard(
 }
 
 fn cap_text(text: &str) -> (String, bool) {
-    if text.len() <= CLIPBOARD_CAP_BYTES {
+    let cap = clipboard_cap_bytes();
+    if text.len() <= cap {
         return (text.to_string(), false);
     }
-    let mut end = CLIPBOARD_CAP_BYTES;
+    let mut end = cap;
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
@@ -231,7 +249,7 @@ fn unsupported_image(arg: &str, detail: String) -> ToolErr {
 }
 
 fn max_encoded_image_len() -> usize {
-    CLIPBOARD_IMAGE_CAP_BYTES.div_ceil(3) * 4
+    clipboard_image_cap_bytes().div_ceil(3) * 4
 }
 
 fn decode_image_base64(raw: &str) -> Result<Vec<u8>, ToolErr> {
@@ -270,9 +288,10 @@ fn decode_image_base64(raw: &str) -> Result<Vec<u8>, ToolErr> {
 }
 
 fn image_too_large(arg: &str, bytes: usize) -> ToolErr {
+    let cap = clipboard_image_cap_bytes();
     ToolErr::typed(
-        format!("browser_clipboard: clipboard image is {bytes} bytes, over the {CLIPBOARD_IMAGE_CAP_BYTES} byte cap"),
-        json!({"code": ToolCode::TooLarge.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "browser_clipboard", "arg": arg, "bytes": bytes, "cap": CLIPBOARD_IMAGE_CAP_BYTES, "capBytes": CLIPBOARD_IMAGE_CAP_BYTES}),
+        format!("browser_clipboard: clipboard image is {bytes} bytes, over the {cap} byte cap"),
+        json!({"code": ToolCode::TooLarge.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "browser_clipboard", "arg": arg, "bytes": bytes, "cap": cap, "capBytes": cap}),
     )
 }
 
@@ -284,20 +303,20 @@ fn read_image_file_capped(src: &str) -> Result<Vec<u8>, ToolErr> {
         )
     })?;
     let meta_len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    if meta_len > CLIPBOARD_IMAGE_CAP_BYTES as u64 {
+    if meta_len > clipboard_image_cap_bytes() as u64 {
         return Err(image_too_large("path", meta_len as usize));
     }
     use std::io::Read;
     let mut bytes = Vec::new();
     file.by_ref()
-        .take(CLIPBOARD_IMAGE_CAP_BYTES as u64 + 1)
+        .take(clipboard_image_cap_bytes() as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| {
             ToolErr::fallback(format!(
                 "browser_clipboard: cannot read image file {src}: {e}"
             ))
         })?;
-    if bytes.len() > CLIPBOARD_IMAGE_CAP_BYTES {
+    if bytes.len() > clipboard_image_cap_bytes() {
         return Err(image_too_large("path", bytes.len()));
     }
     Ok(bytes)
@@ -565,16 +584,17 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         ));
     }
     if let Some(t) = &text {
-        if t.len() > CLIPBOARD_CAP_BYTES {
+        let cap = clipboard_cap_bytes();
+        if t.len() > cap {
             return Err(ToolErr::typed(
                 format!(
-                    "browser_clipboard: write text is {} bytes, over the {} byte (1 MiB) cap",
+                    "browser_clipboard: write text is {} bytes, over the {} byte cap (derived from RAM, floor 1 MiB)",
                     t.len(),
-                    CLIPBOARD_CAP_BYTES
+                    cap
                 ),
                 json!({"code": ToolCode::TooLarge.as_str(), "reason": ToolReason::BadValue.as_str(),
                        "tool": "browser_clipboard", "arg": "text",
-                       "bytes": t.len(), "cap": CLIPBOARD_CAP_BYTES}),
+                       "bytes": t.len(), "cap": cap}),
             ));
         }
     }
@@ -592,7 +612,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             (None, Some(src)) => (decode_image_base64(src)?, "image_base64"),
             _ => unreachable!("write_image source shape checked above"),
         };
-        if bytes.len() > CLIPBOARD_IMAGE_CAP_BYTES {
+        if bytes.len() > clipboard_image_cap_bytes() {
             return Err(image_too_large(src_arg, bytes.len()));
         }
         let dims = png_dimensions(&bytes).ok_or_else(|| {
@@ -661,7 +681,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             json!(text.as_deref().unwrap_or(""))
         ),
         "write_image" => format!("(async() => {{ const b = Uint8Array.from(atob({}), c => c.charCodeAt(0)); await navigator.clipboard.write([new ClipboardItem({{'image/png': new Blob([b], {{type: 'image/png'}})}})]); return true; }})()", json!(base64::engine::general_purpose::STANDARD.encode(image_bytes.as_deref().unwrap_or(&[])))),
-        "read_image" => "(async() => { const items = await navigator.clipboard.read(); for (const it of items) { if (it.types && it.types.includes('image/png')) { const blob = await it.getType('image/png'); if (blob.size > __CAP__) { return {mimeType: 'image/png', oversizeBytes: blob.size}; } const buf = new Uint8Array(await blob.arrayBuffer()); let bin = ''; for (let i = 0; i < buf.length; i += 8192) { bin += String.fromCharCode.apply(null, buf.subarray(i, i + 8192)); } return {mimeType: 'image/png', dataBase64: btoa(bin), bytes: buf.length}; } } return {mimeType: '', unsupportedTypes: items.flatMap(i => i.types || [])}; })()".replace("__CAP__", &CLIPBOARD_IMAGE_CAP_BYTES.to_string()),
+        "read_image" => "(async() => { const items = await navigator.clipboard.read(); for (const it of items) { if (it.types && it.types.includes('image/png')) { const blob = await it.getType('image/png'); if (blob.size > __CAP__) { return {mimeType: 'image/png', oversizeBytes: blob.size}; } const buf = new Uint8Array(await blob.arrayBuffer()); let bin = ''; for (let i = 0; i < buf.length; i += 8192) { bin += String.fromCharCode.apply(null, buf.subarray(i, i + 8192)); } return {mimeType: 'image/png', dataBase64: btoa(bin), bytes: buf.length}; } } return {mimeType: '', unsupportedTypes: items.flatMap(i => i.types || [])}; })()".replace("__CAP__", &clipboard_image_cap_bytes().to_string()),
         _ => "navigator.clipboard.readText()".to_string(),
     };
     let session = page_ctx.as_ref().map(|cp| cp.session.as_str());
@@ -695,7 +715,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         obj.insert("width".to_string(), json!(w));
         obj.insert("height".to_string(), json!(h));
         obj.insert("mimeType".to_string(), json!(PNG_MIME));
-        obj.insert("capBytes".to_string(), json!(CLIPBOARD_IMAGE_CAP_BYTES));
+        obj.insert("capBytes".to_string(), json!(clipboard_image_cap_bytes()));
     } else if action == "read_image" {
         let value = result.get("value").cloned().unwrap_or(Value::Null);
         if value.get("mimeType").and_then(Value::as_str) != Some(PNG_MIME) {
@@ -712,20 +732,21 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             return Err(image_too_large("path", n as usize));
         }
         if let Some(n) = value.get("bytes").and_then(Value::as_u64) {
-            if n > CLIPBOARD_IMAGE_CAP_BYTES as u64 {
+            if n > clipboard_image_cap_bytes() as u64 {
                 return Err(image_too_large("path", n as usize));
             }
         }
         let encoded = value.get("dataBase64").and_then(Value::as_str).ok_or_else(|| ToolErr::typed("browser_clipboard: navigator.clipboard.read() returned no image data".to_string(), json!({"code": ToolCode::ClipboardUnavailable.as_str(), "reason": ToolReason::UndefinedResult.as_str(), "tool": "browser_clipboard"})))?;
         let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|e| ToolErr::typed(format!("browser_clipboard: clipboard image data is not valid base64: {e}"), json!({"code": ToolCode::ClipboardUnavailable.as_str(), "reason": ToolReason::Malformed.as_str(), "tool": "browser_clipboard"})))?;
-        if bytes.len() > CLIPBOARD_IMAGE_CAP_BYTES {
+        let image_cap = clipboard_image_cap_bytes();
+        if bytes.len() > image_cap {
             return Err(ToolErr::typed(
                 format!(
                     "browser_clipboard: read_image is {} bytes, over the {} byte cap",
                     bytes.len(),
-                    CLIPBOARD_IMAGE_CAP_BYTES
+                    image_cap
                 ),
-                json!({"code": ToolCode::TooLarge.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "browser_clipboard", "arg": "path", "bytes": bytes.len(), "cap": CLIPBOARD_IMAGE_CAP_BYTES, "capBytes": CLIPBOARD_IMAGE_CAP_BYTES}),
+                json!({"code": ToolCode::TooLarge.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "browser_clipboard", "arg": "path", "bytes": bytes.len(), "cap": image_cap, "capBytes": image_cap}),
             ));
         }
         let (w, h) = png_dimensions(&bytes).ok_or_else(|| {
@@ -744,7 +765,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         obj.insert("width".to_string(), json!(w));
         obj.insert("height".to_string(), json!(h));
         obj.insert("mimeType".to_string(), json!(PNG_MIME));
-        obj.insert("capBytes".to_string(), json!(CLIPBOARD_IMAGE_CAP_BYTES));
+        obj.insert("capBytes".to_string(), json!(clipboard_image_cap_bytes()));
     } else {
         let chars = text.as_deref().unwrap_or("").chars().count();
         body["chars"] = json!(chars);
@@ -758,6 +779,20 @@ mod tests {
     use crate::tools::call;
     use std::collections::HashSet as TestSet;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn clipboard_caps_derive_from_ram_above_legacy_floors() {
+        assert!(clipboard_cap_bytes() >= CLIPBOARD_CAP_LEGACY);
+        assert!(clipboard_cap_bytes() <= 64 * 1024 * 1024);
+        assert!(clipboard_image_cap_bytes() >= CLIPBOARD_IMAGE_CAP_LEGACY);
+        assert!(clipboard_image_cap_bytes() <= 256 * 1024 * 1024);
+        // cap_text honours the derived cap, not the legacy literal.
+        let cap = clipboard_cap_bytes();
+        let text = "a".repeat(cap + 1);
+        let (cut, truncated) = cap_text(&text);
+        assert!(truncated);
+        assert_eq!(cut.len(), cap);
+    }
 
     async fn serve_fixture() -> (String, tokio::task::JoinHandle<()>) {
         let ln = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -877,7 +912,7 @@ mod tests {
     #[tokio::test]
     async fn clipboard_write_over_cap_is_too_large_before_touching_page() {
         let browser = Browser::new();
-        let big = "x".repeat(CLIPBOARD_CAP_BYTES + 1);
+        let big = "x".repeat(clipboard_cap_bytes() + 1);
         let reply = call(
             "clipboard",
             &json!({"action": "write", "text": big}),
@@ -886,7 +921,8 @@ mod tests {
         .await;
         assert_eq!(reply["structuredContent"]["code"], "too_large", "{reply}");
         assert_eq!(
-            reply["structuredContent"]["cap"], CLIPBOARD_CAP_BYTES,
+            reply["structuredContent"]["cap"],
+            clipboard_cap_bytes(),
             "{reply}"
         );
     }
@@ -1095,7 +1131,7 @@ mod tests {
         assert_eq!(ctx_a_write.4, "write");
         assert_eq!(
             max_encoded_image_len(),
-            4 * CLIPBOARD_IMAGE_CAP_BYTES.div_ceil(3)
+            4 * clipboard_image_cap_bytes().div_ceil(3)
         );
         let over = "A".repeat(max_encoded_image_len() + 1);
         assert!(decode_image_base64(&over).is_err());
@@ -1114,7 +1150,7 @@ mod tests {
         );
         let big = dir.join("big.png");
         let f = std::fs::File::create(&big).expect("create big");
-        f.set_len(CLIPBOARD_IMAGE_CAP_BYTES as u64 + 1)
+        f.set_len(clipboard_image_cap_bytes() as u64 + 1)
             .expect("sparse len");
         drop(f);
         assert!(read_image_file_capped(big.to_str().expect("utf8 path")).is_err());
@@ -1127,19 +1163,20 @@ mod tests {
         let big =
             std::env::temp_dir().join(format!("hand-clipboard-big-{}.png", std::process::id()));
         let f = std::fs::File::create(&big).expect("create big");
-        f.set_len(CLIPBOARD_IMAGE_CAP_BYTES as u64 + 1)
+        f.set_len(clipboard_image_cap_bytes() as u64 + 1)
             .expect("sparse len");
         drop(f);
         let reply = call("clipboard", &json!({"action": "write_image", "path": big.to_string_lossy().to_string(), "allow_clipboard": true}), &browser).await;
         let _ = std::fs::remove_file(&big);
         assert_eq!(reply["structuredContent"]["code"], "too_large", "{reply}");
         assert_eq!(
-            reply["structuredContent"]["cap"], CLIPBOARD_IMAGE_CAP_BYTES,
+            reply["structuredContent"]["cap"],
+            clipboard_image_cap_bytes(),
             "{reply}"
         );
         assert_eq!(
             reply["structuredContent"]["bytes"],
-            CLIPBOARD_IMAGE_CAP_BYTES + 1,
+            clipboard_image_cap_bytes() + 1,
             "{reply}"
         );
     }
@@ -1232,7 +1269,7 @@ mod tests {
         let browser = Browser::new();
         let big =
             base64::engine::general_purpose::STANDARD
-                .encode(vec![0u8; CLIPBOARD_IMAGE_CAP_BYTES + 1]);
+                .encode(vec![0u8; clipboard_image_cap_bytes() + 1]);
         let reply = call(
             "clipboard",
             &json!({"action": "write_image", "image_base64": big, "allow_clipboard": true}),
@@ -1241,11 +1278,13 @@ mod tests {
         .await;
         assert_eq!(reply["structuredContent"]["code"], "too_large", "{reply}");
         assert_eq!(
-            reply["structuredContent"]["cap"], CLIPBOARD_IMAGE_CAP_BYTES,
+            reply["structuredContent"]["cap"],
+            clipboard_image_cap_bytes(),
             "{reply}"
         );
         assert_eq!(
-            reply["structuredContent"]["capBytes"], CLIPBOARD_IMAGE_CAP_BYTES,
+            reply["structuredContent"]["capBytes"],
+            clipboard_image_cap_bytes(),
             "{reply}"
         );
     }
@@ -1275,7 +1314,7 @@ mod tests {
         assert_eq!(wsc["height"], 2, "{written}");
         assert_eq!(wsc["bytes"], source.len(), "{written}");
         assert_eq!(wsc["sha256"], sha256(&source), "{written}");
-        assert_eq!(wsc["capBytes"], CLIPBOARD_IMAGE_CAP_BYTES, "{written}");
+        assert_eq!(wsc["capBytes"], clipboard_image_cap_bytes(), "{written}");
         assert_eq!(wsc["systemClipboard"], true, "{written}");
         let out_path = std::env::temp_dir().join(format!(
             "hand-clipboard-read-{}-{}.png",
@@ -1300,7 +1339,7 @@ mod tests {
         assert_eq!(rsc["mimeType"], "image/png", "{read}");
         assert_eq!(rsc["width"], 2, "{read}");
         assert_eq!(rsc["height"], 2, "{read}");
-        assert_eq!(rsc["capBytes"], CLIPBOARD_IMAGE_CAP_BYTES, "{read}");
+        assert_eq!(rsc["capBytes"], clipboard_image_cap_bytes(), "{read}");
         let on_disk = std::fs::read(&out_path).expect("read_image wrote the file");
         assert_eq!(
             png_dimensions(&on_disk),

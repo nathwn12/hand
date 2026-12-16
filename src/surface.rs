@@ -720,9 +720,10 @@ fn route_browser_observe(obj: &mut Map<String, Value>) -> Result<Routed, String>
         "metrics" => ("metrics", Pseudo::None),
         "assert" => ("assert", Pseudo::None),
         "assert_layout" => ("assert_layout", Pseudo::None),
+        "hit" => ("hit", Pseudo::None),
         other => {
             return Err(format!(
-                "browser_observe: unknown mode '{other}' (want ax|legacy|text|find|targets|layout|network|console|fetch|audit|metrics|assert|assert_layout)"
+                "browser_observe: unknown mode '{other}' (want ax|legacy|text|find|targets|layout|network|console|fetch|audit|metrics|assert|assert_layout|hit)"
             ));
         }
     };
@@ -1228,6 +1229,7 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                 "audit",
                 "metrics",
                 "assert_layout",
+                "hit",
             ],
             exclude: &["mode"],
             annotations: annotations(true, false, true, true),
@@ -1249,6 +1251,7 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                         "metrics",
                         "assert",
                         "assert_layout",
+                        "hit",
                     ]),
                 ),
                 ("format", enum_prop(&["lines", "json"])),
@@ -2624,6 +2627,7 @@ mod tests {
             ("audit", "browser_observe"),
             ("metrics", "browser_observe"),
             ("assert_layout", "browser_observe"),
+            ("hit", "browser_observe"),
             ("wait_for", "browser_wait"),
             ("screenshot", "browser_shot"),
             ("visual", "browser_shot"),
@@ -2873,10 +2877,16 @@ mod tests {
         assert!(hits("/SIGN.IN/i", "e3 heading \"Sign in\""));
         assert!(find_regex_parse("/[/").is_none(), "unclosed class refuses");
         assert!(find_regex_parse("/a/q").is_none(), "unknown flag refuses");
+        // K17: lookahead is inside the subset (zero-width assertion at
+        // the current position, JS semantics).
         assert!(
-            find_regex_parse("(?=x)").is_none(),
-            "lookahead is outside the subset and refuses"
+            find_regex_parse("(?=x)").is_some(),
+            "lookahead parses (K17)"
         );
+        assert!(hits("a(?=b)", "ab"), "positive lookahead holds");
+        assert!(!hits("a(?=b)", "ac"), "positive lookahead fails cleanly");
+        assert!(hits("a(?!b)", "ac"), "negative lookahead holds");
+        assert!(!hits("a(?!b)", "ab"), "negative lookahead fails cleanly");
         assert!(find_regex_parse("(unclosed").is_none());
     }
 

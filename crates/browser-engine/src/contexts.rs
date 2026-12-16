@@ -13,7 +13,14 @@ use crate::tools::{check_unknown, ok_text, typed_marker, ToolCode, ToolErr, Tool
 
 pub const TOOL: &str = "context";
 
-pub const MAX_NAME_LEN: usize = 64;
+/// C39: derived context-name limit from the OS path-limit signal —
+/// the classic MAX_PATH budget minus the temp base the engine
+/// storage may join under and a suffix reserve, banded sane. The
+/// refusal stays typed and names the effective limit.
+pub fn derive_context_name_max() -> usize {
+    let base_len = std::env::temp_dir().as_os_str().len();
+    260usize.saturating_sub(base_len + 64).clamp(16, 128)
+}
 
 /// C40–C42 measured per-process EMAs (ms) of context settle and
 /// close durations; 0 = unmeasured. Caps derive from these and the
@@ -2409,7 +2416,7 @@ pub fn tool_schema() -> Value {
     saying why); frame refs do not exist for context pages.",
         "inputSchema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": ["create", "list", "show", "select", "open", "close", "destroy", "destroy_all", "eval", "cookies", "clock", "locale", "permissions", "reset", "export_state", "import_state"]},
-            "name": {"type": "string", "maxLength": MAX_NAME_LEN},
+            "name": {"type": "string", "maxLength": derive_context_name_max()},
             "url": {"type": "string", "format": "uri-reference"},
             "page": {"type": "string"},
             "expression": {"type": "string"},
@@ -2769,11 +2776,12 @@ fn normalise_name(raw: &str) -> Result<String, ToolErr> {
             "context: 'name' must be a non-empty string",
         ));
     }
-    if name.chars().count() > MAX_NAME_LEN {
+    let max_name = derive_context_name_max();
+    if name.chars().count() > max_name {
         return Err(err(
             ToolCode::InvalidArgs,
             ToolReason::BadValue,
-            format!("context: 'name' is longer than {MAX_NAME_LEN} characters"),
+            format!("context: 'name' is longer than {max_name} characters"),
         ));
     }
     if name.chars().any(char::is_control) {
@@ -3788,7 +3796,7 @@ mod tests {
         assert_eq!(normalise_name("  alpha  ").unwrap(), "alpha");
         assert!(normalise_name("").is_err());
         assert!(normalise_name("   ").is_err());
-        assert!(normalise_name(&"a".repeat(MAX_NAME_LEN + 1)).is_err());
+        assert!(normalise_name(&"a".repeat(derive_context_name_max() + 1)).is_err());
         assert!(normalise_name("a\nb").is_err());
     }
 

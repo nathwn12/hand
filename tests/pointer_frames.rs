@@ -314,19 +314,26 @@ fn point_click_lands_by_viewport_coordinates() {
         text_of(&far)
     );
 
-    // A frame-scoped point click is refused: points are main-frame only.
+    // Iteration-2: point+frame is frame-relative now. An unknown frame id
+    // refuses as a typed frame lookup, never as a main-frame click.
     let framed = s.call(
         "browser_act",
         json!({"action": "click", "point": {"x": x, "y": y}, "frame": "no-such-frame"}),
     );
     assert!(
         is_error(&framed),
-        "point+frame must refuse: {}",
+        "point with an unknown frame must refuse: {}",
+        text_of(&framed)
+    );
+    assert_eq!(
+        structured(&framed)["code"],
+        json!("invalid_target"),
+        "unknown frame must answer invalid_target: {}",
         text_of(&framed)
     );
     assert!(
-        text_of(&framed).contains("point"),
-        "refusal names the point: {}",
+        text_of(&framed).contains("no-such-frame"),
+        "refusal names the frame: {}",
         text_of(&framed)
     );
 }
@@ -595,4 +602,166 @@ fn oopif_frame_snapshot_and_click_with_typed_unmapped_frame() {
             text_of(&resp)
         );
     }
+}
+
+/// Iteration-2: a point click with frame=<OOPIF> is frame-relative CSS px:
+/// the engine bounds-checks inside the frame, maps through the frame-owner
+/// offset, and the trusted click lands inside the cross-origin frame. The
+/// reply echoes the frame-local framePoint. Hover by bare point (with
+/// frame=) moves the pointer without pressing, proven by the child's own
+/// mouseover listener.
+#[test]
+fn frame_point_click_and_hover_land_inside_oopif() {
+    let _serial = serial();
+    let fx = Fixture::start();
+    let mut s = Session::spawn();
+    navigate_with_retry(&mut s, &format!("{}/oopif-parent.html", fx.a));
+    let fid = oopif_frame(&mut s);
+
+    let centre = evaluate(
+        &mut s,
+        "(() => { const r = document.getElementById('child-btn').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: innerWidth, h: innerHeight }; })()",
+        Some(&fid),
+    );
+    let (x, y) = (
+        centre["x"].as_f64().expect("centre x"),
+        centre["y"].as_f64().expect("centre y"),
+    );
+
+    evaluate(
+        &mut s,
+        "window.__hovered = false; document.getElementById('child-btn').addEventListener('mouseover', () => { window.__hovered = true; }); 'armed'",
+        Some(&fid),
+    );
+    let hovered = s.call(
+        "browser_act",
+        json!({"action": "hover", "point": {"x": x, "y": y}, "frame": fid}),
+    );
+    assert!(!is_error(&hovered), "{}", text_of(&hovered));
+    let hsc = structured(&hovered);
+    assert_eq!(hsc["frame"], json!(fid), "{hsc}");
+    assert_eq!(hsc["framePoint"]["space"], json!("frame_css"), "{hsc}");
+    assert_eq!(hsc["framePoint"]["x"].as_f64(), Some(x), "{hsc}");
+    assert_eq!(hsc["framePoint"]["y"].as_f64(), Some(y), "{hsc}");
+    assert_eq!(
+        evaluate(&mut s, "window.__hovered", Some(&fid)),
+        json!(true),
+        "frame hover-by-point must reach the child"
+    );
+    assert_eq!(
+        evaluate(
+            &mut s,
+            "document.getElementById('child-out').textContent",
+            Some(&fid)
+        ),
+        json!("idle"),
+        "hover must not press"
+    );
+
+    let clicked = s.call(
+        "browser_act",
+        json!({"action": "click", "point": {"x": x, "y": y}, "frame": fid}),
+    );
+    assert!(!is_error(&clicked), "{}", text_of(&clicked));
+    let sc = structured(&clicked);
+    assert_eq!(sc["frame"], json!(fid), "{sc}");
+    assert_eq!(sc["framePoint"]["space"], json!("frame_css"), "{sc}");
+    assert_eq!(sc["framePoint"]["x"].as_f64(), Some(x), "{sc}");
+    assert_eq!(sc["framePoint"]["y"].as_f64(), Some(y), "{sc}");
+    assert_eq!(
+        evaluate(
+            &mut s,
+            "document.getElementById('child-out').textContent",
+            Some(&fid)
+        ),
+        json!("clicked"),
+        "the frame-relative point click must land inside the OOPIF"
+    );
+
+    // Outside the frame's own viewport refuses before any input is sent.
+    let far = s.call(
+        "browser_act",
+        json!({"action": "click", "point": {"x": centre["w"].as_f64().unwrap_or(0.0) + 5000.0, "y": y}, "frame": fid}),
+    );
+    assert!(
+        is_error(&far),
+        "out-of-frame point must refuse: {}",
+        text_of(&far)
+    );
+    assert!(
+        text_of(&far).contains("point"),
+        "refusal names the point: {}",
+        text_of(&far)
+    );
+}
+
+/// Iteration-2: mode=hit answers "what sits at this point" without sending
+/// input: elementFromPoint plus the click-receivable stack, in the main
+/// frame and frame-relative inside an OOPIF. Outside and missing coords
+/// refuse typed.
+#[test]
+fn hit_probe_names_what_sits_at_main_and_frame_points() {
+    let _serial = serial();
+    let fx = Fixture::start();
+    let mut s = Session::spawn();
+    navigate_with_retry(&mut s, &format!("{}/pointer.html", fx.a));
+
+    let centre = evaluate(
+        &mut s,
+        "(() => { const r = document.getElementById('dbl').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: innerWidth, h: innerHeight }; })()",
+        None,
+    );
+    let (x, y) = (
+        centre["x"].as_f64().expect("centre x"),
+        centre["y"].as_f64().expect("centre y"),
+    );
+
+    let hit = s.call("browser_observe", json!({"mode": "hit", "x": x, "y": y}));
+    assert!(!is_error(&hit), "{}", text_of(&hit));
+    let sc = structured(&hit);
+    assert_eq!(sc["point"]["space"], json!("viewport_css"), "{sc}");
+    assert_eq!(sc["hit"]["id"], json!("dbl"), "{sc}");
+    assert_eq!(sc["hit"]["tag"], json!("div"), "{sc}");
+    assert_eq!(sc["hit"]["role"], json!("button"), "{sc}");
+    assert_eq!(sc["hit"]["visible"], json!(true), "{sc}");
+    assert_eq!(sc["stack"][0]["id"], json!("dbl"), "{sc}");
+
+    let outside = s.call(
+        "browser_observe",
+        json!({"mode": "hit", "x": centre["w"].as_f64().unwrap_or(0.0) + 10.0, "y": y}),
+    );
+    assert!(
+        is_error(&outside),
+        "out-of-viewport hit must refuse: {}",
+        text_of(&outside)
+    );
+    assert!(
+        text_of(&outside).contains("point"),
+        "refusal names the point: {}",
+        text_of(&outside)
+    );
+
+    let missing = s.call("browser_observe", json!({"mode": "hit", "y": y}));
+    assert!(
+        is_error(&missing),
+        "hit without x must refuse: {}",
+        text_of(&missing)
+    );
+
+    navigate_with_retry(&mut s, &format!("{}/oopif-parent.html", fx.a));
+    let fid = oopif_frame(&mut s);
+    let fcentre = evaluate(
+        &mut s,
+        "(() => { const r = document.getElementById('child-btn').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()",
+        Some(&fid),
+    );
+    let fhit = s.call(
+        "browser_observe",
+        json!({"mode": "hit", "x": fcentre["x"], "y": fcentre["y"], "frame": fid}),
+    );
+    assert!(!is_error(&fhit), "{}", text_of(&fhit));
+    let fsc = structured(&fhit);
+    assert_eq!(fsc["hit"]["id"], json!("child-btn"), "{fsc}");
+    assert_eq!(fsc["point"]["space"], json!("frame_css"), "{fsc}");
+    assert_eq!(fsc["frame"], json!(fid), "{fsc}");
 }

@@ -560,6 +560,40 @@ fn push(
                     "expected": expected, "actual": actual, "delta": delta}));
 }
 
+/// C95: measured layout jitter EMA (x100 px); 0 = unmeasured.
+static LAYOUT_JITTER_EMA_X100: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn note_layout_jitter(spread: f64) {
+    let v = (spread.max(0.0) * 100.0) as u64;
+    let slot = &LAYOUT_JITTER_EMA_X100;
+    let prev = slot.load(std::sync::atomic::Ordering::Relaxed);
+    let next = if prev == 0 { v } else { (prev * 7 + v) / 8 };
+    slot.store(next, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// C95: default box tolerance from measured repeat-measure jitter,
+/// floored at the legacy 0.5px so stable layouts behave exactly as
+/// before; capped 4px. Unmeasured stands at 0.5.
+pub(crate) fn derived_layout_tolerance() -> f64 {
+    let ema = LAYOUT_JITTER_EMA_X100.load(std::sync::atomic::Ordering::Relaxed);
+    if ema == 0 {
+        0.5
+    } else {
+        ((ema as f64 / 100.0) * 2.0).clamp(0.5, 4.0)
+    }
+}
+
+#[test]
+fn derived_layout_tolerance_follows_measured_jitter() {
+    let saved = LAYOUT_JITTER_EMA_X100.swap(0, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(derived_layout_tolerance(), 0.5);
+    note_layout_jitter(1.5);
+    assert_eq!(derived_layout_tolerance(), 3.0);
+    note_layout_jitter(0.0);
+    assert!(derived_layout_tolerance() >= 0.5);
+    LAYOUT_JITTER_EMA_X100.store(saved, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn cmp(actual: f64, expected: f64, tol: f64) -> (bool, f64) {
     let d = actual - expected;
     ((d.abs() <= tol), d)
@@ -738,10 +772,30 @@ async fn assert_layout_inner(
         }
 
         if let Some(spec) = &wanted.expected_box {
-            let tol = spec
-                .get("tolerance")
-                .and_then(|t| t.as_f64())
-                .unwrap_or(0.5);
+            let tol = match spec.get("tolerance").and_then(|t| t.as_f64()) {
+                Some(t) => t,
+                None => match stable_sample(browser, node, 2, frame).await {
+                    // C95: omitted tolerance derives from measured
+                    // repeat-measure jitter; unmeasurable stands at
+                    // the derived (legacy-floored) default.
+                    Ok(samples) if samples.len() >= 2 => {
+                        let first = &samples[0];
+                        let spread = samples
+                            .iter()
+                            .map(|s| {
+                                (s.x - first.x)
+                                    .abs()
+                                    .max((s.y - first.y).abs())
+                                    .max((s.w - first.w).abs())
+                                    .max((s.h - first.h).abs())
+                            })
+                            .fold(0.0f64, f64::max);
+                        note_layout_jitter(spread);
+                        derived_layout_tolerance()
+                    }
+                    _ => derived_layout_tolerance(),
+                },
+            };
             let measured = box_rect.unwrap_or(Rect {
                 x: 0.0,
                 y: 0.0,
