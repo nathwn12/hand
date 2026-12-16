@@ -17,15 +17,15 @@ Recorded: 2026-12-04. Sources: the owner request in this session and the clarify
 
 The owner wants a tight loop: act, look at the result locally with few tokens, then act again, escalating to a larger model only when local evidence is insufficient.
 
-- Implemented (verified): the inspect/act/verify primitives exist — `browser_observe` (`@eN`, optional `boxes`), `browser_act` eval/click/type, `browser_observe` assert mode, `browser_shot` baselines, `desktop_observe`, `desktop_observe` ocr mode, `desktop_act` with `verify`, `desktop_shot` screenshot/diff (README "Browser"/"Desktop"; `docs/CAPABILITIES.md` "Verified").
-- Requested gap: orchestrating those primitives into a low-token local verification step plus an explicit model-escalation handoff. No tool or receipt defines "low-token", the escalation trigger or a loop budget.
-- Unverified hypothesis: that the loop is fast enough for routine use end to end. Per-operation timings live in `docs/PERFORMANCE.md`; the loop itself is unmeasured.
+- Implemented (verified): the inspect/act/verify primitives exist — `browser_observe` (`@eN`, optional `boxes`), `browser_act` eval/click/type, `browser_observe` assert mode, `browser_shot` baselines, `desktop_observe`, `desktop_observe` ocr mode, `desktop_act` with `verify`, `desktop_shot` screenshot/diff (README "Browser"/"Desktop"; `docs/CAPABILITIES.md` "Verified"). Also receipted: browser pixel-fallback point click (main frame only), desktop click `verify:true` pixel evidence, `content_trust` labelling on snapshot/element/OCR replies, and OCR word centres in client pixels when an OCR language pack exists (`docs/CAPABILITIES.md`).
+- Requested gap: orchestrating those primitives into a low-token local verification step plus an explicit model-escalation handoff. No tool or receipt defines "low-token" (wire bytes are not tokens) or the escalation trigger; the loop budget is a bench-harness parameter, not a SPEC gate. Low-token measurement and the escalation handoff stay open.
+- Unverified hypothesis: that the loop is fast enough for routine use end to end. Per-operation timings live in `docs/PERFORMANCE.md`; the browser act-observe loop is now measured there (2026-12-16 bench-harness receipt, browser-only, no desktop loop measured), which narrows but does not settle this hypothesis.
 
 ### V2 — Background planning, queued actions, checkpoints, pause for human verification, resume
 
 The owner wants long workflows to plan in the background, queue actions, checkpoint progress, pause so a human can verify, and resume.
 
-- Implemented (verified): `browser_act` run is an ordered batch with per-step verdicts and `continueOnError`; cancellation and bounded work are receipted (`docs/CAPABILITIES.md`). Neither is a plan, queue, checkpoint or pause/resume control.
+- Implemented (verified): `browser_act` run is an ordered batch with per-step verdicts and `continueOnError`; cancellation and bounded work are receipted (`docs/CAPABILITIES.md`). Neither is a plan, queue, checkpoint or pause/resume control. Guard: bench drivers (including the perf act-observe loop) are not the state machine.
 - Requested gap: a plan/queue/checkpoint/pause/resume state machine and its wire contract. Durable checkpoints conflict with the stated "no durable action journal" decision in `docs/SPEC.md`, so that needs a decision record before code.
 - Unverified hypothesis: that a resumed flow can safely re-validate every target. The "validate target before every action" rule in `docs/SPEC.md` already applies to batches.
 
@@ -41,7 +41,7 @@ The owner wants guarded, opt-in copy/cut/paste logic and clipboard storage for t
 
 The owner wants fast desktop interaction as part of the loop, not as a standalone adjective.
 
-- Implemented (verified): posted delivery is the default; real-keyboard opt-in is governed by `adr/0002-real-keyboard-input-is-opt-in.yaml`; capture and perception contracts by `adr/0004-capture-frame-and-dpi-are-stated.yaml` and `adr/0005-perception-is-measured-framed-and-background-safe.yaml`; measured per-operation numbers in `docs/PERFORMANCE.md` and `docs/CAPABILITIES.md`.
+- Implemented (verified): posted delivery is the default; real-keyboard opt-in is governed by `adr/0002-real-keyboard-input-is-opt-in.yaml`; capture and perception contracts by `adr/0004-capture-frame-and-dpi-are-stated.yaml` and `adr/0005-perception-is-measured-framed-and-background-safe.yaml`; measured per-operation numbers in `docs/PERFORMANCE.md` and `docs/CAPABILITIES.md`. Guard: the measured bench loop is browser-only; no desktop loop latency is claimed from it.
 - Requested gap: a latency budget for the whole observe→act→observe desktop loop, stated as a gate and measured on the owner's host, rather than a number attached to one call.
 - Unverified hypothesis: that "fast" in the owner's sense is already achieved by the per-call numbers. `docs/CAPABILITIES.md` reports desktop enumeration as slower than its baseline.
 

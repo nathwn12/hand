@@ -93,6 +93,11 @@ fn ocr_reply_shape_has_boxes_centres_confidence_and_both_rect_spaces() {
         }
         panic!("unexpected refusal {code}: {}", text_of(&result));
     }
+    assert_eq!(
+        p["content_trust"].as_str(),
+        Some("untrusted_app_content"),
+        "OCR text is app-drawn content and must be labelled untrusted: {p}"
+    );
     let words = p["text"].as_array().expect("text array");
     assert!(!words.is_empty(), "canvas text must be recognised");
     for item in words {
@@ -308,4 +313,119 @@ fn perception_targets_bench() {
         })
         .count();
     println!("BENCH_FALSE_POSITIVES={false_positives}");
+}
+
+/// #4 machinery proof without OCR: a posted point click on the locked
+/// canvas window is recorded by the window itself at the exact client
+/// point, and verify:true reports mechanical pixel fields (#5).
+#[test]
+fn canvas_click_recording_roundtrip() {
+    let Some(win) = open_window() else { return };
+    let result = invoke(
+        "do",
+        json!({"target": {"hwnd": win.hwnd}, "actions": [{"type": "click", "x": 120, "y": 845, "verify": true}]}),
+    );
+    let r = payload(&result)["results"][0].clone();
+    assert_eq!(r["ok"].as_bool(), Some(true), "{}", text_of(&result));
+    assert_eq!(r["point"], json!([120, 845]), "{r}");
+    assert_eq!(r["coordSpace"].as_str(), Some("client"), "{r}");
+    assert_eq!(
+        r["delivered"].as_str(),
+        Some("posted"),
+        "the recording path is the posted click, not a UIA pattern: {r}"
+    );
+    assert!(r["changed"].is_i64(), "verify must report changed: {r}");
+    assert!(r.get("bbox").is_some(), "verify must report bbox: {r}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut landed = None;
+    while std::time::Instant::now() < deadline {
+        landed = win.last_click();
+        if landed == Some((120, 845)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        landed,
+        Some((120, 845)),
+        "canvas window must record the posted point"
+    );
+    assert!(win.click_count() >= 1, "click count must record the post");
+    println!(
+        "CANVAS_CLICK_OK point=(120,845) count={}",
+        win.click_count()
+    );
+}
+
+/// #4 end to end: OCR word -> centre (client px) -> posted click ->
+/// the canvas window records the landing point, and verify reports
+/// pixel fields. Skips honestly when no OCR pack is installed.
+#[test]
+fn ocr_grounded_click_on_save_word_lands_at_centre() {
+    let Some(win) = open_window() else { return };
+    let result = invoke("text", json!({ "hwnd": win.hwnd }));
+    let p = payload(&result);
+    if p.get("ok").and_then(Value::as_bool) == Some(false) {
+        let code = p["code"].as_str().unwrap_or("");
+        if ["ocr_unavailable", "window_minimized", "capture_failed"].contains(&code) {
+            println!(
+                "SKIP ocr click: refusal code={code} cause={} next={}",
+                p["error"], p["next_action"]
+            );
+            return;
+        }
+        panic!("unexpected refusal {code}: {}", text_of(&result));
+    }
+    assert_eq!(
+        p["content_trust"].as_str(),
+        Some("untrusted_app_content"),
+        "OCR text is app-drawn content and must be labelled untrusted: {p}"
+    );
+    let words = p["text"].as_array().expect("text array");
+    let save = words
+        .iter()
+        .find(|w| {
+            w["text"]
+                .as_str()
+                .is_some_and(|t| t.eq_ignore_ascii_case("Save"))
+        })
+        .unwrap_or_else(|| panic!("Save word not recognised: {p}"));
+    let (cx, cy) = (
+        save["centre"]["x"].as_f64().expect("centre x"),
+        save["centre"]["y"].as_f64().expect("centre y"),
+    );
+    let (ix, iy) = (cx.round() as i64, cy.round() as i64);
+
+    let result = invoke(
+        "do",
+        json!({"target": {"hwnd": win.hwnd}, "actions": [{"type": "click", "x": ix, "y": iy, "verify": true}]}),
+    );
+    let r = payload(&result)["results"][0].clone();
+    assert_eq!(r["ok"].as_bool(), Some(true), "{}", text_of(&result));
+    assert_eq!(r["point"], json!([ix, iy]), "{r}");
+    assert_eq!(r["coordSpace"].as_str(), Some("client"), "{r}");
+    assert_eq!(r["delivered"].as_str(), Some("posted"), "{r}");
+    assert!(r["changed"].is_i64(), "verify must report changed: {r}");
+    assert!(r.get("bbox").is_some(), "verify must report bbox: {r}");
+    assert!(
+        matches!(r["effect"].as_str(), Some("changed" | "unchanged")),
+        "verify must name the effect: {r}"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut landed = None;
+    while std::time::Instant::now() < deadline {
+        landed = win.last_click();
+        if let Some((lx, ly)) = landed {
+            if (lx as f64 - cx).abs() <= 1.0 && (ly as f64 - cy).abs() <= 1.0 {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (lx, ly) = landed.expect("canvas window must record the OCR click");
+    assert!(
+        (lx as f64 - cx).abs() <= 1.0 && (ly as f64 - cy).abs() <= 1.0,
+        "landed ({lx},{ly}) must match OCR centre ({cx},{cy})"
+    );
+    println!("OCR_CLICK_OK centre=({cx},{cy}) landed=({lx},{ly})");
 }

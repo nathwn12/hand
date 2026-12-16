@@ -35,6 +35,67 @@ fn derived_worker_count() -> usize {
 static WORKER_COUNT: LazyLock<usize> = LazyLock::new(derived_worker_count);
 static MAX_IN_FLIGHT: LazyLock<usize> = LazyLock::new(|| (*WORKER_COUNT).saturating_mul(2));
 
+pub(crate) fn worker_count() -> usize {
+    *WORKER_COUNT
+}
+
+pub(crate) fn max_in_flight() -> usize {
+    *MAX_IN_FLIGHT
+}
+
+/// C76: serve poll cadence from the measured job-duration EMA
+/// (op/10, banded 2..50ms); 20ms until a job has been measured.
+static OP_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn note_op_ms(ms: u64) {
+    let prev = OP_EMA_MS.load(Ordering::Relaxed);
+    let next = if prev == 0 {
+        ms
+    } else {
+        (prev * 7 + ms.max(1)) / 8
+    };
+    OP_EMA_MS.store(next, Ordering::Relaxed);
+}
+
+pub(crate) fn serve_poll_ms() -> u64 {
+    let ema = OP_EMA_MS.load(Ordering::Relaxed);
+    if ema == 0 {
+        20
+    } else {
+        (ema / 10).clamp(2, 50)
+    }
+}
+
+/// C77/K31: purpose=view default max_px from the monitor union long
+/// edge scaled by system DPI/96, halved for token economy, banded
+/// 320..4096; 1024 until monitors are measurable.
+pub(crate) fn derived_view_max_px() -> i64 {
+    let rects = crate::display_monitors();
+    if rects.is_empty() {
+        return 1024;
+    }
+    let minx = rects.iter().map(|r| r[0]).min().unwrap_or(0);
+    let miny = rects.iter().map(|r| r[1]).min().unwrap_or(0);
+    let maxx = rects.iter().map(|r| r[0] + r[2]).max().unwrap_or(0);
+    let maxy = rects.iter().map(|r| r[1] + r[3]).max().unwrap_or(0);
+    let long_edge = (maxx - minx).max(maxy - miny) as i64;
+    if long_edge <= 0 {
+        return 1024;
+    }
+    #[repr(C)]
+    struct Pt {
+        x: i32,
+        y: i32,
+    }
+    extern "system" {
+        fn GetDpiForSystem() -> u32;
+    }
+    let _ = Pt { x: 0, y: 0 };
+    let dpi = unsafe { GetDpiForSystem() };
+    let scale = if dpi >= 72 { dpi as f64 / 96.0 } else { 1.0 };
+    ((long_edge as f64 * scale / 2.0) as i64).clamp(320, 4096)
+}
+
 static INPUT_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 fn lock_input_cancellable() -> Option<std::sync::MutexGuard<'static, ()>> {
@@ -46,7 +107,7 @@ fn lock_input_cancellable() -> Option<std::sync::MutexGuard<'static, ()>> {
                 if crate::cancel::cancelled() {
                     return None;
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Duration::from_millis(serve_poll_ms()));
             }
         }
     }
@@ -387,6 +448,10 @@ fn call_elements(args: &Map<String, Value>) -> String {
                     );
                     tiny.insert("generation".to_string(), Value::from(cur_gen));
                     tiny.insert("snapshot_id".to_string(), Value::from(snap_id));
+                    tiny.insert(
+                        "content_trust".to_string(),
+                        Value::from("untrusted_app_content"),
+                    );
                     return wrapped_text(&py_dumps(&Value::Object(tiny)));
                 }
             }
@@ -445,6 +510,11 @@ fn call_elements(args: &Map<String, Value>) -> String {
         model.next_offset,
     );
     o.insert("snapshot_id".to_string(), Value::from(snapshot_out));
+    // #5 provenance: element names/text are app-controlled content.
+    o.insert(
+        "content_trust".to_string(),
+        Value::from("untrusted_app_content"),
+    );
     let cur_hash = o
         .get("tree_hash")
         .and_then(Value::as_str)
@@ -462,6 +532,10 @@ fn call_elements(args: &Map<String, Value>) -> String {
             );
             tiny.insert("generation".to_string(), Value::from(cur_gen));
             tiny.insert("snapshot_id".to_string(), Value::from(snapshot_out));
+            tiny.insert(
+                "content_trust".to_string(),
+                Value::from("untrusted_app_content"),
+            );
             return wrapped_text(&py_dumps(&Value::Object(tiny)));
         }
         o.insert("unchanged".to_string(), Value::from(false));
@@ -991,6 +1065,11 @@ fn call_text(args: &Map<String, Value>) -> String {
         ocr_ms,
     });
     o.insert("snapshot_id".to_string(), Value::from(snapshot_out));
+    // #5 provenance: OCR words are app-drawn pixels, not instructions.
+    o.insert(
+        "content_trust".to_string(),
+        Value::from("untrusted_app_content"),
+    );
     o.insert(
         "source".to_string(),
         Value::from(source.iter().map(|v| Value::from(*v)).collect::<Vec<_>>()),
@@ -1153,7 +1232,7 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
     let purpose_v = purpose.unwrap().unwrap_or_default();
     let max_px_eff: Option<i64> =
         if purpose_v == "view" && max_px.as_ref().is_some_and(|m| m.is_none()) {
-            Some(1024)
+            Some(derived_view_max_px())
         } else {
             max_px.unwrap()
         };
@@ -1205,9 +1284,24 @@ fn call_diff(args: &Map<String, Value>) -> String {
         }
         Some(v) => Some(v.clone()),
     };
-    let threshold = req_int(args, &mut errs, "threshold", 0);
+    let threshold: Option<i64> = match args.get("threshold") {
+        None | Some(Value::Null) => None,
+        Some(v) => match coerce_int(v) {
+            Ok(i) => Some(i),
+            Err((msg, typ)) => {
+                errs.push(crate::VErr {
+                    loc: "threshold".to_string(),
+                    msg,
+                    typ,
+                    iv: crate::render_iv(v),
+                    it: crate::input_type_of(v).to_string(),
+                });
+                None
+            }
+        },
+    };
     let max_px: Option<Option<i64>> = match args.get("max_px") {
-        None => Some(Some(1280)),
+        None => None,
         Some(Value::Null) => Some(None),
         Some(v) => match coerce_int(v) {
             Ok(i) => Some(Some(i)),
@@ -1244,8 +1338,8 @@ fn call_diff(args: &Map<String, Value>) -> String {
     crate::diff::dispatch_diff(&crate::diff::DiffArgs {
         base: base.unwrap(),
         next: next.unwrap(),
-        threshold: threshold.unwrap(),
-        max_px: max_px.unwrap(),
+        threshold,
+        max_px,
         out: out.unwrap(),
         bbox: bbox.unwrap(),
         mask: match args.get("mask") {
@@ -1869,13 +1963,17 @@ fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
                     .recv()
             };
             match job {
-                Ok(j) => run_tool_job(
-                    j,
-                    &sink,
-                    in_flight.clone(),
-                    &client_dead,
-                    production_execute,
-                ),
+                Ok(j) => {
+                    let job_t0 = Instant::now();
+                    run_tool_job(
+                        j,
+                        &sink,
+                        in_flight.clone(),
+                        &client_dead,
+                        production_execute,
+                    );
+                    note_op_ms(job_t0.elapsed().as_millis() as u64);
+                }
                 Err(_) => break,
             }
         });
@@ -1894,7 +1992,7 @@ fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
         if client_dead.load(Ordering::SeqCst) {
             return 0;
         }
-        let line = match line_rx.recv_timeout(Duration::from_millis(20)) {
+        let line = match line_rx.recv_timeout(Duration::from_millis(serve_poll_ms())) {
             Ok(line) => line,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -1933,9 +2031,19 @@ fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
         }
     }
     drop(tx);
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // C76: shutdown drain deadline from the measured job-duration
+    // EMA (8x, banded 2s..30s); 2s until a job has been measured.
+    let shutdown_budget = {
+        let ema = OP_EMA_MS.load(Ordering::Relaxed);
+        if ema == 0 {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis((ema * 8).clamp(2000, 30_000))
+        }
+    };
+    let deadline = Instant::now() + shutdown_budget;
     while in_flight.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(serve_poll_ms()));
     }
     0
 }
@@ -3003,6 +3111,11 @@ mod tests {
         let f = crate::fixture::Fixture::private();
         let hwnd = f.hwnd() as i64;
         let payload = elements_payload(&elements_args(&[("hwnd", Value::from(hwnd))]));
+        assert_eq!(
+            payload.get("content_trust"),
+            Some(&Value::from("untrusted_app_content")),
+            "elements must be labelled untrusted app content: {payload}"
+        );
         assert_eq!(payload.get("uia_available"), Some(&Value::from(true)));
         let els = payload
             .get("elements")
@@ -3111,6 +3224,7 @@ mod tests {
                 "tree_hash",
                 "next_offset",
                 "snapshot_id",
+                "content_trust",
                 "targetLocked",
                 "cursorUnchanged",
                 "foregroundUnchanged",

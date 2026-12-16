@@ -221,6 +221,116 @@ fn click_count_two_raises_dblclick() {
     );
 }
 
+/// Pixel fallback grounding (#3): with no element target, a click at
+/// viewport CSS coordinates (as a screenshot-grounded caller supplies)
+/// lands on the element under that point. The page's own listener proves
+/// the event was trusted input, and the reply echoes the point it used.
+/// Ambiguous or invalid point forms refuse typed instead of guessing.
+#[test]
+fn point_click_lands_by_viewport_coordinates() {
+    let _serial = serial();
+    let fx = Fixture::start();
+    let mut s = Session::spawn();
+    navigate_with_retry(&mut s, &format!("{}/pointer.html", fx.a));
+
+    evaluate(
+        &mut s,
+        "window.__tc = null; document.getElementById('dbl').addEventListener('click', (e) => { window.__tc = e.isTrusted; }); 'armed'",
+        None,
+    );
+    let centre = evaluate(
+        &mut s,
+        "(() => { const r = document.getElementById('dbl').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: innerWidth, h: innerHeight }; })()",
+        None,
+    );
+    let (x, y) = (
+        centre["x"].as_f64().expect("centre x"),
+        centre["y"].as_f64().expect("centre y"),
+    );
+
+    let hit = s.call(
+        "browser_act",
+        json!({"action": "click", "point": {"x": x, "y": y}, "clickCount": 2}),
+    );
+    assert!(!is_error(&hit), "{}", text_of(&hit));
+    let sc = structured(&hit);
+    assert_eq!(sc["point"]["x"].as_f64(), Some(x), "echoed point: {sc}");
+    assert_eq!(sc["point"]["y"].as_f64(), Some(y), "echoed point: {sc}");
+    assert_eq!(sc["point"]["space"].as_str(), Some("viewport_css"), "{sc}");
+    assert_eq!(sc["effect"].as_str(), Some("unverified"), "{sc}");
+    assert_eq!(
+        evaluate(
+            &mut s,
+            "document.getElementById('dbl-out').textContent",
+            None
+        ),
+        json!("dbl: 1"),
+        "the point click must land on #dbl"
+    );
+    assert_eq!(
+        evaluate(&mut s, "window.__tc", None),
+        json!(true),
+        "a point click is trusted engine input, not a synthetic event"
+    );
+
+    // Both a point and an element target is ambiguous: refuse, never guess.
+    let both = s.call(
+        "browser_act",
+        json!({"action": "click", "point": {"x": x, "y": y}, "element": "#dbl"}),
+    );
+    assert!(
+        is_error(&both),
+        "point+element must refuse: {}",
+        text_of(&both)
+    );
+    assert!(
+        text_of(&both).contains("point"),
+        "refusal names the point: {}",
+        text_of(&both)
+    );
+
+    // Negative and out-of-viewport points refuse before any input is sent.
+    let neg = s.call(
+        "browser_act",
+        json!({"action": "click", "point": {"x": -1, "y": y}}),
+    );
+    assert!(
+        is_error(&neg),
+        "negative point must refuse: {}",
+        text_of(&neg)
+    );
+    let far = s.call(
+        "browser_act",
+        json!({"action": "click", "point": {"x": centre["w"].as_f64().unwrap_or(0.0) + 5000.0, "y": y}}),
+    );
+    assert!(
+        is_error(&far),
+        "out-of-viewport point must refuse: {}",
+        text_of(&far)
+    );
+    assert!(
+        text_of(&far).contains("point"),
+        "refusal names the point: {}",
+        text_of(&far)
+    );
+
+    // A frame-scoped point click is refused: points are main-frame only.
+    let framed = s.call(
+        "browser_act",
+        json!({"action": "click", "point": {"x": x, "y": y}, "frame": "no-such-frame"}),
+    );
+    assert!(
+        is_error(&framed),
+        "point+frame must refuse: {}",
+        text_of(&framed)
+    );
+    assert!(
+        text_of(&framed).contains("point"),
+        "refusal names the point: {}",
+        text_of(&framed)
+    );
+}
+
 /// The wheel scrolls the document through the engine's own input pipeline, and
 /// the reply's read-back matches the page's own `scrollY`.
 #[test]

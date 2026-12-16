@@ -204,7 +204,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Use instead of Playwright/Puppeteer: page actions. action=goto|click|type|eval|hover|select|key|upload|drag|drop|wheel|form|download|cdp|clipboard|storage|dialog|navigate|emulate_media|run; steps[] alone also runs a batch. Drop: target=/element= plus data={mime:text} and/or paths[] files, delivered as CDP dragEnter/dragOver/drop. Upload with no element answers a pending file chooser (an explicit empty paths[] cancels). Click modifiers=[Alt|Control|ControlOrMeta|Meta|Shift] ride the press; type slowly=true sends per-character key events. emulate_media takes colorScheme|reducedMotion|forcedColors|contrast|media (omitted unchanged, null clears; reply carries readback+matched). Legacy sub-actions ride subAction (dialog get|policy|resolve with policy hold= to hold dialogs unanswered for resolve, navigate back|forward|reload, storage get|set|clear|save|load, clipboard read|write). Target grammar unchanged: CSS first|@eN or bare eN exact|unique AX role=/name=/label=/text=; every reply reports what it resolved, and zero or many matches is a typed error, never first-match. Batches: steps[] 1..64, continueOnError stops on failure, timeoutMs per step, result_mode=full|summary (summary drops result, keeps hash+verdict), out absolute spills full JSON. Form: fields[] type|textbox|select|combobox(by visible text)|check|checkbox|radio|slider(numeric value)|click, failures recorded and the batch continues, optional submit; pass only if all succeed. Downloads: absolute dir, timeoutMs bound, maxBytes cap, no partial on cancel, returns path+bytes+SHA-256. Clipboard write replaces the page clipboard and needs allow_clipboard:true or a typed refusal; storage load checks origin unless force. CDP: raw protocol method+params, errors typed.",
+      "description": "Use instead of Playwright/Puppeteer: page actions. action=goto|click|type|eval|hover|select|key|upload|drag|drop|wheel|form|download|cdp|clipboard|storage|dialog|navigate|emulate_media|run; steps[] alone also runs a batch. Drop: target=/element= plus data={mime:text} and/or paths[] files, delivered as CDP dragEnter/dragOver/drop. Upload with no element answers a pending file chooser (an explicit empty paths[] cancels). Click modifiers=[Alt|Control|ControlOrMeta|Meta|Shift] ride the press; type slowly=true sends per-character key events. emulate_media takes colorScheme|reducedMotion|forcedColors|contrast|media (omitted unchanged, null clears; reply carries readback+matched). Legacy sub-actions ride subAction (dialog get|policy|resolve with policy hold= to hold dialogs unanswered for resolve, navigate back|forward|reload, storage get|set|clear|save|load, clipboard read|write). Target grammar unchanged: CSS first|@eN or bare eN exact|unique AX role=/name=/label=/text=; every reply reports what it resolved, and zero or many matches is a typed error, never first-match. Click also accepts point={x,y} in viewport CSS pixels as pixel-fallback grounding when no element resolves (mutually exclusive with target and frame; refuses outside the viewport; reply echoes point/effect/navigated). Batches: steps[] 1..64, continueOnError stops on failure, timeoutMs per step, result_mode=full|summary (summary drops result, keeps hash+verdict), out absolute spills full JSON. Form: fields[] type|textbox|select|combobox(by visible text)|check|checkbox|radio|slider(numeric value)|click, failures recorded and the batch continues, optional submit; pass only if all succeed. Downloads: absolute dir, timeoutMs bound, maxBytes cap, no partial on cancel, returns path+bytes+SHA-256. Clipboard write replaces the page clipboard and needs allow_clipboard:true or a typed refusal; storage load checks origin unless force. CDP: raw protocol method+params, errors typed.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -311,6 +311,9 @@
           "expression": {
             "type": "string"
           },
+          "features": {
+            "type": "object"
+          },
           "fields": {
             "items": {
               "properties": {
@@ -378,6 +381,9 @@
           "hold": {
             "type": "boolean"
           },
+          "holdTimeoutMs": {
+            "type": "integer"
+          },
           "hoverFirst": {
             "type": "boolean"
           },
@@ -439,6 +445,16 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "point": {
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              }
+            }
           },
           "promptText": {
             "type": "string"
@@ -620,7 +636,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Evidence capture only. Never use returned pixels to locate a click target; observe by ref, act by ref. mode=screenshot (default)|baseline|trace. Screenshot: PNG; element=/clip= scope, fullPage+clip refused together, path/out absolute and not both, purpose=view|proof, max_px 1..8192 clamps (view default 1024), deterministic freeze/restore, omitBackground=true transparent png/webp (refused with jpeg), returns bytes+stability+checksum+sha256 when path/out. Baseline: action required (save|compare|list|delete), element= or clip={x,y,width,height} for save/compare only, refused with fullPage and with frame= for clips, deterministic under GLADIUS_VISUAL_DIR. Trace: har|screenshots|video evidence bundle to an absolute dir; start refuses existing files; redact[] is literal-only.",
+      "description": "Evidence capture only. Never use returned pixels to locate a click target; observe by ref, act by ref. mode=screenshot (default)|baseline|trace. Screenshot: PNG; element=/clip= scope, fullPage+clip refused together, path/out absolute and not both, purpose=view|proof, max_px>=1 agent-set (view default derives from live viewport long edge x scale), deterministic freeze/restore, omitBackground=true transparent png/webp (refused with jpeg), returns bytes+stability+checksum+sha256 when path/out. Baseline: action required (save|compare|list|delete), element= or clip={x,y,width,height} for save/compare only, refused with fullPage and with frame= for clips, deterministic under GLADIUS_VISUAL_DIR. Trace: har|screenshots|video evidence bundle to an absolute dir; start refuses existing files; redact[] is literal-only.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -733,7 +749,6 @@
             "type": "number"
           },
           "max_px": {
-            "maximum": 8192,
             "minimum": 1,
             "type": "integer"
           },
@@ -824,7 +839,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Browser lifecycle. action=launch|attach|detach|close|tab|context|viewport; legacy sub-actions ride subAction (tab list|open|close|select; context create|list|show|select|open|close|destroy|destroy_all|eval|cookies|clock|locale|permissions|reset|export_state|import_state). launch starts the owned engine: the pinned Chromium headless shell by default, the Obscura variant only when GLADIUS_OBSCURA_EXE selects it. attach joins a running Chromium-family browser by CDP endpoint (endpoint http(s):// or ws(s)://, else GLADIUS_CDP_URL) and needs confirm:true, because a debugging port is full browser control; stock Chromium refuses remote debugging on the default profile dir, so the external browser needs its own --user-data-dir. detach/close shut an owned tree down and merely disconnect from an attached one, leaving the external process alive. Named isolated contexts have separate storage partitions; legacy tools use legacy page. Cookies need name+value+url|domain.",
+      "description": "Browser lifecycle. action=launch|attach|detach|close|tab|context|viewport; legacy sub-actions ride subAction (tab list|open|close|select; context create|list|show|select|open|close|destroy|destroy_all|eval|cookies|clock|locale|permissions|reset|export_state|import_state). launch starts the owned engine (backend=obscura|chromium|attach, else HAND_BROWSER/env precedence, else provisioned Obscura over Chromium): launch accepts allowPrivateNetwork/allowFileAccess booleans (default on for owned Obscura behind the proven loopback bind; HAND_OBSCURA_ALLOW_*=0 re-locks) and viewport{w,h,deviceScaleFactor,mobile} applied pre-paint (default derives from the measured host work-area/DPI); the reply echoes every effective value + source. attach joins a running Chromium-family browser by CDP endpoint (endpoint http(s):// or ws(s)://, else GLADIUS_CDP_URL) and needs confirm:true, because a debugging port is full browser control; stock Chromium refuses remote debugging on the default profile dir, so the external browser needs its own --user-data-dir. detach/close shut an owned tree down and merely disconnect from an attached one, leaving the external process alive. Named isolated contexts have separate storage partitions; legacy tools use legacy page. Cookies need name+value+url|domain.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -837,6 +852,27 @@
               "tab",
               "context",
               "viewport"
+            ],
+            "type": "string"
+          },
+          "allowFileAccess": {
+            "type": "boolean"
+          },
+          "allowPrivateNetwork": {
+            "type": "boolean"
+          },
+          "backend": {
+            "enum": [
+              "obscura",
+              "chromium",
+              "attach"
+            ],
+            "type": "string"
+          },
+          "caps": {
+            "enum": [
+              "render",
+              "dom-only"
             ],
             "type": "string"
           },
@@ -924,6 +960,9 @@
           "expression": {
             "type": "string"
           },
+          "features": {
+            "type": "object"
+          },
           "forcedColors": {
             "enum": [
               "active",
@@ -931,11 +970,17 @@
               null
             ]
           },
+          "gpu": {
+            "type": "boolean"
+          },
           "grant": {
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "headed": {
+            "type": "boolean"
           },
           "height": {
             "type": "integer"
@@ -962,9 +1007,42 @@
           "mode": {
             "type": "string"
           },
+          "mute": {
+            "type": "boolean"
+          },
           "name": {
             "maxLength": 64,
             "type": "string"
+          },
+          "obscuraFontDirs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "obscuraMaxConnections": {
+            "type": "integer"
+          },
+          "obscuraObeyRobots": {
+            "type": "boolean"
+          },
+          "obscuraProxy": {
+            "type": "string"
+          },
+          "obscuraStealth": {
+            "type": "boolean"
+          },
+          "obscuraStorageDir": {
+            "type": "string"
+          },
+          "obscuraUserAgent": {
+            "type": "string"
+          },
+          "obscuraVerbose": {
+            "type": "boolean"
+          },
+          "obscuraWorkers": {
+            "type": "integer"
           },
           "page": {
             "type": "string"
@@ -991,6 +1069,15 @@
           "reset": {
             "type": "boolean"
           },
+          "retries": {
+            "type": "integer"
+          },
+          "sitePerProcess": {
+            "type": "boolean"
+          },
+          "startupTimeoutMs": {
+            "type": "integer"
+          },
           "subAction": {
             "enum": [
               "create",
@@ -1012,11 +1099,33 @@
             ],
             "type": "string"
           },
+          "targetId": {
+            "type": "string"
+          },
           "timezone": {
+            "type": "string"
+          },
+          "titleContains": {
             "type": "string"
           },
           "url": {
             "type": "string"
+          },
+          "viewport": {
+            "properties": {
+              "deviceScaleFactor": {
+                "type": "number"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "mobile": {
+                "type": "boolean"
+              },
+              "width": {
+                "type": "integer"
+              }
+            }
           },
           "width": {
             "type": "integer"
@@ -1321,6 +1430,9 @@
                     },
                     "type": {
                       "const": "click"
+                    },
+                    "verify": {
+                      "type": "boolean"
                     },
                     "x": {
                       "type": "integer"

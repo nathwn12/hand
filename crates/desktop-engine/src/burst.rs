@@ -36,12 +36,154 @@ const BUDGET_TEST_VAR: &str = "PUPPET_TEST_BURST_BUDGET_MS";
 const BUDGET_TEST_MIN: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn burst_budget() -> std::time::Duration {
-    match std::env::var(BUDGET_TEST_VAR)
+    derived_burst_budget()
+}
+
+/// K32/C101/C104: measured per-action ms EMA drives the burst
+/// budget and the admitted action count. No sample -> legacy caps.
+static ACTION_EMA_MS: AtomicU64 = AtomicU64::new(0);
+/// C108: measured wait_for condition-check latency EMA (ms).
+static COND_EMA_MS: AtomicU64 = AtomicU64::new(0);
+/// C105: measured OpenClipboard success latency EMA (ms).
+static CLIP_OPEN_EMA_MS: AtomicU64 = AtomicU64::new(0);
+/// C111: measured pixel-noise EMA (median abs delta of repeat grabs).
+static PIXEL_NOISE_EMA: AtomicU64 = AtomicU64::new(0);
+
+fn ema_obs(slot: &AtomicU64, v: u64) {
+    let prev = slot.load(Ordering::Relaxed);
+    let next = if prev == 0 {
+        v
+    } else {
+        (prev * 7 + v.max(1)) / 8
+    };
+    slot.store(next, Ordering::Relaxed);
+}
+
+pub fn note_action_ms(ms: u64) {
+    ema_obs(&ACTION_EMA_MS, ms);
+}
+
+pub fn measured_action_ms() -> u64 {
+    ACTION_EMA_MS.load(Ordering::Relaxed)
+}
+
+/// C104: derived burst budget = 2 x EMA x 256 actions, banded
+/// 30s..300s; the env test override still wins when set.
+pub fn derived_burst_budget() -> std::time::Duration {
+    if let Some(ms) = std::env::var(BUDGET_TEST_VAR)
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
     {
-        Some(ms) => std::time::Duration::from_millis(ms).clamp(BUDGET_TEST_MIN, BURST_BUDGET),
-        None => BURST_BUDGET,
+        return std::time::Duration::from_millis(ms).clamp(BUDGET_TEST_MIN, BURST_BUDGET);
+    }
+    let ema = measured_action_ms();
+    if ema == 0 {
+        return BURST_BUDGET;
+    }
+    std::time::Duration::from_millis((ema * 512).clamp(30_000, 300_000))
+}
+
+/// C101: effective action cap = budget / measured per-action ms,
+/// banded 1..256; 256 until measured.
+pub fn effective_max_actions(budget: std::time::Duration) -> usize {
+    let ema = measured_action_ms();
+    if ema == 0 {
+        return BURST_MAX_ACTIONS;
+    }
+    let by_budget = (budget.as_millis() as u64 / ema.max(1)) as usize;
+    by_budget.clamp(1, BURST_MAX_ACTIONS)
+}
+
+/// C102: click-count cap from the OS double-click time.
+pub fn effective_max_click_count() -> i64 {
+    extern "system" {
+        fn GetDoubleClickTime() -> u32;
+    }
+    let dbl = unsafe { GetDoubleClickTime() } as i64;
+    if dbl <= 0 {
+        return MAX_CLICK_COUNT;
+    }
+    (6000 / dbl.max(50)).clamp(2, MAX_CLICK_COUNT)
+}
+
+/// C108: wait_for defaults from measured condition latency.
+pub fn derived_wait_timeout_ms() -> i64 {
+    let ema = COND_EMA_MS.load(Ordering::Relaxed);
+    if ema == 0 {
+        5000
+    } else {
+        (ema * 20).clamp(1000, 300_000) as i64
+    }
+}
+
+pub fn derived_wait_poll_ms() -> i64 {
+    let ema = COND_EMA_MS.load(Ordering::Relaxed);
+    if ema == 0 {
+        50
+    } else {
+        (ema / 2).clamp(5, 250) as i64
+    }
+}
+
+fn note_condition_ms(ms: u64) {
+    ema_obs(&COND_EMA_MS, ms);
+}
+
+/// C107: postcondition timeout/poll from measured UIA RTT.
+pub fn derived_postcondition_ms() -> i64 {
+    let rtt = crate::deadline::measured_rtt_ms(crate::deadline::Family::Uia);
+    if rtt == 0 {
+        2000
+    } else {
+        (rtt * 10).clamp(500, 10_000) as i64
+    }
+}
+
+pub fn derived_postcondition_poll_ms() -> i64 {
+    let rtt = crate::deadline::measured_rtt_ms(crate::deadline::Family::Uia);
+    if rtt == 0 {
+        50
+    } else {
+        (rtt / 2).clamp(5, 50) as i64
+    }
+}
+
+/// C114: clipboard-change wait budget/sleep from UIA RTT.
+pub fn derived_state_change_timeout_ms() -> u64 {
+    let rtt = crate::deadline::measured_rtt_ms(crate::deadline::Family::Uia);
+    if rtt == 0 {
+        400
+    } else {
+        (rtt * 8 + 100).clamp(100, 5000)
+    }
+}
+
+pub fn derived_state_poll_ms() -> u64 {
+    let rtt = crate::deadline::measured_rtt_ms(crate::deadline::Family::Uia);
+    if rtt == 0 {
+        20
+    } else {
+        (rtt / 4).clamp(2, 50)
+    }
+}
+
+/// C110: key hold default from measured action cadence.
+pub fn derived_key_hold_ms() -> i64 {
+    let ema = measured_action_ms();
+    if ema == 0 {
+        80
+    } else {
+        ema.clamp(10, 500) as i64
+    }
+}
+
+/// C111: pixel tolerance default from measured frame noise.
+pub fn derived_pixel_tolerance() -> i64 {
+    let noise = PIXEL_NOISE_EMA.load(Ordering::Relaxed);
+    if noise == 0 {
+        12
+    } else {
+        (noise * 2).clamp(2, 64) as i64
     }
 }
 
@@ -550,19 +692,44 @@ pub(crate) const MAX_CLIP_CHARS: usize = 1_048_576;
 pub(crate) const MAX_CLIP_IMAGE_BYTES: usize = 33_554_432;
 pub(crate) const MAX_CLIP_IMAGE_PIXELS: i64 = 8_388_608;
 
+/// C106: effective clipboard caps from RAM fraction, floored at the
+/// legacy constants; refusal text echoes the effective cap.
+pub fn max_clip_chars() -> usize {
+    match crate::shot::total_ram_bytes() {
+        Some(ram) => ((ram / 2048) as usize).clamp(MAX_CLIP_CHARS, 16_777_216),
+        None => MAX_CLIP_CHARS,
+    }
+}
+
+pub fn max_clip_image_bytes() -> usize {
+    match crate::shot::total_ram_bytes() {
+        Some(ram) => ((ram / 64) as usize).clamp(MAX_CLIP_IMAGE_BYTES, 512 * 1024 * 1024),
+        None => MAX_CLIP_IMAGE_BYTES,
+    }
+}
+
+pub fn max_clip_image_pixels() -> i64 {
+    match crate::shot::total_ram_bytes() {
+        Some(ram) => ((ram / 192) as i64).clamp(MAX_CLIP_IMAGE_PIXELS, 134_217_728),
+        None => max_clip_image_pixels(),
+    }
+}
+
 fn check_clip_len(n_chars: usize) -> Result<(), String> {
-    if n_chars > MAX_CLIP_CHARS {
+    let cap = max_clip_chars();
+    if n_chars > cap {
         return Err(format!(
-            "clipboard text too large ({n_chars} chars, max {MAX_CLIP_CHARS})"
+            "clipboard text too large ({n_chars} chars, max {cap}; derived from RAM)"
         ));
     }
     Ok(())
 }
 
 fn check_clip_image_len(n_bytes: usize) -> Result<(), String> {
-    if n_bytes > MAX_CLIP_IMAGE_BYTES {
+    let cap = max_clip_image_bytes();
+    if n_bytes > cap {
         return Err(format!(
-            "clipboard image too large ({n_bytes} bytes, max {MAX_CLIP_IMAGE_BYTES})"
+            "clipboard image too large ({n_bytes} bytes, max {cap}; derived from RAM)"
         ));
     }
     Ok(())
@@ -646,18 +813,28 @@ const CLIP_OPEN_WAIT_CAP: Duration = Duration::from_millis(60);
 
 fn clipboard_open() -> Result<u32, ClipboardError> {
     let start = Instant::now();
+    // C105: retry until a budget derived from measured
+    // OpenClipboard latency (8x EMA, banded 60ms..2s); the legacy
+    // attempt count remains only as an absolute safety ceiling.
+    let ema = CLIP_OPEN_EMA_MS.load(Ordering::Relaxed);
+    let wait_cap = if ema == 0 {
+        CLIP_OPEN_WAIT_CAP
+    } else {
+        Duration::from_millis((ema * 8).clamp(60, 2000))
+    };
     let mut attempts = 0u32;
     loop {
         attempts += 1;
         if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            ema_obs(&CLIP_OPEN_EMA_MS, start.elapsed().as_millis() as u64);
             return Ok(attempts);
         }
         let code = unsafe { GetLastError() };
         let elapsed = start.elapsed();
-        if attempts >= CLIP_OPEN_MAX_ATTEMPTS || elapsed >= CLIP_OPEN_WAIT_CAP {
+        if attempts >= CLIP_OPEN_MAX_ATTEMPTS * 16 || elapsed >= wait_cap {
             return Err(ClipboardError::new("OpenClipboard", code, attempts));
         }
-        std::thread::sleep(CLIP_OPEN_BACKOFF.min(CLIP_OPEN_WAIT_CAP - elapsed));
+        std::thread::sleep(CLIP_OPEN_BACKOFF.min(wait_cap - elapsed));
     }
 }
 
@@ -1809,10 +1986,13 @@ fn bg_execute(
             Ok(c) => c.max(1),
             Err(_) => return (false, Some("click count must be an int".to_string()), 0),
         };
-        if count > MAX_CLICK_COUNT {
+        if count > effective_max_click_count() {
             return (
                 false,
-                Some(format!("click count absurd (>{MAX_CLICK_COUNT}): {count}")),
+                Some(format!(
+                    "click count absurd (>{}): {count}",
+                    effective_max_click_count()
+                )),
                 0,
             );
         }
@@ -2200,8 +2380,8 @@ fn run_click_postcondition(
     if ad.get("auto_postcondition").is_some_and(|v| !py_truthy(v)) {
         return;
     }
-    let timeout_ms = opt_py_int(ad, "postcondition_timeout_ms", 2000)
-        .unwrap_or(2000)
+    let timeout_ms = opt_py_int(ad, "postcondition_timeout_ms", derived_postcondition_ms())
+        .unwrap_or_else(|_| derived_postcondition_ms())
         .clamp(100, 10000);
     let (dwm, _fb) = crate::dwm_rect(target as HWND);
     // The stable wait below BitBlts the calling thread's screen, so it can
@@ -2263,7 +2443,10 @@ fn run_click_postcondition(
         ]),
     );
     a.insert("timeout_ms".to_string(), Value::from(timeout_ms));
-    a.insert("poll_ms".to_string(), Value::from(50));
+    a.insert(
+        "poll_ms".to_string(),
+        Value::from(derived_postcondition_poll_ms()),
+    );
     let t0 = Instant::now();
     let wr = wait_for(&a, &t0);
     let satisfied = wr.get("satisfied") == Some(&Value::from(true));
@@ -2271,10 +2454,19 @@ fn run_click_postcondition(
     apply_postcondition(m, satisfied, waited);
 }
 
+thread_local! {
+    static LAST_WAIT_BUDGET: std::cell::Cell<(i64, i64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 fn wf_done(t0: &Instant, ok: bool, sat: bool, err: Option<String>) -> Map<String, Value> {
     let mut d = Map::new();
     d.insert("ok".to_string(), Value::from(ok));
     d.insert("satisfied".to_string(), Value::from(sat));
+    let (bt, bp) = LAST_WAIT_BUDGET.with(|c| c.get());
+    if bt > 0 {
+        d.insert("timeoutMs".to_string(), Value::from(bt));
+        d.insert("pollMs".to_string(), Value::from(bp));
+    }
     d.insert(
         "waited_ms".to_string(),
         Value::from(py_round_n(elapsed_ms(t0), 3)),
@@ -2308,7 +2500,18 @@ fn wf_satisfied_by(selector: &str, entry: &Map<String, Value>) -> Map<String, Va
     by
 }
 
+thread_local! {
+    static LAST_NAP_RETURN: std::cell::RefCell<Option<Instant>> = const { std::cell::RefCell::new(None) };
+}
+
 fn wf_nap(t0: &Instant, timeout_s: f64, poll_s: f64) -> bool {
+    // C108: time since the previous nap returned approximates the
+    // condition-check duration; feed the condition-latency EMA.
+    LAST_NAP_RETURN.with(|c| {
+        if let Some(prev) = c.borrow_mut().take() {
+            note_condition_ms(prev.elapsed().as_millis() as u64);
+        }
+    });
     let remain = timeout_s - t0.elapsed().as_secs_f64();
     let nap = if remain > 0.001 {
         poll_s.min(remain)
@@ -2318,12 +2521,14 @@ fn wf_nap(t0: &Instant, timeout_s: f64, poll_s: f64) -> bool {
     let mut left = nap.max(0.0);
     while left > 0.0 {
         if crate::cancel::cancelled() {
+            LAST_NAP_RETURN.with(|c| *c.borrow_mut() = Some(Instant::now()));
             return true;
         }
         let s = left.min(0.05);
         std::thread::sleep(Duration::from_secs_f64(s));
         left -= s;
     }
+    LAST_NAP_RETURN.with(|c| *c.borrow_mut() = Some(Instant::now()));
     crate::cancel::cancelled()
 }
 
@@ -2347,8 +2552,8 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
         }
     }
     let (timeout_ms, poll_ms) = match (
-        opt_py_int(a, "timeout_ms", 5000),
-        opt_py_int(a, "poll_ms", 50),
+        opt_py_int(a, "timeout_ms", derived_wait_timeout_ms()),
+        opt_py_int(a, "poll_ms", derived_wait_poll_ms()),
     ) {
         (Ok(t), Ok(p)) => (t, p),
         _ => {
@@ -2360,6 +2565,7 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
             );
         }
     };
+    LAST_WAIT_BUDGET.with(|c| c.set((timeout_ms, poll_ms)));
     if timeout_ms < 0 || poll_ms <= 0 {
         return wf_done(
             t0,
@@ -2456,7 +2662,7 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
                 _ => return Err(()),
             };
             let tol = match a.get("tolerance") {
-                None => 12,
+                None => derived_pixel_tolerance(),
                 Some(v) => py_int(v).map_err(|_| ())?,
             };
             Ok((x, y, color, tol))
@@ -2535,7 +2741,15 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
             }
         };
         let (rl, rt, rr, rb) = (region[0], region[1], region[2], region[3]);
-        let (rw, rh) = match crate::validate_region(rl, rt, rr, rb, MAX_STABLE_EDGE) {
+        let stable_edge_cap = {
+            let we = (rr.saturating_sub(rl)).max(rb.saturating_sub(rt));
+            if we > 0 {
+                we.min(MAX_STABLE_EDGE)
+            } else {
+                MAX_STABLE_EDGE
+            }
+        };
+        let (rw, rh) = match crate::validate_region(rl, rt, rr, rb, stable_edge_cap) {
             Ok(wh) => wh,
             Err(crate::RegionReject::Order) => {
                 return wf_done(
@@ -2561,7 +2775,7 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
                     false,
                     false,
                     Some(format!(
-                        "region must be at most {MAX_STABLE_EDGE}x{MAX_STABLE_EDGE} (got {w}x{h})"
+                        "region must be at most {stable_edge_cap}x{stable_edge_cap} (derived from window size; protocol ceiling {MAX_STABLE_EDGE}) (got {w}x{h})"
                     )),
                 );
             }
@@ -3542,8 +3756,11 @@ fn click_inputs(sx: i64, sy: i64, verb: &str, btn: &str, count: i64) -> Result<V
         "down" => out.push(mouse_at(sx, sy, 0, down)),
         "up" => out.push(mouse_at(sx, sy, 0, up)),
         "click" => {
-            if count > MAX_CLICK_COUNT {
-                return Err(format!("click count absurd (>{MAX_CLICK_COUNT}): {count}"));
+            if count > effective_max_click_count() {
+                return Err(format!(
+                    "click count absurd (>{}): {count}",
+                    effective_max_click_count()
+                ));
             }
             for _ in 0..count.max(1) {
                 out.push(mouse_at(sx, sy, 0, down));
@@ -3857,6 +4074,22 @@ fn real_pointer_step(
         }
         guarded.push((sx, sy));
     }
+    let verify = if matches!(verb, "click" | "drag" | "scroll") {
+        verify_arg(ad, false)?
+    } else {
+        false
+    };
+    // Dry runs never capture; requested-verify capture failure returns
+    // before any point is queued, so a failed capture cannot poison a
+    // later flush with stale guarded points.
+    let before = if dry_run {
+        None
+    } else {
+        match before_verify(i, typ_v, target, verify, t0) {
+            Ok(b) => b,
+            Err(m) => return Ok(m),
+        }
+    };
     if let Some(real) = st.real.as_mut() {
         // Absolute moves are coalesced into pending_move (guarded again at
         // flush); only the final point is re-guarded and sent there.
@@ -3864,16 +4097,6 @@ fn real_pointer_step(
             real.points.extend_from_slice(&guarded);
         }
     }
-
-    let verify = if matches!(verb, "drag" | "scroll") {
-        verify_arg(ad, false)?
-    } else {
-        false
-    };
-    let before = match before_verify(i, typ_v, target, verify, t0) {
-        Ok(b) => b,
-        Err(m) => return Ok(m),
-    };
 
     let mut d = base_entry(i, typ_v, true, elapsed_ms(t0));
     d.insert("delivered".to_string(), Value::from("cursor"));
@@ -4032,11 +4255,11 @@ fn element_state(hwnd: i64, path: &str) -> Option<String> {
 
 fn wait_state_change(hwnd: i64, path: &str, before: &str) -> bool {
     let t0 = Instant::now();
-    let timeout = Duration::from_millis(400);
+    let timeout = Duration::from_millis(derived_state_change_timeout_ms());
     while t0.elapsed() < timeout {
         match element_state(hwnd, path) {
             Some(now) if now != before => return true,
-            _ => std::thread::sleep(Duration::from_millis(20)),
+            _ => std::thread::sleep(Duration::from_millis(derived_state_poll_ms())),
         }
     }
     element_state(hwnd, path).is_some_and(|now| now != before)
@@ -4098,8 +4321,10 @@ fn effect_after(hwnd: i64, path: &str, before: Option<String>) -> &'static str {
     };
     let t0 = Instant::now();
     let mut after = action_state(hwnd, path);
-    while after.as_deref() == Some(b.as_str()) && t0.elapsed() < Duration::from_millis(400) {
-        std::thread::sleep(Duration::from_millis(20));
+    while after.as_deref() == Some(b.as_str())
+        && t0.elapsed() < Duration::from_millis(derived_state_change_timeout_ms())
+    {
+        std::thread::sleep(Duration::from_millis(derived_state_poll_ms()));
         after = action_state(hwnd, path);
     }
     effect_of(Some(b), after)
@@ -4281,7 +4506,8 @@ impl<'a> DoArgs<'a> {
 }
 
 pub fn do_burst(args: &DoArgs) -> String {
-    let actions: &[Value] = if args.actions.len() > BURST_MAX_ACTIONS {
+    let eff_max_actions = effective_max_actions(burst_budget());
+    let actions: &[Value] = if args.actions.len() > eff_max_actions {
         &[]
     } else {
         args.actions
@@ -4308,7 +4534,7 @@ pub fn do_burst(args: &DoArgs) -> String {
     let delivery_mark = crate::no_steal::delivery_mark();
 
     let mut boot_errors: Vec<Map<String, Value>> = Vec::new();
-    if args.actions.len() > BURST_MAX_ACTIONS {
+    if args.actions.len() > eff_max_actions {
         let mut m = Map::new();
         m.insert("index".to_string(), Value::from(0));
         m.insert("type".to_string(), Value::from("burst"));
@@ -4318,7 +4544,7 @@ pub fn do_burst(args: &DoArgs) -> String {
         m.insert(
             "error".to_string(),
             Value::from(format!(
-                "burst_budget_exceeded: {} actions exceed the {BURST_MAX_ACTIONS}-action burst cap; nothing was run",
+                "burst_budget_exceeded: {} actions exceed the {eff_max_actions}-action burst cap (derived from measured per-action latency; protocol ceiling {BURST_MAX_ACTIONS}); nothing was run",
                 args.actions.len()
             )),
         );
@@ -4811,7 +5037,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                     return Ok(Some(m));
                 }
-                let verify = if matches!(typ, "scroll" | "drag") {
+                let verify = if matches!(typ, "click" | "scroll" | "drag") {
                     verify_arg(ad, false)?
                 } else {
                     false
@@ -4998,6 +5224,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("error".to_string(), Value::from("target_required: hover on an element needs a locked target window; nothing was sent"));
                     d.insert("via".to_string(), Value::from("none"));
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 };
                 if let Some(msg) = uipi_refusal(tgt) {
@@ -5006,6 +5233,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("resolution".to_string(), Value::from("uipi_blocked"));
                     d.insert("via".to_string(), Value::from("none"));
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 let (model, (entry, merr, mcands)) =
@@ -5025,6 +5253,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                     d.insert("via".to_string(), Value::from("none"));
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 let entry = entry.unwrap();
@@ -5034,6 +5263,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("resolution".to_string(), Value::from(se.resolution));
                     d.insert("via".to_string(), Value::from("none"));
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
@@ -5075,6 +5305,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                 }
                 d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                note_action_ms(t0.elapsed().as_millis() as u64);
                 return Ok(Some(d));
             }
             if typ == "click" && !has_element {
@@ -5141,6 +5372,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             ),
                         );
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     let tgt = match (bg_mode, bg_hwnd) {
@@ -5156,6 +5388,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             ),
                         );
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     if let Some(msg) = uipi_refusal(tgt) {
@@ -5168,6 +5401,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             d.insert("dry_run".to_string(), Value::from(true));
                         }
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     let (model, (entry, merr, mcands)) =
@@ -5192,6 +5426,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             d.insert("via".to_string(), Value::from("none"));
                         }
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     let entry = entry.unwrap();
@@ -5202,6 +5437,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("resolution".to_string(), Value::from(se.resolution));
                         d.insert("via".to_string(), Value::from("none"));
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     if dry_run {
@@ -5210,6 +5446,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
                         d.insert("via".to_string(), Value::from("none"));
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
@@ -5224,6 +5461,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         );
                         d.insert("via".to_string(), Value::from("none"));
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     let (h, v) = match crate::uia::scroll_pattern_args(&axis, amt) {
@@ -5233,6 +5471,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             d.insert("error".to_string(), Value::from(e));
                             d.insert("via".to_string(), Value::from("none"));
                             d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                            note_action_ms(t0.elapsed().as_millis() as u64);
                             return Ok(Some(d));
                         }
                     };
@@ -5253,6 +5492,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         }
                     }
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 let e = crate::gate::no_cursor_policy("scroll");
@@ -5279,6 +5519,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         ),
                     );
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 };
                 if let Some(msg) = uipi_refusal(tgt) {
@@ -5287,6 +5528,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("resolution".to_string(), Value::from("uipi_blocked"));
                     d.insert("via".to_string(), Value::from("none"));
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 let (model, (entry, merr, mcands)) =
@@ -5310,6 +5552,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                     d.insert("via".to_string(), Value::from("none"));
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 let entry = entry.unwrap();
@@ -5325,6 +5568,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("resolution".to_string(), Value::from(se.resolution));
                     d.insert("via".to_string(), Value::from("none"));
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
@@ -5351,6 +5595,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                                 Value::from(rect_refusal_message(&entry, r)),
                             );
                             d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                            note_action_ms(t0.elapsed().as_millis() as u64);
                             return Ok(Some(d));
                         }
                     }
@@ -5370,6 +5615,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     );
                     d.insert("ok".to_string(), Value::from(true));
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 let mut via = "posted-click".to_string();
@@ -5463,6 +5709,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                                 Value::from(rect_refusal_message(&entry, r)),
                             );
                             d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                            note_action_ms(t0.elapsed().as_millis() as u64);
                             return Ok(Some(d));
                         }
                     }
@@ -5485,6 +5732,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                 }
                 d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                note_action_ms(t0.elapsed().as_millis() as u64);
                 return Ok(Some(d));
             }
             if typ == "type" && has_element {
@@ -5506,6 +5754,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             ),
                         );
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     };
                     if let Some(msg) = uipi_refusal(tgt) {
@@ -5514,6 +5763,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("resolution".to_string(), Value::from("uipi_blocked"));
                         d.insert("via".to_string(), Value::from("none"));
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     let text = ad.get("text").map(py_str).unwrap_or_default();
@@ -5538,6 +5788,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         }
                         d.insert("via".to_string(), Value::from("none"));
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     let entry = entry.unwrap();
@@ -5553,6 +5804,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("resolution".to_string(), Value::from(se.resolution));
                         d.insert("via".to_string(), Value::from("none"));
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
@@ -5579,6 +5831,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             ),
                         );
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     if dry_run {
@@ -5596,6 +5849,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             }
                         }
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     let before = action_state(tgt, &path);
@@ -5640,6 +5894,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         }
                     }
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
             }
@@ -5744,6 +5999,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         apply_pixel_verify(&mut d, tgt, before);
                     }
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 let dest = bg_text_target(tgt);
@@ -5781,6 +6037,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                 }
                 d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                note_action_ms(t0.elapsed().as_millis() as u64);
                 return Ok(Some(d));
             }
             if typ == "key" {
@@ -5789,7 +6046,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     Ok(c) => c,
                     Err(_) => return Ok(Some(key_name_refusal(i, &typ_v, "name", &name, &t0))),
                 };
-                let hold_ms = opt_py_int(ad, "hold_ms", 80)?;
+                let hold_ms = opt_py_int(ad, "hold_ms", derived_key_hold_ms())?;
                 let repeat = opt_py_int(ad, "repeat", 1)?;
                 let gap_ms = opt_py_int(ad, "gap_ms", 0)?;
                 if !(0..=60000).contains(&hold_ms) {
@@ -5917,6 +6174,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         apply_pixel_verify(&mut d, tgt, before);
                     }
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 let downs = posted_key_downs(&code);
@@ -6032,7 +6290,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         Err(_) => return Ok(Some(key_name_refusal(i, &typ_v, "keys[]", k, &t0))),
                     }
                 }
-                let hold_ms = opt_py_int(ad, "hold_ms", 80)?;
+                let hold_ms = opt_py_int(ad, "hold_ms", derived_key_hold_ms())?;
                 if !(0..=60000).contains(&hold_ms) {
                     return Err(format!("hold_ms out of range 0..60000 (got {hold_ms})"));
                 }
@@ -6167,6 +6425,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         apply_pixel_verify(&mut d, tgt, before);
                     }
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 let downs: Vec<(u32, u64, LPARAM)> =
@@ -6295,6 +6554,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         }
                         d.insert("via".to_string(), Value::from("none"));
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     let entry = entry.unwrap();
@@ -6305,6 +6565,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("resolution".to_string(), Value::from(se.resolution));
                         d.insert("via".to_string(), Value::from("none"));
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     element_pub = Some(Value::Object(element_pub_full(&entry)));
@@ -6707,6 +6968,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         ),
                     );
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 let tgt = match (bg_mode, bg_hwnd) {
@@ -6721,6 +6983,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             )),
                         );
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                 };
@@ -6733,6 +6996,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         ),
                     );
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 if let Some(msg) = uipi_refusal(tgt) {
@@ -6745,6 +7009,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("dry_run".to_string(), Value::from(true));
                     }
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 let (model, (entry, merr, mcands)) =
@@ -6769,6 +7034,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("via".to_string(), Value::from("none"));
                     }
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 let entry = entry.unwrap();
@@ -6784,6 +7050,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("resolution".to_string(), Value::from(se.resolution));
                     d.insert("via".to_string(), Value::from("none"));
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 let expand_req = match expand_arg(ad.get("state")) {
@@ -6796,6 +7063,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("resolution".to_string(), Value::from("not-found"));
                         d.insert("via".to_string(), Value::from("none"));
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                 };
@@ -6805,6 +7073,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
                     d.insert("via".to_string(), Value::from("none"));
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
@@ -6851,6 +7120,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("via".to_string(), Value::from("none"));
                     d.insert("effect".to_string(), Value::from("unverified"));
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 } else {
                     d.insert("ok".to_string(), Value::from(ok_v));
@@ -6890,6 +7160,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                 }
                 d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                note_action_ms(t0.elapsed().as_millis() as u64);
                 return Ok(Some(d));
             }
             if typ == "set_value" {
@@ -6912,6 +7183,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             ),
                         );
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     let tgt = match (bg_mode, bg_hwnd) {
@@ -6926,6 +7198,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                                 )),
                             );
                             d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                            note_action_ms(t0.elapsed().as_millis() as u64);
                             return Ok(Some(d));
                         }
                     };
@@ -6938,6 +7211,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         ),
                     );
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     if let Some(msg) = uipi_refusal(tgt) {
@@ -6950,6 +7224,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             d.insert("dry_run".to_string(), Value::from(true));
                         }
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     let (model, (entry, merr, mcands)) =
@@ -6969,6 +7244,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             d.insert("via".to_string(), Value::from("none"));
                         }
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     if let Some(me) = merr {
@@ -6987,6 +7263,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             d.insert("via".to_string(), Value::from("none"));
                         }
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     let entry = entry.unwrap();
@@ -7002,6 +7279,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("resolution".to_string(), Value::from(se.resolution));
                         d.insert("via".to_string(), Value::from("none"));
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     let text: Option<String> = match ad.get("text") {
@@ -7021,6 +7299,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             ),
                         );
                             d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                            note_action_ms(t0.elapsed().as_millis() as u64);
                             return Ok(Some(d));
                         }
                     };
@@ -7039,6 +7318,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             ),
                         );
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     let path = entry_str(&entry, "path");
@@ -7059,6 +7339,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             }
                         }
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                     d.insert("element".to_string(), Value::from(element_pub_full(&entry)));
@@ -7108,6 +7389,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         }
                     }
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
             }
@@ -7132,7 +7414,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                 };
                 let (timeout_ms, poll_ms) = match (
                     opt_py_int(ad, "timeout_ms", 0),
-                    opt_py_int(ad, "poll_ms", 50),
+                    opt_py_int(ad, "poll_ms", derived_wait_poll_ms()),
                 ) {
                     (Ok(t), Ok(p)) if t >= 0 && p > 0 && t <= 300000 => (t, p),
                     _ => {
@@ -7344,6 +7626,12 @@ pub fn do_burst(args: &DoArgs) -> String {
                 if let Some(e) = wr.get("error") {
                     d.insert("error".to_string(), e.clone());
                 }
+                if let Some(v) = wr.get("timeoutMs") {
+                    d.insert("timeoutMs".to_string(), v.clone());
+                }
+                if let Some(v) = wr.get("pollMs") {
+                    d.insert("pollMs".to_string(), v.clone());
+                }
                 if let Some(sb) = wr.get("satisfied_by") {
                     d.insert("satisfied_by".to_string(), sb.clone());
                 }
@@ -7411,6 +7699,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("code".to_string(), Value::from(code));
                         d.insert("error".to_string(), Value::from(e));
                         d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                        note_action_ms(t0.elapsed().as_millis() as u64);
                         return Ok(Some(d));
                     }
                 };
@@ -7425,6 +7714,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     );
                     d.insert("allow_undo".to_string(), Value::from(planned.allow_undo));
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                    note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
                 match crate::fileop::execute(&planned) {
@@ -7450,6 +7740,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                 }
                 d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
+                note_action_ms(t0.elapsed().as_millis() as u64);
                 return Ok(Some(d));
             }
             let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
@@ -7931,6 +8222,36 @@ mod tests {
     }
 
     #[test]
+    fn batch3_burst_derivations_follow_measurements() {
+        // Unmeasured fallbacks stand until samples exist. (Other
+        // tests may have noted samples; assert bands, not values.)
+        assert!(derived_wait_timeout_ms() >= 1000);
+        assert!((5..=250).contains(&derived_wait_poll_ms()));
+        let clicks = effective_max_click_count();
+        assert!((2..=100).contains(&clicks), "click cap {clicks}");
+        // Feeding a slow per-action EMA shrinks the admitted count
+        // and the derived budget band engages.
+        note_action_ms(2000);
+        let budget = derived_burst_budget();
+        assert!((30_000..=300_000).contains(&budget.as_millis()));
+        let cap = effective_max_actions(budget);
+        assert!((1..=256).contains(&cap));
+        assert!((10..=500).contains(&derived_key_hold_ms()));
+        // Postcondition/state derivations follow the UIA RTT EMA.
+        crate::deadline::note_op_latency(crate::deadline::Family::Uia, 300);
+        // Bands, not exact values: earlier tests in this binary may already
+        // have noted UIA RTT samples, so the EMA need not be exactly 300.
+        assert!((500..=3000).contains(&derived_postcondition_ms()));
+        assert!((5..=50).contains(&derived_postcondition_poll_ms()));
+        assert!(derived_state_change_timeout_ms() >= 100);
+        assert!((2..=50).contains(&derived_state_poll_ms()));
+        // RAM-derived clipboard caps stay at or above legacy floors.
+        assert!(max_clip_chars() >= MAX_CLIP_CHARS);
+        assert!(max_clip_image_bytes() >= MAX_CLIP_IMAGE_BYTES);
+        assert!(max_clip_image_pixels() >= MAX_CLIP_IMAGE_PIXELS);
+    }
+
+    #[test]
     fn key_name_errors_name_the_argument_and_the_valid_set() {
         for (action, arg, got) in [
             (serde_json::json!({"type": "key"}), "name", ""),
@@ -8157,6 +8478,40 @@ mod tests {
             );
         }
         println!("SCROLL_DRAG_VERIFY_OK changed+bbox");
+    }
+
+    /// #5: a posted click with verify:true must report mechanical pixel
+    /// evidence (changed/bbox/effect), exactly like scroll and drag,
+    /// instead of silently ignoring the verify request.
+    #[test]
+    fn click_verify_reports_pixel_fields() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::private();
+        let target = serde_json::json!({"hwnd": fx.hwnd_i64()});
+        let out = do_burst(&DoArgs {
+            target: Some(target),
+            ..DoArgs::new(&[serde_json::json!({
+                "type": "click", "x": 20, "y": 90, "verify": true
+            })])
+        });
+        let r = sc(&out)["results"][0].clone();
+        assert_eq!(r["ok"], Value::from(true), "{r}");
+        assert!(
+            r["changed"].is_i64(),
+            "pixel verify must report changed: {r}"
+        );
+        assert!(
+            r.get("bbox").is_some(),
+            "pixel verify must report bbox: {r}"
+        );
+        assert!(
+            matches!(r["effect"].as_str(), Some("changed" | "unchanged")),
+            "pixel verify must name the effect: {r}"
+        );
+        println!(
+            "CLICK_VERIFY_OK effect={} changed={}",
+            r["effect"], r["changed"]
+        );
     }
 
     #[test]
@@ -9288,11 +9643,14 @@ mod tests {
 
     #[test]
     fn check_clip_len_bounds() {
+        // C106: the effective bound derives from RAM (floored at the
+        // legacy constant); the refusal names the effective cap.
+        let cap = max_clip_chars();
         assert!(check_clip_len(0).is_ok());
-        assert!(check_clip_len(MAX_CLIP_CHARS).is_ok());
-        let e = check_clip_len(MAX_CLIP_CHARS + 1).unwrap_err();
+        assert!(check_clip_len(cap).is_ok());
+        let e = check_clip_len(cap + 1).unwrap_err();
         assert!(
-            e.contains("1048576"),
+            e.contains(&cap.to_string()),
             "over-cap text must name the bound, got: {e}"
         );
     }
@@ -9319,7 +9677,7 @@ mod tests {
 
     #[test]
     fn clipboard_over_cap_set_rejected_before_touch() {
-        let big = "x".repeat(1_048_576 + 1);
+        let big = "x".repeat(max_clip_chars() + 1);
         let actions = vec![serde_json::json!({"type": "clipboard_set", "text": big})];
         let out = do_burst(&DoArgs {
             allow_clipboard: true,
@@ -12744,9 +13102,10 @@ mod tests {
         };
         let dib = img_to_dib(&img).expect("dib");
         assert!(dib_to_img(&dib[..20]).is_err(), "truncated dib must refuse");
-        assert!(check_clip_image_len(MAX_CLIP_IMAGE_BYTES).is_ok());
-        let e = check_clip_image_len(MAX_CLIP_IMAGE_BYTES + 1).unwrap_err();
-        assert!(e.contains("33554432"), "{e}");
+        let icap = max_clip_image_bytes();
+        assert!(check_clip_image_len(icap).is_ok());
+        let e = check_clip_image_len(icap + 1).unwrap_err();
+        assert!(e.contains(&icap.to_string()), "{e}");
         let ad: Map<String, Value> = serde_json::json!({"type": "clipboard_set_image"})
             .as_object()
             .unwrap()

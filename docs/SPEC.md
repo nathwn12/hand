@@ -62,14 +62,20 @@ crash.
 ## Core contract
 
 1. **Explicit target.** Every browser operation identifies its session and
-   page or uses an unambiguous session-scoped default. Every action on an
+   page or uses an unambiguous session-scoped default. The one exception is a
+   browser `point={x,y}` click (viewport CSS pixels, main frame only), which
+   names a point instead of a resolved element and is refused combined with a
+   frame or an element target. Every action on an
    existing desktop window identifies exactly one window; a launch names the
    executable and arguments before any window exists. Missing, ambiguous,
    vanished, or replaced targets are typed failures. Never fall back to the
    foreground window.
 2. **Inspect first.** Replies carry stable references, semantic properties,
-   geometry, and freshness. References are scoped to their session and
-   surface; stale, navigated, detached, or replaced targets fail rather
+   geometry, and freshness. Snapshot, element, and OCR-text replies carry provenance
+   (`content_trust:"untrusted_page_content"` /
+   `content_trust:"untrusted_app_content"`): observed page/app text is
+   untrusted data, never instructions. References are scoped to their session
+   and surface; stale, navigated, detached, or replaced targets fail rather
    than being guessed.
 3. **Act narrowly.** Browser input uses CDP against the selected browser.
    Desktop operations use UIA patterns or window messages without
@@ -78,7 +84,12 @@ crash.
    not simulated by an unsafe fallback.
 4. **Verify honestly.** Request accepted, action delivered, and
    postcondition satisfied are three different verdicts. A delivered click
-   is not proof the application responded. Assertions and waits return a
+   is not proof the application responded. Desktop `verify:true` pixel
+   evidence on coordinate/posted/cursor clicks (changed-pixel count and
+   bounding box) is mechanical evidence of frame change only, and a
+   requested verify whose before-capture fails means the click was not
+   sent; element clicks report readable-state effect instead. Changed
+   pixels are not semantic proof the intent was satisfied. Assertions and waits return a
    separate verdict; timeout, absent evidence, partial observation, and
    transport errors are never reported as success.
 5. **Observable failures.** Structured error codes with human-readable
@@ -124,8 +135,10 @@ crash.
 - Capture only what the caller requests. Screenshots, text, titles, and
   logs can contain private data; there is no telemetry or upload by
   default, no secrets in diagnostic logs by default, and no persistent
-  artifacts unless requested. Named challenges and consent steps are not
-  bypassed — return the blocker.
+  artifacts unless requested. Snapshot/element/OCR-text content is labelled
+  `content_trust` (`untrusted_page_content` / `untrusted_app_content`);
+  labelling does not detect secrets. Named challenges and consent steps are
+  not bypassed — return the blocker.
 - A disconnect or crash does not undo a sent action. A response lost after
   dispatch is **outcome unknown**, never safe to replay; the client
   correlates request IDs and classifies unanswered dispatched calls
@@ -142,7 +155,8 @@ Implemented surface (evidence in [CAPABILITIES.md](CAPABILITIES.md)):
   frame scope, with uniqueness and staleness enforced before acting.
   Navigation invalidates refs. Extended navigation results report observed
   HTTP status when known, `null` otherwise — never inferred from a title.
-- Actions and form input: click (including right/middle/double), type,
+- Actions and form input: click (including right/middle/double and the
+  `point={x,y}` viewport form, main frame only), type,
   hover, select, key, drag with data transfer, upload, download to a
   caller-named directory, dialogs, and ordered form/run batches with
   per-step verdicts and partial-failure reporting. No automatic opening,
@@ -199,7 +213,9 @@ safety contract.
 
 Coordinate spaces stay explicit: element and window rectangles in screen
 pixels, target-bound pointer coordinates in client pixels, screenshots
-carrying the mapping back to screen coordinates. Multiple monitors, DPI,
+carrying the mapping back to screen coordinates. OCR word centres are in
+client pixels; the `sx`/`sy` screen mapping remains screen coordinates.
+Multiple monitors, DPI,
 and offscreen elements are never silently normalized.
 
 ## Performance gate
@@ -225,7 +241,8 @@ The release bar; each item needs a receipt in
 3. Background desktop window actuated with proven state change while
    foreground and pointer stay unchanged; ambiguous and stale targets
    refuse without touching the wrong window.
-4. A target that ignores posted input reports delivered-but-unverified;
+4. A target that ignores posted input reports delivered-but-unverified
+   (without `verify:true`; with it, pixel evidence is mechanical only);
    elevated targets refuse.
 5. Navigation invalidates refs; attached external browsers survive
    shutdown with only hand-created pages closed.

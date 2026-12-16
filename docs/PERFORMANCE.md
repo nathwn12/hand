@@ -328,6 +328,31 @@ CI test steps are unchanged except the browser cache comment and key name.
 See THIRD-PARTY-NOTICES.md. There is no runtime dependency on either parent project.
 Renaming them is out of scope for this speed change.
 
+## Act-observe loop + task success (2026-12-16)
+
+Lane-B draft. Measured with
+`node benchmarks/perf/run.mjs --exe target/release/hand.exe --reps 3 --skip-desktop --loop-rounds 10 --loop-budget-ms 90000 --json`
+(exit 0). Row values verbatim from that run (medians of 3 reps):
+
+| Metric | Unit | Median | Min | Max | Values |
+| --- | --- | ---: | ---: | ---: | --- |
+| act-observe loop wall | ms | 1342.09 | 1337.41 | 1343.16 | [1337.41,1342.09,1343.16] |
+| act-observe loop frame bytes | bytes | 20026 | 20026 | 20026 | [20026,20026,20026] |
+| loop rounds to success | rounds | 10 | 10 | 10 | [10,10,10] |
+| task-success wall | ms | 521.83 | 470.75 | 547.45 | [470.75,521.83,547.45] |
+| task-success frame bytes | bytes | 4112 | 4111 | 4114 | [4111,4112,4114] |
+| task-success rate | ok | 1 | 1 | 1 | [1,1,1] |
+
+- Method: `loopRep` (benchmarks/perf/run.mjs) runs `--loop-rounds` rounds
+  of snapshot → click the counter by ref → evaluate the page's own counter
+  text, judged from page text each round; `taskSuccessRep` runs navigate →
+  snapshot → click → evaluate, judged from the fixture's `#title` text, with
+  `taskSteps` 4. Loop rows exclude setup (initialize/tools-list/navigate);
+  `taskBytes` counts the navigate last-attempt frame plus snapshot, click
+  and evaluate frames. Byte rows are wire bytes, not tokens. Flags:
+  `--loop-rounds` (default 10) and `--loop-budget-ms` (default 90000) bound
+  the loop rep.
+
 ## Not measured
 
 - OCR timing and accuracy on this host: no Windows OCR language pack. Next

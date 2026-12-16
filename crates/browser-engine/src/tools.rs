@@ -83,6 +83,7 @@ pub fn list() -> Value {
                 "nextOffset": {"type": ["integer", "null"]},
                 "context": {"type": "string"}, "target": {"type": "string"},
                 "mode": {"type": "string"}, "text": {"type": "string"},
+                "content_trust": {"type": "string"},
                 "viewport": {"type": "object", "properties": {"width": {"type": "integer"}, "height": {"type": "integer"}}, "required": ["width", "height"]}},
             "required": [], "additionalProperties": false,
             "anyOf": [{"required": ["url", "title", "truncated", "nodes", "snapshotId", "totalLines", "nextOffset"]}, {"required": ["mode", "text"]}]},
@@ -126,10 +127,10 @@ pub fn list() -> Value {
             "required": ["mimeType", "bytes"], "additionalProperties": false},
          "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}},
         {"name": "click", "title": "Click",
-         "description": "Click an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). AX selector forms are also accepted and are uniqueness-mandatory: role=<role>, role=<role>[name=\"<accessible name>\"], name=\"<accessible name>\", text=\"<text>\" (exact visible text inside one element; when nested elements contain exactly that text the innermost one is the match) and label=\"<label text>\" (form control by its associated <label>). They are resolved fresh at action time on the accessibility tree browser_snapshot renders for the page itself (like a CSS selector, so a re-rendered element keeps answering while a snapshot-bound @eN would go stale; iframe content is not part of that tree - pass frame= to search inside a frame); names and text are whitespace-normalised and compared case-insensitively, and text= reads visible text while name=/label= read the accessible name. Zero matches is invalid_target/not_found naming the selector; more than one is invalid_target/ambiguous listing every candidate as @eN plus role and name - the first match is never taken. Every reply adds resolved {selector, ref, role, name}, where ref is that element's @eN in the current snapshot (null when the snapshot holds none). resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control), so a name copied out of a snapshot resolves. resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control). role= takes an ARIA role string such as button, generic, StaticText or Iframe (capital I), never a tag name; quote values with double quotes and escape an inner double quote as \". The click is exactly two CDP events at the element's exact float box centre: mousePressed then mouseReleased - no mouseMoved, no hover, no movement loop, no interpolation (with frame= pointing at a cross-process OOPIF, ONE positioning mouseMoved precedes the press, because the browser routes pointer input to a child renderer only after a move at that position; that is routing, not hover). hoverFirst:true sends ONE mouseMoved at that same point first, for pages whose handlers read hover state; the default is false. frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; a frame-scoped AX selector is resolved inside that frame's own accessibility tree and never against the page; a ref is actionable only in the frame whose own snapshot minted it (main-frame refs stay main-frame); an out-of-process frame with no mapped session is a typed error, never a main-frame click. button=left (default)|right|middle chooses the pointer button; a right click raises the engine's own contextmenu, and the page's menu (a DOM node it shows) is what the next snapshot reports. clickCount (default 1) is passed to the engine: 2 is a DOUBLE click, so the engine raises dblclick on the second press - no synthetic DOM event, no second-guessing. Existing calls are unchanged: no button and no clickCount is exactly the historic press+release pair with left/1)",
-         "inputSchema": {"type": "object", "properties": {"element": {"type": "string"}, "selector": {"type": "string"}, "target": {"type": "string"}, "timeoutMs": {"type": "integer", "minimum": 0}, "frame": {"type": "string"}, "hoverFirst": {"type": "boolean"}, "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"}, "clickCount": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}, "modifiers": {"type": "array", "items": {"type": "string", "enum": ["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]}, "description": "held keys during the press/release (Alt=1, Control=2, Meta=4, Shift=8; ControlOrMeta sends Control off macOS)"}}, "additionalProperties": false},
+         "description": "Click an element by CSS selector (first match) or AX ref (@eN from snapshot; exact). AX selector forms are also accepted and are uniqueness-mandatory: role=<role>, role=<role>[name=\"<accessible name>\"], name=\"<accessible name>\", text=\"<text>\" (exact visible text inside one element; when nested elements contain exactly that text the innermost one is the match) and label=\"<label text>\" (form control by its associated <label>). They are resolved fresh at action time on the accessibility tree browser_snapshot renders for the page itself (like a CSS selector, so a re-rendered element keeps answering while a snapshot-bound @eN would go stale; iframe content is not part of that tree - pass frame= to search inside a frame); names and text are whitespace-normalised and compared case-insensitively, and text= reads visible text while name=/label= read the accessible name. Zero matches is invalid_target/not_found naming the selector; more than one is invalid_target/ambiguous listing every candidate as @eN plus role and name - the first match is never taken. Every reply adds resolved {selector, ref, role, name}, where ref is that element's @eN in the current snapshot (null when the snapshot holds none). resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control), so a name copied out of a snapshot resolves. resolved.name is the name browser_snapshot prints for it (capped at 80 characters, or the fallback name of an unlabeled control). role= takes an ARIA role string such as button, generic, StaticText or Iframe (capital I), never a tag name; quote values with double quotes and escape an inner double quote as \". The click is exactly two CDP events at the element's exact float box centre: mousePressed then mouseReleased - no mouseMoved, no hover, no movement loop, no interpolation (with frame= pointing at a cross-process OOPIF, ONE positioning mouseMoved precedes the press, because the browser routes pointer input to a child renderer only after a move at that position; that is routing, not hover). hoverFirst:true sends ONE mouseMoved at that same point first, for pages whose handlers read hover state; the default is false. frame=<CDP frameId> from targets scopes to that iframe (same-process CSS selectors; a frame-scoped AX selector is resolved inside that frame's own accessibility tree and never against the page; a ref is actionable only in the frame whose own snapshot minted it (main-frame refs stay main-frame); an out-of-process frame with no mapped session is a typed error, never a main-frame click. button=left (default)|right|middle chooses the pointer button; a right click raises the engine's own contextmenu, and the page's menu (a DOM node it shows) is what the next snapshot reports. clickCount (default 1) is passed to the engine: 2 is a DOUBLE click, so the engine raises dblclick on the second press - no synthetic DOM event, no second-guessing. Existing calls are unchanged: no button and no clickCount is exactly the historic press+release pair with left/1). Pixel fallback: instead of a target, pass point={x,y} in viewport CSS pixels (for example coordinates read off a screenshot the caller took) and the click lands on whatever is under that point; point refuses combined with element/selector/target or frame, and outside the viewport, before any input is sent; a point reply echoes point {x,y,space:viewport_css}, effect:unverified and navigated instead of resolved, because no element was resolved.",
+         "inputSchema": {"type": "object", "properties": {"element": {"type": "string"}, "selector": {"type": "string"}, "target": {"type": "string"}, "timeoutMs": {"type": "integer", "minimum": 0}, "frame": {"type": "string"}, "hoverFirst": {"type": "boolean"}, "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"}, "clickCount": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}, "modifiers": {"type": "array", "items": {"type": "string", "enum": ["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]}, "description": "held keys during the press/release (Alt=1, Control=2, Meta=4, Shift=8; ControlOrMeta sends Control off macOS)"}, "point": {"type": "object", "properties": {"x": {"type": "number", "minimum": 0}, "y": {"type": "number", "minimum": 0}}, "required": ["x", "y"], "additionalProperties": false, "description": "viewport CSS pixel click (pixel-fallback grounding for surfaces with no resolvable element); mutually exclusive with element/selector/target and with frame"}}, "additionalProperties": false},
          "outputSchema": {"type": "object",
-            "properties": {"ok": {"type": "boolean"}, "dialog": {"type": "object"}, "note": {"type": "string"}, "actionability": {"type": "object"},
+            "properties": {"ok": {"type": "boolean"}, "dialog": {"type": "object"}, "note": {"type": "string"}, "actionability": {"type": "object"}, "point": {"type": "object"}, "effect": {"type": "string"}, "navigated": {"type": "boolean"},
                 "resolved": {"type": "object",
                     "properties": {"selector": {"type": "string"}, "ref": {"type": ["string", "null"]},
                         "role": {"type": "string"}, "name": {"type": "string"}},
@@ -1039,6 +1040,131 @@ fn modifier_mask(tool: &str, modifiers: Option<&Value>) -> Result<u32, ToolErr> 
     Ok(mask)
 }
 
+fn parse_click_point(args: &Value) -> Result<Option<(f64, f64)>, ToolErr> {
+    let point_err = |msg: String| {
+        ToolErr::typed(
+            msg,
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "click", "arg": "point"}),
+        )
+    };
+    let Some(p) = args.get("point") else {
+        return Ok(None);
+    };
+    let Some(obj) = p.as_object() else {
+        return Err(point_err(
+            "click: 'point' must be an object {x, y} in viewport CSS pixels".to_string(),
+        ));
+    };
+    for k in obj.keys() {
+        if k != "x" && k != "y" {
+            return Err(point_err(format!(
+                "click: 'point' has unknown key '{k}' (only x and y)"
+            )));
+        }
+    }
+    let num = |k: &str| {
+        obj.get(k)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && *n >= 0.0)
+    };
+    match (num("x"), num("y")) {
+        (Some(x), Some(y)) => Ok(Some((x, y))),
+        _ => Err(point_err(
+            "click: 'point' needs finite, non-negative numeric x and y in viewport CSS pixels"
+                .to_string(),
+        )),
+    }
+}
+
+async fn point_click(
+    browser: &Browser,
+    x: f64,
+    y: f64,
+    hover_first: bool,
+    button: &str,
+    click_count: i64,
+    modifiers: u32,
+) -> Result<Value, ToolErr> {
+    browser.take_dialog().await;
+    let bounds_v = browser
+        .eval("JSON.stringify({w: innerWidth, h: innerHeight})")
+        .await
+        .map_err(ToolErr::from)?;
+    let bounds: Value =
+        serde_json::from_str(bounds_v.as_str().unwrap_or("{}")).unwrap_or(json!({}));
+    let (Some(bw), Some(bh)) = (bounds["w"].as_f64(), bounds["h"].as_f64()) else {
+        return Err(ToolErr::typed(
+            "click: 'point' bounds unreadable (viewport size unknown); no click sent".to_string(),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "click", "arg": "point"}),
+        ));
+    };
+    if x >= bw || y >= bh {
+        return Err(ToolErr::typed(
+            format!(
+                "click: 'point' ({x}, {y}) is outside the viewport ({bw} x {bh}); no click sent"
+            ),
+            json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "click", "arg": "point"}),
+        ));
+    }
+    let h0 = browser
+        .eval("window.location.href")
+        .await
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_default();
+    let st = click_dispatch(
+        browser,
+        x,
+        y,
+        &h0,
+        hover_first,
+        button,
+        click_count,
+        false,
+        true,
+        modifiers,
+    )
+    .await?;
+    click_settle(browser, &st).await;
+    let navigated = serde_json::from_str::<Value>(&st)
+        .map(|v| {
+            let h1 = v["h1"].as_str().unwrap_or("");
+            !h1.is_empty() && h1 != v["h0"].as_str().unwrap_or("")
+        })
+        .unwrap_or(false);
+    let extra = json!({
+        "point": {"x": x, "y": y, "space": "viewport_css"},
+        "effect": "unverified",
+        "navigated": navigated,
+    });
+    let mut v = click_ok(browser).await;
+    if let Some(sc) = v
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    {
+        for (k, val) in extra.as_object().expect("extra is an object") {
+            sc.insert(k.clone(), val.clone());
+        }
+    }
+    let text_now = v
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .map(|s| s.to_string());
+    if let Some(text_now) = text_now {
+        if let Ok(mut parsed) = serde_json::from_str::<Value>(&text_now) {
+            if let (Some(po), Some(eo)) = (parsed.as_object_mut(), extra.as_object()) {
+                for (k, val) in eo {
+                    po.insert(k.clone(), val.clone());
+                }
+                if let Some(slot) = v.pointer_mut("/content/0/text") {
+                    *slot = json!(parsed.to_string());
+                }
+            }
+        }
+    }
+    Ok(v)
+}
+
 #[inline(never)]
 async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown(
@@ -1054,23 +1180,10 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
             "button",
             "clickCount",
             "modifiers",
+            "point",
         ],
     )?;
-    let el = match alias_target("click", args) {
-        Ok(Some(target)) => target,
-        Ok(None) => {
-            return Err(missing_target(
-                "click",
-                args,
-                "click: missing required arg 'element'",
-            ))
-        }
-        Err(e) => return Err(e),
-    };
-    let frame = args
-        .get("frame")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+    let point = parse_click_point(args)?;
     let hover_first = args
         .get("hoverFirst")
         .and_then(|v| v.as_bool())
@@ -1099,6 +1212,40 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
         },
     };
     let modifiers = modifier_mask("click", args.get("modifiers"))?;
+    if let Some((x, y)) = point {
+        let targeted = ["element", "selector", "target"]
+            .iter()
+            .any(|k| args.get(*k).is_some_and(|v| !v.is_null()));
+        if targeted {
+            return Err(ToolErr::typed(
+                "click: 'point' cannot be combined with element/selector/target; pass exactly one targeting form"
+                    .to_string(),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "click", "arg": "point"}),
+            ));
+        }
+        if args.get("frame").is_some_and(|v| !v.is_null()) {
+            return Err(ToolErr::typed(
+                "click: 'point' is main-frame only and cannot be combined with 'frame'".to_string(),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "click", "arg": "point"}),
+            ));
+        }
+        return point_click(browser, x, y, hover_first, button, click_count, modifiers).await;
+    }
+    let el = match alias_target("click", args) {
+        Ok(Some(target)) => target,
+        Ok(None) => {
+            return Err(missing_target(
+                "click",
+                args,
+                "click: missing required arg 'element'",
+            ))
+        }
+        Err(e) => return Err(e),
+    };
+    let frame = args
+        .get("frame")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     let bound_ms = derive_actionability_bound_ms(browser, agent_timeout_ms(args)).await;
     let act = Box::pin(actionability_wait(browser, &el, frame.as_deref(), bound_ms)).await;
     if act["verdict"] == "timeout" {
@@ -3440,7 +3587,11 @@ async fn emit_paged_snapshot(
     Ok(ok_snapshot(full, structured))
 }
 
-fn ok_snapshot(text: String, structured: Value) -> Value {
+fn ok_snapshot(text: String, mut structured: Value) -> Value {
+    // #5 provenance: snapshot nodes/names/text are page-controlled content.
+    if let Some(o) = structured.as_object_mut() {
+        o.insert("content_trust".to_string(), json!("untrusted_page_content"));
+    }
     json!({"content": [{"type": "text", "text": text},
                        {"type": "text", "text": structured.to_string()}],
            "structuredContent": structured})
@@ -4959,6 +5110,11 @@ mod tests {
         .await;
         let first = super::call("snapshot", &json!({}), &browser).await;
         assert!(first.get("isError").is_none(), "{first}");
+        assert_eq!(
+            first["structuredContent"]["content_trust"],
+            json!("untrusted_page_content"),
+            "{first}"
+        );
         let nodes = first["structuredContent"]["nodes"]
             .as_array()
             .expect("nodes")
@@ -5625,7 +5781,8 @@ async fn tool_snapshot_text_frame(
         collapsed
     };
     let prose = format!("{capped}{suffix}");
-    let mut structured = json!({"mode": "text", "text": prose});
+    let mut structured =
+        json!({"mode": "text", "text": prose, "content_trust": "untrusted_page_content"});
     if let (Some(cp), Some(obj)) = (page, structured.as_object_mut()) {
         obj.insert("context".to_string(), json!(cp.context));
         obj.insert("target".to_string(), json!(cp.target));
@@ -6661,7 +6818,7 @@ async fn tool_visual(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
                 threshold: args
                     .get("threshold")
                     .and_then(|v| v.as_f64())
-                    .unwrap_or(0.1),
+                    .unwrap_or_else(crate::visual::derived_threshold_default),
                 max_diff_pixels: args
                     .get("maxDiffPixels")
                     .and_then(|v| v.as_i64())

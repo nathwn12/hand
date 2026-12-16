@@ -28,19 +28,25 @@ const CLIENT_INFO = { protocolVersion: "2025-11-25", capabilities: {}, clientInf
 // ---------------------------------------------------------------- cli
 
 function parseArgs(argv) {
-  const out = { exe: DEFAULT_EXE, compare: DEFAULT_COMPARE, reps: 10, json: false, help: false, skipDesktop: false };
+  const out = { exe: DEFAULT_EXE, compare: DEFAULT_COMPARE, reps: 10, json: false, help: false, skipDesktop: false, loopRounds: 10, loopBudgetMs: 90000 };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--help" || a === "-h") out.help = true;
     else if (a === "--json") out.json = true;
     else if (a === "--skip-desktop") out.skipDesktop = true;
-    else if (a === "--exe" || a === "--compare" || a === "--reps") {
+    else if (a === "--exe" || a === "--compare" || a === "--reps" || a === "--loop-rounds" || a === "--loop-budget-ms") {
       const v = argv[i + 1];
       if (!v || v.startsWith("--")) throw new Error(a + " requires a value");
       i += 1;
       if (a === "--exe") out.exe = resolve(v);
       else if (a === "--compare") out.compare = resolve(v);
-      else {
+      else if (a === "--loop-rounds") {
+        if (!/^\d+$/.test(v) || Number(v) < 1) throw new Error("--loop-rounds must be a positive integer");
+        out.loopRounds = Number(v);
+      } else if (a === "--loop-budget-ms") {
+        if (!/^\d+$/.test(v) || Number(v) < 1) throw new Error("--loop-budget-ms must be a positive integer");
+        out.loopBudgetMs = Number(v);
+      } else {
         if (!/^\d+$/.test(v) || Number(v) < 1) throw new Error("--reps must be a positive integer");
         out.reps = Number(v);
       }
@@ -56,6 +62,8 @@ const USAGE = [
   "  --reps N           repetitions per measurement, median of N (default 10)",
   "  --json             emit one JSON object instead of the aligned table",
   "  --skip-desktop     omit desktop rows (muted runs that must not capture a visible window)",
+  "  --loop-rounds N    act-observe loop rounds per rep (default 10)",
+  "  --loop-budget-ms N act-observe loop wall budget per rep (default 90000)",
   "  --help             show this help",
 ].join("\n");
 
@@ -225,6 +233,7 @@ function startFixture() {
     "<main><h1 id=\"title\">hand performance fixture</h1>",
     "<p>A stable loopback page used by every browser measurement.</p>",
     "<button id=\"action\" type=\"button\" onclick=\"document.getElementById('title').textContent='Clicked'\">Click me</button>",
+    "<button id=\"count\" type=\"button\" onclick=\"var o=document.getElementById('count-out');o.textContent='count: '+(parseInt((o.textContent.split(': ')[1]||'0'),10)+1)\">Count</button><p id=\"count-out\">count: 0</p>",
     "</main></body></html>",
   ].join("\n");
   const server = createServer((req, res) => {
@@ -265,6 +274,72 @@ async function browserRep(exe, origin) {
       evalValue: evalR.payload?.value ?? null, runOk: run.payload?.ok === true,
       runMsReported: run.payload?.ms ?? null, runSteps: run.payload?.steps?.length ?? null,
       viewport: shot.payload?.size ?? null,
+    };
+  } finally {
+    await client.close();
+  }
+}
+
+// Act-observe-act loop (#1/#2): each round observes (snapshot), acts
+// (click the counter by ref), and verifies from the page's own text.
+// loopMs/loopBytes cover the loop rounds only (snapshot+click+evaluate
+// frames); initialize/tools-list/navigate setup is excluded by definition.
+async function loopRep(exe, origin, { maxRounds = 10, budgetMs = 90000 } = {}) {
+  const client = new McpClient(exe);
+  try {
+    await client.initialize();
+    await client.request("tools/list", {});
+    await navigate(client, origin + "/");
+    const started = now();
+    let bytes = 0;
+    let buttonRef = null;
+    for (let r = 1; r <= maxRounds; r += 1) {
+      if (elapsedMs(started) > budgetMs) {
+        throw new Error("loop budget exceeded budgetMs=" + budgetMs + " before round " + r);
+      }
+      const snap = await tool(client, "browser_snapshot", {});
+      if (buttonRef === null) {
+        const nodes = snap.payload?.nodes ?? [];
+        const button =
+          nodes.find((n) => n.role === "button" && /count/i.test(n.name ?? "")) ??
+          nodes.find((n) => n.role === "button" && !/click me/i.test(n.name ?? ""));
+        if (!button) throw new Error("loop: count button missing in round " + r);
+        buttonRef = button.ref;
+      }
+      const click = await tool(client, "browser_click", { element: "@" + String(buttonRef).replace(/^@/, "") });
+      const ev = await tool(client, "browser_evaluate", { expression: "document.getElementById('count-out').textContent" });
+      bytes += (snap.bytes ?? 0) + (click.bytes ?? 0) + (ev.bytes ?? 0);
+      if (ev.payload?.value !== "count: " + r) {
+        throw new Error("loop: round " + r + " read " + JSON.stringify(ev.payload?.value ?? null));
+      }
+    }
+    return { loopMs: round(elapsedMs(started)), rounds: maxRounds, loopBytes: bytes, ok: true };
+  } finally {
+    await client.close();
+  }
+}
+
+// Task success (#1): the fixture's one-shot task (click -> title becomes
+// 'Clicked'), judged from the page's own terminal text, never the tool's claim.
+async function taskSuccessRep(exe, origin) {
+  const client = new McpClient(exe);
+  try {
+    await client.initialize();
+    await client.request("tools/list", {});
+    const started = now();
+    const nav = await navigate(client, origin + "/");
+    const snap = await tool(client, "browser_snapshot", {});
+    const nodes = snap.payload?.nodes ?? [];
+    const button = nodes.find((n) => /click me/i.test(n.name ?? "")) ?? nodes.find((n) => n.role === "button");
+    if (!button) throw new Error("task: fixture button missing from snapshot");
+    const click = await tool(client, "browser_click", { element: "@" + String(button.ref).replace(/^@/, ""), button: "left" });
+    const ev = await tool(client, "browser_evaluate", { expression: "document.getElementById('title').textContent" });
+    const ok = click.payload?.ok === true && ev.payload?.value === "Clicked";
+    return {
+      taskMs: round(elapsedMs(started)),
+      taskBytes: (nav.bytes ?? 0) + (snap.bytes ?? 0) + (click.bytes ?? 0) + (ev.bytes ?? 0),
+      taskOk: ok ? 1 : 0,
+      taskSteps: 4,
     };
   } finally {
     await client.close();
@@ -384,7 +459,7 @@ async function npxStatus() {
 
 // ---------------------------------------------------------------- report
 
-async function collect(exe, compareExe, reps, tmpDir, skipDesktop = false) {
+async function collect(exe, compareExe, reps, tmpDir, skipDesktop = false, loopRounds = 10, loopBudgetMs = 90000) {
   const rows = [];
   const add = (metric, unit, samples, detail = "") => {
     const s = summarize(samples);
@@ -414,8 +489,14 @@ async function collect(exe, compareExe, reps, tmpDir, skipDesktop = false) {
   progress("browser cold / warm / batch (" + reps + " fresh servers)");
   const fixture = await startFixture();
   const browser = [];
+  const loops = [];
+  const tasks = [];
   try {
     for (let i = 0; i < reps; i += 1) browser.push(await browserRep(exe, fixture.origin));
+    for (let i = 0; i < reps; i += 1) {
+      loops.push(await loopRep(exe, fixture.origin, { maxRounds: loopRounds, budgetMs: loopBudgetMs }));
+    }
+    for (let i = 0; i < reps; i += 1) tasks.push(await taskSuccessRep(exe, fixture.origin));
   } finally {
     fixture.server.close();
   }
@@ -430,6 +511,12 @@ async function collect(exe, compareExe, reps, tmpDir, skipDesktop = false) {
   add("browser_screenshot png", "bytes", browser.map((b) => b.shotBytes), "full page, 1440x900 viewport");
   add("browser_run reported ms", "ms", browser.map((b) => b.runMsReported), "10 steps, server-side aggregate");
   add("browser_run steps", "steps", browser.map((b) => b.runSteps), "1 navigate + 9 evaluates");
+  add("act-observe loop wall", "ms", loops.map((l) => l.loopMs), "snapshot->click->evaluate per round, budget " + loopBudgetMs + "ms; setup excluded");
+  add("act-observe loop frame bytes", "bytes", loops.map((l) => l.loopBytes), "loop frames only (snapshot+click+evaluate); wire bytes, not tokens");
+  add("loop rounds to success", "rounds", loops.map((l) => l.rounds), "counter verified from page text each round");
+  add("task-success wall", "ms", tasks.map((t) => t.taskMs), "navigate->snapshot->click->evaluate; terminal #title text=Clicked");
+  add("task-success frame bytes", "bytes", tasks.map((t) => t.taskBytes), "navigate (last attempt if retried) + snapshot + click + evaluate frames");
+  add("task-success rate", "ok", tasks.map((t) => t.taskOk), "1 = terminal page state reached");
 
   const desktop = [];
   if (!skipDesktop) {
@@ -489,9 +576,10 @@ async function collect(exe, compareExe, reps, tmpDir, skipDesktop = false) {
       ramBytes: os.totalmem(), platform: os.platform(), arch: os.arch(), osRelease: os.release(),
       measuredAt: new Date().toISOString(), node: process.version,
     },
-    config: { exe, compareExe, reps, launcher: LAUNCHER },
+    config: { exe, compareExe, reps, launcher: LAUNCHER, loopRounds, loopBudgetMs },
     rows, sizes: sizeInfo, npx, comparison,
     browserSample: browser[0] ?? null, desktopSample: desktop[0] ?? null,
+    loopSample: loops[0] ?? null, taskSample: tasks[0] ?? null,
   };
 }
 
@@ -520,7 +608,7 @@ async function main() {
   if (!existsSync(opts.exe)) { console.error("executable not found: " + opts.exe); return 2; }
   const tmpDir = await mkdtemp(join(os.tmpdir(), "hand-perf-"));
   try {
-    const report = await collect(opts.exe, opts.compare, opts.reps, tmpDir, opts.skipDesktop);
+    const report = await collect(opts.exe, opts.compare, opts.reps, tmpDir, opts.skipDesktop, opts.loopRounds, opts.loopBudgetMs);
     console.log(opts.json ? JSON.stringify(report, null, 2) : table(report));
     return 0;
   } finally {

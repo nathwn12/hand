@@ -126,7 +126,47 @@ fn lum(img: &crate::cap::Img, x: i32, y: i32) -> u8 {
     ((rv * 299 + g * 587 + b * 114) / 1000) as u8
 }
 
-fn ink_ratio(img: &crate::cap::Img, w: &Word) -> f64 {
+/// C124: ink threshold derived from the image luminance
+/// distribution (sampled mean + 0.5*sigma, banded), so dark-mode
+/// and light-mode canvases split ink at their own midpoint.
+pub fn derived_ink_threshold(img: &crate::cap::Img) -> u8 {
+    let n = img.w as usize * img.h as usize;
+    if n == 0 || img.px.len() < n * 3 {
+        return 160;
+    }
+    let stride = (n / 16_384).max(1);
+    let mut sum = 0f64;
+    let mut cnt = 0f64;
+    let mut i = 0usize;
+    while i < n {
+        sum += lum(
+            img,
+            (i % img.w.max(1) as usize) as i32,
+            (i / img.w.max(1) as usize) as i32,
+        ) as f64;
+        cnt += 1.0;
+        i += stride;
+    }
+    if cnt == 0.0 {
+        return 160;
+    }
+    let mean = sum / cnt;
+    let mut var = 0f64;
+    let mut i = 0usize;
+    while i < n {
+        let v = lum(
+            img,
+            (i % img.w.max(1) as usize) as i32,
+            (i / img.w.max(1) as usize) as i32,
+        ) as f64;
+        var += (v - mean) * (v - mean);
+        i += stride;
+    }
+    let sigma = (var / cnt).sqrt();
+    (mean + 0.5 * sigma).round().clamp(100.0, 210.0) as u8
+}
+
+fn ink_ratio(img: &crate::cap::Img, w: &Word, thr: u8) -> f64 {
     let (x0, y0) = (w.x.floor() as i32, w.y.floor() as i32);
     let (x1, y1) = ((w.x + w.w).ceil() as i32, (w.y + w.h).ceil() as i32);
     let mut dark = 0u64;
@@ -135,7 +175,7 @@ fn ink_ratio(img: &crate::cap::Img, w: &Word) -> f64 {
         for x in x0..x1 {
             if x >= 0 && y >= 0 && x < img.w && y < img.h {
                 total += 1;
-                if lum(img, x, y) < 160 {
+                if lum(img, x, y) < thr {
                     dark += 1;
                 }
             }
@@ -148,9 +188,11 @@ fn ink_ratio(img: &crate::cap::Img, w: &Word) -> f64 {
     }
 }
 
-fn confidence(img: &crate::cap::Img, w: &Word) -> (f64, f64) {
-    let ink = ink_ratio(img, w);
-    let glyph = (w.h.clamp(1.0, 100.0) / 24.0) as f64;
+fn confidence(img: &crate::cap::Img, w: &Word, med_h: f64, thr: u8) -> (f64, f64) {
+    let ink = ink_ratio(img, w, thr);
+    // C124: glyph term relative to the measured median word height
+    // of this capture (was a fixed /24px assumption).
+    let glyph = w.h as f64 / med_h.max(1.0);
     let width = ((w.w / w.h.max(1.0)).clamp(0.2, 2.0)) as f64;
     let v = (0.30 + 0.45 * ink + 0.15 * glyph.min(1.0) + 0.10 * width / 2.0).clamp(0.0, 1.0);
     (rnd(v), rnd(ink))
@@ -310,8 +352,19 @@ fn rect_item(m: &mut Map<String, Value>, r: [f64; 4], source: [i32; 4], scale: f
     }
 }
 
-fn image_region(img: &crate::cap::Img, lines: &[LineGroup]) -> Option<([f64; 4], f64, usize)> {
-    const CELL: i32 = 16;
+fn image_region(
+    img: &crate::cap::Img,
+    lines: &[LineGroup],
+    dpi: u32,
+) -> Option<([f64; 4], f64, usize)> {
+    // C123: probe cell size from the window DPI (16px at 96dpi,
+    // scaled, banded 8..64); 16 until DPI is known.
+    let cell = if dpi >= 72 {
+        ((16.0 * dpi as f64 / 96.0).round() as i32).clamp(8, 64)
+    } else {
+        16
+    };
+    let cell = cell.max(1);
     let mut rect = [
         f64::INFINITY,
         f64::INFINITY,
@@ -320,10 +373,10 @@ fn image_region(img: &crate::cap::Img, lines: &[LineGroup]) -> Option<([f64; 4],
     ];
     let mut cells = 0usize;
     let mut max_var = 0.0f64;
-    for cy in (0..img.h).step_by(CELL as usize) {
-        for cx in (0..img.w).step_by(CELL as usize) {
-            let x1 = (cx + CELL).min(img.w);
-            let y1 = (cy + CELL).min(img.h);
+    for cy in (0..img.h).step_by(cell as usize) {
+        for cx in (0..img.w).step_by(cell as usize) {
+            let x1 = (cx + cell).min(img.w);
+            let y1 = (cy + cell).min(img.h);
             let covered = lines.iter().any(|l| {
                 l.x < x1 as f64 && l.y < y1 as f64 && l.x + l.w > cx as f64 && l.y + l.h > cy as f64
             });
@@ -394,6 +447,7 @@ pub fn perceive(input: &PerceptionInput<'_>) -> Map<String, Value> {
     let lines = group_lines(input.words);
     let heights: Vec<f64> = lines.iter().map(|l| l.h).collect();
     let med_h = median(heights);
+    let ink_thr = derived_ink_threshold(input.img);
 
     let mut text = Vec::new();
     let mut line_items = Vec::new();
@@ -405,7 +459,7 @@ pub fn perceive(input: &PerceptionInput<'_>) -> Map<String, Value> {
         let mut conf_sum = 0.0;
         let mut ink_sum = 0.0;
         for &idx in &line.indices {
-            let (c, k) = confidence(input.img, &input.words[idx]);
+            let (c, k) = confidence(input.img, &input.words[idx], med_h, ink_thr);
             conf_sum += c;
             ink_sum += k;
         }
@@ -414,7 +468,7 @@ pub fn perceive(input: &PerceptionInput<'_>) -> Map<String, Value> {
         let ink = rnd(ink_sum / n);
         for &idx in &line.indices {
             let w = &input.words[idx];
-            let (c, k) = confidence(input.img, w);
+            let (c, k) = confidence(input.img, w, med_h, ink_thr);
             let mut t = Map::new();
             t.insert("text".to_string(), Value::from(w.text.clone()));
             rect_item8(
@@ -583,7 +637,7 @@ pub fn perceive(input: &PerceptionInput<'_>) -> Map<String, Value> {
         );
         layout.push(bg);
     }
-    if let Some((rect, var, cells)) = image_region(input.img, &lines) {
+    if let Some((rect, var, cells)) = image_region(input.img, &lines, input.dpi) {
         let mut region = Map::new();
         region.insert("class".to_string(), Value::from("image"));
         region.insert("text".to_string(), Value::Null);
@@ -922,18 +976,97 @@ pub fn render_fixture() -> Result<Fixture, String> {
 
 static CLASS_ATOM: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
 
+// Per-window click recording for the canvas fixture (#4): the last posted
+// LBUTTONDOWN client point and a click count, keyed by hwnd so parallel
+// canvas tests cannot overwrite each other's record.
+static CANVAS_CLICKS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<i64, (i32, i32)>>,
+> = std::sync::OnceLock::new();
+static CANVAS_CLICK_COUNTS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<i64, u64>>,
+> = std::sync::OnceLock::new();
+
+fn canvas_clicks() -> &'static std::sync::Mutex<std::collections::HashMap<i64, (i32, i32)>> {
+    CANVAS_CLICKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn canvas_click_counts() -> &'static std::sync::Mutex<std::collections::HashMap<i64, u64>> {
+    CANVAS_CLICK_COUNTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn canvas_record_click(hwnd: i64, x: i32, y: i32) {
+    if let Ok(mut m) = canvas_clicks().lock() {
+        m.insert(hwnd, (x, y));
+    }
+    if let Ok(mut m) = canvas_click_counts().lock() {
+        *m.entry(hwnd).or_insert(0) += 1;
+    }
+}
+
+fn canvas_last_click_for(hwnd: i64) -> Option<(i32, i32)> {
+    canvas_clicks().lock().ok()?.get(&hwnd).copied()
+}
+
+fn canvas_click_count_for(hwnd: i64) -> u64 {
+    canvas_click_counts()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&hwnd).copied())
+        .unwrap_or(0)
+}
+
+fn canvas_clear_clicks(hwnd: i64) {
+    if let Ok(mut m) = canvas_clicks().lock() {
+        m.remove(&hwnd);
+    }
+    if let Ok(mut m) = canvas_click_counts().lock() {
+        m.remove(&hwnd);
+    }
+}
+
 unsafe extern "system" fn canvas_proc(
     hwnd: windows_sys::Win32::Foundation::HWND,
     msg: u32,
     wp: windows_sys::Win32::Foundation::WPARAM,
     lp: windows_sys::Win32::Foundation::LPARAM,
 ) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::Graphics::Gdi::{
+        BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, DestroyWindow, PostQuitMessage, WM_CLOSE,
+        DefWindowProcW, DestroyWindow, PostQuitMessage, WM_CLOSE, WM_LBUTTONDOWN, WM_PAINT,
     };
     if msg == WM_CLOSE {
         DestroyWindow(hwnd);
         PostQuitMessage(0);
+        return 0;
+    }
+    if msg == WM_LBUTTONDOWN {
+        let x = (lp as u16 as i16) as i32;
+        let y = ((lp >> 16) as u16 as i16) as i32;
+        canvas_record_click(hwnd as isize as i64, x, y);
+        InvalidateRect(hwnd, std::ptr::null(), 1);
+        return 0;
+    }
+    if msg == WM_PAINT {
+        let mut ps: PAINTSTRUCT = std::mem::zeroed();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        paint_canvas(hdc);
+        if let Some((cx, cy)) = canvas_last_click_for(hwnd as isize as i64) {
+            let brush = CreateSolidBrush(0x0000_00FF);
+            FillRect(
+                hdc,
+                &windows_sys::Win32::Foundation::RECT {
+                    left: cx - 4,
+                    top: cy - 4,
+                    right: cx + 4,
+                    bottom: cy + 4,
+                },
+                brush,
+            );
+            DeleteObject(brush);
+        }
+        EndPaint(hwnd, &ps);
         return 0;
     }
     DefWindowProcW(hwnd, msg, wp, lp)
@@ -993,8 +1126,9 @@ impl CanvasWindow {
     pub fn open() -> Result<Self, String> {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DispatchMessageW, GetMessageW, RegisterClassW, ShowWindow,
-            TranslateMessage, MSG, SW_SHOWNOACTIVATE, WNDCLASSW, WS_POPUP, WS_VISIBLE,
+            CreateWindowExW, DispatchMessageW, GetMessageW, RegisterClassW, SetWindowPos,
+            ShowWindow, TranslateMessage, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SW_SHOWNOACTIVATE, WNDCLASSW, WS_POPUP, WS_VISIBLE,
         };
         let (tx, rx) = std::sync::mpsc::channel::<Result<i64, String>>();
         let thread = std::thread::spawn(move || unsafe {
@@ -1030,6 +1164,18 @@ impl CanvasWindow {
                 return;
             }
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            // Fixture presentation: stay topmost so the point guard sees
+            // this window (not whatever covers the click point) as the
+            // screen-point owner during the click tests.
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
             let hdc = windows_sys::Win32::Graphics::Gdi::GetDC(hwnd);
             if !hdc.is_null() {
                 paint_canvas(hdc);
@@ -1045,6 +1191,7 @@ impl CanvasWindow {
         let hwnd = rx
             .recv()
             .map_err(|e| format!("fixture window thread died: {e}"))??;
+        canvas_clear_clicks(hwnd);
         Ok(Self {
             hwnd,
             thread: Some(thread),
@@ -1058,6 +1205,16 @@ impl CanvasWindow {
                 windows_sys::Win32::UI::WindowsAndMessaging::SW_MINIMIZE,
             );
         }
+    }
+
+    /// Last posted LBUTTONDOWN client point recorded for this window (#4).
+    pub fn last_click(&self) -> Option<(i32, i32)> {
+        canvas_last_click_for(self.hwnd)
+    }
+
+    /// Posted LBUTTONDOWN count recorded for this window (#4).
+    pub fn click_count(&self) -> u64 {
+        canvas_click_count_for(self.hwnd)
     }
 
     pub fn restore(&self) {
