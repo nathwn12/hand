@@ -62,7 +62,7 @@ const USAGE = [
   "  --reps N           repetitions per measurement, median of N (default 10)",
   "  --json             emit one JSON object instead of the aligned table",
   "  --skip-desktop     omit desktop rows (muted runs that must not capture a visible window)",
-  "  --loop-rounds N    act-observe loop rounds per rep (default 10)",
+  "  --loop-rounds N    act-observe loop rounds per rep, browser + desktop (default 10)",
   "  --loop-budget-ms N act-observe loop wall budget per rep (default 90000)",
   "  --help             show this help",
 ].join("\n");
@@ -72,6 +72,7 @@ const USAGE = [
 const now = () => process.hrtime.bigint();
 const elapsedMs = (a) => Number(now() - a) / 1e6;
 const round = (n, places = 2) => (Number.isFinite(n) ? Number(n.toFixed(places)) : null);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function summarize(values) {
   const sorted = [...values].sort((a, b) => a - b);
@@ -83,14 +84,14 @@ function summarize(values) {
 // ---------------------------------------------------------------- stdio client
 
 class McpClient {
-  constructor(exe) {
+  constructor(exe, envExtra = {}) {
     this.seq = 0;
     this.pending = new Map();
     this.exited = false;
     this.stderr = "";
     this.child = spawn(exe, ["mcp"], {
       cwd: REPO, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, GLADIUS_CDP_URL: "" },
+      env: { ...process.env, GLADIUS_CDP_URL: "", ...envExtra },
     });
     this.child.stdout.setEncoding("utf8");
     this.child.stderr.setEncoding("utf8");
@@ -346,6 +347,34 @@ async function taskSuccessRep(exe, origin) {
   }
 }
 
+// Visual-baseline loop (#1): deterministic save -> compare on the static
+// fixture must be pixel-identical (checksum equal, 0 diff pixels). The
+// baseline store lives only inside the bench temp dir.
+async function baselineRep(exe, origin, tmpDir) {
+  const client = new McpClient(exe, { GLADIUS_VISUAL_DIR: join(tmpDir, "visual") });
+  try {
+    await client.initialize();
+    await client.request("tools/list", {});
+    await navigate(client, origin + "/");
+    const name = "perf-baseline";
+    const save = await tool(client, "browser_shot", { mode: "baseline", action: "save", name });
+    const cmp = await tool(client, "browser_shot", { mode: "baseline", action: "compare", name });
+    await tool(client, "browser_shot", { mode: "baseline", action: "delete", name }).catch(() => {});
+    const p = cmp.payload ?? {};
+    if (p.pixelsIdentical !== true || p.pass !== true) {
+      throw new Error("baseline compare not identical/pass: " + JSON.stringify(p).slice(0, 300));
+    }
+    return {
+      saveMs: save.elapsedMs, compareMs: cmp.elapsedMs,
+      diffPixels: p.diffPixels ?? null,
+      identical: p.pixelsIdentical === true ? 1 : 0,
+      savePath: save.payload?.path ?? save.payload?.baselinePath ?? null,
+    };
+  } finally {
+    await client.close();
+  }
+}
+
 async function desktopRep(exe, tmpDir, index) {
   const out = join(tmpDir, "record-" + index + ".avi");
   const client = new McpClient(exe);
@@ -354,7 +383,7 @@ async function desktopRep(exe, tmpDir, index) {
     const listed = await tool(client, "desktop_list_windows", {});
     const wins = listed.payload?.windows ?? [];
     const target = wins
-      .filter((w) => w.visible && !w.cloaked && !w.minimized && Array.isArray(w.rect) && w.rect[2] - w.rect[0] > 200)
+      .filter((w) => w.visible && !w.cloaked && !w.minimized && !w.occluded && Array.isArray(w.rect) && w.rect[2] - w.rect[0] > 200)
       .sort((a, b) => ((b.rect[2] - b.rect[0]) * (b.rect[3] - b.rect[1])) - ((a.rect[2] - a.rect[0]) * (a.rect[3] - a.rect[1])))[0];
     if (!target) throw new Error("no visible desktop target window");
     const shot = await tool(client, "desktop_screenshot", { target: { hwnd: target.hwnd }, fmt: "png" });
@@ -378,6 +407,79 @@ async function desktopRep(exe, tmpDir, index) {
   } finally {
     await client.close();
     await rm(out, { force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
+  }
+}
+
+// Desktop act-observe loop (#1): each round observes the bench-owned
+// WinForms fixture's UIA tree, types a round marker into its Edit via
+// foreground-free SetValue, and verifies from the act's UIA readback
+// (value_len + effect=verified: the engine re-reads the app's own
+// ValuePattern state) plus a fresh observe proving Edit identity.
+// setup (spawn + window poll) is excluded from loopMs.
+const WINFORMS_FIXTURE_PS1 = [
+  "Add-Type -AssemblyName System.Windows.Forms",
+  "$form = New-Object System.Windows.Forms.Form",
+  "$form.Text = 'hand-perf-loop'",
+  "$form.Width = 320",
+  "$form.Height = 160",
+  "$box = New-Object System.Windows.Forms.TextBox",
+  "$box.Multiline = $true",
+  "$box.Dock = [System.Windows.Forms.DockStyle]::Fill",
+  "$form.Controls.Add($box)",
+  "[void]$form.ShowDialog()",
+  "",
+].join("\r\n");
+
+async function desktopLoopRep(exe, tmpDir, { maxRounds = 10, budgetMs = 90000 } = {}) {
+  const { writeFile } = await import("node:fs/promises");
+  const scriptPath = join(tmpDir, "hand-perf-loop.ps1");
+  await writeFile(scriptPath, WINFORMS_FIXTURE_PS1, "utf8");
+  const client = new McpClient(exe);
+  const killPids = new Set();
+  try {
+    await client.initialize();
+    const winsOf = async () => (await tool(client, "desktop_observe", { mode: "windows" })).payload?.windows ?? [];
+    const pre = new Set((await winsOf()).filter((w) => /hand-perf-loop/.test(w.title ?? "")).map((w) => w.hwnd));
+    const fx = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath], { stdio: "ignore" });
+    if (fx.pid) killPids.add(fx.pid);
+    let targetWindow = null;
+    const pollBy = Date.now() + 20000;
+    while (!targetWindow && Date.now() < pollBy) {
+      targetWindow = (await winsOf()).find((w) => /hand-perf-loop/.test(w.title ?? "") && !w.minimized && w.visible && !pre.has(w.hwnd)) ?? null;
+      if (!targetWindow) await sleep(150);
+    }
+    if (!targetWindow) throw new Error("desktop loop: WinForms fixture window never appeared");
+    killPids.add(targetWindow.pid);
+    const target = { hwnd: targetWindow.hwnd };
+    const started = now();
+    let bytes = 0;
+    for (let r = 1; r <= maxRounds; r += 1) {
+      if (elapsedMs(started) > budgetMs) {
+        throw new Error("desktop loop budget exceeded budgetMs=" + budgetMs + " before round " + r);
+      }
+      const obs = await tool(client, "desktop_observe", { target, format: "json", max_depth: 4 });
+      bytes += obs.bytes ?? 0;
+      const elsOf = (p) => (Array.isArray(p?.elements) ? p.elements : []);
+      const edit = elsOf(obs.payload).find((e) => e.role === "Edit");
+      if (!edit || !edit.key || !edit.fp) throw new Error("desktop loop: fixture Edit missing in round " + r);
+      const text = "hand-perf-round-" + r;
+      const act = await tool(client, "desktop_act", { target, actions: [{ type: "type", element: "key:" + edit.key, expect_fp: edit.fp, text }] });
+      bytes += act.bytes ?? 0;
+      const res0 = act.payload?.results?.[0] ?? {};
+      if (act.payload?.ok !== true || res0.ok !== true || res0.effect !== "verified" || res0.value_len !== text.length) {
+        throw new Error("desktop loop round " + r + " act/readback failed: " + JSON.stringify(res0).slice(0, 300));
+      }
+      const v = await tool(client, "desktop_observe", { target, format: "json", max_depth: 4 });
+      bytes += v.bytes ?? 0;
+      const again = elsOf(v.payload).find((e) => e.role === "Edit");
+      if (!again || again.fp !== edit.fp) throw new Error("desktop loop round " + r + " verify observe: Edit identity lost");
+    }
+    return { loopMs: round(elapsedMs(started)), rounds: maxRounds, loopBytes: bytes, ok: true, hwnd: targetWindow.hwnd, pid: targetWindow.pid };
+  } finally {
+    await client.close();
+    for (const pid of killPids) {
+      await spawnWall("taskkill", ["/PID", String(pid), "/T", "/F"]).catch(() => {});
+    }
   }
 }
 
@@ -491,12 +593,14 @@ async function collect(exe, compareExe, reps, tmpDir, skipDesktop = false, loopR
   const browser = [];
   const loops = [];
   const tasks = [];
+  const baselines = [];
   try {
     for (let i = 0; i < reps; i += 1) browser.push(await browserRep(exe, fixture.origin));
     for (let i = 0; i < reps; i += 1) {
       loops.push(await loopRep(exe, fixture.origin, { maxRounds: loopRounds, budgetMs: loopBudgetMs }));
     }
     for (let i = 0; i < reps; i += 1) tasks.push(await taskSuccessRep(exe, fixture.origin));
+    for (let i = 0; i < reps; i += 1) baselines.push(await baselineRep(exe, fixture.origin, tmpDir));
   } finally {
     fixture.server.close();
   }
@@ -517,11 +621,18 @@ async function collect(exe, compareExe, reps, tmpDir, skipDesktop = false, loopR
   add("task-success wall", "ms", tasks.map((t) => t.taskMs), "navigate->snapshot->click->evaluate; terminal #title text=Clicked");
   add("task-success frame bytes", "bytes", tasks.map((t) => t.taskBytes), "navigate (last attempt if retried) + snapshot + click + evaluate frames");
   add("task-success rate", "ok", tasks.map((t) => t.taskOk), "1 = terminal page state reached");
+  add("visual baseline save", "ms", baselines.map((b) => b.saveMs), "deterministic capture into the bench temp visual store");
+  add("visual baseline compare", "ms", baselines.map((b) => b.compareMs), "deterministic re-capture + diff vs save");
+  add("baseline diff pixels", "px", baselines.map((b) => b.diffPixels), "identical capture must diff 0");
+  add("baseline identical", "ok", baselines.map((b) => b.identical), "1 = pixelsIdentical (checksum equal)");
 
   const desktop = [];
+  const dloops = [];
   if (!skipDesktop) {
   progress("desktop list / screenshot / record");
   for (let i = 0; i < reps; i += 1) desktop.push(await desktopRep(exe, tmpDir, i));
+  progress("desktop act-observe loop (bench WinForms fixture)");
+  for (let i = 0; i < reps; i += 1) dloops.push(await desktopLoopRep(exe, tmpDir, { maxRounds: loopRounds, budgetMs: loopBudgetMs }));
   add("desktop_list_windows", "ms", desktop.map((d) => d.listMs));
   add("visible windows", "windows", desktop.map((d) => d.windows), "reported window count");
   add("desktop_screenshot", "ms", desktop.map((d) => d.shotMs), "target " + (desktop[0]?.targetExe ?? "?"));
@@ -533,6 +644,9 @@ async function collect(exe, compareExe, reps, tmpDir, skipDesktop = false, loopR
   add("record achieved fps", "fps", desktop.map((d) => d.achievedFps), "capturedFrames / recorded second");
   add("record AVI fps", "fps", desktop.map((d) => d.aviFps), "frames / recorded second");
   add("record AVI size", "bytes", desktop.map((d) => d.recordBytes), "file on disk");
+  add("desktop loop wall", "ms", dloops.map((l) => l.loopMs), "observe->type->observe per round, budget " + loopBudgetMs + "ms; spawn excluded");
+  add("desktop loop frame bytes", "bytes", dloops.map((l) => l.loopBytes), "loop frames only (observe+act+verify); wire bytes, not tokens");
+  add("desktop loop rounds", "rounds", dloops.map((l) => l.rounds), "marker verified by UIA readback (value_len) each round");
   }
 
   progress("launcher + npx");
@@ -580,6 +694,7 @@ async function collect(exe, compareExe, reps, tmpDir, skipDesktop = false, loopR
     rows, sizes: sizeInfo, npx, comparison,
     browserSample: browser[0] ?? null, desktopSample: desktop[0] ?? null,
     loopSample: loops[0] ?? null, taskSample: tasks[0] ?? null,
+    baselineSample: baselines[0] ?? null, desktopLoopSample: dloops[0] ?? null,
   };
 }
 
