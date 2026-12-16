@@ -1,9 +1,9 @@
 {
   "args": [],
-  "capturedAtLocal": "Wed Dec 16 2026 20:12:37 GMT+0800 (Philippine Standard Time)",
-  "capturedAtUtc": "2026-12-16T12:12:37.691Z",
+  "capturedAtLocal": "Thu Dec 17 2026 00:30:48 GMT+0800 (Philippine Standard Time)",
+  "capturedAtUtc": "2026-12-16T16:30:48.907Z",
   "catalog": {
-    "canonicalHash": "sha256:9349fca4c5472f9467a3e605bf368551290ec5cebf1c86a8a60d3e21b6d57922",
+    "canonicalHash": "sha256:efc69d059f160232a6005f5b8b26c55a511f4f6616b64b3e736a91e9d45ca5e5",
     "duplicateNames": [],
     "legacyVsModernResultDiff": [
       "cacheScope",
@@ -13,15 +13,15 @@
     ],
     "schemaHashes": {
       "browser_act": {
-        "input": "sha256:3df9c0e982debc2641e2fb206fa825a2d63aea730de26d7308e4911dedb53732",
+        "input": "sha256:983a0c23410ce8caa2f250ac4d43942568e4994b4005836169a73f5238a61370",
         "output": null
       },
       "browser_observe": {
-        "input": "sha256:9fffd1e5b856265acb6b5adb4e660d169855757ca41e04610099225aa33d15bb",
+        "input": "sha256:3fb6a087f14f5ba9a595b32e3b70b83d81185e5cc1e3aa252b895ff014e238e2",
         "output": null
       },
       "browser_session": {
-        "input": "sha256:3746cd99ad1de76196afd95e1a43e44dcb6bbfc73a012b01b0508b80e27370f5",
+        "input": "sha256:ed2c0a5506105c9c8547e2ca196a521f8be0637ee6ee1312c07a8ed4581c91f6",
         "output": null
       },
       "browser_shot": {
@@ -33,11 +33,11 @@
         "output": null
       },
       "desktop_act": {
-        "input": "sha256:a7eb5cefcaba71b994bf611b5c84563a71d65705ef1682573089515c2b293fb5",
+        "input": "sha256:dc9cb6c0d65ef6708c036a46f7bfb5f9ef0ba74f0bbb9597149d6b5a3e248a9b",
         "output": null
       },
       "desktop_observe": {
-        "input": "sha256:27fdf5b100de6929923adbdfe20289b292e3a786cf4fc07cc54e0884e222d61e",
+        "input": "sha256:dd8ac3f1f686b0a19f0106e44ec049a45c333b4dcde363c5b6a3724744af630c",
         "output": null
       },
       "desktop_session": {
@@ -73,47 +73,47 @@
     ]
   },
   "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
-  "cwd": "Q:\\PROJECTS\\PERSONAL\\public\\hand",
+  "cwd": "Q:/PROJECTS/PERSONAL/public/hand",
   "executable": {
-    "bytes": 14821376,
+    "bytes": 14971904,
     "path": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
-    "sha256": "sha256:0b30c33a856d261772cbb14ce5e9bcaeddfc808c725ec8260625e12c05fc60d2"
+    "sha256": "sha256:4e2334267c0dd7d3fc4dd31b8e99dfbc6be32513945d286c29f91f13a7c40edb"
   },
   "files": {
     "discover.json": {
-      "bytes": 11722,
-      "canonical": "sha256:a11c4bb21da1354d998dd493439fe5c522ac58b5f43b99a6aa350e7ae1bc9fd9",
-      "path": "baseline/catalog/hand-token-compact.discover.json",
-      "sha256": "sha256:66906431a343ec70cb2fe0426eed0a73dbecdc93bc8ccf1bbe1a51412210e2a2"
+      "bytes": 11737,
+      "canonical": "sha256:25970f77afb69151092ca6810fd9c2f62692bbcc129132d524bf11a3709844c5",
+      "path": "Q:/PROJECTS/PERSONAL/public/hand/baseline/catalog/hand-token-compact.discover.json",
+      "sha256": "sha256:2c7a848cd75f45373f74639b90b7baa92f64194b5dedc51cf8f049f4724fae9f"
     },
     "initialize.json": {
-      "bytes": 11587,
-      "canonical": "sha256:30834b248720d964e2bda4747dde9facd62b544b1df364d6e9e4c5117fb0fb0a",
-      "path": "baseline/catalog/hand-token-compact.initialize.json",
-      "sha256": "sha256:7e59e9b58e07f259621f194c4a53fc91f6803afde1d5b74b48d7b2ec88b51be2"
+      "bytes": 11602,
+      "canonical": "sha256:ebad207fcbcd57f92977befee7941ec2b39b59c98107641f70cdd803dfae0e6e",
+      "path": "Q:/PROJECTS/PERSONAL/public/hand/baseline/catalog/hand-token-compact.initialize.json",
+      "sha256": "sha256:a52ac2204ea13a5b7896a0c66bcf8fb5f35e76b31ec2aaa0c33c0322ab57ff99"
     },
     "ping.json": {
       "bytes": 31,
       "canonical": "sha256:e61536706e10e7169bac1661763b6838e428a2caf9871218300dc899a568d5e9",
-      "path": "baseline/catalog/hand-token-compact.ping.json",
+      "path": "Q:/PROJECTS/PERSONAL/public/hand/baseline/catalog/hand-token-compact.ping.json",
       "sha256": "sha256:8c45b39bb8ba2e6c62d03819cd9b2389f65bd5baddd5d11b4ca33a4ee7c63930"
     },
     "tools.json": {
-      "bytes": 69171,
-      "canonical": "sha256:9349fca4c5472f9467a3e605bf368551290ec5cebf1c86a8a60d3e21b6d57922",
-      "path": "baseline/catalog/hand-token-compact.tools.json",
-      "sha256": "sha256:9e82dee00ce23a182ca6f941dfa67897abb5202272f02f121a934ec65209bf70"
+      "bytes": 70177,
+      "canonical": "sha256:efc69d059f160232a6005f5b8b26c55a511f4f6616b64b3e736a91e9d45ca5e5",
+      "path": "Q:/PROJECTS/PERSONAL/public/hand/baseline/catalog/hand-token-compact.tools.json",
+      "sha256": "sha256:b7a2699714c0dd2168e9e794d0bff6673bba2173a1e134495704b7a282be076e"
     },
     "tools.modern.json": {
-      "bytes": 71282,
-      "canonical": "sha256:a36d56fd8b195ede4032cefcef72c9f9cf2d471819249f96b0d0ec8ef07fd194",
-      "path": "baseline/catalog/hand-token-compact.tools.modern.json",
-      "sha256": "sha256:30caf7629150933b42500c660c47466ff97da0832b88b4e4e17333755681faf9"
+      "bytes": 72288,
+      "canonical": "sha256:0aa7674b548e5148f41c21212db5ef72d8b871792912a9198dea294fe6d6799c",
+      "path": "Q:/PROJECTS/PERSONAL/public/hand/baseline/catalog/hand-token-compact.tools.modern.json",
+      "sha256": "sha256:e635fa9cfd4aff8c86558ff5eb90f7cf12b3f79fb550bd05ffc0b025c39265e9"
     },
     "transcript.jsonl": {
-      "bytes": 96808,
-      "path": "baseline/catalog/hand-token-compact.transcript.jsonl",
-      "sha256": "sha256:211fefdd0f88b957a212993fc7e9c0c9795145b44838d583c9a23a51f5679112"
+      "bytes": 98030,
+      "path": "Q:/PROJECTS/PERSONAL/public/hand/baseline/catalog/hand-token-compact.transcript.jsonl",
+      "sha256": "sha256:a6da85d9ed3617fb681385f56dfb935346147b7a2aeb234a8abbe57be3182467"
     }
   },
   "label": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
@@ -123,11 +123,11 @@
     "modernProtocol": "2026-07-28",
     "protocol": "2025-11-25",
     "timingsMs": {
-      "discoverMs": 9.315,
-      "initializeMs": 60.692,
-      "pingMs": 0.381,
-      "toolsListModernMs": 12.518,
-      "toolsListMs": 13.377
+      "discoverMs": 6.888,
+      "initializeMs": 21.623,
+      "pingMs": 0.151,
+      "toolsListModernMs": 6.462,
+      "toolsListMs": 5.247
     }
   },
   "server": {
@@ -172,7 +172,7 @@
               "cores": 16,
               "ramBytes": 34276126720
             },
-            "toolCount": 35,
+            "toolCount": 36,
             "version": "0.8.0"
           },
           "desktop": {
@@ -253,6 +253,6 @@
     "command": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe --version",
     "status": 0,
     "stderr": "",
-    "stdout": "hand 0.9.1 (143c09df2f6026f82764f9362e3ed751a3eb1667-dirty; release)"
+    "stdout": "hand 0.9.1 (10c13922cb04d78d36d9dca76a85ca23960a895c-dirty; release)"
   }
 }
