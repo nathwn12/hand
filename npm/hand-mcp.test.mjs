@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { acquireLock, bundledObscuraExe, cleanupProvision, provision, provisionLockPath, recoverStaleLock, releaseLock, tryAcquireLock, verifyCache } from './bin/hand-mcp.js';
+import { acquireLock, bundledObscuraExe, cleanupProvision, deriveLockTimeoutMs, provision, provisionLockPath, recoverStaleLock, releaseLock, tryAcquireLock, verifyCache } from './bin/hand-mcp.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TAR = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
@@ -267,6 +267,42 @@ test('acquireLock keeps live holders blocked and reclaims only via isAlive seam'
   assert.equal(got.token, 'me');
   assert.equal(releaseLock(lockPath, 'me'), true);
   assert.equal(existsSync(lockPath), false);
+});
+
+test('deriveLockTimeoutMs: env wins, size derives banded, legacy stands', (t) => {
+  const saved = process.env.HAND_PROVISION_LOCK_TIMEOUT_MS;
+  t.after(() => {
+    if (saved === undefined) delete process.env.HAND_PROVISION_LOCK_TIMEOUT_MS;
+    else process.env.HAND_PROVISION_LOCK_TIMEOUT_MS = saved;
+  });
+  delete process.env.HAND_PROVISION_LOCK_TIMEOUT_MS;
+  assert.equal(deriveLockTimeoutMs(undefined), 1800000, 'no signal keeps the legacy default');
+  assert.equal(deriveLockTimeoutMs(1024), 60000, 'tiny asset floors at 60s');
+  assert.equal(deriveLockTimeoutMs(100 * 1024 * 600), 600000, '600KiB at 100KiB/s floor = 600s');
+  assert.equal(deriveLockTimeoutMs(1024 * 1024 * 1024 * 100), 3600000, 'huge asset caps at 3600s');
+  process.env.HAND_PROVISION_LOCK_TIMEOUT_MS = '45000';
+  assert.equal(deriveLockTimeoutMs(1024 * 1024 * 1024), 45000, 'env beats size derivation');
+  process.env.HAND_PROVISION_LOCK_TIMEOUT_MS = 'not-a-number';
+  assert.throws(() => deriveLockTimeoutMs(1024), /HAND_PROVISION_LOCK_TIMEOUT_MS must be a positive number/);
+  process.env.HAND_PROVISION_LOCK_TIMEOUT_MS = '0';
+  assert.throws(() => deriveLockTimeoutMs(1024), /HAND_PROVISION_LOCK_TIMEOUT_MS must be a positive number/);
+});
+
+test('acquireLock without explicit timeout names the env-derived budget', async (t) => {
+  const saved = process.env.HAND_PROVISION_LOCK_TIMEOUT_MS;
+  t.after(() => {
+    if (saved === undefined) delete process.env.HAND_PROVISION_LOCK_TIMEOUT_MS;
+    else process.env.HAND_PROVISION_LOCK_TIMEOUT_MS = saved;
+  });
+  const base = mkdtempSync(join(HERE, '.tmp-hand-mcp-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const lockPath = join(base, 'env.lock');
+  writeFileSync(lockPath, `foreign-token\n${process.pid}\n`);
+  process.env.HAND_PROVISION_LOCK_TIMEOUT_MS = '120';
+  await assert.rejects(
+    acquireLock(lockPath, { token: 'me', pollMs: 10, isAlive: () => true }),
+    /timed out after 120ms waiting for provisioning lock/,
+  );
 });
 
 test('releaseLock refuses forged token and pid lines', (t) => {

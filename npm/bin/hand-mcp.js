@@ -318,10 +318,27 @@ export function releaseLock(lockPath, token, options = {}) {
   }
 }
 
+// C127/K36: provision-lock timeout derivation. Precedence: explicit
+// caller timeout (acquireLock options) > HAND_PROVISION_LOCK_TIMEOUT_MS
+// env > asset-size derivation at a 100 KiB/s floor throughput, banded
+// 60s..3600s. No size signal keeps the legacy 1800000ms.
+export function deriveLockTimeoutMs(expectedBytes) {
+  const envRaw = process.env.HAND_PROVISION_LOCK_TIMEOUT_MS;
+  if (envRaw !== undefined) {
+    const env = Number(envRaw);
+    if (!Number.isFinite(env) || env <= 0) {
+      throw new Error(`HAND_PROVISION_LOCK_TIMEOUT_MS must be a positive number, got ${JSON.stringify(envRaw)}`);
+    }
+    return Math.floor(env);
+  }
+  if (!Number.isFinite(expectedBytes) || expectedBytes <= 0) return 1800000;
+  return Math.min(3600000, Math.max(60000, Math.floor((expectedBytes / (100 * 1024)) * 1000)));
+}
+
 export async function acquireLock(lockPath, options = {}) {
   const token = options.token || randomUUID();
   const pollMs = options.pollMs ?? 250;
-  const timeoutMs = options.timeoutMs ?? 1800000;
+  const timeoutMs = options.timeoutMs ?? deriveLockTimeoutMs(options.expectedBytes);
   const deadline = Date.now() + timeoutMs;
   const isAlive = options.isAlive || isPidAlive;
   for (;;) {
@@ -337,7 +354,10 @@ export async function acquireLock(lockPath, options = {}) {
     if (remaining <= 0) {
       throw new Error(`timed out after ${timeoutMs}ms waiting for provisioning lock ${lockPath} held by another process; refusing to touch its staging, zip, lock, or cache`);
     }
-    await sleep(Math.min(pollMs, remaining));
+    // C127: poll from remaining — sparse while the budget is large,
+    // tightening to the caller's pollMs floor near the deadline.
+    const derivedPollMs = Math.min(5000, Math.max(pollMs, Math.floor(remaining / 100)));
+    await sleep(Math.min(derivedPollMs, remaining));
   }
 }
 
@@ -483,6 +503,7 @@ export async function provision(options = {}) {
       token: options.lockToken,
       pollMs: options.lockPollMs,
       timeoutMs: options.lockTimeoutMs,
+      expectedBytes: expectedSize,
       isAlive: options.lockIsAlive,
       onPoll: async () => {
         if (!existsSync(versioned)) return undefined;
