@@ -11,8 +11,8 @@
   "live": {
     "capture": {
       "executable": "Q:\\PROJECTS\\PERSONAL\\public\\hand\\target\\release\\hand.exe",
-      "executableSha256": "sha256:4e2334267c0dd7d3fc4dd31b8e99dfbc6be32513945d286c29f91f13a7c40edb",
-      "reportedVersion": "hand 0.9.1 (10c13922cb04d78d36d9dca76a85ca23960a895c-dirty; release)"
+      "executableSha256": "sha256:59ab502d2cc980a706aa30c411c9c0ecba08541fe8b7437db2108f42cbbde0f0",
+      "reportedVersion": "hand 0.10.0 (4d60272783e54e4b7da1463f1ca54a3fe3b665a3; release)"
     },
     "extra": [],
     "names": [

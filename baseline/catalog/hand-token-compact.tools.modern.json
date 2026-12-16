@@ -1,4 +1,10 @@
 {
+  "_meta": {
+    "io.modelcontextprotocol/serverInfo": {
+      "name": "hand",
+      "version": "0.10.0"
+    }
+  },
   "cacheScope": "private",
   "resultType": "complete",
   "tools": [
