@@ -8,15 +8,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-17
+
+### Added
+
+- Frame-relative point interaction in the browser engine: frame point
+  click and hover with in-frame bounds check, `elementFromPoint` hit
+  probe as `browser_observe` mode=hit, and wheel settle that no longer
+  breaks before the first scroll frame.
+- Computer-use Phase #1: coordinate point click with typed refusals,
+  pixel verify on coordinate/posted/cursor clicks, `content_trust`
+  provenance on snapshot/elements/OCR replies, and an OCR centre-click
+  path for desktop canvas windows.
+- Benchmark scenarios: visual-baseline save/compare (an identical
+  fixture must diff 0px) and a desktop-loop scenario driving a
+  bench-owned WinForms fixture (observe, type, UIA readback verify).
+
 ### Changed
 
-- Pending, not yet released or pushed: the owned Obscura engine now
-  allows private-network (loopback and private-IP) navigation and file
-  access by default, behind the loopback bind; re-lock either per launch
-  or with `HAND_OBSCURA_ALLOW_PRIVATE_NETWORK` or
+- The owned Obscura engine now allows private-network (loopback and
+  private-IP) navigation and file access by default, behind the
+  loopback bind; re-lock either per launch or with
+  `HAND_OBSCURA_ALLOW_PRIVATE_NETWORK` or
   `HAND_OBSCURA_ALLOW_FILE_ACCESS` set to `0` or `false`.
-- Pending, not yet released or pushed: `docs/KNOB-AUDIT.md` register
-  items U1, U2, U4, U7, and U8 are closed with live evidence.
+- Browser and desktop knob surfaces derived from measured signals
+  (Batch-2/Batch-3, U9): payload, element and diff-region caps,
+  deadlines and wait budgets from RTT EMAs, pixel-noise EMA feeding
+  pixel verify (which now polls for settle before the after-capture;
+  verified residual: settle can miss paint delayed beyond one poll
+  interval), layout tolerance, and clipboard/upload/download caps.
+  Per-op RTT EMAs in `deadline::bound` so cheap UIA ops cannot starve
+  walks at the 500ms floor.
+- npm provision lock timeout derived from asset size (explicit arg
+  over `HAND_PROVISION_LOCK_TIMEOUT_MS` over the asset-size band
+  60s..3600s; the poll derives from the remaining budget).
+- `docs/KNOB-AUDIT.md` register items U1, U2, U4, U7, and U8 are
+  closed with live evidence; the U9 remainder rows are closed with
+  code/probe/precedent evidence in-row. Parity register: 8
+  engine-limit reductions accepted, fail closed.
+- Version bump to 0.10.0 (version lines only in `Cargo.toml`,
+  `Cargo.lock`, and `npm/package.json`): frame-point interaction, hit
+  probe, derived caps/deadlines across browser and desktop engines.
+
+### Fixed
+
+- Server protocol errors: an unknown tool is a `-32602` protocol
+  error in both MCP generations with the typed reason in
+  `error.data`; modern results carry `_meta` serverInfo; modern
+  `ping` is Method not found (removed in 2026-07-28) while legacy
+  `ping` answers the empty 2025 result.
+- Desktop: corrected stale burst-budget and depth mirrors
+  (knob-audit U5/U11).
 
 ## [0.9.1] - 2026-12-15
 
