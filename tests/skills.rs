@@ -276,8 +276,8 @@ fn negotiated_modern_revision_marks_every_result() {
     let mut s = Session::spawn();
     assert_eq!(
         s.request("ping", json!({}))["result"],
-        json!({"resultType": "complete"}),
-        "ping carries the completeness marker for every peer"
+        json!({}),
+        "legacy ping answers the empty 2025 PingResult"
     );
     assert!(
         s.request("tools/list", json!({}))["result"]
@@ -294,8 +294,13 @@ fn negotiated_modern_revision_marks_every_result() {
     assert_eq!(init["result"]["protocolVersion"], "2026-07-28");
     assert_eq!(init["result"]["resultType"], "complete");
 
+    let ping = s.request("ping", json!({}));
+    assert_eq!(
+        ping["error"]["code"],
+        json!(-32601),
+        "2026-07-28 removed ping; a modern peer gets Method not found: {ping}"
+    );
     for method in [
-        "ping",
         "tools/list",
         "server/discover",
         "skills/list",

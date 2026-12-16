@@ -249,7 +249,7 @@ fn server_info() -> Value {
 
 fn instructions() -> String {
     let mut text = String::from(
-        "hand is a standalone MCP server. Browser: start with browser_observe for eN pseudo-eye refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Unknown tools return tool-level isError results by design. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: any positive integer ms, no ceiling (agent-set); default derived from measured call latency unless HAND_TOOL_BUDGET_MS (or GLADIUS_TOOL_BUDGET_MS) override set; desktop n/a.\nParameters (required | [optional]):\n",
+        "hand is a standalone MCP server. Browser: start with browser_observe for eN pseudo-eye refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Unknown tools return a -32602 protocol error whose data carries the typed reason. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: any positive integer ms, no ceiling (agent-set); default derived from measured call latency unless HAND_TOOL_BUDGET_MS (or GLADIUS_TOOL_BUDGET_MS) override set; desktop n/a.\nParameters (required | [optional]):\n",
     );
     let catalog = catalog::combined_list();
     let Some(tools) = catalog["tools"].as_array() else {
@@ -353,11 +353,24 @@ fn error_frame_data(id: &Value, code: i64, message: &str, data: Value) -> Value 
         "error": {"code": code, "message": message, "data": data}})
 }
 
+/// 2026-07-28: servers SHOULD identify themselves in each result's
+/// `_meta` (`io.modelcontextprotocol/serverInfo`).
+fn add_server_meta(result: &mut Value) {
+    if let Some(obj) = result.as_object_mut() {
+        let meta = obj.entry("_meta".to_string()).or_insert_with(|| json!({}));
+        if let Some(m) = meta.as_object_mut() {
+            m.entry("io.modelcontextprotocol/serverInfo".to_string())
+                .or_insert_with(|| json!({"name": "hand", "version": env!("CARGO_PKG_VERSION")}));
+        }
+    }
+}
+
 fn tool_result_frame(id: &Value, mut body: Value, modern: bool) -> Value {
     if modern {
         if let Some(obj) = body.as_object_mut() {
             obj.insert("resultType".to_string(), json!("complete"));
         }
+        add_server_meta(&mut body);
     }
     result_frame(id, body)
 }
@@ -460,16 +473,6 @@ fn desktop_no_response_envelope(tool: &str) -> Value {
         json!({"code": "error", "reason": "no_response", "tool": tool,
                "outcome": "unknown", "retry": "unsafe",
                "sideEffects": "may_have_landed"}),
-    )
-}
-
-fn unknown_tool_envelope(name: &str) -> Value {
-    browser_engine::typed_error(
-        &format!(
-            "hand: unknown tool '{name}'; tools are namespaced browser_<name> or \
-             desktop_<name>"
-        ),
-        json!({"code": "invalid_args", "reason": "unknown_tool", "name": name}),
     )
 }
 
@@ -1248,12 +1251,18 @@ async fn handle_frame(value: Value, state: &Arc<State>, tx: &mpsc::UnboundedSend
             let _ = tx.send(result_frame(&id, discover_result(modern)));
         }
         "ping" => {
-            let _ = tx.send(result_frame(&id, add_result_type(json!({}), true)));
+            if modern {
+                // 2026-07-28 removed ping from the protocol.
+                let _ = tx.send(error_frame(&id, -32601, "Method not found"));
+            } else {
+                let _ = tx.send(result_frame(&id, json!({})));
+            }
         }
         "tools/list" => {
             let mut result = catalog::combined_list_for(modern);
             if modern {
                 add_cache_hints(&mut result, 3600000);
+                add_server_meta(&mut result);
             }
             let _ = tx.send(result_frame(&id, add_result_type(result, modern)));
         }
@@ -1474,7 +1483,14 @@ async fn dispatch_call(
         return;
     }
     if !surface::is_known(&name) {
-        let _ = tx.send(tool_result_frame(&id, unknown_tool_envelope(&name), modern));
+        // MCP 2025-11-25/2026-07-28 classify unknown tool as a protocol
+        // error; the typed reason rides in error.data for self-correction.
+        let _ = tx.send(error_frame_data(
+            &id,
+            -32602,
+            &format!("Unknown tool: {name}; tools are namespaced browser_<name> or desktop_<name>"),
+            json!({"code": "invalid_args", "reason": "unknown_tool", "name": name}),
+        ));
         return;
     }
     let routed = match surface::resolve(&name, args) {

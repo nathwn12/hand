@@ -56,7 +56,7 @@ fn browser_cancel_answers_typed_then_discards_the_late_result() {
     );
 
     let pong = s.request("ping", json!({}));
-    assert_eq!(pong["result"], json!({"resultType": "complete"}));
+    assert_eq!(pong["result"], json!({}));
     let after = s.call("browser_evaluate", json!({"expression": "2 + 3"}));
     assert_eq!(structured(&after)["value"], json!(5));
 }

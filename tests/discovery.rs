@@ -12,7 +12,7 @@ mod common;
 
 use std::collections::HashMap;
 
-use common::{text_of, tool, Session};
+use common::{tool, Session};
 use serde_json::{json, Value};
 
 const NEW_TOOLS: [&str; 11] = [
@@ -54,8 +54,8 @@ fn initialize_identifies_version_platform_and_both_engines() {
     assert_eq!(browser["version"].as_str(), Some("0.8.0"));
     assert_eq!(
         browser["toolCount"].as_u64(),
-        Some(35),
-        "the browser engine counts its own legacy list, below the published v2 bodies"
+        Some(36),
+        "the browser engine counts its own legacy list (incl. hit), below the published v2 bodies"
     );
     assert!(
         browser["backend"].is_string(),
@@ -76,7 +76,7 @@ fn initialize_identifies_version_platform_and_both_engines() {
         "never the foreground window",
         "outcome:unknown, retry:unsafe",
         "typed tool results",
-        "Unknown tools return tool-level isError",
+        "Unknown tools return a -32602 protocol error",
         "_budgetMs",
         "any positive integer ms",
         "default derived from measured call latency",
@@ -352,9 +352,9 @@ fn cache_hints_and_result_type_by_family() {
     check(&s.request("skills/list", json!({})), 0, "skills/list");
     let ping = s.request("ping", json!({}));
     assert_eq!(
-        ping["result"]["resultType"],
-        json!("complete"),
-        "legacy ping resultType: {ping}"
+        ping["result"],
+        json!({}),
+        "legacy ping is the empty 2025 result: {ping}"
     );
 
     let mut m = Session::spawn_modern();
@@ -465,8 +465,8 @@ fn ping_is_an_empty_result_and_unknown_methods_are_protocol_errors() {
     let pong = s.request("ping", json!({}));
     assert_eq!(
         pong["result"],
-        json!({"resultType": "complete"}),
-        "ping result carries only the completeness marker"
+        json!({}),
+        "ping result is empty for a legacy peer (2025 PingResult)"
     );
 
     let missing = s.request("no/such/method", json!({}));
@@ -475,33 +475,36 @@ fn ping_is_an_empty_result_and_unknown_methods_are_protocol_errors() {
 }
 
 #[test]
-fn unknown_tool_is_a_typed_tool_error_and_the_session_survives() {
+fn unknown_tool_is_a_typed_protocol_error_and_the_session_survives() {
     let mut s = Session::spawn();
     let resp = s.request(
         "tools/call",
         json!({"name": "navigate", "arguments": {"url": "about:blank"}}),
     );
-    assert!(
-        resp.get("result").is_some(),
-        "an unnamespaced tool must be a tool result, never a dropped request: {resp}"
-    );
-    assert_eq!(resp["result"]["isError"], json!(true));
+    // MCP 2025-11-25/2026-07-28: unknown tool is a protocol error; the
+    // typed reason rides in error.data for self-correction.
     assert_eq!(
-        resp["result"]["structuredContent"]["code"].as_str(),
-        Some("invalid_args")
+        resp["error"]["code"],
+        json!(-32602),
+        "unknown tool must be a -32602 protocol error: {resp}"
     );
+    assert_eq!(resp["error"]["data"]["code"].as_str(), Some("invalid_args"));
     assert_eq!(
-        resp["result"]["structuredContent"]["reason"].as_str(),
+        resp["error"]["data"]["reason"].as_str(),
         Some("unknown_tool")
     );
-    let text = text_of(&resp);
+    let msg = resp["error"]["message"].as_str().unwrap_or("");
     assert!(
-        text.contains("browser_") && text.contains("desktop_"),
-        "{text}"
+        msg.contains("browser_") && msg.contains("desktop_"),
+        "{msg}"
     );
 
     let pong = s.request("ping", json!({}));
-    assert_eq!(pong["result"]["resultType"], json!("complete"));
+    assert_eq!(
+        pong["result"],
+        json!({}),
+        "legacy ping answers the empty 2025 PingResult: {pong}"
+    );
 }
 
 #[test]
