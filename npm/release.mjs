@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, '..');
 const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'));
-const WORKFLOW = 'npm-release.yml';
+const WORKFLOW = 'release.yml';
 // Today's value is the fallback; a copied lane reads owner/repo from its own
 // package.json.repository, so porting this script needs no edit here.
 const GITHUB_REPO = (() => {
@@ -953,7 +953,7 @@ async function trustMode() {
   console.log(`trust: ${GITHUB_REPO} ${WORKFLOW} may publish ${pkg.name}`);
 }
 
-// Local mirror of the workflow gate: npm-release.yml refuses to publish a
+// Local mirror of the workflow gate: release.yml refuses to publish a
 // commit without successful static and test check-runs. Tagging locally
 // checks the same fact first, so a red main never reaches the tag push.
 function ciGateForSha(sha) {
@@ -1008,7 +1008,7 @@ async function releaseMode() {
     if (trust.status !== 'bound') console.log(`  2. npm trust github ${pkg.name} --file ${WORKFLOW} --repository ${GITHUB_REPO} --allow-publish --auth-type=web (browser passkey, once)`);
     if (tag.status !== 'present') console.log(`  3. git tag ${tagName} ${short(head)} && git push origin ${tagName} (requires CI gate: ${gate.ok ? 'green' : gate.reason})`);
     else console.log(`  3. tag ${tagName} already pushed; push nothing`);
-    console.log(`  4. watch the npm-release CI run for ${short(head)} to completion`);
+    console.log(`  4. watch the ${WORKFLOW} CI run for ${short(head)} to completion`);
     console.log(`  5. verify ${pkg.name}@${version} on the registry with gitHead ${short(head)}`);
     console.log('release --dry-run: nothing was changed');
     return;
@@ -1033,7 +1033,7 @@ async function releaseMode() {
     console.log(`release: tagged and pushed ${tagName} at ${short(head)} (pre-push hook skipped: CI gate already proved this commit)`);
   }
   const runId = await findReleaseRun(head);
-  if (!runId) fail('release', `tag ${tagName} is pushed but no npm-release run for ${short(head)} appeared`);
+  if (!runId) fail('release', `tag ${tagName} is pushed but no ${WORKFLOW} run for ${short(head)} appeared`);
   console.log(`release: watching CI run ${runId}`);
   step('release', () => execFileSync('gh', ['run', 'watch', String(runId), '--repo', GITHUB_REPO, '--exit-status'], { cwd: repo, stdio: 'inherit' }));
   const verdict = await waitForPublishedVersion({
