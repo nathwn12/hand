@@ -1036,6 +1036,7 @@ fn route_desktop_session(obj: &mut Map<String, Value>) -> Result<Routed, String>
             ))
         }
         "launch" => {
+            obj.insert("spawn_missing".to_string(), Value::Bool(true));
             if !obj.contains_key("actions") {
                 obj.insert("actions".to_string(), json!([{"type": "wait", "ms": 1}]));
             }

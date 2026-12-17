@@ -592,6 +592,15 @@ fn owner(
             }
         };
         let mut cmd = build_command_line(&program, &args);
+        // Explicit temp CWD (see burst spawn_owner_desktop): inheriting
+        // the server CWD lets spawned apps litter the host repo with
+        // CWD-relative artifacts ("%SystemDrive%\ProgramData\..." tree
+        // observed live at the hand repo root).
+        let mut cwd_wide: Vec<u16> = std::env::temp_dir()
+            .to_string_lossy()
+            .encode_utf16()
+            .collect();
+        cwd_wide.push(0);
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
         let created = CreateProcessW(
             std::ptr::null(),
@@ -601,7 +610,7 @@ fn owner(
             0,
             EXTENDED_STARTUPINFO_PRESENT,
             std::ptr::null(),
-            std::ptr::null(),
+            cwd_wide.as_ptr(),
             start.startup(),
             &mut pi,
         ) != 0;
@@ -625,7 +634,7 @@ fn owner(
                 0,
                 0,
                 std::ptr::null(),
-                std::ptr::null(),
+                cwd_wide.as_ptr(),
                 &si,
                 &mut pi,
             ) != 0;

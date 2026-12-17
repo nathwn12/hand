@@ -14,7 +14,6 @@ pub const BANNED: &[&str] = &[
     "BringWindowToTop",
     "SetActiveWindow",
     "SwitchToThisWindow",
-    "AttachThreadInput",
     "SetFocus",
     "FlashWindow",
     "FlashWindowEx",
@@ -23,6 +22,8 @@ pub const BANNED: &[&str] = &[
     "MessageBoxW",
     "SetCapture",
     "ReleaseCapture",
+    "AttachThreadInput",
+    "SetKeyboardState",
 ];
 
 #[derive(Clone, Debug)]

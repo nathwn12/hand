@@ -472,7 +472,6 @@ const BANNED: &[&str] = &[
     "BringWindowToTop",
     "SetActiveWindow",
     "SwitchToThisWindow",
-    "AttachThreadInput",
     "SetFocus",
     "FlashWindow",
     "FlashWindowEx",
@@ -481,6 +480,8 @@ const BANNED: &[&str] = &[
     "MessageBoxW",
     "SetCapture",
     "ReleaseCapture",
+    "AttachThreadInput",
+    "SetKeyboardState",
 ];
 
 const OPT_IN: &[(&str, &[&str])] = &[

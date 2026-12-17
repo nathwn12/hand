@@ -12,7 +12,7 @@ use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HWND, LPARAM, POI
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
@@ -435,6 +435,12 @@ fn utf16_units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
+fn posted_text_units(s: &str) -> Vec<u16> {
+    // Byte-exact contract: one posted unit per UTF-16 unit of the
+    // input, line breaks included (desktop_matrix type_is_exact).
+    utf16_units(s)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyCode {
     Vk(u16, bool),
@@ -620,6 +626,28 @@ fn apply_pixel_verify(m: &mut Map<String, Value>, target: i64, before: &crate::c
             m.insert("effect".to_string(), Value::from("unverified"));
             m.insert("error".to_string(), Value::from(e));
         }
+    }
+}
+
+fn mark_unchanged_failed(m: &mut Map<String, Value>, verb: &str) {
+    // A verified key/hotkey whose settled pixels did not change was
+    // almost certainly not accepted (posted to a non-accepting window).
+    // Reporting ok:true beside effect:unchanged claimed success the
+    // tool's own measurement disproved; fail honestly instead.
+    let unchanged = m
+        .get("effect")
+        .and_then(|v| v.as_str())
+        .map(|s| s == "unchanged")
+        .unwrap_or(false);
+    if unchanged {
+        m.insert("ok".to_string(), Value::from(false));
+        m.insert("code".to_string(), Value::from("effect_unchanged"));
+        m.insert(
+            "error".to_string(),
+            Value::from(format!(
+                "effect_unchanged: the {verb} was posted but the target window shows no pixel change after settle; it likely did not reach an accepting control. Pass verify:false only if a no-visible-effect key is intended."
+            )),
+        );
     }
 }
 
@@ -957,6 +985,11 @@ enum ClipboardPrevious {
     Text(String),
     Image(Vec<u8>),
     TextImage(String, Vec<u8>),
+    Full {
+        text: Option<String>,
+        dib: Option<Vec<u8>>,
+        extra: Vec<(u32, Vec<u8>)>,
+    },
     NonText,
     Incomplete(String),
 }
@@ -968,6 +1001,7 @@ impl ClipboardPrevious {
             ClipboardPrevious::Text(_) => "text",
             ClipboardPrevious::Image(_) => "image",
             ClipboardPrevious::TextImage(_, _) => "text+image",
+            ClipboardPrevious::Full { .. } => "full",
             ClipboardPrevious::NonText => "non_text",
             ClipboardPrevious::Incomplete(_) => "incomplete",
         }
@@ -1022,6 +1056,17 @@ unsafe fn clipboard_snapshot_open(attempts: u32) -> Result<ClipboardPrevious, Cl
             image = Some(dib);
         }
     }
+    // Direct generic capture: every remaining HGLOBAL-backed format
+    // (PNG, HTML Format, RTF, registered private formats) is copied
+    // byte-exact by id, so a screenshot clipboard (image plus its PNG
+    // twin and friends) snapshots completely instead of declaring
+    // Incomplete and refusing every restore-mode write. Only formats
+    // that cannot be restored byte-exact stay Incomplete: delayed
+    // renders (NULL data), GDI-object formats without a CF_DIB twin,
+    // and anything over the snapshot caps. Restore mode refuses on
+    // Incomplete rather than destroying what it cannot put back.
+    const MAX_EXTRA_BYTES: usize = 64 * 1024 * 1024;
+    let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     for present in &formats {
         match *present {
@@ -1035,7 +1080,33 @@ unsafe fn clipboard_snapshot_open(attempts: u32) -> Result<ClipboardPrevious, Cl
             CF_DIB => missing.push(format!(
                 "CF_DIB (not fully snapshotable: outside the 40..{MAX_CLIP_IMAGE_BYTES}-byte snapshot bounds)"
             )),
-            other => missing.push(format!("clipboard format {other}")),
+            CF_BITMAP => missing.push(
+                "CF_BITMAP (GDI object with no CF_DIB twin to restore from)".to_string(),
+            ),
+            other => {
+                let h = GetClipboardData(other);
+                if h.is_null() {
+                    missing.push(format!(
+                        "clipboard format {other} (delayed render or unreadable; not snapshotable byte-exact)"
+                    ));
+                    continue;
+                }
+                let bytes = GlobalSize(h) as usize;
+                if bytes > MAX_EXTRA_BYTES {
+                    missing.push(format!(
+                        "clipboard format {other} (over the {MAX_EXTRA_BYTES}-byte snapshot cap)"
+                    ));
+                    continue;
+                }
+                let p = GlobalLock(h);
+                if p.is_null() {
+                    missing.push(format!("clipboard format {other} (GlobalLock failed)"));
+                    continue;
+                }
+                let data = std::slice::from_raw_parts(p as *const u8, bytes).to_vec();
+                GlobalUnlock(h);
+                extra.push((other, data));
+            }
         }
     }
     if !missing.is_empty() {
@@ -1043,6 +1114,13 @@ unsafe fn clipboard_snapshot_open(attempts: u32) -> Result<ClipboardPrevious, Cl
             "present clipboard formats not captured: {}",
             missing.join(", ")
         )));
+    }
+    if !extra.is_empty() {
+        return Ok(ClipboardPrevious::Full {
+            text,
+            dib: image,
+            extra,
+        });
     }
     match (text, image) {
         (Some(t), Some(d)) => Ok(ClipboardPrevious::TextImage(t, d)),
@@ -1530,6 +1608,30 @@ fn clipboard_restore_previous(previous: &ClipboardPrevious) -> Result<(), Clipbo
             }
             clipboard_set_formats(&[(CF_UNICODETEXT, text_bytes), (CF_DIB, d.clone())]).map(|_| ())
         }
+        ClipboardPrevious::Full { text, dib, extra } => {
+            let mut fmts: Vec<(u32, Vec<u8>)> = Vec::new();
+            if let Some(s) = text {
+                check_clip_len(s.chars().count())
+                    .map_err(|_| ClipboardError::new("clip_len", 0, 0))?;
+                let units: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+                let mut text_bytes = Vec::with_capacity(units.len() * 2);
+                for u in &units {
+                    text_bytes.extend_from_slice(&u.to_le_bytes());
+                }
+                fmts.push((CF_UNICODETEXT, text_bytes));
+            }
+            if let Some(d) = dib {
+                check_clip_image_len(d.len())
+                    .map_err(|_| ClipboardError::new("clip_dib_len", 0, 0))?;
+                fmts.push((CF_DIB, d.clone()));
+            }
+            fmts.extend(extra.iter().cloned());
+            if fmts.is_empty() {
+                clipboard_clear().map(|_| ())
+            } else {
+                clipboard_set_formats(&fmts).map(|_| ())
+            }
+        }
         ClipboardPrevious::Empty | ClipboardPrevious::NonText => clipboard_clear().map(|_| ()),
         ClipboardPrevious::Incomplete(_) => Ok(()),
     }
@@ -1630,6 +1732,9 @@ struct ClipboardLedger {
     restores: i64,
     bytes: i64,
     error: Option<ClipboardError>,
+    seq_after_write: u32,
+    seq_snapshot: u32,
+    foreign_write: bool,
 }
 
 impl ClipboardLedger {
@@ -1641,13 +1746,57 @@ impl ClipboardLedger {
             restores: 0,
             bytes: 0,
             error: None,
+            seq_after_write: 0,
+            seq_snapshot: 0,
+            foreign_write: false,
         }
     }
 
     fn before_write(&mut self) -> Result<(), ClipboardWriteError> {
         if self.previous.is_none() {
-            let snap = clipboard_snapshot().map_err(ClipboardWriteError::Unavailable)?;
-            self.previous = Some(snap);
+            // Capture must bracket the sequence read: a foreign copy
+            // landing mid-capture would otherwise become the baseline
+            // (content captured, seq read after) and later be
+            // overwritten and restored over. Read seq, capture, re-read;
+            // retry while unstable, fail closed if it never settles.
+            let mut captured = None;
+            for _ in 0..3 {
+                let seq_before = unsafe { GetClipboardSequenceNumber() };
+                let snap = clipboard_snapshot().map_err(ClipboardWriteError::Unavailable)?;
+                let seq_after = unsafe { GetClipboardSequenceNumber() };
+                if seq_before == seq_after {
+                    self.seq_snapshot = seq_before;
+                    captured = Some(snap);
+                    break;
+                }
+            }
+            match captured {
+                Some(s) => self.previous = Some(s),
+                None => {
+                    self.foreign_write = true;
+                    let reason = "foreign clipboard write landed during snapshot capture (clipboard sequence kept advancing); refusing to write over the owner's clipboard".to_string();
+                    self.previous = Some(ClipboardPrevious::Incomplete(reason.clone()));
+                    return Err(ClipboardWriteError::RestoreUnsafe(reason));
+                }
+            }
+        } else {
+            // Re-check before every later write: if the owner copied
+            // something new since our snapshot (or our last write),
+            // overwriting would destroy their newer clipboard. The
+            // remaining race is snapshot-close to first-write inside
+            // this burst's first write (separate OpenClipboard
+            // sessions); noted in the run ledger.
+            let expected = if self.writes > 0 {
+                self.seq_after_write
+            } else {
+                self.seq_snapshot
+            };
+            if expected != 0 && unsafe { GetClipboardSequenceNumber() } != expected {
+                self.foreign_write = true;
+                return Err(ClipboardWriteError::RestoreUnsafe(
+                    "foreign clipboard write detected before this write (clipboard sequence advanced by someone else); refusing to overwrite the owner's newer clipboard".to_string(),
+                ));
+            }
         }
         if self.restore {
             if let Some(ClipboardPrevious::Incomplete(reason)) = &self.previous {
@@ -1660,6 +1809,7 @@ impl ClipboardLedger {
     fn wrote(&mut self, bytes: usize) {
         self.writes += 1;
         self.bytes += bytes as i64;
+        self.seq_after_write = unsafe { GetClipboardSequenceNumber() };
     }
 
     fn finish(&mut self) {
@@ -1669,6 +1819,16 @@ impl ClipboardLedger {
         let Some(previous) = self.previous.clone() else {
             return;
         };
+        // Zero-steal guard: if the clipboard sequence moved past our
+        // own last write, the owner copied something new mid-burst.
+        // Restoring would destroy their newer copy; keep theirs and
+        // report the foreign write instead.
+        if self.seq_after_write != 0
+            && unsafe { GetClipboardSequenceNumber() } != self.seq_after_write
+        {
+            self.foreign_write = true;
+            return;
+        }
         let r = clipboard_restore_previous(&previous);
         match r {
             Ok(()) => self.restores += 1,
@@ -1685,6 +1845,39 @@ impl ClipboardLedger {
             Value::from(self.previous.as_ref().map(|p| p.label()).unwrap_or("none")),
         );
         m.insert("bytes".to_string(), Value::from(self.bytes));
+        if self.seq_snapshot != 0 {
+            m.insert("seq_before".to_string(), Value::from(self.seq_snapshot));
+        }
+        if self.seq_after_write != 0 {
+            m.insert(
+                "seq_after_write".to_string(),
+                Value::from(self.seq_after_write),
+            );
+        }
+        let outcome = if self.foreign_write {
+            "refused_foreign"
+        } else if self.restores > 0 {
+            "restored"
+        } else if self.writes > 0 && self.restore {
+            "failed"
+        } else if self.restore && self.previous.is_some() {
+            // Restore was requested and a snapshot exists, but no
+            // write landed (or the write failed before wrote()): the
+            // owner's clipboard was never overwritten, so this is
+            // "not_needed" on a clean path and "failed" only when an
+            // error was recorded — never "not_requested".
+            if self.error.is_some() {
+                "failed"
+            } else {
+                "not_needed"
+            }
+        } else {
+            "not_requested"
+        };
+        m.insert("restore_outcome".to_string(), Value::from(outcome));
+        if self.foreign_write {
+            m.insert("foreign_write".to_string(), Value::from(true));
+        }
         if let Some(e) = &self.error {
             m.insert("error".to_string(), Value::from(e.text()));
         }
@@ -1941,6 +2134,124 @@ fn bg_text_target(hwnd: i64) -> i64 {
     }
 }
 
+fn sm_get_text_timeout(hwnd: HWND, cap_chars: usize) -> Option<String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_GETTEXT,
+    };
+    let mut buf = vec![0u16; cap_chars + 1];
+    let mut res: usize = 0;
+    let ok = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            WM_GETTEXT,
+            buf.len(),
+            buf.as_mut_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            500,
+            &mut res,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let n = res.min(cap_chars);
+    Some(String::from_utf16_lossy(&buf[..n]))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EmPaste {
+    /// Inserted and read-back verified.
+    Landed,
+    /// Refused BEFORE sending (pre-send read failed or empty text):
+    /// the clipboard fallback path is safe to try.
+    Declined,
+    /// The send happened but the outcome cannot be proven (send
+    /// timeout, after-read failure, changed-but-unverifiable text,
+    /// equal-size replacement). The text may already be inserted,
+    /// so callers must NOT fall back to a second insert.
+    Unknown,
+}
+
+fn em_replacesel_outcome(dest: i64, text: &str) -> EmPaste {
+    // Clipboard-free paste for real edit children: EM_REPLACESEL
+    // inserts at the caret/selection through the control's own
+    // message handler — no global clipboard write, no modifier
+    // keystrokes, no focus change. Verified by reading the control
+    // text back (WM_GETTEXT): the inserted text must be present and
+    // the text must have grown (or stayed equal only when an equal
+    // selection was replaced, which read-back contains() covers).
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG};
+    const EM_REPLACESEL: u32 = 0x00C2;
+    if text.is_empty() {
+        return EmPaste::Declined;
+    }
+    let hwnd = dest as HWND;
+    let Some(before) = sm_get_text_timeout(hwnd, 1 << 20) else {
+        return EmPaste::Declined;
+    };
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut res: usize = 0;
+    let ok = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            EM_REPLACESEL,
+            1,
+            wide.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            1000,
+            &mut res,
+        )
+    };
+    if ok == 0 {
+        // Send timed out or errored after dispatch: the control may
+        // already have inserted. Never fall back to a second insert.
+        return EmPaste::Unknown;
+    }
+    let Some(after) = sm_get_text_timeout(hwnd, 1 << 20) else {
+        return EmPaste::Unknown;
+    };
+    // Replacing a selection larger than the inserted text shrinks
+    // the document; the invariants are: text changed, inserted text
+    // present, and growth never exceeds the inserted length. RichEdit
+    // converts `\n` to `\r\n`, so presence/growth are judged with
+    // `\r` stripped from both sides. An unchanged document is
+    // Unknown, not Declined: an equal-size replacement leaves the
+    // text identical and cannot be proven either way post-send.
+    let strip = |s: &str| -> String { s.chars().filter(|c| *c != '\r').collect() };
+    let (before_n, after_n, text_n) = (strip(&before), strip(&after), strip(text));
+    if after != before
+        && after_n.contains(&text_n)
+        && after_n.chars().count() <= before_n.chars().count() + text_n.chars().count()
+    {
+        EmPaste::Landed
+    } else {
+        EmPaste::Unknown
+    }
+}
+
+fn is_chromium_top(hwnd: i64) -> bool {
+    // Chromium-family top-levels (Chrome, Brave, Edge, VS Code/Electron)
+    // translate posted keyboard messages in their own window handler and
+    // read modifier state from the thread key state, which posted
+    // KEYDOWNs never set: a posted Ctrl+V degrades to a literal "v".
+    // Owner-desktop keyboard verbs must refuse modified combos there and
+    // route the caller to the browser engine (CDP attach), which
+    // delivers real modifier events with zero foreground steal.
+    unsafe {
+        let mut buf = [0u16; 128];
+        let n = windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(
+            hwnd as HWND,
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+        );
+        if n <= 0 {
+            return false;
+        }
+        let name = String::from_utf16_lossy(&buf[..n as usize]);
+        name.starts_with("Chrome_")
+    }
+}
+
 const BG_POST_FAILED: &str = "background_unavailable: PostMessage failed (the target may have \
                               closed, or its message queue refuses messages); nothing escalated \
                               to foreground input";
@@ -2185,7 +2496,7 @@ fn bg_execute(
         };
         let tgt = bg_text_target(hwnd);
         let mut n = 0i64;
-        for unit in utf16_units(&text) {
+        for unit in posted_text_units(&text) {
             if !bg_post(tgt, 0x0102, unit as u64, 1) {
                 return (false, Some(BG_POST_FAILED.to_string()), n);
             }
@@ -4520,6 +4831,12 @@ pub struct DoArgs<'a> {
     pub cursor_restore: bool,
     pub auto_postcondition: bool,
     pub max_depth: i64,
+    pub allow_keyboard_state: bool,
+    pub spawn_missing: bool,
+    pub spawn_x: Option<i64>,
+    pub spawn_y: Option<i64>,
+    pub spawn_width: Option<i64>,
+    pub spawn_height: Option<i64>,
 }
 
 impl<'a> DoArgs<'a> {
@@ -4540,6 +4857,12 @@ impl<'a> DoArgs<'a> {
             cursor_restore: true,
             auto_postcondition: false,
             max_depth: 0,
+            allow_keyboard_state: false,
+            spawn_missing: false,
+            spawn_x: None,
+            spawn_y: None,
+            spawn_width: None,
+            spawn_height: None,
         }
     }
 
@@ -4557,6 +4880,271 @@ impl<'a> DoArgs<'a> {
             allow_cursor: true,
             ..DoArgs::new(actions)
         }
+    }
+}
+
+// Attached modifier delivery was removed: the attach API proved
+// unreliable in this process
+// (ERROR_INVALID_PARAMETER on every queue-init variant across
+// standalone probes, while the identical pattern attaches in a
+// .NET process), so modified combos to child controls refuse typed
+// instead. See the posted_hotkey_unsupported branches in key/hotkey.
+
+fn spawn_quote(s: &str) -> String {
+    if !s.contains([' ', '\t', '"']) {
+        return s.to_string();
+    }
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        if c == '"' {
+            out.push_str("\\\"");
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn spawn_owner_desktop(
+    s: &str,
+    argv: &[String],
+    settle_ms: i64,
+    place: (Option<i64>, Option<i64>, Option<i64>, Option<i64>),
+) -> (Option<i64>, Map<String, Value>, Option<String>) {
+    // Owner-desktop spawn, best-effort tier: there is no mechanism
+    // that guarantees a visible window without activation (researched:
+    // STARTF_FORCEBACKGROUND, SW_SHOWNOACTIVATE startup and
+    // LockSetForegroundWindow all fail from a non-foreground server).
+    // This spawns suspended, resumes, polls for the window at 5ms, and
+    // restores the entry foreground the moment a change is observed.
+    // Every measurement is reported; nothing here claims zero-steal.
+    // The guaranteed tier remains desktop:"hidden".
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, GetExitCodeProcess, ResumeThread, STARTUPINFOW,
+    };
+    let mut report: Map<String, Value> = Map::new();
+    let prog = match crate::hidden::program_from_background(s) {
+        Ok(p) => p,
+        Err(e) => {
+            report.insert("error".to_string(), Value::from(e.clone()));
+            return (None, report, Some(e));
+        }
+    };
+    report.insert("tier".to_string(), Value::from("owner-best-effort"));
+    report.insert("program".to_string(), Value::from(prog.clone()));
+    let empty: Vec<String> = Vec::new();
+    let argv = if argv.is_empty() { &empty } else { argv };
+    let base_lower = prog
+        .replace('/', "\\")
+        .rsplit('\\')
+        .next()
+        .unwrap_or(&prog)
+        .to_lowercase();
+    let pre: std::collections::HashSet<isize> =
+        crate::enum_windows().iter().map(|h| *h as isize).collect();
+    let fg_before = unsafe { GetForegroundWindow() } as i64;
+    report.insert("foregroundBefore".to_string(), Value::from(fg_before));
+    let mut cmd = spawn_quote(&prog);
+    for a in argv.iter() {
+        cmd.push(' ');
+        cmd.push_str(&spawn_quote(a));
+    }
+    let mut wide: Vec<u16> = cmd.encode_utf16().collect();
+    wide.push(0);
+    let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    let mut pi: windows_sys::Win32::System::Threading::PROCESS_INFORMATION =
+        unsafe { std::mem::zeroed() };
+    const CREATE_SUSPENDED: u32 = 0x0000_0004;
+    // Explicit temp CWD: inheriting the server's CWD lets spawned
+    // apps drop CWD-relative junk in the host repo (live evidence: a
+    // literal "%SystemDrive%\ProgramData\...\Caches" tree appeared
+    // at the hand repo root from an app resolving env paths against
+    // its working directory).
+    let mut cwd_wide: Vec<u16> = std::env::temp_dir()
+        .to_string_lossy()
+        .encode_utf16()
+        .collect();
+    cwd_wide.push(0);
+    let ok = unsafe {
+        CreateProcessW(
+            std::ptr::null(),
+            wide.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            CREATE_SUSPENDED,
+            std::ptr::null(),
+            cwd_wide.as_ptr(),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        let e = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        let msg = format!(
+            "bad_window: spawn of '{prog}' failed (CreateProcessW GetLastError={e}); nothing was launched"
+        );
+        report.insert("error".to_string(), Value::from(msg.clone()));
+        report.insert("pid".to_string(), Value::Null);
+        return (None, report, Some(msg));
+    }
+    let pid = pi.dwProcessId;
+    report.insert("pid".to_string(), Value::from(pid as i64));
+    unsafe {
+        ResumeThread(pi.hThread);
+    }
+    let wait_ms = if settle_ms > 0 {
+        settle_ms.clamp(1_000, 60_000)
+    } else {
+        10_000
+    };
+    let deadline = Instant::now() + Duration::from_millis(wait_ms as u64);
+    let mut found: Option<i64> = None;
+    let mut first_change: Option<Instant> = None;
+    let mut restore_tick: Option<Instant> = None;
+    let mut restore_ok: Option<bool> = None;
+    let mut exited_at: Option<Instant> = None;
+    while Instant::now() < deadline {
+        let fg_now = unsafe { GetForegroundWindow() } as i64;
+        if fg_before != 0 && fg_now != 0 && fg_now != fg_before && first_change.is_none() {
+            first_change = Some(Instant::now());
+            unsafe {
+                SetForegroundWindow(fg_before as HWND);
+            }
+            restore_ok = Some(unsafe { GetForegroundWindow() } as i64 == fg_before);
+            restore_tick = Some(Instant::now());
+        }
+        for h in crate::enum_windows() {
+            let hi = h as isize;
+            if pre.contains(&hi) {
+                continue;
+            }
+            if unsafe { IsWindowVisible(h) } == 0 {
+                continue;
+            }
+            let mut wpid: u32 = 0;
+            unsafe {
+                GetWindowThreadProcessId(h, &mut wpid);
+            }
+            let exe_hit = wpid != pid && {
+                let e = crate::exe_of_pid(wpid).to_lowercase();
+                e == base_lower || e == format!("{base_lower}.exe")
+            };
+            if wpid == pid || exe_hit {
+                found = Some(hi as i64);
+                break;
+            }
+        }
+        if found.is_some() {
+            break;
+        }
+        let mut code: u32 = 0;
+        let alive = unsafe { GetExitCodeProcess(pi.hProcess, &mut code) != 0 && code == 259 };
+        if !alive {
+            if exited_at.is_none() {
+                exited_at = Some(Instant::now());
+            }
+            if exited_at
+                .map(|t| t.elapsed().as_millis() > 500)
+                .unwrap_or(false)
+            {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let fg_after = unsafe { GetForegroundWindow() } as i64;
+    report.insert("foregroundAfter".to_string(), Value::from(fg_after));
+    match found {
+        Some(hwnd) => {
+            let (px, py, pw, ph) = place;
+            if px.is_some() || py.is_some() || pw.is_some() || ph.is_some() {
+                const SWP_NOACTIVATE: u32 = 0x0010;
+                const SWP_NOZORDER: u32 = 0x0004;
+                const SWP_NOMOVE: u32 = 0x0002;
+                const SWP_NOSIZE: u32 = 0x0001;
+                let mut flags = SWP_NOACTIVATE | SWP_NOZORDER;
+                if px.is_none() && py.is_none() {
+                    flags |= SWP_NOMOVE;
+                }
+                if pw.is_none() && ph.is_none() {
+                    flags |= SWP_NOSIZE;
+                }
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                        hwnd as HWND,
+                        std::ptr::null_mut(),
+                        px.unwrap_or(0) as i32,
+                        py.unwrap_or(0) as i32,
+                        pw.unwrap_or(0) as i32,
+                        ph.unwrap_or(0) as i32,
+                        flags | SWP_NOACTIVATE,
+                    );
+                }
+                report.insert("placed".to_string(), Value::from(true));
+            }
+            report.insert("hwnd".to_string(), Value::from(found.unwrap()));
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(pi.hProcess);
+                windows_sys::Win32::Foundation::CloseHandle(pi.hThread);
+            }
+            err_finish_spawn(&mut report, first_change, restore_tick, restore_ok, None);
+            (found, report, None)
+        }
+        None => {
+            let msg = format!(
+                "bad_window: spawned '{prog}' (pid {pid}) but no window appeared within {wait_ms}ms; the process may still be starting (use wait_for window_appear, or a longer settle_ms)"
+            );
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(pi.hProcess);
+                windows_sys::Win32::Foundation::CloseHandle(pi.hThread);
+            }
+            err_finish_spawn(
+                &mut report,
+                first_change,
+                restore_tick,
+                restore_ok,
+                Some(msg.clone()),
+            );
+            (None, report, Some(msg))
+        }
+    }
+}
+
+fn err_finish_spawn(
+    report: &mut Map<String, Value>,
+    first_change: Option<Instant>,
+    restore_tick: Option<Instant>,
+    restore_ok: Option<bool>,
+    error: Option<String>,
+) {
+    report.insert(
+        "foregroundChangedDuringSpawn".to_string(),
+        Value::from(first_change.is_some()),
+    );
+    match (first_change, restore_tick) {
+        (Some(a), Some(b)) => {
+            report.insert(
+                "flashMs".to_string(),
+                Value::from(b.duration_since(a).as_millis() as i64),
+            );
+        }
+        _ => {
+            report.insert("flashMs".to_string(), Value::Null);
+        }
+    }
+    match restore_ok {
+        Some(v) => {
+            report.insert("restored".to_string(), Value::from(v));
+        }
+        None => {
+            report.insert("restored".to_string(), Value::Null);
+        }
+    }
+    if let Some(e) = error {
+        report.insert("error".to_string(), Value::from(e));
     }
 }
 
@@ -4649,6 +5237,7 @@ pub fn do_burst(args: &DoArgs) -> String {
     let mut hidden_class = String::new();
     let mut hidden_title = String::new();
     let mut hidden_win_pid: u32 = 0;
+    let mut spawn_meta: Option<Map<String, Value>> = None;
 
     let mut bg_mode = background.is_some() || hidden_mode || target_lock.is_some();
     let (mut bg_hwnd, mut bg_error): (Option<i64>, Option<String>) = if let Some(l) = &target_lock {
@@ -4664,21 +5253,33 @@ pub fn do_burst(args: &DoArgs) -> String {
         match prog {
             Err(e) => (None, Some(e)),
             Ok(p) => {
-                let empty: Vec<String> = Vec::new();
-                let h = crate::hidden::spawn(&p, background_args.as_ref().unwrap_or(&empty));
-                hidden_created = h.ready.created;
-                hidden_set_desktop = h.ready.set_desktop;
-                hidden_pid = h.ready.pid;
-                hidden_hwnd = h.ready.hwnd;
-                hidden_class = h.ready.hwnd_class.clone();
-                hidden_title = h.ready.hwnd_title.clone();
-                hidden_win_pid = h.ready.hwnd_pid;
-                hidden_name = h.ready.desktop_name.clone();
-                let err = h.ready.error.clone();
-                hidden_owner = Some(h);
-                match err {
-                    Some(e) => (None, Some(e)),
-                    None => (hidden_hwnd, None),
+                if dry_run {
+                    // A dry run validates; it must never launch a real
+                    // process, hidden desktop or not.
+                    (
+                        None,
+                        Some(
+                            "dry_run: hidden-desktop launch validated only; nothing was spawned"
+                                .to_string(),
+                        ),
+                    )
+                } else {
+                    let empty: Vec<String> = Vec::new();
+                    let h = crate::hidden::spawn(&p, background_args.as_ref().unwrap_or(&empty));
+                    hidden_created = h.ready.created;
+                    hidden_set_desktop = h.ready.set_desktop;
+                    hidden_pid = h.ready.pid;
+                    hidden_hwnd = h.ready.hwnd;
+                    hidden_class = h.ready.hwnd_class.clone();
+                    hidden_title = h.ready.hwnd_title.clone();
+                    hidden_win_pid = h.ready.hwnd_pid;
+                    hidden_name = h.ready.desktop_name.clone();
+                    let err = h.ready.error.clone();
+                    hidden_owner = Some(h);
+                    match err {
+                        Some(e) => (None, Some(e)),
+                        None => (hidden_hwnd, None),
+                    }
                 }
             }
         }
@@ -4698,10 +5299,35 @@ pub fn do_burst(args: &DoArgs) -> String {
             let (h, err, _) = resolve_selector(&s);
             match h {
                 Some(x) => (Some(x as i64), None),
-                None => (
-                    None,
-                    Some(err.unwrap_or("bad_window: cannot resolve background target".to_string())),
-                ),
+                None => {
+                    if args.spawn_missing && dry_run {
+                        (
+                            None,
+                            Some("dry_run: launch validated only; nothing was spawned".to_string()),
+                        )
+                    } else if args.spawn_missing {
+                        let (hwnd, report, serr) = spawn_owner_desktop(
+                            &s,
+                            args.background_args.as_deref().unwrap_or(&[]),
+                            settle_n,
+                            (
+                                args.spawn_x,
+                                args.spawn_y,
+                                args.spawn_width,
+                                args.spawn_height,
+                            ),
+                        );
+                        spawn_meta = Some(report);
+                        (hwnd, serr)
+                    } else {
+                        (
+                            None,
+                            Some(err.unwrap_or(
+                                "bad_window: cannot resolve background target".to_string(),
+                            )),
+                        )
+                    }
+                }
             }
         }
     };
@@ -6053,7 +6679,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         return Ok(Some(d));
                     }
                     let mut events = Vec::with_capacity(text.chars().count() * 2);
-                    for unit in utf16_units(&text) {
+                    for unit in posted_text_units(&text) {
                         events.push(keyboard_input(0, unit, KEYEVENTF_UNICODE));
                         events.push(keyboard_input(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
                     }
@@ -6080,6 +6706,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     d.insert("events_sent".to_string(), Value::from(sent));
                     if let Some(before) = &before {
                         apply_pixel_verify(&mut d, tgt, before);
+                        mark_unchanged_failed(&mut d, "type");
                     }
                     d.insert("ms".to_string(), Value::from(elapsed_ms(&t0)));
                     note_action_ms(t0.elapsed().as_millis() as u64);
@@ -6088,7 +6715,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                 let dest = bg_text_target(tgt);
                 let mut posted = 0i64;
                 let mut failed = false;
-                for unit in utf16_units(&text) {
+                for unit in posted_text_units(&text) {
                     if crate::cancel::cancelled() {
                         let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                         d.insert("delivered".to_string(), Value::from("posted"));
@@ -6260,13 +6887,65 @@ pub fn do_burst(args: &DoArgs) -> String {
                     note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
+                // Route posted keys to the focused writable child (the
+                // same routing `type` already uses): posted to the bare
+                // top-level they never reach a child edit control, so
+                // Enter/Tab/arrows silently did nothing on Win32 editors.
+                let dest = bg_text_target(tgt);
+                let modified = match &code {
+                    KeyCode::Vk(vk, shift) => {
+                        *shift || matches!(vk, 0x11 | 0x10 | 0x12 | 0x5B | 0x5C)
+                    }
+                    KeyCode::Uni(_) => false,
+                };
+                if modified && dest == tgt && is_chromium_top(tgt) {
+                    let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                    d.insert("code".to_string(), Value::from("posted_hotkey_unsupported"));
+                    d.insert(
+                        "error".to_string(),
+                        Value::from(
+                            "posted_hotkey_unsupported: modified keys posted to a Chromium-family window lose their modifiers (posted KEYDOWNs never set thread key state, so Ctrl+V types a literal v). Drive it through the browser engine instead (attach by CDP and use browser_act key/clipboard), or opt into sendinput with allow_foreground:true. Nothing was posted.",
+                        ),
+                    );
+                    d.insert("delivery".to_string(), Value::from("none"));
+                    d.insert("posted".to_string(), Value::from(0));
+                    d.insert("dest_hwnd".to_string(), Value::from(dest));
+                    return Ok(Some(d));
+                }
+                if modified && dest != tgt {
+                    // Shifted/symbol keys need real modifier state at
+                    // TranslateMessage time; plain posting types the
+                    // unshifted char. Attached modifier delivery is
+                    // explicitly unsupported in this build: the attach
+                    // API proved unreliable (ERROR_INVALID_PARAMETER)
+                    // in this process across standalone probes (every
+                    // queue-init variant, including COM init and window
+                    // anchoring), so no attach or keyboard-state-write
+                    // code ships. Refuse
+                    // typed, posting nothing, with or without the
+                    // allow_keyboard_state compatibility flag.
+                    let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                    d.insert("code".to_string(), Value::from("posted_hotkey_unsupported"));
+                    d.insert(
+                        "error".to_string(),
+                        Value::from(
+                            "posted_hotkey_unsupported: shifted/symbol keys to a child control need real modifier state, which plain posting cannot set (it would type the unshifted character). Attached modifier delivery is explicitly unsupported in this build, so nothing was posted and no keyboard state changed, with or without allow_keyboard_state. Use sendinput with allow_foreground:true, or drive the element via UIA/browser paths instead.",
+                        ),
+                    );
+                    d.insert("delivered".to_string(), Value::from("none"));
+                    d.insert("delivery".to_string(), Value::from("none"));
+                    d.insert("posted".to_string(), Value::from(0));
+                    d.insert("dest_hwnd".to_string(), Value::from(dest));
+                    d.insert("routed_child".to_string(), Value::from(dest != tgt));
+                    return Ok(Some(d));
+                }
                 let downs = posted_key_downs(&code);
                 let ups = posted_key_ups(&code);
                 let mut posted = 0i64;
                 let mut failed = false;
                 for r in 0..repeat {
                     for (msg, w, l) in &downs {
-                        if !bg_post(tgt, *msg, *w, *l) {
+                        if !bg_post(dest, *msg, *w, *l) {
                             failed = true;
                             break;
                         }
@@ -6280,7 +6959,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                             Some(h) => {
                                 if sleep_cancellable(h) || crate::cancel::cancelled() {
                                     for (msg, w, l) in &ups {
-                                        if bg_post(tgt, *msg, *w, *l) {
+                                        if bg_post(dest, *msg, *w, *l) {
                                             posted += 1;
                                         }
                                     }
@@ -6294,14 +6973,14 @@ pub fn do_burst(args: &DoArgs) -> String {
                             }
                             None => {
                                 for (msg, w, l) in &ups {
-                                    bg_post(tgt, *msg, *w, *l);
+                                    bg_post(dest, *msg, *w, *l);
                                 }
                                 return Ok(Some(budget_stop(i, &typ_v, &t0, budget, "a held key")));
                             }
                         }
                     }
                     for (msg, w, l) in &ups {
-                        if !bg_post(tgt, *msg, *w, *l) {
+                        if !bg_post(dest, *msg, *w, *l) {
                             failed = true;
                             break;
                         }
@@ -6346,12 +7025,15 @@ pub fn do_burst(args: &DoArgs) -> String {
                     );
                     return Ok(Some(d));
                 }
+                d.insert("dest_hwnd".to_string(), Value::from(dest));
+                d.insert("routed_child".to_string(), Value::from(dest != tgt));
                 if !verify {
                     d.insert("effect".to_string(), Value::from("unverified"));
                     return Ok(Some(d));
                 }
                 let before = before.expect("verify:true captured before");
                 apply_pixel_verify(&mut d, tgt, &before);
+                mark_unchanged_failed(&mut d, "key");
                 return Ok(Some(d));
             }
             if typ == "hotkey" {
@@ -6511,6 +7193,53 @@ pub fn do_burst(args: &DoArgs) -> String {
                     note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
+                let dest = bg_text_target(tgt);
+                let modified = codes.iter().any(|c| match c {
+                    KeyCode::Vk(vk, shift) => {
+                        *shift || matches!(vk, 0x11 | 0x10 | 0x12 | 0x5B | 0x5C)
+                    }
+                    KeyCode::Uni(_) => false,
+                });
+                if modified && dest == tgt && is_chromium_top(tgt) {
+                    let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                    d.insert("code".to_string(), Value::from("posted_hotkey_unsupported"));
+                    d.insert(
+                        "error".to_string(),
+                        Value::from(
+                            "posted_hotkey_unsupported: modified keys posted to a Chromium-family window lose their modifiers (posted KEYDOWNs never set thread key state, so Ctrl+V types a literal v). Drive it through the browser engine instead (attach by CDP and use browser_act key/clipboard), or opt into sendinput with allow_foreground:true. Nothing was posted.",
+                        ),
+                    );
+                    d.insert("delivery".to_string(), Value::from("none"));
+                    d.insert("posted".to_string(), Value::from(0));
+                    d.insert("dest_hwnd".to_string(), Value::from(dest));
+                    return Ok(Some(d));
+                }
+                if modified && dest != tgt {
+                    // Plain posted combos lose their modifiers (Uni
+                    // letters post WM_CHAR, typed literally). Attached
+                    // modifier delivery is explicitly unsupported in
+                    // this build: the attach API proved unreliable
+                    // (ERROR_INVALID_PARAMETER) in this process across
+                    // standalone probes (every queue-init variant,
+                    // including COM init and window anchoring), so no
+                    // attach or keyboard-state-write code ships. Refuse
+                    // typed, posting nothing, with or without the
+                    // allow_keyboard_state compatibility flag.
+                    let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                    d.insert("code".to_string(), Value::from("posted_hotkey_unsupported"));
+                    d.insert(
+                        "error".to_string(),
+                        Value::from(
+                            "posted_hotkey_unsupported: modified keys to a child control need real modifier state, which plain posting cannot set (it would mistype the combo). Attached modifier delivery is explicitly unsupported in this build, so nothing was posted and no keyboard state changed, with or without allow_keyboard_state. Use sendinput with allow_foreground:true, or drive the element via UIA/browser paths instead.",
+                        ),
+                    );
+                    d.insert("delivered".to_string(), Value::from("none"));
+                    d.insert("delivery".to_string(), Value::from("none"));
+                    d.insert("posted".to_string(), Value::from(0));
+                    d.insert("dest_hwnd".to_string(), Value::from(dest));
+                    d.insert("routed_child".to_string(), Value::from(dest != tgt));
+                    return Ok(Some(d));
+                }
                 let downs: Vec<(u32, u64, LPARAM)> =
                     codes.iter().flat_map(posted_key_downs).collect();
                 let ups: Vec<(u32, u64, LPARAM)> =
@@ -6518,7 +7247,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                 let mut posted = 0i64;
                 let mut failed = false;
                 for (msg, w, l) in &downs {
-                    if !bg_post(tgt, *msg, *w, *l) {
+                    if !bg_post(dest, *msg, *w, *l) {
                         failed = true;
                         break;
                     }
@@ -6529,7 +7258,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         Some(h) => {
                             if sleep_cancellable(h) || crate::cancel::cancelled() {
                                 for (msg, w, l) in &ups {
-                                    if bg_post(tgt, *msg, *w, *l) {
+                                    if bg_post(dest, *msg, *w, *l) {
                                         posted += 1;
                                     }
                                 }
@@ -6543,7 +7272,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                         }
                         None => {
                             for (msg, w, l) in &ups {
-                                bg_post(tgt, *msg, *w, *l);
+                                bg_post(dest, *msg, *w, *l);
                             }
                             return Ok(Some(budget_stop(i, &typ_v, &t0, budget, "a held hotkey")));
                         }
@@ -6551,7 +7280,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                 }
                 if !failed {
                     for (msg, w, l) in &ups {
-                        if !bg_post(tgt, *msg, *w, *l) {
+                        if !bg_post(dest, *msg, *w, *l) {
                             failed = true;
                             break;
                         }
@@ -6570,12 +7299,15 @@ pub fn do_burst(args: &DoArgs) -> String {
                     );
                     return Ok(Some(d));
                 }
+                d.insert("dest_hwnd".to_string(), Value::from(dest));
+                d.insert("routed_child".to_string(), Value::from(dest != tgt));
                 if !verify {
                     d.insert("effect".to_string(), Value::from("unverified"));
                     return Ok(Some(d));
                 }
                 let before = before.expect("verify:true captured before");
                 apply_pixel_verify(&mut d, tgt, &before);
+                mark_unchanged_failed(&mut d, "hotkey");
                 return Ok(Some(d));
             }
             if typ == "paste" {
@@ -6660,12 +7392,35 @@ pub fn do_burst(args: &DoArgs) -> String {
                         dest = h;
                     }
                 }
+                if dest == tgt && is_chromium_top(tgt) {
+                    let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                    d.insert("code".to_string(), Value::from("posted_paste_unsupported"));
+                    d.insert(
+                        "error".to_string(),
+                        Value::from(
+                            "posted_paste_unsupported: a posted Ctrl+V to a Chromium-family window loses its modifier and types a literal v instead of pasting (posted KEYDOWNs never set thread key state). Nothing was written to the clipboard and nothing was posted. Use the browser engine: browser_act clipboard write, then browser_act key Control+v on the attached page.",
+                        ),
+                    );
+                    d.insert("delivery".to_string(), Value::from("none"));
+                    d.insert("posted".to_string(), Value::from(0));
+                    d.insert("dest_hwnd".to_string(), Value::from(dest));
+                    if dry_run {
+                        d.insert("dry_run".to_string(), Value::from(true));
+                    }
+                    return Ok(Some(d));
+                }
+                let paste_wm = bg_is_writable_text_control(dest as HWND);
+                let mut paste_via = if paste_wm {
+                    "clipboard-wm-paste"
+                } else {
+                    "clipboard-ctrl-v"
+                };
                 if dry_run {
                     let mut d = base_entry(i, &typ_v, true, elapsed_ms(&t0));
                     d.insert("dry_run".to_string(), Value::from(true));
                     d.insert("delivered".to_string(), Value::from("posted"));
                     d.insert("delivery".to_string(), Value::from("posted"));
-                    d.insert("via".to_string(), Value::from("clipboard-ctrl-v"));
+                    d.insert("via".to_string(), Value::from(paste_via));
                     d.insert("effect".to_string(), Value::from("unverified"));
                     d.insert("posted".to_string(), Value::from(0));
                     if let Some(text) = &text_opt {
@@ -6680,58 +7435,110 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                     return Ok(Some(d));
                 }
-                let mut bytes_opt: Option<usize> = None;
-                if let Some(text) = &text_opt {
-                    if let Err(e) = check_clip_len(text.chars().count()) {
-                        let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                        m.insert("code".to_string(), Value::from("too_large"));
-                        m.insert("error".to_string(), Value::from(format!("too_large: {e}")));
-                        return Ok(Some(m));
-                    }
-                    if let Err(e) = clip.before_write() {
-                        let (code, text) = e.wire();
-                        let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                        m.insert("code".to_string(), Value::from(code));
-                        m.insert("error".to_string(), Value::from(text));
-                        return Ok(Some(m));
-                    }
-                    match clipboard_set_text(text) {
-                        Ok((bytes, _attempts)) => {
-                            clip.wrote(bytes);
-                            bytes_opt = Some(bytes);
-                        }
-                        Err(e) => {
-                            let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
-                            m.insert("code".to_string(), Value::from("clipboard_unavailable"));
-                            m.insert("error".to_string(), Value::from(e.text()));
-                            return Ok(Some(m));
+                // Clipboard-free first: a real edit child accepts
+                // EM_REPLACESEL directly, verified by read-back. Only
+                // when that route declines do we touch the owner's
+                // global clipboard (ledger snapshot + seq guard).
+                let mut em_pasted = false;
+                if paste_wm && !dry_run {
+                    if let Some(text) = &text_opt {
+                        match em_replacesel_outcome(dest, text) {
+                            EmPaste::Landed => {
+                                em_pasted = true;
+                                paste_via = "em-replacesel";
+                            }
+                            EmPaste::Declined => {}
+                            EmPaste::Unknown => {
+                                // Sent but unverifiable: the text may
+                                // already be inserted. Refuse instead
+                                // of falling back to clipboard+WM_PASTE,
+                                // which would insert it a second time.
+                                let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                                m.insert("code".to_string(), Value::from("paste_unverified"));
+                                m.insert(
+                                    "error".to_string(),
+                                    Value::from(
+                                        "paste_unverified: EM_REPLACESEL was sent but the result could not be verified by read-back; the text may already be inserted, so the clipboard fallback was refused rather than inserting twice. Read the element text before retrying.",
+                                    ),
+                                );
+                                m.insert("dest_hwnd".to_string(), Value::from(dest));
+                                m.insert("delivered".to_string(), Value::from("none"));
+                                return Ok(Some(m));
+                            }
                         }
                     }
                 }
-                let ctrl_down = posted_key_downs(&KeyCode::Vk(0x11, false));
-                let v_down = posted_key_downs(&KeyCode::Vk(0x56, false));
-                let v_up = posted_key_ups(&KeyCode::Vk(0x56, false));
-                let ctrl_up = posted_key_ups(&KeyCode::Vk(0x11, false));
+                let mut bytes_opt: Option<usize> = None;
+                if !em_pasted {
+                    if let Some(text) = &text_opt {
+                        if let Err(e) = check_clip_len(text.chars().count()) {
+                            let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                            m.insert("code".to_string(), Value::from("too_large"));
+                            m.insert("error".to_string(), Value::from(format!("too_large: {e}")));
+                            return Ok(Some(m));
+                        }
+                        if let Err(e) = clip.before_write() {
+                            let (code, text) = e.wire();
+                            let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                            m.insert("code".to_string(), Value::from(code));
+                            m.insert("error".to_string(), Value::from(text));
+                            return Ok(Some(m));
+                        }
+                        match clipboard_set_text(text) {
+                            Ok((bytes, _attempts)) => {
+                                clip.wrote(bytes);
+                                bytes_opt = Some(bytes);
+                            }
+                            Err(e) => {
+                                let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
+                                m.insert("code".to_string(), Value::from("clipboard_unavailable"));
+                                m.insert("error".to_string(), Value::from(e.text()));
+                                return Ok(Some(m));
+                            }
+                        }
+                    }
+                }
                 let mut posted = 0i64;
                 let mut failed = false;
-                for (msg, w, l) in ctrl_down
-                    .iter()
-                    .chain(v_down.iter())
-                    .chain(v_up.iter())
-                    .chain(ctrl_up.iter())
-                {
-                    if !bg_post(dest, *msg, *w, *l) {
+                if em_pasted {
+                    // Already inserted and read-back verified above;
+                    // no clipboard write and no keystrokes happened.
+                } else if paste_wm {
+                    // A real edit child handles WM_PASTE directly; the
+                    // posted Ctrl+V sequence cannot be trusted there
+                    // either, because posted modifier KEYDOWNs never set
+                    // the thread key state the control reads.
+                    if bg_post(dest, 0x0302, 0, 0) {
+                        posted = 1;
+                    } else {
                         failed = true;
-                        break;
                     }
-                    posted += 1;
+                } else {
+                    let ctrl_down = posted_key_downs(&KeyCode::Vk(0x11, false));
+                    let v_down = posted_key_downs(&KeyCode::Vk(0x56, false));
+                    let v_up = posted_key_ups(&KeyCode::Vk(0x56, false));
+                    let ctrl_up = posted_key_ups(&KeyCode::Vk(0x11, false));
+                    for (msg, w, l) in ctrl_down
+                        .iter()
+                        .chain(v_down.iter())
+                        .chain(v_up.iter())
+                        .chain(ctrl_up.iter())
+                    {
+                        if !bg_post(dest, *msg, *w, *l) {
+                            failed = true;
+                            break;
+                        }
+                        posted += 1;
+                    }
                 }
                 let mut d = base_entry(i, &typ_v, !failed, elapsed_ms(&t0));
                 d.insert("delivered".to_string(), Value::from("posted"));
                 d.insert("delivery".to_string(), Value::from("posted"));
-                d.insert("via".to_string(), Value::from("clipboard-ctrl-v"));
+                d.insert("via".to_string(), Value::from(paste_via));
                 d.insert("effect".to_string(), Value::from("unverified"));
                 d.insert("posted".to_string(), Value::from(posted));
+                d.insert("dest_hwnd".to_string(), Value::from(dest));
+                d.insert("routed_child".to_string(), Value::from(dest != tgt));
                 if let Some(text) = &text_opt {
                     d.insert(
                         "text_chars".to_string(),
@@ -8219,12 +9026,12 @@ pub fn do_burst(args: &DoArgs) -> String {
         }
     }
     if bg_mode {
-        payload.insert(
-            "background_note".to_string(),
-            Value::from(format!(
-                "{BG_NOTE} The target window was never activated, focused, or raised."
-            )),
-        );
+        let note = if spawn_meta.is_some() {
+            format!("{BG_NOTE} The window was spawned on the owner desktop (best-effort tier, see the spawn block for measured foreground before/after, flash and restore facts); hand did not focus it after spawn.")
+        } else {
+            format!("{BG_NOTE} The target window was never activated, focused, or raised.")
+        };
+        payload.insert("background_note".to_string(), Value::from(note));
         payload.insert("posted_messages".to_string(), Value::from(posted_total));
         payload.insert(
             "relocks".to_string(),
@@ -8237,6 +9044,9 @@ pub fn do_burst(args: &DoArgs) -> String {
     }
     if let Some(hd) = hidden_meta {
         payload.insert("hidden_desktop".to_string(), Value::Object(hd));
+    }
+    if let Some(sm) = spawn_meta {
+        payload.insert("spawn".to_string(), Value::Object(sm));
     }
     let text = crate::py_dumps(&Value::Object(payload));
     match hidden_png {
@@ -11936,8 +12746,11 @@ mod tests {
         let hwnd = fx.edit() as i64;
         let actions = vec![
             serde_json::json!({"type": "type", "text": "x"}),
-            serde_json::json!({"type": "key", "name": "a"}),
-            serde_json::json!({"type": "hotkey", "keys": ["ctrl", "c"]}),
+            // verify:false: this test pins delivery mode, and a
+            // verified no-pixel-change key now honestly fails
+            // (effect_unchanged) instead of reporting ok:true.
+            serde_json::json!({"type": "key", "name": "a", "verify": false}),
+            serde_json::json!({"type": "hotkey", "keys": ["ctrl", "c"], "verify": false}),
         ];
         let out = do_burst(&DoArgs {
             target: Some(serde_json::json!({ "hwnd": hwnd })),
@@ -12280,11 +13093,10 @@ mod tests {
     }
 
     #[test]
-    fn live_paste_without_text_posts_ctrl_v_to_the_edit() {
+    fn live_paste_without_text_posts_wm_paste_to_the_edit() {
         let _g = crate::fixture::desktop();
         let fx = crate::fixture::Fixture::private();
         let hwnd = fx.hwnd_i64();
-        crate::fixture::reset_swallowed_keys(fx.edit());
         let actions = vec![serde_json::json!({"type": "paste"})];
         let out = do_burst(&DoArgs {
             target: Some(serde_json::json!({ "hwnd": hwnd })),
@@ -12293,14 +13105,14 @@ mod tests {
         let payload = sc(&out);
         let r = &payload["results"][0];
         assert_eq!(r["ok"], Value::from(true), "{r}");
-        assert_eq!(r["via"], Value::from("clipboard-ctrl-v"), "{r}");
-        assert_eq!(r["posted"], Value::from(4), "{r}");
-        assert!(
-            wait_until(|| crate::fixture::swallowed_key_count(fx.edit()) >= 2),
-            "Ctrl+V must reach the EDIT (guard counts swallowed keys), got {}",
-            crate::fixture::swallowed_key_count(fx.edit())
-        );
-        println!("PASTE_CTRL_V_OK");
+        // A real edit child takes WM_PASTE directly: no posted
+        // Ctrl+V sequence (whose modifiers never register), routed
+        // to the child control rather than the bare top-level.
+        assert_eq!(r["via"], Value::from("clipboard-wm-paste"), "{r}");
+        assert_eq!(r["posted"], Value::from(1), "{r}");
+        assert_eq!(r["routed_child"], Value::from(true), "{r}");
+        assert_eq!(r["dest_hwnd"], Value::from(fx.edit() as i64), "{r}");
+        println!("PASTE_WM_OK");
     }
 
     #[test]
@@ -12550,6 +13362,89 @@ mod tests {
     }
 
     #[test]
+    fn modified_hotkey_default_off_refuses_and_posts_nothing() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::private();
+        let hwnd = fx.hwnd_i64();
+        crate::fixture::reset_swallowed_keys(fx.edit());
+        let actions = vec![serde_json::json!({"type": "hotkey", "keys": ["ctrl", "a"]})];
+        let out = do_burst(&DoArgs {
+            target: Some(serde_json::json!({ "hwnd": hwnd })),
+            ..DoArgs::new(&actions)
+        });
+        let payload = sc(&out);
+        let r = &payload["results"][0];
+        assert_eq!(r["ok"], Value::from(false), "{r}");
+        assert_eq!(r["code"], Value::from("posted_hotkey_unsupported"), "{r}");
+        assert_eq!(r["delivered"], Value::from("none"), "{r}");
+        assert_eq!(r["posted"], Value::from(0), "{r}");
+        assert_eq!(
+            crate::fixture::swallowed_key_count(fx.edit()),
+            0,
+            "default-off modified hotkey must post nothing to the edit"
+        );
+        println!("KB_DEFAULT_OFF_OK");
+    }
+
+    #[test]
+    fn modified_hotkey_with_optin_refuses_no_attach() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::private();
+        let hwnd = fx.hwnd_i64();
+        crate::fixture::reset_swallowed_keys(fx.edit());
+        let actions =
+            vec![serde_json::json!({"type": "hotkey", "keys": ["ctrl", "a"], "verify": false})];
+        let out = do_burst(&DoArgs {
+            allow_keyboard_state: true,
+            target: Some(serde_json::json!({ "hwnd": hwnd })),
+            ..DoArgs::new(&actions)
+        });
+        let payload = sc(&out);
+        let r = &payload["results"][0];
+        assert_eq!(r["ok"], Value::from(false), "{r}");
+        assert_eq!(r["code"], Value::from("posted_hotkey_unsupported"), "{r}");
+        assert_eq!(r["delivered"], Value::from("none"), "{r}");
+        assert_eq!(r["posted"], Value::from(0), "{r}");
+        assert_eq!(
+            crate::fixture::swallowed_key_count(fx.edit()),
+            0,
+            "opt-in must not change behavior: attached delivery is unsupported, nothing may reach the edit"
+        );
+        println!("KB_OPTIN_REFUSES_OK");
+    }
+
+    #[test]
+    fn optin_modified_hotkey_posts_nothing_no_late_delivery() {
+        let _g = crate::fixture::desktop();
+        let fx = crate::fixture::Fixture::private();
+        let hwnd = fx.hwnd_i64();
+        crate::fixture::reset_swallowed_keys(fx.edit());
+        let actions = vec![
+            serde_json::json!({"type": "hotkey", "keys": ["ctrl", "shift", "a"], "verify": false}),
+        ];
+        let out = do_burst(&DoArgs {
+            allow_keyboard_state: true,
+            target: Some(serde_json::json!({ "hwnd": hwnd })),
+            ..DoArgs::new(&actions)
+        });
+        let payload = sc(&out);
+        let r = &payload["results"][0];
+        assert_eq!(r["ok"], Value::from(false), "{r}");
+        assert_eq!(r["code"], Value::from("posted_hotkey_unsupported"), "{r}");
+        assert_eq!(r["posted"], Value::from(0), "{r}");
+        assert_eq!(
+            crate::fixture::swallowed_key_count(fx.edit()),
+            0,
+            "nothing may be posted (no late delivery beside later actions)"
+        );
+        println!("KB_OPTIN_NO_LATE_DELIVERY_OK");
+    }
+
+    // Attached-delivery restore-on-error coverage was removed with
+    // the delivery path itself (see KB_OPTIN_REFUSES_OK above): no
+    // attach or keyboard-state-write code remains to restore.
+
+    #[test]
     fn verify_true_on_a_no_op_key_reports_unchanged() {
         let _g = crate::fixture::desktop();
         let fx = crate::fixture::Fixture::private();
@@ -12562,7 +13457,8 @@ mod tests {
         });
         let payload = sc(&out);
         let r = &payload["results"][0];
-        assert_eq!(r["ok"], Value::from(true), "verify on a no-op: {r}");
+        assert_eq!(r["ok"], Value::from(false), "verify on a no-op: {r}");
+        assert_eq!(r["code"], Value::from("effect_unchanged"), "{r}");
         assert_eq!(r["delivered"], Value::from("posted"), "{r}");
         assert_eq!(r["effect"], Value::from("unchanged"), "{r}");
         assert_eq!(r["changed"], Value::from(0), "{r}");
@@ -13636,7 +14532,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_clipboard_refuses_when_snapshot_incomplete_live() {
+    fn restore_clipboard_full_roundtrip_and_refuses_incomplete_live() {
         let _lock = clip_test_lock();
         let owner_snap = clip_snapshot_retry();
         let _owner = ClipboardOwnerGuard(owner_snap.clone());
@@ -13668,8 +14564,8 @@ mod tests {
         seed_formats(&[(CF_UNICODETEXT, utf16_bytes("A")), (custom, vec![9, 9, 9])]);
         let snap = clipboard_snapshot().expect("snapshot of seeded clipboard");
         assert!(
-            matches!(snap, ClipboardPrevious::Incomplete(_)),
-            "text beside an uncaptured format must snapshot incomplete, got {snap:?}"
+            matches!(snap, ClipboardPrevious::Full { .. }),
+            "text beside a generic HGLOBAL format must snapshot full (byte-exact), got {snap:?}"
         );
         let actions = vec![serde_json::json!({"type": "clipboard_set", "text": "B"})];
         let payload = do_burst_clip_retry(&DoArgs {
@@ -13678,28 +14574,27 @@ mod tests {
             ..DoArgs::new(&actions)
         });
         let r = &payload["results"][0];
-        assert_eq!(r["ok"], Value::from(false), "{r}");
-        assert_eq!(r["code"], Value::from("clipboard_restore_unsafe"), "{r}");
+        assert_eq!(r["ok"], Value::from(true), "{r}");
         assert_eq!(
             payload["clipboard"]["previous"],
-            Value::from("incomplete"),
+            Value::from("full"),
             "{payload}"
         );
-        assert_eq!(payload["clipboard"]["writes"], Value::from(0), "{payload}");
+        assert_eq!(payload["clipboard"]["writes"], Value::from(1), "{payload}");
         assert_eq!(
             payload["clipboard"]["restores"],
-            Value::from(0),
+            Value::from(1),
             "{payload}"
         );
         assert_eq!(
             clip_get_retry(),
             "A",
-            "refused write must leave owner text untouched"
+            "restore must put owner text back byte-exact"
         );
         assert_ne!(
             unsafe { IsClipboardFormatAvailable(custom) },
             0,
-            "refused write must leave the extra format untouched"
+            "restore must put the extra format back too"
         );
         seed_formats(&[(CF_UNICODETEXT, utf16_bytes("A")), (CF_DIB, vec![0u8; 10])]);
         let payload = do_burst_clip_retry(&DoArgs {
@@ -13729,7 +14624,7 @@ mod tests {
         assert_eq!(r["ok"], Value::from(true), "{r}");
         assert_eq!(
             payload["clipboard"]["previous"],
-            Value::from("incomplete"),
+            Value::from("full"),
             "{payload}"
         );
         assert_eq!(payload["clipboard"]["writes"], Value::from(1), "{payload}");

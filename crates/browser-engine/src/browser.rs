@@ -1737,6 +1737,14 @@ impl Browser {
         }
     }
 
+    pub async fn is_owned_obscura(&self) -> bool {
+        let guard = self.state.lock().await;
+        matches!(
+            guard.as_ref().map(|i| &i.engine),
+            Some(Engine::OwnedObscura { .. })
+        )
+    }
+
     pub async fn measured_nav_settle_ms(&self) -> u64 {
         match self.shared().await {
             Ok(s) => s.nav_settle_ms.load(Ordering::SeqCst),
@@ -1811,6 +1819,26 @@ impl Browser {
         let r = send_session(&shared, "Emulation.clearDeviceMetricsOverride", json!({}))
             .await
             .map(|(_, v)| v);
+        // Popups evaluated through eval_in_target (or auto-attached as
+        // page targets) carry the stored override on their own
+        // sessions; clearing only the active session would leave the
+        // reset half-applied there. Best-effort per extra session.
+        let extra_sessions: Vec<String> = shared
+            .extra_sessions
+            .lock()
+            .await
+            .values()
+            .cloned()
+            .collect();
+        for sid in extra_sessions {
+            let _ = send_raw(
+                &shared,
+                "Emulation.clearDeviceMetricsOverride",
+                json!({}),
+                Some(sid),
+            )
+            .await;
+        }
         if let Some((bw, bh, _)) = before {
             // C130: cap and poll derived from the measured RTT EMA.
             let rtt = shared.rtt_ema_ms.load(Ordering::SeqCst);
@@ -3642,6 +3670,17 @@ impl Browser {
                 }
             }
         };
+        // The stored viewport is a browser-level preference (attach_to
+        // replays it on the active session): a popup session must get
+        // the same override before it is evaluated, on the cached and
+        // freshly-attached paths alike. Worker targets returned above;
+        // service workers likewise carry no window to size, so they
+        // skip the replay instead of failing it.
+        if !matches!(ttype, "worker" | "shared_worker" | "service_worker") {
+            apply_stored_viewport(&shared, &sid).await.map_err(|e| {
+                format!("targets: cannot apply stored viewport to {target_id} before evaluate: {e}")
+            })?;
+        }
         eval_on_session(&shared, &sid, expression).await
     }
 
@@ -4571,6 +4610,28 @@ async fn attach_to(shared: &Arc<Shared>, target_id: &str) -> Result<String, Stri
     Ok(sid)
 }
 
+/// Replay the stored viewport override onto one session. Popup page
+/// targets never pass through `attach_to`, so `eval_in_target` and
+/// the auto-attach handler apply the preference through here instead.
+/// No stored viewport is a no-op success; a failed override
+/// propagates so the caller can surface it rather than evaluate
+/// against an un-sized window.
+async fn apply_stored_viewport(shared: &Arc<Shared>, session: &str) -> Result<Value, String> {
+    let params = shared.viewport.lock().await.clone();
+    match params {
+        Some(params) => {
+            send_raw(
+                shared,
+                "Emulation.setDeviceMetricsOverride",
+                params,
+                Some(session.to_string()),
+            )
+            .await
+        }
+        None => Ok(Value::Null),
+    }
+}
+
 async fn ordered_targets(shared: &Arc<Shared>) -> Result<Vec<Value>, String> {
     let infos = page_targets(shared).await?;
     let mut order = shared.tab_order.lock().await;
@@ -5445,6 +5506,20 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
                             {
                                 shared2.net_enabled.lock().await.insert(sid2);
                             }
+                        });
+                    } else if ttype == "page" {
+                        // Page popups never pass through attach_to, so
+                        // the stored viewport would never reach them.
+                        // Spawned like the worker enables above: this
+                        // loop delivers the responses, so awaiting
+                        // send_raw here would deadlock until timeout.
+                        // eval_in_target replays synchronously before
+                        // evaluating, so a lost spawn race surfaces
+                        // there instead of evaluating an un-sized popup.
+                        let shared2 = shared.clone();
+                        let sid2 = sid.to_string();
+                        tokio::spawn(async move {
+                            let _ = apply_stored_viewport(&shared2, &sid2).await;
                         });
                     }
                 }

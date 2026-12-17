@@ -1407,6 +1407,77 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
     .map(|v| with_actionability(v, &act))
 }
 
+async fn tool_type_entry(browser: &Browser, args: &Value) -> Value {
+    if let Err(e) = check_unknown(
+        "type",
+        args,
+        &[
+            "element",
+            "selector",
+            "target",
+            "timeoutMs",
+            "text",
+            "submit",
+            "slowly",
+            "frame",
+        ],
+    ) {
+        return e.envelope();
+    }
+    const TYPE_MISSING: &str = "type: missing required args 'element'/'text'";
+    let el = match alias_target("type", args) {
+        Ok(Some(target)) => target,
+        Ok(None) => return missing_target("type", args, TYPE_MISSING).envelope(),
+        Err(e) => return e.envelope(),
+    };
+    let text = match args.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t.to_string(),
+        None => return missing_target("type", args, TYPE_MISSING).envelope(),
+    };
+    let submit = args
+        .get("submit")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let slowly = args
+        .get("slowly")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let frame = args
+        .get("frame")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let bound_ms = derive_actionability_bound_ms(browser, agent_timeout_ms(args)).await;
+    let act = Box::pin(actionability_wait(browser, &el, frame.as_deref(), bound_ms)).await;
+    if act["verdict"] == "timeout" && selector_editing_host(browser, &el, frame.as_deref()).await {
+        // Zero-size editing hosts (Monaco EditContext) never
+        // become actionable by box metrics but accept input
+        // once focused. Go straight to the VERIFIED ladder
+        // (never tool_type's unverified READY path): only a
+        // read-back-proven landing may turn this timeout into
+        // a success; a declined ladder keeps the timeout error.
+        if let Some(v) = editing_host_type(browser, &el, &text, slowly, frame.as_deref()).await {
+            if submit {
+                if let Err(e) = submit_enter(browser).await {
+                    return ToolErr::fallback(e).envelope();
+                }
+            }
+            return with_actionability(v, &act);
+        }
+    }
+    if act["verdict"] == "timeout" {
+        return ToolErr::typed(
+            format!("type: target not actionable within {}ms", act["boundMs"]),
+            json!({"code": ToolCode::Timeout.as_str(), "reason": ToolReason::BudgetExceeded.as_str(),
+                   "tool": "type", "actionability": act}),
+        )
+        .envelope();
+    }
+    match tool_type(browser, &el, &text, submit, slowly, frame.as_deref()).await {
+        Ok(v) => with_actionability(v, &act),
+        Err(e) => e.envelope(),
+    }
+}
+
 pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
     let r: Result<Value, ToolErr> = match name {
         "navigate" => {
@@ -1939,45 +2010,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
         }
         "form" => Box::pin(tool_form(browser, args)).await,
         "run" => Box::pin(tool_run(browser, args)).await,
-        "type" => {
-            if let Err(e) = check_unknown("type", args, &["element", "selector", "target", "timeoutMs", "text", "submit", "slowly", "frame"]) {
-                return e.envelope();
-            }
-            const TYPE_MISSING: &str = "type: missing required args 'element'/'text'";
-            let el = match alias_target("type", args) {
-                Ok(Some(target)) => target,
-                Ok(None) => return missing_target("type", args, TYPE_MISSING).envelope(),
-                Err(e) => return e.envelope(),
-            };
-            let text = match args.get("text").and_then(|v| v.as_str()) {
-                Some(t) => t.to_string(),
-                None => return missing_target("type", args, TYPE_MISSING).envelope(),
-            };
-            let submit = args
-                .get("submit")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let slowly = args
-                .get("slowly")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let frame = args
-                .get("frame")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let bound_ms = derive_actionability_bound_ms(browser, agent_timeout_ms(args)).await; let act = Box::pin(actionability_wait(browser, &el, frame.as_deref(), bound_ms)).await;
-            if act["verdict"] == "timeout" {
-                return ToolErr::typed(
-                    format!("type: target not actionable within {}ms", act["boundMs"]),
-                    json!({"code": ToolCode::Timeout.as_str(), "reason": ToolReason::BudgetExceeded.as_str(),
-                           "tool": "type", "actionability": act}),
-                )
-                .envelope();
-            }
-            tool_type(browser, &el, &text, submit, slowly, frame.as_deref())
-                .await
-                .map(|v| with_actionability(v, &act))
-        }
+        "type" => Ok(Box::pin(tool_type_entry(browser, args)).await),
         "evaluate" => {
             if let Err(e) = check_unknown("evaluate", args, &["expression", "target", "frame"]) {
                 return e.envelope();
@@ -7377,7 +7410,7 @@ async fn click_dispatch(
     Ok(st)
 }
 
-async fn tool_click(
+pub(crate) async fn tool_click(
     browser: &Browser,
     element: &str,
     frame: Option<&str>,
@@ -9155,6 +9188,141 @@ fn type_not_editable(tool: &str, detail: &str, ctx: &Value) -> ToolErr {
     }
 }
 
+fn editing_host_probe_js(sel: &str) -> String {
+    // Finds and focuses the real editing host inside a non-editable
+    // container (Monaco's EditContext surface, a contenteditable, or a
+    // textarea/input): the container itself refuses typing, but the
+    // host accepts Input.insertText once focused, with no OS focus
+    // change (CDP input is focus-independent).
+    format!(
+        "(() => {{ const el = document.querySelector({sel}); if (!el) return 'NOTFOUND'; const hostSel = 'textarea,[contenteditable=\"\"],[contenteditable=\"true\"],.native-edit-context'; let host = (el.matches && el.matches(hostSel)) ? el : el.querySelector(hostSel); if (!host) {{ const a = document.activeElement; if (a && el.contains(a) && a.matches(hostSel)) host = a; }} if (!host) return 'NOHOST'; try {{ host.focus(); }} catch (e) {{ return 'FOCUSFAIL'; }} return document.activeElement === host ? 'HOST' : 'HOSTUNFOCUSED'; }})()"
+    )
+}
+
+async fn selector_editing_host(browser: &Browser, element: &str, frame: Option<&str>) -> bool {
+    let Ok(sel) = serde_json::to_string(element) else {
+        return false;
+    };
+    let expr = editing_host_probe_js(&sel);
+    let v = match frame {
+        Some(f) => frame_realm_eval(browser, "type", f, &expr).await.ok(),
+        None => browser.eval(&expr).await.ok(),
+    };
+    matches!(v, Some(Value::String(s)) if s == "HOST")
+}
+
+async fn editing_host_read(browser: &Browser, frame: Option<&str>, expr: &str) -> Option<String> {
+    match frame {
+        Some(f) => browser.eval_in_frame(f, expr).await.ok(),
+        None => browser.eval(expr).await.ok(),
+    }
+    .and_then(|v| v.as_str().map(|s| s.to_string()))
+}
+
+fn text_landed(before: &str, after: &str, needle: &str) -> bool {
+    // Landing proof for the editing-host ladder: the needle's
+    // occurrence count must INCREASE. A plain contains() check is a
+    // false positive whenever the needle already existed in the
+    // document and anything unrelated changed during the poll.
+    if needle.is_empty() || after == before {
+        return false;
+    }
+    after.matches(needle).count() > before.matches(needle).count()
+}
+
+async fn editing_host_poll(
+    browser: &Browser,
+    frame: Option<&str>,
+    expr: &str,
+    needle: &str,
+    before: &str,
+) -> bool {
+    for _ in 0..10 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if let Some(t) = editing_host_read(browser, frame, expr).await {
+            if text_landed(before, &t, needle) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+async fn editing_host_type(
+    browser: &Browser,
+    element: &str,
+    text: &str,
+    slowly: bool,
+    frame: Option<&str>,
+) -> Option<Value> {
+    // Verified ladder for editors whose container refuses typing but
+    // whose focused host accepts input (Monaco EditContext above all):
+    // Input.insertText silently no-ops there (proven against VS Code:
+    // Playwright fill/type fail the same way), so every step is proven
+    // by read-back before it may claim success — synthetic paste event
+    // next (the VS Code team's own monaco-paste recipe), then per-key
+    // dispatch. No step touches the OS clipboard.
+    if text.is_empty() {
+        return None;
+    }
+    if !selector_editing_host(browser, element, frame).await {
+        return None;
+    }
+    let sel = serde_json::to_string(element).ok()?;
+    let text_now = format!(
+        "(() => {{ const el = document.querySelector({sel}); if (!el) return null; const hostSel = 'textarea,[contenteditable=\"\"],[contenteditable=\"true\"],.native-edit-context'; let host = (el.matches && el.matches(hostSel)) ? el : el.querySelector(hostSel); if (!host) return null; const t = (typeof host.value === 'string') ? host.value : (el.innerText || ''); return t.replace(/\\u00A0/g, ' '); }})()"
+    );
+    let before = editing_host_read(browser, frame, &text_now).await?;
+    let needle = text.replace('\u{00A0}', " ");
+    let mut via = "";
+    if !slowly {
+        insert_type_text(browser, text, false).await.ok()?;
+        if editing_host_poll(browser, frame, &text_now, &needle, &before).await {
+            via = "editing-host-insert-text";
+        }
+    }
+    if via.is_empty() {
+        // Synthetic paste: Monaco's EditContext controller handles the
+        // paste event as a first-class entry point.
+        let lit = serde_json::to_string(text).ok()?;
+        let paste_expr = format!(
+            "(() => {{ const el = document.querySelector({sel}); if (!el) return false; const hostSel = 'textarea,[contenteditable=\"\"],[contenteditable=\"true\"],.native-edit-context'; let host = (el.matches && el.matches(hostSel)) ? el : el.querySelector(hostSel); if (!host) return false; try {{ host.focus(); }} catch (e) {{}} const dt = new DataTransfer(); dt.setData('text/plain', {lit}); host.dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: dt, bubbles: true, cancelable: true }})); return true; }})()"
+        );
+        let dispatched = match frame {
+            Some(f) => frame_realm_eval(browser, "type", f, &paste_expr).await.ok(),
+            None => browser.eval(&paste_expr).await.ok(),
+        };
+        if dispatched.as_ref().and_then(|v| v.as_bool()) == Some(true)
+            && editing_host_poll(browser, frame, &text_now, &needle, &before).await
+        {
+            via = "editing-host-paste-event";
+        }
+    }
+    if via.is_empty() {
+        // Per-key dispatch is proven on Monaco (each keyDown lands),
+        // at the cost of auto-pairing side effects in code editors.
+        insert_type_text(browser, text, true).await.ok()?;
+        if editing_host_poll(browser, frame, &text_now, &needle, &before).await {
+            via = "editing-host-per-key";
+        }
+    }
+    if via.is_empty() {
+        return None;
+    }
+    let after_len = editing_host_read(browser, frame, &text_now)
+        .await
+        .map(|t| t.len());
+    let mut out = json!({
+        "ok": true,
+        "via": via,
+        "typedChars": text.chars().count(),
+    });
+    if let Some(n) = after_len {
+        out["valueLength"] = json!(n);
+    }
+    Some(ok_text(out.to_string()))
+}
+
 async fn tool_type(
     browser: &Browser,
     element: &str,
@@ -9196,6 +9364,14 @@ async fn tool_type(
                 ));
             }
             Some(s) if s.starts_with("GLADIUS_NOTEDIT:") => {
+                if let Some(reply) =
+                    editing_host_type(browser, element, text, slowly, Some(f)).await
+                {
+                    if submit {
+                        submit_enter(browser).await?;
+                    }
+                    return Ok(reply);
+                }
                 let kind = &s["GLADIUS_NOTEDIT:".len()..];
                 return Err(type_not_editable(
                     "type",
@@ -9317,6 +9493,12 @@ async fn tool_type(
             ));
         }
         Some(s) if s.starts_with("GLADIUS_NOTEDIT:") => {
+            if let Some(reply) = editing_host_type(browser, element, text, slowly, None).await {
+                if submit {
+                    submit_enter(browser).await?;
+                }
+                return Ok(reply);
+            }
             let kind = &s["GLADIUS_NOTEDIT:".len()..];
             return Err(type_not_editable(
                 "type",
@@ -12224,6 +12406,30 @@ mod error_taxonomy_tests {
             Some("error"),
             "an unknown code is not trusted"
         );
+    }
+}
+
+#[cfg(test)]
+mod text_landed_tests {
+    use super::text_landed;
+
+    #[test]
+    fn counts_increase_only() {
+        // Plain contains() trap: needle existed before, unrelated edit.
+        assert!(!text_landed("hello world", "hello world!", "hello"));
+        // Real landing appends an occurrence.
+        assert!(text_landed("hello world", "hello world hello", "hello"));
+        // Empty needle never lands (matches() on "" counts chars+1).
+        assert!(!text_landed("", "abc", ""));
+        // Unchanged document never lands.
+        assert!(!text_landed("abc", "abc", "abc"));
+        // Replacement that shrinks the count does not land.
+        assert!(!text_landed("aaa", "aa", "a"));
+        // First occurrence in an empty doc.
+        assert!(text_landed("", "x", "x"));
+        // Overlapping needle counts non-overlapping matches (same as
+        // the poll sees): "aa" in "aaa" = 1 before, "aaaa" = 2 after.
+        assert!(text_landed("aaa", "aaaa", "aa"));
     }
 }
 
