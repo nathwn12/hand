@@ -115,7 +115,10 @@ export async function verifyCache(versionedDir, browser) {
     if (!expectedDirs.has(rel)) errors.push(`extra directory ${rel} in ${versionedDir} is not an ancestor of any pinned manifest file`);
   }
   for (const rel of actual.files.keys()) {
-    if (!expected.has(rel)) errors.push(`extra file ${rel} in ${versionedDir} is not in the pinned manifest`);
+    if (expected.has(rel)) continue;
+    // Chromium writes runtime logs (e.g. debug.log) beside the exe; inert, never executed.
+    if (/\.log$/i.test(rel)) continue;
+    errors.push(`extra file ${rel} in ${versionedDir} is not in the pinned manifest`);
   }
   for (const name of [...expected.keys()].sort()) {
     const want = expected.get(name);
@@ -582,6 +585,16 @@ export async function provision(options = {}) {
   }
 }
 
+export function shouldProvision(env = process.env, bundledObscuraPath = null) {
+  if (env.HAND_SKIP_PROVISION === '1') return false;
+  if ((env.GLADIUS_CHROMIUM || '').trim()) return false;
+  if ((env.HAND_BROWSER || '').trim().toLowerCase() === 'chromium') return true;
+  const hasObscura = Boolean(bundledObscuraPath)
+    || Boolean((env.GLADIUS_OBSCURA_EXE || '').trim())
+    || Boolean((env.GLADIUS_OBSCURA_CACHE || '').trim());
+  return !hasObscura;
+}
+
 async function main() {
   if (!existsSync(exe)) {
     console.error(`hand-mcp: bundled binary missing at ${exe} — reinstall the package`);
@@ -600,7 +613,7 @@ async function main() {
   const mcpMode = !args.length || args[0] === 'mcp';
   const bundledObscura = mcpMode ? bundledObscuraExe() : null;
   if (bundledObscura) process.env.GLADIUS_OBSCURA_EXE = bundledObscura;
-  if (mcpMode && !bundledObscura && !(process.env.GLADIUS_CHROMIUM || '').trim() && process.env.HAND_SKIP_PROVISION !== '1') {
+  if (mcpMode && shouldProvision(process.env, bundledObscura)) {
     try {
       await provision();
     } catch (error) {
