@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { acquireLock, bundledObscuraExe, cleanupProvision, deriveLockTimeoutMs, provision, provisionLockPath, recoverStaleLock, releaseLock, tryAcquireLock, verifyCache } from './bin/hand-mcp.js';
+import { acquireLock, bundledObscuraExe, cleanupProvision, deriveLockTimeoutMs, provision, provisionLockPath, recoverStaleLock, releaseLock, shouldProvision, tryAcquireLock, verifyCache } from './bin/hand-mcp.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TAR = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
@@ -341,6 +341,30 @@ test('verifyCache rejects symlink and empty-directory extras and accepts a clean
   const emptyCheck = await verifyCache(emptyVersioned, manifest.browser);
   assert.equal(emptyCheck.ok, false);
   assert.ok(emptyCheck.errors.some((e) => /extra directory chrome-headless-shell-win64\/emptydir/.test(e)), emptyCheck.errors.join('; '));
+});
+
+test('verifyCache ignores runtime log droppings but still rejects other extras', async (t) => {
+  const f = await fixture(t);
+  const manifest = f.manifestFor();
+  const cacheRoot = join(f.base, 'cache-log');
+  const versioned = f.populate(cacheRoot, manifest, (dir) => {
+    writeFileSync(join(dir, 'chrome-headless-shell-win64', 'debug.log'), 'runtime log\n');
+  });
+  assert.equal((await verifyCache(versioned, manifest.browser)).ok, true);
+  writeFileSync(join(versioned, 'chrome-headless-shell-win64', 'extra.txt'), 'extra\n');
+  const check = await verifyCache(versioned, manifest.browser);
+  assert.equal(check.ok, false);
+  assert.ok(check.errors.some((e) => /extra file chrome-headless-shell-win64\/extra\.txt/.test(e)), check.errors.join('; '));
+});
+
+test('shouldProvision skips chromium provisioning when obscura is configured', () => {
+  assert.equal(shouldProvision({}, null), true);
+  assert.equal(shouldProvision({}, 'obscura.exe'), false);
+  assert.equal(shouldProvision({ GLADIUS_OBSCURA_EXE: 'obscura.exe' }, null), false);
+  assert.equal(shouldProvision({ GLADIUS_OBSCURA_CACHE: 'cache' }, null), false);
+  assert.equal(shouldProvision({ HAND_BROWSER: 'chromium', GLADIUS_OBSCURA_EXE: 'obscura.exe' }, null), true);
+  assert.equal(shouldProvision({ GLADIUS_CHROMIUM: 'chrome.exe' }, null), false);
+  assert.equal(shouldProvision({ HAND_BROWSER: 'chromium', HAND_SKIP_PROVISION: '1' }, null), false);
 });
 
 test('cleanupProvision isolates step failures and never masks a primary error', (t) => {

@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-17
+
+### Fixed
+
+- Launcher startup: `verifyCache` no longer treats Chromium runtime
+  logs (e.g. `debug.log` written beside the exe) as cache corruption;
+  other unexpected files still fail closed.
+- Launcher startup: Chromium provisioning is skipped when Obscura is
+  already configured (`GLADIUS_OBSCURA_EXE` / `GLADIUS_OBSCURA_CACHE`
+  or the bundled binary) instead of provisioning Chromium and failing
+  before spawn; explicit `HAND_BROWSER=chromium` still provisions.
+
 ## [0.10.1] - 2026-12-17
 
 ### Added
