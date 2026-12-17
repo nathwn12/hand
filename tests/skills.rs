@@ -108,8 +108,17 @@ fn skills_list_and_read() {
     assert_eq!(result["ttlMs"], 0);
     assert_eq!(result["cacheScope"], "private");
     let skills = result["skills"].as_array().expect("skills array");
-    assert_eq!(skills.len(), 1);
-    let skill = &skills[0];
+    assert_eq!(skills.len(), 2, "routing + hand-driving: {skills:?}");
+    assert!(
+        skills
+            .iter()
+            .any(|s| s["frontmatter"]["name"] == "hand-driving"),
+        "hand-driving skill listed: {skills:?}"
+    );
+    let skill = skills
+        .iter()
+        .find(|s| s["frontmatter"]["name"] == "routing")
+        .expect("routing skill");
     assert_eq!(skill["uri"], "skill://routing/SKILL.md");
     assert_eq!(skill["frontmatter"]["name"], "routing");
     let desc = skill["frontmatter"]["description"].as_str().unwrap();

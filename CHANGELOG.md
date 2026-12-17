@@ -60,6 +60,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop: corrected stale burst-budget and depth mirrors
   (knob-audit U5/U11).
 
+### Fixed
+
+- Pending 0.10.1 candidates, observed live against published 0.10.0
+  during the 2026-12-16 portfolio release session (not yet fixed):
+  - `browser_session` viewport contract: the documented
+    `viewport{w,h}` shape is refused with `'viewport.width' must be a
+    positive integer, got null`; only `width`/`height` keys work, and
+    launch-level `width`/`height` are silently ignored (launched
+    1920x1080, navigation reported 2560x1440). Accept both spellings,
+    honor launch size, echo the effective viewport.
+  - `browser_act` eval: an arrow-function expression
+    (`() => ({...})`) returns its own source text unevaluated instead
+    of invoking it or refusing typed. Silent wrong result.
+  - `browser_shot`: `Page.captureScreenshot did not answer within
+    2000ms` three times in a row at a 2560x1440 viewport under WebGL
+    load; downscaled capture succeeded immediately. Needs a
+    budget-aware timeout with a genuine retry.
+  - Console observe: the buffer persists across navigation, so stale
+    errors from a previous build report as current until manually
+    cleared. Epoch the buffer on navigation.
+  - Backend capability visibility: Obscura has no WebGL2 and cannot
+    decode video (`webgl2:false`, video stuck at `readyState 0`), yet
+    status/launch publish no capability list even with
+    `chromiumProvisioned=true`, so capable pages read as broken.
+    Surface per-backend caps.
+  - Minor: the Chromium cache manifest refuses to launch over one
+    stray `debug.log`; tolerate unknown files in the cache dir.
+- Pending 0.10.1 usability fixes (this change): `desktop_shot` region
+  is now stated as `[x1,y1,x2,y2]` screen-px corners in both the tool
+  description and the published schema (previously stripped by schema
+  compaction), contrasted with browser `clip{x,y,width,height}`
+  viewport CSS px; a stringified JSON object target such as
+  `{"hwnd":264014}` now parses as the object it names instead of a
+  literal `titleContains` substring, with a regression test;
+  `instructions()` gained worked shape examples within the existing
+  size budget; `desktop_session` now documents that a hidden launch
+  drives and tears down in the same call (the window does not
+  persist); the `hand-driving` skill is embedded and listed.
+
 ## [0.9.1] - 2026-12-15
 
 ### Changed

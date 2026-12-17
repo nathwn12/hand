@@ -70,6 +70,13 @@ impl TargetSpec {
         if t.is_empty() {
             return Err(TargetError::new(BAD, "target string is empty"));
         }
+        // A stringified JSON object target ({"hwnd":264014}) must parse as
+        // the object it names, never as a literal titleContains substring.
+        if t.starts_with('{') {
+            if let Ok(Value::Object(o)) = serde_json::from_str::<Value>(t) {
+                return Self::parse_object(&o);
+            }
+        }
         let (kind, val) = crate::parse_selector(t);
         let mut spec = TargetSpec::default();
         let want_int = |val: &str| -> Result<i64, TargetError> {
@@ -980,6 +987,22 @@ mod tests {
         assert_eq!(s.title_contains.as_deref(), Some("Untitled"));
         let s = TargetSpec::parse(&json!("1234")).unwrap();
         assert_eq!(s.hwnd, Some(1234), "bare digits are an hwnd, as before");
+    }
+
+    #[test]
+    fn spec_parses_stringified_object_target_not_as_title() {
+        // G2 lock: {"hwnd":264014} arriving as a string must lock the hwnd,
+        // not become titleContains={"hwnd":264014}.
+        let s = TargetSpec::parse(&json!("{\"hwnd\":264014}")).unwrap();
+        assert_eq!(s.hwnd, Some(264014));
+        assert_eq!(s.title_contains, None);
+        let s = TargetSpec::parse(&json!("{\"pid\":99,\"titleContains\":\"untitled\"}")).unwrap();
+        assert_eq!(s.pid, Some(99));
+        assert_eq!(s.title_contains.as_deref(), Some("untitled"));
+        // A plain title string still falls back to title_contains.
+        let s = TargetSpec::parse(&json!("Untitled - Notepad")).unwrap();
+        assert_eq!(s.title_contains.as_deref(), Some("Untitled - Notepad"));
+        assert_eq!(s.hwnd, None);
     }
 
     fn row(hwnd: i64, pid: u32, exe: &str, title: &str, class: &str) -> Row {

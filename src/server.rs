@@ -303,6 +303,9 @@ fn instructions() -> String {
         }
         text.push('\n');
     }
+    text.push_str(
+        "Examples: desktop_shot{target:\"Notepad\",region:[100,100,500,400]} — region is [x1,y1,x2,y2] screen-px corners inside the frame (dwm_rect), NOT browser clip{x,y,width,height} viewport CSS px. Browser: browser_observe{} -> eN refs, then browser_act{action:\"click\",target:\"e3\"}. Desktop: desktop_observe{mode:\"windows\"} -> hwnd/dwm_rect, then desktop_shot by plain title string; desktop_act{target:\"<title>\",actions:[{...}]}.\n",
+    );
     text
 }
 
@@ -2227,6 +2230,9 @@ mod tests {
             "Verification is separate from delivery",
             "No telemetry or upload",
             "default derived from measured call latency unless HAND_TOOL_BUDGET_MS",
+            "Examples: desktop_shot{target:\"Notepad\",region:[100,100,500,400]}",
+            "region is [x1,y1,x2,y2] screen-px corners",
+            "browser_observe{} -> eN refs, then browser_act{action:\"click\",target:\"e3\"}",
         ] {
             assert!(
                 text.contains(needle),
