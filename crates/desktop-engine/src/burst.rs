@@ -4907,8 +4907,6 @@ impl<'a> DoArgs<'a> {
 // .NET process), so modified combos to child controls refuse typed
 // instead. See the posted_hotkey_unsupported branches in key/hotkey.
 
-
-
 fn spawn_quote(s: &str) -> String {
     if !s.contains([' ', '\t', '"']) {
         return s.to_string();

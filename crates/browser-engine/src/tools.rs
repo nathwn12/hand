@@ -1408,7 +1408,20 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
 }
 
 async fn tool_type_entry(browser: &Browser, args: &Value) -> Value {
-    if let Err(e) = check_unknown("type", args, &["element", "selector", "target", "timeoutMs", "text", "submit", "slowly", "frame"]) {
+    if let Err(e) = check_unknown(
+        "type",
+        args,
+        &[
+            "element",
+            "selector",
+            "target",
+            "timeoutMs",
+            "text",
+            "submit",
+            "slowly",
+            "frame",
+        ],
+    ) {
         return e.envelope();
     }
     const TYPE_MISSING: &str = "type: missing required args 'element'/'text'";
@@ -1433,7 +1446,8 @@ async fn tool_type_entry(browser: &Browser, args: &Value) -> Value {
         .get("frame")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-    let bound_ms = derive_actionability_bound_ms(browser, agent_timeout_ms(args)).await; let act = Box::pin(actionability_wait(browser, &el, frame.as_deref(), bound_ms)).await;
+    let bound_ms = derive_actionability_bound_ms(browser, agent_timeout_ms(args)).await;
+    let act = Box::pin(actionability_wait(browser, &el, frame.as_deref(), bound_ms)).await;
     if act["verdict"] == "timeout" && selector_editing_host(browser, &el, frame.as_deref()).await {
         // Zero-size editing hosts (Monaco EditContext) never
         // become actionable by box metrics but accept input

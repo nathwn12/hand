@@ -1086,13 +1086,22 @@ mod tests {
 
         cleanup_crdownloads(&dir, &ownership);
 
-        assert!(preexisting.is_file(), "pre-existing same-name partial survives");
-        assert!(plain.is_file(), "plain same-name file survives crdownload-only sweep");
+        assert!(
+            preexisting.is_file(),
+            "pre-existing same-name partial survives"
+        );
+        assert!(
+            plain.is_file(),
+            "plain same-name file survives crdownload-only sweep"
+        );
         assert!(
             fresh_other.is_file(),
             "unobserved new partial survives (no record, no name to own it)"
         );
-        assert!(concurrent.is_file(), "concurrent other-name partial survives");
+        assert!(
+            concurrent.is_file(),
+            "concurrent other-name partial survives"
+        );
 
         // And the owned-name case: a new caller-named partial is removed.
         let root2 = tempfile::tempdir().expect("temp root 2");
