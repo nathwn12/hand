@@ -4994,7 +4994,7 @@ fn spawn_owner_desktop(
             CREATE_SUSPENDED,
             std::ptr::null(),
             cwd_wide.as_ptr(),
-            &mut si,
+            &si,
             &mut pi,
         )
     };
