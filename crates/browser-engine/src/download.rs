@@ -12,13 +12,17 @@ pub fn schema() -> Value {
     json!({
         "name": "download",
         "title": "Browser download",
-        "description": "Download a file into a caller-supplied absolute directory. Arms browser-level download behavior, follows the page's download link, and reports the delivered path, byte count, SHA-256, MIME type, response headers and duration. timeoutMs bounds the wait; maxBytes aborts an oversized download; a cancel, timeout or cap breach leaves no partial file in the directory.",
+        "description": "Download a file into a caller-supplied absolute directory. Arms browser-level download behavior BEFORE clicking, then either clicks the given trigger element (element/target/selector: an export button whose handler creates a blob/form download) or follows the page's a[download] link (exact filename match, else the first; a multi-link page reports a note naming the count). Reports the delivered path, byte count, SHA-256, MIME type, response headers and duration. timeoutMs bounds the wait; maxBytes aborts an oversized download; a cancel, timeout or cap breach leaves no partial file in the directory. On the owned obscura backend downloads are refused before any click (typed, page untouched) because obscura does not honor download behavior and a data: link click navigates the page away; use backend chromium.",
         "inputSchema": {"type": "object", "properties": {
             "dir": {"type": "string"},
             "accept": {"type": "array", "items": {"type": "string"}},
             "timeoutMs": {"type": "integer", "minimum": 0},
             "maxBytes": {"type": "integer", "minimum": 0},
-            "filename": {"type": "string"}
+            "filename": {"type": "string"},
+            "element": {"type": "string"},
+            "target": {"type": "string"},
+            "selector": {"type": "string"},
+            "frame": {"type": "string"}
         }, "required": ["dir"], "additionalProperties": false},
         "outputSchema": {"type": "object", "properties": {
             "path": {"type": "string"},
@@ -27,7 +31,10 @@ pub fn schema() -> Value {
             "sha256": {"type": "string"},
             "mimeType": {"type": "string"},
             "headers": {"type": "object"},
-            "durationMs": {"type": "integer", "minimum": 0}
+            "durationMs": {"type": "integer", "minimum": 0},
+            "trigger": {"type": "string"},
+            "linkCount": {"type": "integer", "minimum": 0},
+            "note": {"type": "string"}
         }, "required": ["path", "bytes", "sha256", "mimeType", "headers", "durationMs"],
         "additionalProperties": false},
         "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
@@ -307,7 +314,17 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     check_unknown(
         "browser_download",
         args,
-        &["dir", "accept", "timeoutMs", "maxBytes", "filename"],
+        &[
+            "dir",
+            "accept",
+            "timeoutMs",
+            "maxBytes",
+            "filename",
+            "element",
+            "target",
+            "selector",
+            "frame",
+        ],
     )?;
 
     let dir_str = args.get("dir").and_then(|v| v.as_str()).ok_or_else(|| {
@@ -390,6 +407,27 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             Some(name.to_string())
         }
     };
+    let trigger = ["element", "target", "selector"]
+        .iter()
+        .find_map(|k| args.get(*k).and_then(|v| v.as_str()).map(|s| s.to_string()));
+    let trigger_frame = args
+        .get("frame")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    if trigger_frame.is_some() && trigger.is_none() {
+        return Err(invalid(
+            "browser_download: frame only applies with a trigger element (element/target/selector); the a[download] link path has no frame notion. Nothing was clicked.".to_string(),
+            ToolReason::MissingArg,
+            "frame",
+        ));
+    }
+    if browser.is_owned_obscura().await {
+        return Err(invalid(
+            "browser_download: downloads are not supported on the owned obscura backend (it does not honor Browser.setDownloadBehavior; a data: link click navigates the page away instead of downloading). Relaunch with backend chromium. Nothing was clicked and the page is untouched.".to_string(),
+            ToolReason::DomOnly,
+            "dir",
+        ));
+    }
 
     browser.download_reset().await;
     let cdp_download_path = if cfg!(windows) {
@@ -407,27 +445,54 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         .await
         .map_err(ToolErr::fallback)?;
 
-    let needle = filename.clone().unwrap_or_default();
-    let expr = format!(
-        "(() => {{ var links = Array.prototype.slice.call(document.querySelectorAll('a[download]')); \
-         if (!links.length) return false; var a = links[0]; \
-         for (var i = 0; i < links.length; i++) {{ \
-           if (links[i].getAttribute('download') === {needle:?}) {{ a = links[i]; break; }} \
-         }} a.click(); return true; }})()"
-    );
-    let clicked = browser.eval(&expr).await.map_err(ToolErr::fallback)?;
-    if clicked.as_bool() != Some(true) {
-        return Err(invalid(
-            "browser_download: the active page has no a[download] link to follow".to_string(),
-            ToolReason::NotFound,
-            "dir",
-        ));
-    }
+    // Behavior is armed above, before any click: a trigger element
+    // (export button creating a blob/form download) or the page's own
+    // a[download] link both land in `dir` from here on.
+    let mut link_count: Option<u64> = None;
+    // Outcomes are captured, not `?`-exited, until the disarm below:
+    // every exit past the armed behavior (click failure, missing link,
+    // wait failure) must restore behavior=default.
+    let click_outcome: Result<(), ToolErr> = if let Some(trig) = &trigger {
+        match crate::tools::tool_click(browser, trig, trigger_frame.as_deref(), false, "left", 1, 0)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(e) => Err(e),
+        }
+    } else {
+        if filename.is_none() {
+            link_count = browser
+                .eval("document.querySelectorAll('a[download]').length")
+                .await
+                .ok()
+                .and_then(|v| v.as_u64());
+        }
+        let needle = filename.clone().unwrap_or_default();
+        let expr = format!(
+            "(() => {{ var links = Array.prototype.slice.call(document.querySelectorAll('a[download]')); \
+             if (!links.length) return false; var a = links[0]; \
+             for (var i = 0; i < links.length; i++) {{ \
+               if (links[i].getAttribute('download') === {needle:?}) {{ a = links[i]; break; }} \
+             }} a.click(); return true; }})()"
+        );
+        match browser.eval(&expr).await.map_err(ToolErr::fallback) {
+            Ok(clicked) if clicked.as_bool() == Some(true) => Ok(()),
+            Ok(_) => Err(invalid(
+                "browser_download: the active page has no a[download] link to follow".to_string(),
+                ToolReason::NotFound,
+                "dir",
+            )),
+            Err(e) => Err(e),
+        }
+    };
 
-    let record = browser
-        .download_wait(Duration::from_millis(timeout_ms), max_bytes, !agent_timeout)
-        .await
-        .map_err(ToolErr::fallback)?;
+    let wait_outcome = match click_outcome {
+        Ok(()) => browser
+            .download_wait(Duration::from_millis(timeout_ms), max_bytes, !agent_timeout)
+            .await
+            .map_err(ToolErr::fallback),
+        Err(e) => Err(e),
+    };
     let _ = browser
         .cdp_raw(
             "Browser.setDownloadBehavior",
@@ -435,6 +500,23 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             None,
         )
         .await;
+    let record = match wait_outcome {
+        Ok(record) => record,
+        Err(e) => {
+            // No record reached us (click/eval failure, or download_wait
+            // itself errored): filename/guid are unknowable here, so only
+            // the caller-named new .crdownload can be swept. Plain-name
+            // cleanup_partials is deliberately not used: the click may
+            // have failed before dispatch, and a pre-existing file with
+            // the same plain name must survive. A guid-named partial
+            // under a different suggested name is a known residual.
+            if let Some(name) = &filename {
+                cleanup.observe(name);
+            }
+            cleanup_crdownloads(&dir, &cleanup);
+            return Err(e);
+        }
+    };
 
     let suggested_raw = record
         .get("filename")
@@ -470,6 +552,21 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     }
     let state = record.get("state").and_then(|v| v.as_str()).unwrap_or("");
     if state != "completed" {
+        // download_wait returns a timeout record without cancelling the
+        // underlying download: Chromium keeps writing and could recreate
+        // the partial (or rename it to the final name) after cleanup.
+        // Stop the writer first; terminal states need no cancel.
+        if state == "timeout" {
+            if let Some(guid) = record
+                .get("guid")
+                .and_then(|v| v.as_str())
+                .filter(|g| !g.is_empty())
+            {
+                let _ = browser
+                    .cdp_raw("Browser.cancelDownload", json!({"guid": guid}), None)
+                    .await;
+            }
+        }
         cleanup_partials(&dir, &names, &cleanup);
         let prose = match state {
             "aborted" => {
@@ -512,6 +609,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             .or_else(|| fallback_candidate(&dir, filename.as_deref().unwrap_or(&suggested)))
             .or_else(|| fallback_candidate(&dir, &suggested))
             .ok_or_else(|| {
+                cleanup_partials(&dir, &names, &cleanup);
                 ToolErr::typed(
             format!("browser_download: CDP reported completion but no file landed in '{dir_str}'"),
             json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::Missing.as_str(),
@@ -519,17 +617,23 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         )
             })?;
 
-    let mut handle = open_confined_file(&dir, &delivered).map_err(|e| ToolErr::typed(
-        format!("browser_download: cannot read delivered file: {e}"),
-        json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::Unreadable.as_str(),
+    let mut handle = open_confined_file(&dir, &delivered).map_err(|e| {
+        cleanup_partials(&dir, &names, &cleanup);
+        ToolErr::typed(
+            format!("browser_download: cannot read delivered file: {e}"),
+            json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::Unreadable.as_str(),
                "tool": "browser_download"}),
-    ))?;
+        )
+    })?;
     let mut bytes = Vec::new();
-    handle.read_to_end(&mut bytes).map_err(|e| ToolErr::typed(
-        format!("browser_download: cannot read delivered file: {e}"),
-        json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::Unreadable.as_str(),
+    handle.read_to_end(&mut bytes).map_err(|e| {
+        cleanup_partials(&dir, &names, &cleanup);
+        ToolErr::typed(
+            format!("browser_download: cannot read delivered file: {e}"),
+            json!({"code": ToolCode::FileNotFound.as_str(), "reason": ToolReason::Unreadable.as_str(),
                "tool": "browser_download"}),
-    ))?;
+        )
+    })?;
     if let Some(max) = max_bytes {
         if bytes.len() as u64 > max {
             cleanup_partials(&dir, &names, &cleanup);
@@ -630,7 +734,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             headers["content-disposition"] = json!(disposition);
         }
     }
-    let body = json!({
+    let mut body = json!({
         "path": final_path.to_string_lossy(),
         "filename": out_name,
         "bytes": bytes.len(),
@@ -639,6 +743,17 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         "headers": headers,
         "durationMs": started.elapsed().as_millis() as u64
     });
+    if let Some(trig) = &trigger {
+        body["trigger"] = json!(trig);
+    }
+    if let Some(n) = link_count {
+        if n > 1 {
+            body["linkCount"] = json!(n);
+            body["note"] = json!(format!(
+                "{n} download links on the page and no filename was given; the first was followed"
+            ));
+        }
+    }
     Ok(ok_text(body.to_string()))
 }
 
@@ -646,7 +761,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
 mod tests {
     use super::{
         cleanup_crdownloads, cleanup_partials, confined_delivered_path, fallback_candidate,
-        open_confined_file, plain_file_name, sha256, CleanupOwnership,
+        open_confined_file, plain_file_name, schema, sha256, CleanupOwnership,
     };
     use std::io::Read;
 
@@ -923,5 +1038,71 @@ mod tests {
                 "ENV LIMITATION: symlink creation refused ({e}); open symlink assertion skipped"
             ),
         }
+    }
+
+    #[test]
+    fn schema_output_declares_trigger_link_count_and_note() {
+        let s = schema();
+        let props = s["outputSchema"]["properties"]
+            .as_object()
+            .expect("outputSchema properties object");
+        assert_eq!(props["trigger"]["type"], "string", "trigger declared");
+        assert_eq!(props["linkCount"]["type"], "integer", "linkCount declared");
+        assert_eq!(props["note"]["type"], "string", "note declared");
+        let required = s["outputSchema"]["required"]
+            .as_array()
+            .expect("outputSchema required array");
+        for optional in ["trigger", "linkCount", "note"] {
+            assert!(
+                !required.iter().any(|r| r.as_str() == Some(optional)),
+                "{optional} stays optional so plain downloads still validate"
+            );
+        }
+    }
+
+    #[test]
+    fn no_record_sweep_removes_only_new_caller_named_crdownload() {
+        // Mirrors the no-record error path in handle(): with no CDP record
+        // only the caller filename is observed, and the crdownload-only
+        // sweep must remove a new same-name partial while preserving a
+        // pre-existing same-name partial, a concurrent other-name partial,
+        // and any plain same-name file.
+        let root = tempfile::tempdir().expect("temp root");
+        let dir = root.path().join("dl");
+        std::fs::create_dir_all(&dir).expect("dl");
+        let preexisting = dir.join("report.txt.crdownload");
+        std::fs::write(&preexisting, b"keep").expect("seed preexisting");
+        let mut ownership = CleanupOwnership::begin(&dir);
+        ownership.observe("report.txt");
+        // A fresh download recreates the same-name partial during the
+        // call window; model it under a different name so the pre-existing
+        // fixture and the new fixture coexist, plus the other fixtures.
+        let fresh_other = dir.join("report (1).txt.crdownload");
+        let concurrent = dir.join("other.txt.crdownload");
+        let plain = dir.join("report.txt");
+        std::fs::write(&fresh_other, b"x").expect("seed concurrent partial");
+        std::fs::write(&concurrent, b"x").expect("seed concurrent partial");
+        std::fs::write(&plain, b"keep").expect("seed plain same-name file");
+
+        cleanup_crdownloads(&dir, &ownership);
+
+        assert!(preexisting.is_file(), "pre-existing same-name partial survives");
+        assert!(plain.is_file(), "plain same-name file survives crdownload-only sweep");
+        assert!(
+            fresh_other.is_file(),
+            "unobserved new partial survives (no record, no name to own it)"
+        );
+        assert!(concurrent.is_file(), "concurrent other-name partial survives");
+
+        // And the owned-name case: a new caller-named partial is removed.
+        let root2 = tempfile::tempdir().expect("temp root 2");
+        let dir2 = root2.path().join("dl");
+        std::fs::create_dir_all(&dir2).expect("dl2");
+        let mut ownership2 = CleanupOwnership::begin(&dir2);
+        ownership2.observe("report.txt");
+        let own = dir2.join("report.txt.crdownload");
+        std::fs::write(&own, b"x").expect("seed own partial");
+        cleanup_crdownloads(&dir2, &ownership2);
+        assert!(!own.exists(), "new caller-named partial removed");
     }
 }
