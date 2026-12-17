@@ -145,7 +145,16 @@ async fn video_trace_writes_playable_avi_and_cancel_deletes_it() {
     let browser = Browser::new();
     navigate(&browser, &format!("{}/", fixture.base)).await;
 
-    let resp = call("trace", &json!({"dir": path, "video": true}), &browser).await;
+    // Pin the window explicitly: the omitted-arg default derives from
+    // the process-global measured-fps EMA, which sibling tests in this
+    // binary legitimately move (exact-default coverage is the unit
+    // test in trace.rs).
+    let resp = call(
+        "trace",
+        &json!({"dir": path, "video": true, "videoDurationMs": 3000}),
+        &browser,
+    )
+    .await;
     assert!(!is_error(&resp), "trace failed: {resp}");
     let out = structured(&resp);
     assert_eq!(out["ok"], true);
@@ -169,7 +178,7 @@ async fn video_trace_writes_playable_avi_and_cancel_deletes_it() {
     assert_eq!(manifest["video"]["container"], "mjpeg-avi");
     assert_eq!(manifest["video"]["frames"], frames);
     assert_eq!(manifest["video"]["bytes"], avi.len());
-    assert_eq!(manifest["video"]["durationMs"], 3000, "default window");
+    assert_eq!(manifest["video"]["durationMs"], 3000, "requested window");
 
     let cancelled = call("trace", &json!({"dir": path, "action": "cancel"}), &browser).await;
     assert!(!is_error(&cancelled), "cancel failed: {cancelled}");
