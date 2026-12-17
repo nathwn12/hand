@@ -1447,6 +1447,12 @@ fn call_do(args: &Map<String, Value>) -> String {
             "cursor_restore",
             "auto_postcondition",
             "max_depth",
+            "spawn_missing",
+            "allow_keyboard_state",
+            "x",
+            "y",
+            "width",
+            "height",
         ],
     );
     let actions: Option<Vec<Value>> = match args.get("actions") {
@@ -1548,6 +1554,25 @@ fn call_do(args: &Map<String, Value>) -> String {
         Some(_) => do_bool(args, &mut errs, "auto_postcondition"),
     };
     let max_depth = req_int(args, &mut errs, "max_depth", 0);
+    let spawn_missing = do_bool(args, &mut errs, "spawn_missing");
+    let allow_keyboard_state = do_bool(args, &mut errs, "allow_keyboard_state");
+    let spawn_x = req_int(args, &mut errs, "x", i64::MIN);
+    let spawn_y = req_int(args, &mut errs, "y", i64::MIN);
+    let spawn_width = req_int(args, &mut errs, "width", i64::MIN);
+    let spawn_height = req_int(args, &mut errs, "height", i64::MIN);
+    if spawn_missing == Some(false)
+        && ["x", "y", "width", "height"]
+            .iter()
+            .any(|k| args.contains_key(*k))
+    {
+        errs.push(crate::VErr {
+            loc: "x".to_string(),
+            msg: "spawn placement (x/y/width/height) requires a launch (spawn_missing); plain bursts have no window to place".to_string(),
+            typ: "value_error".to_string(),
+            iv: "present".to_string(),
+            it: "int".to_string(),
+        });
+    }
     if !errs.is_empty() {
         return err_result_text(&verr_text("do", &errs));
     }
@@ -1570,6 +1595,12 @@ fn call_do(args: &Map<String, Value>) -> String {
         cursor_restore: cursor_restore.unwrap(),
         auto_postcondition: auto_postcondition.unwrap(),
         max_depth: max_depth.unwrap(),
+        allow_keyboard_state: allow_keyboard_state.unwrap_or(false),
+        spawn_missing: spawn_missing.unwrap_or(false),
+        spawn_x: spawn_x.filter(|v| *v != i64::MIN),
+        spawn_y: spawn_y.filter(|v| *v != i64::MIN),
+        spawn_width: spawn_width.filter(|v| *v != i64::MIN),
+        spawn_height: spawn_height.filter(|v| *v != i64::MIN),
     });
     if !dry_run.unwrap_or(false) && !burst_retargeted(&out, dry_run.unwrap_or(false)) {
         crate::shot::retire_snapshots();

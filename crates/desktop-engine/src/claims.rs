@@ -125,7 +125,7 @@ pub const REFUSALS: &[(&str, &str, &str)] = &[
 pub const INVARIANTS: &[(&str, &str)] = &[
     (
         "I1",
-        "SendInput and SetCursorPos have one call site each, inside the pointer_io wrapper that stamps the delivery epoch before the OS call; SetForegroundWindow has a call site only behind the explicit allow_foreground flag and the point guard; BringWindowToTop, mouse_event and every other writer have no call site anywhere",
+        "SendInput and SetCursorPos have one call site each, inside the pointer_io wrapper that stamps the delivery epoch before the OS call; SetForegroundWindow sits behind the explicit allow_foreground flag and the point guard, plus the spawn foreground-restore leg reachable only under spawn_missing; modified hotkey/shifted keys to a child control refuse posted_hotkey_unsupported (attached modifier delivery is explicitly unsupported: the attach API proved unreliable (ERROR_INVALID_PARAMETER) in this process across standalone probes, so no attach or keyboard-state-write code ships and no keyboard state ever changes, with or without allow_keyboard_state); BringWindowToTop, mouse_event and every other writer have no call site anywhere",
     ),
     (
         "I2",
@@ -168,7 +168,7 @@ pub const LIMITS: &[(&str, &str)] = &[
     ),
     (
         "clipboard",
-        "clipboard_get truncates text past 1048576 chars and reports truncated:true; clipboard_set needs allow_clipboard:true, writes CF_UNICODETEXT under the same cap, and restore_clipboard:true puts the previous text back after the burst (empty or non-text content is cleared on restore)",
+        "clipboard_get truncates text past 1048576 chars and reports truncated:true; clipboard_set needs allow_clipboard:true, writes CF_UNICODETEXT under the same cap, and restore_clipboard:true snapshots every snapshotable clipboard format (text, DIB and generic HGLOBAL formats byte-exact) before the first write and restores them after the burst, refusing before any write when the clipboard holds formats that cannot be captured byte-exact (clipboard_restore_unsafe) and refusing to clobber a foreign mid-burst copy (sequence-number guard, reported as clipboard.foreign_write / restore_outcome:refused_foreign)",
     ),
     (
         "pointer",
@@ -273,7 +273,7 @@ pub fn instructions() -> String {
             "read" => "nothing is delivered",
             "gated" => "allowed only with allow_clipboard:true",
             "cursor" => "real pointer input only with allow_cursor:true and a locked target; point_not_target otherwise",
-            "foreground" => "SetForegroundWindow only with allow_foreground:true and a locked target",
+            "foreground" => "SetForegroundWindow only with allow_foreground:true and a locked target, plus the spawn-restore leg under spawn_missing",
             _ => "no flag unlocks them",
         };
         s.push_str(&format!("- {class} ({meaning}): {}\n", verbs.join(", ")));

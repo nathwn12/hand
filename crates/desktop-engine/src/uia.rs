@@ -2670,6 +2670,27 @@ fn len_of(s: &str) -> usize {
     s.chars().count()
 }
 
+fn normalize_eol(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn texts_equal(actual: &str, expected: &str) -> bool {
+    // Providers normalize line endings differently from the caller's
+    // text (RichEdit paragraphs read back as \r where the caller sent
+    // \n, CRLF where the caller sent LF) and may append a trailing
+    // paragraph mark. Comparing byte-exact reported a landed write as
+    // a mismatch; compare endings-normalized instead.
+    let a = normalize_eol(actual);
+    let e = normalize_eol(expected);
+    if a == e {
+        return true;
+    }
+    match a.strip_suffix('\n') {
+        Some(stripped) => stripped == e,
+        None => false,
+    }
+}
+
 fn mismatch_text(expected_len: usize, actual: Option<&str>) -> String {
     match actual {
         Some(a) => format!(
@@ -2995,7 +3016,7 @@ fn uia_set_value_inner(
         );
     }
     match value_current(&pat) {
-        Ok(actual) if actual == text => {}
+        Ok(actual) if texts_equal(&actual, text) => {}
         Ok(actual) => {
             return (false, via, Some(mismatch_text(len_of(text), Some(&actual))));
         }
@@ -3004,7 +3025,7 @@ fn uia_set_value_inner(
         }
     }
     match value_current(&pat) {
-        Ok(actual) if actual == text => {}
+        Ok(actual) if texts_equal(&actual, text) => {}
         Ok(actual) => {
             return (false, via, Some(mismatch_text(len_of(text), Some(&actual))));
         }
