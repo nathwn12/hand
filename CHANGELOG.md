@@ -8,6 +8,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-17
+
+### Added
+
+- Canonical `hand-driving` skill (`skills/hand-driving/SKILL.md`),
+  embedded at build time and served via `skills/list`, alongside the
+  existing routing skill.
+- `benchmarks/eval/run.mjs`: ledger-driven stdio eval (gripes
+  HG-001..009) over the public MCP surface; a run exits 0 only when
+  every non-known case passes against the built exe.
+
+### Changed
+
+- Catalog grammar stated where callers trip: `desktop_shot` region is
+  `[x1,y1,x2,y2]` screen-px corners inside the frame rect (the
+  schema-level region description is restored after compaction
+  stripped it), contrasted with browser `clip={x,y,width,height}`
+  viewport CSS in both descriptions.
+- `initialize.instructions` carries worked shape examples within the
+  existing 4096-byte bound.
+- `desktop_session` documents hidden-launch same-call teardown (the
+  window does not persist); the `hand_status` description points at
+  `skills/list` routing (response body unchanged).
+- Version bump to 0.10.1 (version lines only in `Cargo.toml`,
+  `Cargo.lock`, and `npm/package.json`).
+
+### Fixed
+
+- Stringified object targets (`'{"hwnd":264014}'`) parse as the object
+  instead of falling back to a title search, on both `desktop_shot`
+  and `desktop_act`; regression test
+  `spec_parses_stringified_object_target_not_as_title`. Verified
+  live: `desktop_act` with `{hwnd}` locks the real window
+  (`target_spec: "hwnd=..."`), matching the shot path.
+
 ## [0.10.0] - 2026-12-17
 
 ### Added
