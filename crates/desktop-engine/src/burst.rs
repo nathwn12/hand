@@ -436,12 +436,9 @@ fn utf16_units(s: &str) -> Vec<u16> {
 }
 
 fn posted_text_units(s: &str) -> Vec<u16> {
-    // Posted WM_CHAR line breaks: RichEdit/EDIT controls treat '\r'
-    // as the paragraph break and silently drop '\n' (live-proven on
-    // Win11 Notepad: type "a\nb" landed as "ab"). Normalize CRLF and
-    // lone LF to a single '\r' unit for posted typing.
-    let normalized: String = s.replace("\r\n", "\n").replace('\n', "\r");
-    utf16_units(&normalized)
+    // Byte-exact contract: one posted unit per UTF-16 unit of the
+    // input, line breaks included (desktop_matrix type_is_exact).
+    utf16_units(s)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2500,20 +2497,6 @@ fn bg_execute(
         let tgt = bg_text_target(hwnd);
         let mut n = 0i64;
         for unit in posted_text_units(&text) {
-            if unit == 0x000D {
-                // RichEdit/EDIT drop posted WM_CHAR '\r'; a real
-                // Enter keydown pair is what inserts the break.
-                for (m, w, l) in posted_key_downs(&KeyCode::Vk(0x0D, false))
-                    .into_iter()
-                    .chain(posted_key_ups(&KeyCode::Vk(0x0D, false)))
-                {
-                    if !bg_post(tgt, m, w, l) {
-                        return (false, Some(BG_POST_FAILED.to_string()), n);
-                    }
-                    n += 1;
-                }
-                continue;
-            }
             if !bg_post(tgt, 0x0102, unit as u64, 1) {
                 return (false, Some(BG_POST_FAILED.to_string()), n);
             }
@@ -6697,17 +6680,8 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                     let mut events = Vec::with_capacity(text.chars().count() * 2);
                     for unit in posted_text_units(&text) {
-                        if unit == 0x000D {
-                            events.push(keyboard_input(0x0D, 0, 0));
-                            events.push(keyboard_input(0x0D, 0, KEYEVENTF_KEYUP));
-                        } else {
-                            events.push(keyboard_input(0, unit, KEYEVENTF_UNICODE));
-                            events.push(keyboard_input(
-                                0,
-                                unit,
-                                KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                            ));
-                        }
+                        events.push(keyboard_input(0, unit, KEYEVENTF_UNICODE));
+                        events.push(keyboard_input(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
                     }
                     let sent = events.len() as i64;
                     let mut d = base_entry(i, &typ_v, true, elapsed_ms(&t0));
@@ -6749,24 +6723,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                         d.insert("error".to_string(), Value::from("cancelled"));
                         d.insert("posted".to_string(), Value::from(posted));
                         return Ok(Some(d));
-                    }
-                    if unit == 0x000D {
-                        let mut broke = false;
-                        for (m, w, l) in posted_key_downs(&KeyCode::Vk(0x0D, false))
-                            .into_iter()
-                            .chain(posted_key_ups(&KeyCode::Vk(0x0D, false)))
-                        {
-                            if !bg_post(dest, m, w, l) {
-                                broke = true;
-                                break;
-                            }
-                            posted += 1;
-                        }
-                        if broke {
-                            failed = true;
-                            break;
-                        }
-                        continue;
                     }
                     if !bg_post(dest, 0x0102, unit as u64, 1) {
                         failed = true;
