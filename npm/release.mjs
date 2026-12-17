@@ -32,6 +32,12 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, '..');
 const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'));
+// Windows: prefer System32 bsdtar. Git's GNU tar reads `C:\...` archive
+// paths as remote hosts ("Cannot connect to C") when usr/bin precedes
+// System32 on PATH, which is how the pre-push hook shell resolves tar.
+const TAR = process.platform === 'win32'
+  ? (() => { const p = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'); return existsSync(p) ? p : 'tar'; })()
+  : 'tar';
 const WORKFLOW = 'release.yml';
 // Today's value is the fallback; a copied lane reads owner/repo from its own
 // package.json.repository, so porting this script needs no edit here.
@@ -567,7 +573,7 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
     tarball = join(work, tarballName);
     if (!existsSync(tarball)) fail('pack', `no tarball at ${tarball}`);
 
-    step('extract', () => execFileSync('tar', ['-xzf', tarball, '-C', work], { stdio: 'ignore' }));
+    step('extract', () => execFileSync(TAR, ['-xzf', tarball, '-C', work], { stdio: 'ignore' }));
     launcher = join(work, 'package', 'bin', 'hand-mcp.js');
     if (!existsSync(launcher)) fail('extract', 'launcher missing after extract');
     version = step('version', () => run(process.execPath, [launcher, '--version'], { cwd: work }));
@@ -800,7 +806,7 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
   if (!binLauncher) {
     bytes = statSync(tarball).size;
     sha256 = createHash('sha256').update(readFileSync(tarball)).digest('hex');
-    files = step('pack-list', () => run('tar', ['-tzf', tarball], { cwd: work })).split(/\r?\n/).filter(Boolean);
+    files = step('pack-list', () => run(TAR, ['-tzf', tarball], { cwd: work })).split(/\r?\n/).filter(Boolean);
     if (bundleObscura) {
       const pins = step('obscura-pins', () => {
         let manifest;

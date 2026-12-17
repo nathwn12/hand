@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `spec_parses_stringified_object_target_not_as_title`. Verified
   live: `desktop_act` with `{hwnd}` locks the real window
   (`target_spec: "hwnd=..."`), matching the shot path.
+- Release lane: prefer System32 bsdtar on Windows; Git's GNU tar
+  misreads `C:\...` archive paths as remote hosts when it precedes
+  System32 on PATH, which broke the packed-artifact proof under the
+  pre-push hook shell.
 
 ## [0.10.0] - 2026-12-17
 
