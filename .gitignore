@@ -8,3 +8,4 @@ benchmarks/modern-web/report-*.json
 benchmarks/engines/report-*.json
 /.worktrees/
 test-suite-0.7.0/
+/work/
