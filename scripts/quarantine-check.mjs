@@ -11,10 +11,9 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LEDGER = path.join(ROOT, '.gates', 'quarantine.yaml');
 const FIELDS = ['test', 'issue', 'added', 'owner', 'rearm_after_passes'];
 
-// Scoped source: the browser engine unit tests and the hand crate's test dir.
-// TODO(owner): add root tests/ once its three pre-existing #[ignore] attributes
-// have ledger entries; until then including it would fail every empty-ledger run.
-const SOURCE_DIRS = ['crates/browser-engine/src', 'crates/hand/tests'];
+// Scoped source: the browser engine unit tests, the hand crate's test dir,
+// and the root tests/ dir. Root ignores carry ledger entries (2026-12-20).
+const SOURCE_DIRS = ['crates/browser-engine/src', 'crates/hand/tests', 'tests'];
 
 // --- tiny YAML reader for this one fixed schema -----------------------------
 

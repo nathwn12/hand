@@ -15,4 +15,19 @@
 #     added: 2026-11-28
 #     owner: nathwn12
 #     rearm_after_passes: 3
-tests: []
+tests:
+  - test: attached_engine_keeps_other_clients_contexts_alive
+    issue: https://github.com/nathwn12/hand/issues/99
+    added: 2026-11-18
+    owner: nathwn12
+    rearm_after_passes: 3
+  - test: attached_connection_loss_is_unverified_not_gone_and_reconciles
+    issue: https://github.com/nathwn12/hand/issues/100
+    added: 2026-11-18
+    owner: nathwn12
+    rearm_after_passes: 3
+  - test: focus_is_restored
+    issue: https://github.com/nathwn12/hand/issues/101
+    added: 2026-12-13
+    owner: nathwn12
+    rearm_after_passes: 3
