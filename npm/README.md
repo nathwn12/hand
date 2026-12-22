@@ -19,7 +19,7 @@ npx -y hand-mcp --version
 
 A global install is refused by design (`preinstall` enforces it); the server
 belongs in the client's process tree. Pin an exact version when you need a
-repeatable build, e.g. `npx -y hand-mcp@0.9.1`. A healthy run prints nothing
+repeatable build, e.g. `npx -y hand-mcp@0.10.3`. A healthy run prints nothing
 during MCP work.
 
 ## Wire it to a client
@@ -37,6 +37,17 @@ frames only. Any host that spawns a local stdio server can run it:
   }
 }
 ```
+
+No browser environment is needed. When `GLADIUS_OBSCURA_CACHE` is
+unset and none of `HAND_BROWSER`, `GLADIUS_CDP_URL`, or
+`GLADIUS_OBSCURA_EXE` is set, the npm launcher sets it for you to
+`%LOCALAPPDATA%\gladius\obscura`, so the owned Obscura backend runs
+and hand downloads its pinned engine on first launch. An explicit
+value always wins: set `GLADIUS_OBSCURA_CACHE` yourself to move the
+cache, or set `HAND_BROWSER=chromium` for the pinned Chrome for
+Testing build instead. Running the executable directly (no
+launcher) defaults to Chromium instead; set `HAND_BROWSER=obscura`
+there to force the owned backend.
 
 Known config locations (shapes verified against host docs; hosts themselves
 not tested): Claude Desktop `%APPDATA%\Claude\claude_desktop_config.json`;
@@ -66,11 +77,14 @@ each routes to its new tool and answers with `deprecated:true`.
 
 ## Browser backends
 
-The tarball bundles the paired Obscura browser beside `hand.exe`; the first
-`mcp` start uses it, downloads nothing, and verifies every file against
-`obscura-manifest.json`. Set `HAND_BROWSER=chromium` to force the pinned
-Chrome for Testing `chrome-headless-shell` (158.0.8127.36): first start then
-downloads it (~128 MB), verifies size and SHA-256, and caches it locally.
+The tarball ships `hand.exe` without the Obscura executables. On the
+first launch of the owned Obscura backend, hand downloads the pinned
+Obscura 0.2.7 artifact into the local cache, verifies the archive and
+every extracted file against `obscura-manifest.json` (SHA-256), and
+launches it — no separate install step. Set `HAND_BROWSER=chromium`
+to force the pinned Chrome for Testing `chrome-headless-shell`
+(158.0.8127.36): first start then downloads it (~128 MB), verifies
+size and SHA-256, and caches it locally.
 Skip flags: `GLADIUS_CHROMIUM` (existing exe), `HAND_SKIP_PROVISION=1`,
 `GLADIUS_CHROMIUM_CACHE` (cache root) — see the
 [repository README](https://github.com/nathwn12/hand#configuration). `GLADIUS_CDP_URL` attaches to a browser you
@@ -95,7 +109,8 @@ engine exits, mute unverified.
   Elevated windows are reported UIPI-blocked. Do not put secrets on the
   clipboard before a read, or pass credentials in tool arguments.
 - No telemetry or upload. Outbound traffic is caller-driven only:
-  caller-named URLs, the pinned Chrome download (Chromium forced only), and
+  caller-named URLs, the pinned Obscura download (first owned-Obscura
+  launch only), the pinned Chrome download (Chromium forced only), and
   an external CDP endpoint you name.
 
 Read the [privacy notice](https://github.com/nathwn12/hand/blob/main/PRIVACY.md)
@@ -104,8 +119,8 @@ stored locally, who receives it, retention, and controls.
 
 ## Package contents
 
-`bin/hand-mcp.js`, `hand.exe`, bundled Obscura (`obscura.exe`,
-`obscura-worker.exe`, both vcruntime DLLs), `obscura-manifest.json`,
+`bin/hand-mcp.js`, `hand.exe`, both vcruntime DLLs,
+`obscura-manifest.json`,
 `chromium-manifest.json`, `LICENSE`, `README.md`, `PRIVACY.md`, and
 `THIRD-PARTY-NOTICES.md`. Requires Node >= 22.14.0. No compiler and no
 install-time downloads are needed to run the package.

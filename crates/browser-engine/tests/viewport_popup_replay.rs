@@ -1,21 +1,3 @@
-//! Regression: the stored viewport is a browser-level preference, so
-//! a popup opened after `viewport_set 800x600` must report
-//! `innerWidth == 800` when evaluated through `eval_in_target`.
-//!
-//! Before the fix, `eval_in_target` evaluated popup sessions with no
-//! `Emulation.setDeviceMetricsOverride` replay (and the
-//! `Target.attachedToTarget` handler spawned none for page targets),
-//! so the popup kept its native window size. The active-page control
-//! assert below proves the override itself works, which makes the
-//! popup assert the discriminating one.
-//!
-//! Backend is pinned to chromium: obscura ignores
-//! `setDeviceMetricsOverride` for `innerWidth`, so on obscura both
-//! asserts would fail for an unrelated engine reason. The launch-arg
-//! backend wins over `HAND_BROWSER`/`GLADIUS_CDP_URL` in
-//! `resolve_backend`; `GLADIUS_CDP_URL` is still removed like the
-//! sibling live tests so no attach path can sneak in.
-
 use std::time::{Duration, Instant};
 
 use browser_engine::{call, Browser, LaunchOptions};
@@ -30,9 +12,6 @@ fn is_error(resp: &Value) -> bool {
 
 #[test]
 fn viewport_popup_replay_inner_width_matches_stored_viewport() {
-    // Mirrors scrolled_element_visual: deep debug-build async chains
-    // exceed the default 2MB test-thread stack at opt-level 0, so
-    // run the body on an explicit 32MB stack thread.
     let handle = std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
@@ -70,7 +49,6 @@ async fn viewport_popup_replay_body() {
         .await
         .expect("viewport_set 800x600 on the active page");
 
-    // Control: the override demonstrably sizes the active page.
     let (active_w, active_h, _) = browser
         .viewport_readback()
         .await
@@ -99,8 +77,6 @@ async fn viewport_popup_replay_body() {
     .await;
     assert!(!is_error(&opened), "window.open failed: {opened}");
 
-    // The popup target appears asynchronously; poll the tab list
-    // instead of assuming the open landed before the next call.
     let deadline = Instant::now() + Duration::from_secs(10);
     let popup_id = loop {
         let tabs = browser

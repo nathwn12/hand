@@ -7,10 +7,6 @@ pub(crate) const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
 const MIN_TIMEOUT: Duration = Duration::from_millis(50);
 const MAX_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// K35/C115/C116: measured per-family op-latency EMA (ms, 0 = no sample).
-/// The derived default follows the last-N op latency times headroom;
-/// the env override becomes a ceiling on the derived value, not the
-/// default itself. Error text already echoes the effective ms.
 static RTT_EMA_MS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static RTT_SAMPLES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
@@ -133,11 +129,6 @@ pub(crate) fn limit(f: Family) -> Duration {
     Duration::from_millis(effective_limit_ms(f))
 }
 
-/// Per-op RTT samples (K35/C115): ops in one family have wildly
-/// different costs (a pattern activate is ~ms; a full element walk
-/// can exceed 500ms cold), so a single family EMA lets cheap ops
-/// starve expensive ones. Enforcement uses per-op EMAs; an op with
-/// no sample yet stands at the family default.
 type OpRttMap = std::collections::HashMap<(u8, String), (u64, u64)>;
 
 static OP_RTT: std::sync::OnceLock<std::sync::Mutex<OpRttMap>> = std::sync::OnceLock::new();
@@ -174,8 +165,6 @@ fn derived_for_op(f: Family, op: &str) -> Duration {
 }
 
 thread_local! {
-    /// K35: per-call timeout override (ms), scoped by
-    /// TimeoutOverrideGuard for one call/action. None = no override.
     static TIMEOUT_OVERRIDE_MS: std::cell::Cell<Option<u64>> =
         const { std::cell::Cell::new(None) };
 }
@@ -202,8 +191,6 @@ pub(crate) fn scope_timeout_override(ms: Option<u64>) -> TimeoutOverrideGuard {
 }
 
 fn limit_for_op(f: Family, op: &str) -> Duration {
-    // K35: an explicit per-call timeout_ms wins over the derived
-    // default and the env ceiling, clamped to the protocol band.
     if let Some(ms) = TIMEOUT_OVERRIDE_MS.with(|c| c.get()) {
         return Duration::from_millis(ms.clamp(50, MAX_TIMEOUT.as_millis() as u64));
     }
@@ -341,7 +328,6 @@ mod tests {
 
     #[test]
     fn derived_default_follows_measured_rtt() {
-        // 100ms EMA -> 8*100+250 = 1050ms; no sample -> family default.
         let saved = RTT_EMA_MS[0].swap(100, Ordering::Relaxed);
         assert_eq!(derived_default(Family::Uia), Duration::from_millis(1050));
         RTT_EMA_MS[0].store(0, Ordering::Relaxed);
@@ -351,8 +337,6 @@ mod tests {
 
     #[test]
     fn env_is_a_ceiling_not_the_default() {
-        // With a 100ms EMA (derived 1050ms) and env 800ms, the
-        // effective limit is the env ceiling 800ms.
         RTT_EMA_MS[0].store(100, Ordering::Relaxed);
         std::env::set_var("PUPPET_UIA_TIMEOUT_MS", "800");
         assert_eq!(effective_limit_ms(Family::Uia), 800);
@@ -436,7 +420,6 @@ mod tests {
                 Duration::from_millis(777)
             );
         }
-        // Guard drop restores the derived value.
         assert_eq!(
             limit_for_op(Family::Uia, "test_override_op"),
             Duration::from_millis(3450)
@@ -451,7 +434,6 @@ mod tests {
             );
         }
         std::env::remove_var("PUPPET_UIA_TIMEOUT_MS");
-        // Out-of-band values clamp to the protocol band.
         {
             let _g = scope_timeout_override(Some(10));
             assert_eq!(

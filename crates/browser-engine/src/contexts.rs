@@ -22,9 +22,6 @@ pub fn derive_context_name_max() -> usize {
     260usize.saturating_sub(base_len + 64).clamp(16, 128)
 }
 
-/// C40–C42 measured per-process EMAs (ms) of context settle and
-/// close durations; 0 = unmeasured. Caps derive from these and the
-/// browser RTT EMA, never a fixed 10s/5s.
 static CONTEXT_SETTLE_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static CONTEXT_CLOSE_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -2589,8 +2586,6 @@ impl ParsedCookie {
                        "httpOnly": c["httpOnly"], "secure": c["secure"]})
             })
             .collect();
-        // C43: candidate list cap from the reply token budget
-        // (each candidate serializes to roughly 160 chars).
         let cand_cap = (crate::browser::token_char_budget() / 160).clamp(4, 32);
         same_name.truncate(cand_cap);
         let identity = json!({"name": self.name, "domain": domain, "path": path,
@@ -2661,10 +2656,7 @@ impl ParsedCookie {
 }
 
 fn url_host(url: &str) -> Option<String> {
-    reqwest::Url::parse(url)
-        .ok()?
-        .host_str()
-        .map(str::to_string)
+    crate::fetch::url_host(url)
 }
 
 fn cookie_identity(c: &Value) -> (String, Option<String>, Option<String>) {

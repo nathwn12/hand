@@ -650,10 +650,6 @@ pub fn detector_verdict(img: &Img) -> Verdict {
             black += 1;
         }
     }
-    // A perfectly uniform frame carries no content at any brightness: the
-    // blank-white client a GL/DirectComposition surface yields to
-    // PrintWindow (var == 0, max == 255) must refuse typed, not pass as
-    // content. Real frames (chrome, borders, text) are never pixel-uniform.
     let uniform = var == 0.0;
     Verdict {
         rejected: uniform,
@@ -1558,11 +1554,6 @@ pub fn out_object_with_sha(
 }
 type Finalized = (Vec<u8>, i64, i64, f64, String, i64);
 
-/// Preferred scaling: GPU first, CPU bilinear fallback on any
-/// capability/device/operation failure. Invalid dimensions stay
-/// errors (finalize validates before calling); only GPU failures
-/// fall back silently, so a missing or incompatible GPU never
-/// fails solely because the GPU is unavailable.
 fn scale_preferred_with<F>(img: &Img, tw: i32, th: i32, gpu: F) -> Result<Img, String>
 where
     F: FnOnce(&Img, i32, i32) -> Result<Img, String>,
@@ -1814,15 +1805,12 @@ mod tests {
         fn failing_gpu(_: &Img, _: i32, _: i32) -> Result<Img, String> {
             Err("error: gpu_unavailable: stub device failure".to_string())
         }
-        // Exact branch target dimensions.
         let out = scale_preferred_with(&tiny(), 8, 2, failing_gpu).expect("cpu fallback");
         assert_eq!((out.w, out.h), (8, 2));
         assert_eq!(out.px.len(), 8 * 2 * 3);
-        // Clamp branch target dimensions.
         let out = scale_preferred_with(&tiny(), 7, 3, failing_gpu).expect("cpu fallback");
         assert_eq!((out.w, out.h), (7, 3));
         assert_eq!(out.px.len(), 7 * 3 * 3);
-        // Same-size behavior preserved through the fallback seams.
         let out = scale_preferred_with(&tiny(), 4, 4, failing_gpu).expect("cpu fallback");
         assert_eq!((out.w, out.h), (4, 4));
         assert_eq!(out.px, tiny().px);
@@ -1861,9 +1849,6 @@ mod tests {
 
     #[test]
     fn detector_rejects_uniform_white_and_gray_frames() {
-        // DEFECT B: a GL surface that PrintWindow cannot render yields a
-        // perfectly uniform white client; max_channel alone calls that
-        // "content". Uniform at any brightness must refuse typed.
         for (name, img) in [
             ("white", solid_rgb(64, 64, 255, 255, 255)),
             ("gray", solid_rgb(64, 64, 128, 128, 128)),

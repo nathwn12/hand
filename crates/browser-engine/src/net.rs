@@ -524,9 +524,19 @@ pub(crate) async fn on_context_gone(browser: &Browser, context_id: &str) -> usiz
     removed
 }
 
+// Matches the 1h isolated-context TTL arm window; a leaked arm reaps here.
+const CONSUME_PAUSED_LIFETIME_CAP: Duration = Duration::from_secs(3600);
+
 async fn consume_paused(sender: CdpSender, state: std::sync::Arc<AsyncMutex<NetState>>) {
     let notify = sender.fetch_notify();
+    let started = std::time::Instant::now();
     loop {
+        if started.elapsed() >= CONSUME_PAUSED_LIFETIME_CAP {
+            crate::capture::warn(
+                "network: paused-request consumer reached its lifetime cap; reaping (armed routes stop being answered)",
+            );
+            break;
+        }
         for event in sender.take_fetch_events().await {
             respond_paused(&sender, &state, &event).await;
         }

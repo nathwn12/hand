@@ -47,10 +47,6 @@ fn median_ms(samples: &[f64]) -> f64 {
     sorted[sorted.len() / 2]
 }
 
-/// Samples per timed op. Nine so the budget below can trim the two
-/// largest transient spikes and still assert a non-trivial tier (the
-/// third-largest sample) against the unchanged median-based budget.
-/// Mirrors the desktop speed_budgets fixture.
 const SAMPLES: usize = 9;
 
 fn report(op: &str, samples_ms: &[f64]) {
@@ -105,12 +101,6 @@ fn node_ref(resp: &Value, name: &str) -> String {
 
 #[test]
 fn speed_budgets_browser_fixture() {
-    // Debug-stack guard, mirroring form_submit_click_survives_debug_stack
-    // in tools.rs: the click arm of `call()` polled on the default
-    // libtest thread overflows its stack in debug builds (observed
-    // STATUS_STACK_OVERFLOW at the first mousePressed command; the
-    // same fixture passes with RUST_MIN_STACK=4MiB). Run the fixture
-    // body on a thread with an explicit stack, 2x the measured need.
     let worker = std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
         .spawn(|| {

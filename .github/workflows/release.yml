@@ -31,6 +31,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 22
+          registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
       - run: npm install -g npm@11.21.3 # zizmor: ignore[adhoc-packages] -- pinned release toolchain, not a project dependency
       - name: Require successful CI check-runs for this commit
@@ -61,6 +62,4 @@ jobs:
           lookup-only: true
       - name: Publish to npm
         if: steps.decide.outputs.should_publish == 'true'
-        env:
-          HAND_BUNDLE_OBSCURA: "1"
         run: node npm/release.mjs --publish --ci

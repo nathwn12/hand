@@ -33,6 +33,19 @@ export function bundledObscuraExe(env = process.env, ready = bundledObscuraReady
   return join(bundledObscuraDir, 'obscura.exe');
 }
 
+// Zero-env npm default (Pine C): when the caller chose nothing, point Rust at
+// its default Obscura cache root so Rust provisions Obscura itself. The wrapper
+// downloads nothing here; any explicit signal (checked post bundled injection) wins.
+export function defaultObscuraCacheEnv(env = process.env) {
+  if ((env.GLADIUS_OBSCURA_CACHE || '').trim()) return null;
+  if ((env.HAND_BROWSER || '').trim()) return null;
+  if ((env.GLADIUS_CDP_URL || '').trim()) return null;
+  if ((env.GLADIUS_OBSCURA_EXE || '').trim()) return null;
+  const local = env.LOCALAPPDATA;
+  if (local && local.trim()) return join(local.trim(), 'gladius', 'obscura');
+  return join(homedir(), 'AppData', 'Local', 'gladius', 'obscura');
+}
+
 export function cacheRoot(override) {
   const value = override || process.env.GLADIUS_CHROMIUM_CACHE;
   if (value && value.trim()) return value.trim();
@@ -589,10 +602,11 @@ export function shouldProvision(env = process.env, bundledObscuraPath = null) {
   if (env.HAND_SKIP_PROVISION === '1') return false;
   if ((env.GLADIUS_CHROMIUM || '').trim()) return false;
   if ((env.HAND_BROWSER || '').trim().toLowerCase() === 'chromium') return true;
-  const hasObscura = Boolean(bundledObscuraPath)
-    || Boolean((env.GLADIUS_OBSCURA_EXE || '').trim())
-    || Boolean((env.GLADIUS_OBSCURA_CACHE || '').trim());
-  return !hasObscura;
+  // Rust is the single Obscura provisioner (Fix A prime): an absent Obscura
+  // signal must not silently download Chromium in mcp mode. The Rust launch
+  // path provisions Obscura or fails typed; Chromium here is opt-in only.
+  // bundledObscuraPath is retained for caller compatibility, no longer consulted.
+  return false;
 }
 
 async function main() {
@@ -613,6 +627,10 @@ async function main() {
   const mcpMode = !args.length || args[0] === 'mcp';
   const bundledObscura = mcpMode ? bundledObscuraExe() : null;
   if (bundledObscura) process.env.GLADIUS_OBSCURA_EXE = bundledObscura;
+  if (mcpMode) {
+    const obscuraCache = defaultObscuraCacheEnv(process.env);
+    if (obscuraCache) process.env.GLADIUS_OBSCURA_CACHE = obscuraCache;
+  }
   if (mcpMode && shouldProvision(process.env, bundledObscura)) {
     try {
       await provision();

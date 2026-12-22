@@ -745,9 +745,6 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
     }
 
     let prior = browser.viewport_override().await;
-    // C06: the fallback viewport is the engine readback; when the
-    // readback fails no override is invented (and none is applied
-    // unless the caller asked for an explicit size).
     let readback = browser.viewport_readback().await.ok();
     let (vw, vh, vdpr) = readback.unwrap_or((0, 0, 1.0));
     let base_reduce = browser
@@ -758,7 +755,6 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
         .unwrap_or(false);
     let width = opts.width.unwrap_or(vw).max(1);
     let height = opts.height.unwrap_or(vh).max(1);
-    // C07: dsf from the launch/viewport readback, not forced 1.
     let det_dsf = if vdpr > 0.0 { vdpr } else { 1.0 };
     let applied_override = readback.is_some() || opts.width.is_some() || opts.height.is_some();
     if applied_override {
@@ -803,8 +799,6 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
     maybe_test_delay().await;
     let mut settle_timeouts: Vec<String> = Vec::new();
     let mut fonts_pending: i64 = 0;
-    // C08/C09: pending fonts/images measured first; the settle cap
-    // and per-asset races derive from that count and the RTT EMA.
     let pending = browser
         .eval("(() => { let f = 0; try { f = Array.from(document.fonts || []).filter((x) => x.status === 'loading').length; } catch (e) {} let i = 0; try { i = Array.from(document.images || []).filter((x) => !x.complete).length; } catch (e) {} return f + i; })()")
         .await

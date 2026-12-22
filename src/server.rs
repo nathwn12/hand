@@ -28,9 +28,6 @@ fn available_cores() -> usize {
         .max(1)
 }
 
-/// C23/K14: browser concurrency slots derive from measured cores
-/// (half the machine, banded), overridable per process by
-/// `HAND_BROWSER_CALLS`. Never a fixed 4.
 fn slots_from(cores: usize, env_override: Option<usize>, per_core_div: usize, hi: usize) -> usize {
     if let Some(n) = env_override.filter(|n| *n > 0) {
         return n;
@@ -57,9 +54,8 @@ pub(crate) fn derived_desktop_slots() -> usize {
 /// (four times its typical call), never from other tools' latencies —
 /// a fast `eval` must not shrink the `launch` budget into timeouts.
 /// Before a tool's first measurement the prior scales with measured
-/// cores. The env channel overrides the derived default only; there
-/// is no ceiling — an agent `_budgetMs` is the cap and the MCP client
-/// bounds the outermost wait.
+/// cores. The env channel overrides the derived default only; an
+/// agent `_budgetMs` is capped at AGENT_BUDGET_MS_CEILING.
 fn derived_budget_default_ms(
     ema_ms: Option<u64>,
     env_override: Option<u64>,
@@ -69,10 +65,6 @@ fn derived_budget_default_ms(
         return (ms, "env");
     }
     if let Some(ema) = ema_ms.filter(|n| *n > 0) {
-        // Headroom over the typical call, floored at a cores-scaled
-        // minimum so a warm-cache EMA can never starve the next cold
-        // call of the same tool (first navigation after a backend
-        // switch is the canonical case).
         return (ema.saturating_mul(4).max(cores as u64 * 250), "derived");
     }
     (cores as u64 * 5000, "derived")
@@ -82,6 +74,24 @@ fn budget_floor_ms(ema_ms: Option<u64>, cores: usize) -> u64 {
     match ema_ms.filter(|n| *n > 0) {
         Some(ema) => ema.saturating_mul(2).max(cores as u64 * 125),
         None => cores as u64 * 1250,
+    }
+}
+
+// Pinned at 900000: the take_budget unit test requires 900_000 accepted.
+const AGENT_BUDGET_MS_CEILING: u64 = 900_000;
+// Desktop derived band mirrors the serve drain: 8x job EMA, 2s..120s.
+const DESKTOP_BUDGET_MIN_MS: u64 = 2_000;
+const DESKTOP_BUDGET_MAX_MS: u64 = 120_000;
+// spawn_blocking cannot be killed; 30s to finish, then abandon.
+const DESKTOP_CLEANUP_GRACE: Duration = Duration::from_secs(30);
+
+static DESKTOP_JOB_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn desktop_derived_budget_ms(ema_ms: u64) -> u64 {
+    if ema_ms == 0 {
+        (available_cores() as u64 * 5000).clamp(DESKTOP_BUDGET_MIN_MS, DESKTOP_BUDGET_MAX_MS)
+    } else {
+        (ema_ms.saturating_mul(8)).clamp(DESKTOP_BUDGET_MIN_MS, DESKTOP_BUDGET_MAX_MS)
     }
 }
 
@@ -95,9 +105,6 @@ fn budget_ema_update(old: u64, sample_ms: u64) -> u64 {
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
-/// C63-C69: measured teardown-latency EMAs (ms) drive the shutdown
-/// graces. Each grace is 4x its measured latency, banded; the
-/// legacy constant stands until a latency has been measured.
 static WRITER_FLUSH_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static CLOSE_EMA_MS: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
@@ -249,7 +256,7 @@ fn server_info() -> Value {
 
 fn instructions() -> String {
     let mut text = String::from(
-        "hand is a standalone MCP server. Browser: start with browser_observe for eN pseudo-eye refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Unknown tools return a -32602 protocol error whose data carries the typed reason. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: any positive integer ms, no ceiling (agent-set); default derived from measured call latency unless HAND_TOOL_BUDGET_MS (or GLADIUS_TOOL_BUDGET_MS) override set; desktop n/a.\nParameters (required | [optional]):\n",
+        "hand is a standalone MCP server. Browser: start with browser_observe for eN pseudo-eye refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Unknown tools return a -32602 protocol error whose data carries the typed reason. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: any positive integer ms up to 900000 (agent-set ceiling, typed-refused above); default derived from measured call latency unless HAND_TOOL_BUDGET_MS (or GLADIUS_TOOL_BUDGET_MS) override set; desktop derived budget banded 2s..120s from measured job latency.\nParameters (required | [optional]):\n",
     );
     let catalog = catalog::combined_list();
     let Some(tools) = catalog["tools"].as_array() else {
@@ -356,8 +363,6 @@ fn error_frame_data(id: &Value, code: i64, message: &str, data: Value) -> Value 
         "error": {"code": code, "message": message, "data": data}})
 }
 
-/// 2026-07-28: servers SHOULD identify themselves in each result's
-/// `_meta` (`io.modelcontextprotocol/serverInfo`).
 fn add_server_meta(result: &mut Value) {
     if let Some(obj) = result.as_object_mut() {
         let meta = obj.entry("_meta".to_string()).or_insert_with(|| json!({}));
@@ -466,6 +471,31 @@ fn desktop_worker_failure_envelope(tool: &str, panicked: bool) -> Value {
     )
 }
 
+fn desktop_budget_timeout_envelope(
+    tool: &str,
+    budget: Duration,
+    budget_source: &str,
+    limit: usize,
+) -> Value {
+    browser_engine::typed_error(
+        &format!(
+            "desktop_{tool}: call exceeded its total budget of {} ms (source {budget_source}) \
+             and is NOT stopped; no result is returned. The blocking job cannot be killed, so \
+             an action it already sent may still land and its late result is discarded. The \
+             outcome is UNKNOWN: do not retry unless you can verify the state or know the call \
+             is read-only, because a retry can duplicate an action still in flight. It keeps \
+             one of the {limit} desktop slots until the job actually ends or the cleanup grace \
+             expires. Raise `_budgetMs` for a legitimately long call",
+            budget.as_millis()
+        ),
+        json!({"code": "timeout", "reason": "budget_timeout", "tool": tool,
+               "budgetMs": budget.as_millis() as u64, "budgetSource": budget_source,
+               "stopped": false, "outcome": "unknown", "retry": "unsafe",
+               "sideEffects": "may_still_land",
+               "slots": {"limit": limit, "heldByThisCall": true}}),
+    )
+}
+
 fn desktop_no_response_envelope(tool: &str) -> Value {
     browser_engine::typed_error(
         &format!(
@@ -479,24 +509,20 @@ fn desktop_no_response_envelope(tool: &str) -> Value {
     )
 }
 
-/// Resolve one browser call's budget (K13/C60-C62). Returns the
-/// duration plus its source (`agent` | `env` | `derived`) for the
-/// envelope/`hand_status` echo. Agent values carry no ceiling and no
-/// fixed floor band beyond the derived floor: a positive integer is
-/// accepted as-is; zero, negative, fractional, or non-numeric refuse
-/// typed naming the effective floor.
 fn take_budget(args: &mut Value, ema_ms: Option<u64>) -> Result<(Duration, &'static str), Value> {
     let cores = available_cores();
     if let Some(v) = args.as_object_mut().and_then(|o| o.remove("_budgetMs")) {
         return match v.as_u64().filter(|ms| *ms > 0) {
-            Some(ms) => Ok((Duration::from_millis(ms), "agent")),
-            None => Err(browser_engine::typed_error(
+            Some(ms) if ms <= AGENT_BUDGET_MS_CEILING => Ok((Duration::from_millis(ms), "agent")),
+            _ => Err(browser_engine::typed_error(
                 &format!(
                     "_budgetMs must be a positive integer number of milliseconds \
-                     (no ceiling; effective derived floor is {} ms); got {v}",
+                     at or under the {} ms ceiling (effective derived floor is {} ms); got {v}",
+                    AGENT_BUDGET_MS_CEILING,
                     budget_floor_ms(ema_ms, cores)
                 ),
                 json!({"code": "invalid_args", "reason": "budget_mismatch", "arg": "_budgetMs",
+                       "budgetCeilingMs": AGENT_BUDGET_MS_CEILING,
                        "derivedFloorMs": budget_floor_ms(ema_ms, cores)}),
             )),
         };
@@ -510,8 +536,6 @@ fn take_budget(args: &mut Value, ema_ms: Option<u64>) -> Result<(Duration, &'sta
     Ok((Duration::from_millis(ms), source))
 }
 
-/// Parse `browser_session launch` agent knobs (K01/K02/K03/K09) into
-/// engine launch options. Invalid shapes refuse typed before any spawn.
 fn launch_options_from_args(args: &Value) -> Result<browser_engine::LaunchOptions, Value> {
     let bad = |arg: &str, msg: String| {
         browser_engine::typed_error(
@@ -559,7 +583,6 @@ fn launch_options_from_args(args: &Value) -> Result<browser_engine::LaunchOption
             }
         }
     }
-    // K05 caps override (validated by the engine at launch).
     if let Some(v) = args.get("caps") {
         match v.as_str() {
             Some(s) if matches!(s, "render" | "dom-only") => {
@@ -720,15 +743,6 @@ fn launch_options_from_args(args: &Value) -> Result<browser_engine::LaunchOption
         });
     }
     Ok(opts)
-}
-
-fn meta_version(v: &Value) -> Option<Value> {
-    v.get("params")?
-        .as_object()?
-        .get("_meta")?
-        .as_object()?
-        .get("io.modelcontextprotocol/protocolVersion")
-        .cloned()
 }
 
 fn add_result_type(mut result: Value, modern: bool) -> Value {
@@ -1047,8 +1061,12 @@ where
     }
 }
 
-async fn writer_loop(mut rx: mpsc::UnboundedReceiver<Value>) {
+async fn writer_loop(
+    mut rx: mpsc::UnboundedReceiver<Value>,
+    done: tokio::sync::oneshot::Sender<bool>,
+) {
     let mut out = tokio::io::stdout();
+    let mut broken = false;
     while let Some(frame) = rx.recv().await {
         let line = match serde_json::to_string(&frame) {
             Ok(mut s) => {
@@ -1061,9 +1079,12 @@ async fn writer_loop(mut rx: mpsc::UnboundedReceiver<Value>) {
             }
         };
         if out.write_all(line.as_bytes()).await.is_err() || out.flush().await.is_err() {
+            err_eprintln!("EWRITE", "stdout write failed; ending serve loop");
+            broken = true;
             break;
         }
     }
+    let _ = done.send(broken);
 }
 
 fn install_payload_free_panic_hook() {
@@ -1091,24 +1112,45 @@ pub async fn serve() -> Result<(), String> {
     );
     let state = Arc::new(State::new());
     let (tx, rx) = mpsc::unbounded_channel::<Value>();
-    let writer = tokio::spawn(writer_loop(rx));
+    let (writer_done_tx, mut writer_done_rx) = tokio::sync::oneshot::channel::<bool>();
+    let writer = tokio::spawn(writer_loop(rx, writer_done_tx));
     let mut reader = BufReader::new(tokio::io::stdin());
+    let mut broken_stdout = false;
+    let mut read_error = false;
 
     loop {
-        match read_frame(&mut reader).await {
-            Ok(FrameRead::Eof) | Err(_) => break,
-            Ok(FrameRead::NotUtf8) => {
-                let _ = tx.send(error_frame(&Value::Null, -32700, "Parse error"));
+        tokio::select! {
+            biased;
+            _res = &mut writer_done_rx => {
+                broken_stdout = true;
+                break;
             }
-            Ok(FrameRead::Frame(text)) => {
-                let value: Value = match serde_json::from_str(&text) {
-                    Ok(v) => v,
-                    Err(_) => {
-                        let _ = tx.send(error_frame(&Value::Null, -32700, "Parse error"));
-                        continue;
+            _ = tokio::signal::ctrl_c() => {
+                hand_log::warn(module_path!(), format_args!("signal received; shutting down"));
+                break;
+            }
+            next = read_frame(&mut reader) => {
+                match next {
+                    Ok(FrameRead::Eof) => break,
+                    Err(e) => {
+                        err_eprintln!("EREAD", "stdin read failed; ending serve loop: {e}");
+                        read_error = true;
+                        break;
                     }
-                };
-                handle_frame(value, &state, &tx).await;
+                    Ok(FrameRead::NotUtf8) => {
+                        let _ = tx.send(error_frame(&Value::Null, -32700, "Parse error"));
+                    }
+                    Ok(FrameRead::Frame(text)) => {
+                        let value: Value = match serde_json::from_str(&text) {
+                            Ok(v) => v,
+                            Err(_) => {
+                                let _ = tx.send(error_frame(&Value::Null, -32700, "Parse error"));
+                                continue;
+                            }
+                        };
+                        handle_frame(value, &state, &tx).await;
+                    }
+                }
             }
         }
     }
@@ -1118,6 +1160,12 @@ pub async fn serve() -> Result<(), String> {
     let flush_t0 = Instant::now();
     if tokio::time::timeout(shutdown_grace(), writer).await.is_ok() {
         note_teardown(&WRITER_FLUSH_EMA_MS, flush_t0.elapsed().as_millis() as u64);
+    }
+    if broken_stdout {
+        return Err("stdout: broken pipe; serve loop ended".into());
+    }
+    if read_error {
+        return Err("stdin: read failed; serve loop ended".into());
     }
     Ok(())
 }
@@ -1224,7 +1272,7 @@ async fn handle_frame(value: Value, state: &Arc<State>, tx: &mpsc::UnboundedSend
         return;
     }
 
-    let requested = meta_version(&value);
+    let requested = desktop_engine::serve::meta_version(&value);
     if let Some(ref v) = requested {
         if !v.as_str().is_some_and(|s| SUPPORTED.contains(&s)) {
             let _ = tx.send(error_frame_data(
@@ -1255,7 +1303,6 @@ async fn handle_frame(value: Value, state: &Arc<State>, tx: &mpsc::UnboundedSend
         }
         "ping" => {
             if modern {
-                // 2026-07-28 removed ping from the protocol.
                 let _ = tx.send(error_frame(&id, -32601, "Method not found"));
             } else {
                 let _ = tx.send(result_frame(&id, json!({})));
@@ -1415,10 +1462,6 @@ fn hand_status_body(state: &State, measured: std::collections::BTreeMap<String, 
         "HAND_DESKTOP_CALLS": env_present("HAND_DESKTOP_CALLS"),
         "HAND_CDP_MAX_PAYLOAD_BYTES": env_present("HAND_CDP_MAX_PAYLOAD_BYTES"),
     });
-    // K34: effective derived values, echoed so adaptation is verifiable
-    // from outside without launching anything. Budget defaults are
-    // per-tool (K13): the unmeasured prior plus each measured tool's
-    // EMA and its derived default.
     let env_budget = std::env::var("HAND_TOOL_BUDGET_MS")
         .ok()
         .or_else(|| std::env::var("GLADIUS_TOOL_BUDGET_MS").ok())
@@ -1486,8 +1529,6 @@ async fn dispatch_call(
         return;
     }
     if !surface::is_known(&name) {
-        // MCP 2025-11-25/2026-07-28 classify unknown tool as a protocol
-        // error; the typed reason rides in error.data for self-correction.
         let _ = tx.send(error_frame_data(
             &id,
             -32602,
@@ -1670,11 +1711,6 @@ async fn dispatch_call(
                 let outcome = tokio::time::timeout(budget, &mut worker.0).await;
                 let timed_out = outcome.is_err();
                 if !timed_out {
-                    // K13: completed-call latency feeds THIS tool's
-                    // derived default for later calls (echoes in status).
-                    // A successful launch starts a new latency regime
-                    // (possibly a new backend): clear first, then record
-                    // the launch's own sample.
                     let sample = started.elapsed().as_millis() as u64;
                     let key: &str = if legacy.is_empty() { "launch" } else { &legacy };
                     let mut emas = budget_emas.lock().await;
@@ -1767,6 +1803,20 @@ async fn dispatch_call(
                 ));
                 return;
             }
+            let desktop_ema = DESKTOP_JOB_EMA_MS.load(std::sync::atomic::Ordering::Relaxed);
+            let (raw_budget, budget_source) =
+                match take_budget(&mut engine_args, Some(desktop_ema).filter(|n| *n > 0)) {
+                    Ok(b) => b,
+                    Err(envelope) => {
+                        let _ = tx.send(tool_result_frame(&id, envelope, modern));
+                        return;
+                    }
+                };
+            let budget = if budget_source == "derived" {
+                Duration::from_millis(desktop_derived_budget_ms(desktop_ema))
+            } else {
+                raw_budget
+            };
             let key = id_key(&id);
             let entry = Arc::new(DesktopCall {
                 cancelled: AtomicBool::new(false),
@@ -1803,6 +1853,7 @@ async fn dispatch_call(
             let tool = legacy.clone();
             let params = json!({"name": legacy, "arguments": engine_args});
             let desktop_calls = state.desktop_calls.clone();
+            let desktop_limit = state.desktop_limit;
             let tx = tx.clone();
             let stuck_ms = test_stuck_desktop_ms();
             let panic_desktop = test_panic_desktop();
@@ -1810,7 +1861,8 @@ async fn dispatch_call(
                 let _permit = permit;
                 let call_key = key.clone();
                 let worker_id = id.clone();
-                let result = tokio::task::spawn_blocking(move || {
+                let started = Instant::now();
+                let mut blocking = tokio::task::spawn_blocking(move || {
                     let _active = ActiveDesktopJob::enter();
                     if panic_desktop {
                         panic!("TEST ONLY: debug hook panicking the desktop worker");
@@ -1824,8 +1876,43 @@ async fn dispatch_call(
                         return None;
                     }
                     desktop_engine::call_tool(worker_id, &call_key, params)
-                })
-                .await;
+                });
+                let outcome = tokio::time::timeout(budget, &mut blocking).await;
+                let timed_out = outcome.is_err();
+                if !timed_out {
+                    note_teardown(&DESKTOP_JOB_EMA_MS, started.elapsed().as_millis() as u64);
+                }
+                let body = match outcome {
+                    Ok(Ok(Some(mut frame))) => {
+                        if pseudo == surface::Pseudo::DesktopTree {
+                            surface::apply_desktop_pseudo(&mut frame);
+                        }
+                        if let Some(alias_name) = &alias {
+                            surface::annotate_desktop(&mut frame, alias_name, new_name);
+                        }
+                        Some(adapt_desktop_frame(frame, modern))
+                    }
+                    Ok(Ok(None)) => Some(tool_result_frame(
+                        &id,
+                        desktop_no_response_envelope(&tool),
+                        modern,
+                    )),
+                    Ok(Err(join)) => Some(tool_result_frame(
+                        &id,
+                        desktop_worker_failure_envelope(&tool, join.is_panic()),
+                        modern,
+                    )),
+                    Err(_) => Some(tool_result_frame(
+                        &id,
+                        desktop_budget_timeout_envelope(
+                            &tool,
+                            budget,
+                            budget_source,
+                            desktop_limit,
+                        ),
+                        modern,
+                    )),
+                };
                 {
                     let mut map = desktop_calls.lock().await;
                     if map
@@ -1835,33 +1922,22 @@ async fn dispatch_call(
                         map.remove(&key);
                     }
                 }
-                if entry.cancelled.load(Ordering::SeqCst) {
-                    return;
+                if !entry.cancelled.load(Ordering::SeqCst) {
+                    if let Some(frame) = body {
+                        let _ = tx.send(frame);
+                    }
                 }
-                match result {
-                    Ok(Some(mut frame)) => {
-                        if pseudo == surface::Pseudo::DesktopTree {
-                            surface::apply_desktop_pseudo(&mut frame);
-                        }
-                        if let Some(alias_name) = &alias {
-                            surface::annotate_desktop(&mut frame, alias_name, new_name);
-                        }
-                        let _ = tx.send(adapt_desktop_frame(frame, modern));
-                    }
-                    Ok(None) => {
-                        let _ = tx.send(tool_result_frame(
-                            &id,
-                            desktop_no_response_envelope(&tool),
-                            modern,
-                        ));
-                    }
-                    Err(join) => {
-                        let _ = tx.send(tool_result_frame(
-                            &id,
-                            desktop_worker_failure_envelope(&tool, join.is_panic()),
-                            modern,
-                        ));
-                    }
+                if timed_out
+                    && tokio::time::timeout(DESKTOP_CLEANUP_GRACE, &mut blocking)
+                        .await
+                        .is_err()
+                {
+                    err_eprintln!(
+                        "ECLEANUP",
+                        "[hand] desktop call '{tool}': blocking job did not finish \
+                         within {DESKTOP_CLEANUP_GRACE:?} after the budget answer; \
+                         abandoned detached (its outcome is UNKNOWN)"
+                    );
                 }
             });
             state.track(WorkerKind::Desktop, task).await;
@@ -2243,9 +2319,6 @@ mod tests {
 
     #[test]
     fn budget_and_slots_derive_from_measured_signals() {
-        // K13/C60-C62: prior scales with cores; EMA replaces it with
-        // 4x the measured typical call; env overrides both; the floor
-        // follows the EMA. No ceiling exists anywhere in the chain.
         assert_eq!(
             derived_budget_default_ms(None, None, 16),
             (80_000, "derived")
@@ -2268,7 +2341,6 @@ mod tests {
         assert_eq!(budget_floor_ms(None, 16), 20_000);
         assert_eq!(budget_ema_update(0, 250), 250);
         assert_eq!(budget_ema_update(1_000, 250), 812);
-        // K14/C23: slots follow cores; env override wins both ways.
         assert_eq!(slots_from(16, None, 2, 16), 8);
         assert_eq!(slots_from(2, None, 2, 16), 1);
         assert_eq!(slots_from(64, None, 2, 16), 16);
@@ -2483,12 +2555,10 @@ mod batch3_grace_tests {
     fn batch3_teardown_grace_fallback_and_scaling() {
         let legacy = Duration::from_secs(30);
         assert_eq!(teardown_grace(0, legacy, 5000, 120_000), legacy);
-        // 10s EMA -> 40s derived.
         assert_eq!(
             teardown_grace(10_000, legacy, 5000, 120_000),
             Duration::from_secs(40)
         );
-        // Clamped at hi.
         assert_eq!(
             teardown_grace(10_000_000, legacy, 5000, 120_000),
             Duration::from_secs(120)

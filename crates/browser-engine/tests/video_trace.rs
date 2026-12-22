@@ -145,10 +145,6 @@ async fn video_trace_writes_playable_avi_and_cancel_deletes_it() {
     let browser = Browser::new();
     navigate(&browser, &format!("{}/", fixture.base)).await;
 
-    // Pin the window explicitly: the omitted-arg default derives from
-    // the process-global measured-fps EMA, which sibling tests in this
-    // binary legitimately move (exact-default coverage is the unit
-    // test in trace.rs).
     let resp = call(
         "trace",
         &json!({"dir": path, "video": true, "videoDurationMs": 3000}),

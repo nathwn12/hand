@@ -103,37 +103,9 @@ fn frame_sig(img: &Img, title: &str, dwm: &[i32; 4]) -> (String, (i32, i32, i32,
 /// C83/C84/C88: total physical RAM via GlobalMemoryStatusEx; None
 /// when the call fails (callers fall back to their legacy caps).
 pub fn total_ram_bytes() -> Option<u64> {
-    #[repr(C)]
-    struct MemoryStatusEx {
-        dw_length: u32,
-        dw_memory_load: u32,
-        ull_total_phys: u64,
-        ull_avail_phys: u64,
-        ull_total_page_file: u64,
-        ull_avail_page_file: u64,
-        ull_total_virtual: u64,
-        ull_avail_virtual: u64,
-        ull_avail_extended_virtual: u64,
-    }
-    extern "system" {
-        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
-    }
-    let mut st = MemoryStatusEx {
-        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
-        dw_memory_load: 0,
-        ull_total_phys: 0,
-        ull_avail_phys: 0,
-        ull_total_page_file: 0,
-        ull_avail_page_file: 0,
-        ull_total_virtual: 0,
-        ull_avail_virtual: 0,
-        ull_avail_extended_virtual: 0,
-    };
-    let ok = unsafe { GlobalMemoryStatusEx(&mut st) };
-    if ok != 0 && st.ull_total_phys > 0 {
-        Some(st.ull_total_phys)
-    } else {
-        None
+    match mjpeg_avi::total_system_ram_bytes() {
+        0 => None,
+        ram => Some(ram),
     }
 }
 
@@ -347,10 +319,6 @@ unsafe fn capture_window_inner(
             "error: bad_window: cloaked (cloak={cloak}); the window is not rendered on this desktop (another desktop or suspended), and hand never decloaks, restores, or activates it to capture"
         ));
     }
-    // A fully hidden (WS_VISIBLE off) window is still attempted via
-    // PrintWindow below: apps that render on WM_PRINT yield real pixels
-    // with zero activation, and apps that do not yield a blank frame,
-    // which the detector refuses typed (blank_frame). It is never shown.
     let (dwm_v, dwm_fb) = dwm_rect(hwnd);
     let mut rect_source = if dwm_fb { "gwr_fallback" } else { "dwm" }.to_string();
     let (gl, gt, gr, gb) = unsafe {
@@ -380,10 +348,6 @@ unsafe fn capture_window_inner(
             return Err("error: capture_unavailable: the window is excluded from capture (WDA_EXCLUDEFROMCAPTURE)".to_string());
         }
     }
-    // GPU-first: DWM-composed GraphicsCapture yields true pixels for
-    // swapchain-rendered windows (which PrintWindow reads blank).
-    // Exact frame-size match required; otherwise the PrintWindow lane
-    // below runs and reports its own backend honestly.
     let gpu_img = crate::gpu::capture_window_graphics(h, 1500)
         .ok()
         .filter(|im| im.w == ww && im.h == wh);
@@ -1324,10 +1288,8 @@ const MEMO_CAP: usize = 4;
 const MEMO_EVICT_AFTER_MS_DEFAULT: u64 = 30000;
 const WALK_CAP_DEFAULT: usize = 8;
 
-/// C83/C84: measured average model bytes (serialized entries) EMA.
 static MODEL_BYTES_EMA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// C78: measured average serialized entry bytes (EMA).
 static ENTRY_BYTES_EMA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn note_model_bytes(n: usize, count: usize) {
@@ -1385,7 +1347,6 @@ pub fn derived_element_cap() -> usize {
     }
 }
 
-/// C85: inter-mutation gap EMA (ms) for the derived evict TTL.
 static MUTATION_GAP_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static LAST_MUTATION_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -2030,8 +1991,6 @@ mod tests {
 
     #[test]
     fn page_entries_pages_the_200_entry_boundary_in_memory() {
-        // C78: pin the measured-bytes EMA so the boundary is deterministic
-        // regardless of which walk tests ran first (serial suite shares it).
         let prev_ema = ENTRY_BYTES_EMA.load(Ordering::Relaxed);
         ENTRY_BYTES_EMA.store(0, Ordering::Relaxed);
         assert_eq!(
@@ -2723,8 +2682,6 @@ mod tests {
 
     #[test]
     fn unfiltered_view_keeps_the_pager_flags_around_the_derived_cap() {
-        // C78: counts are relative to the derived cap, not the
-        // legacy 200 literal (legacy values when unmeasured).
         let cap = derived_element_cap();
         for (count, truncated, next_offset) in [
             (cap - 1, false, None),

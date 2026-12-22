@@ -801,9 +801,6 @@ fn route_browser_act(obj: &mut Map<String, Value>) -> Result<Routed, String> {
         insert_sub_action(obj, sub);
     }
     if verb == "drop" {
-        // Public drop names its target like the teacher (target=) or the
-        // house grammar (element=); the drag engine's drop mode takes
-        // to=. Translate once here so data/paths pass through untouched.
         if let Some(t) = obj.remove("target") {
             obj.entry("to".to_string()).or_insert(t);
         }
@@ -1922,9 +1919,6 @@ pub fn apply_browser_pseudo(body: &mut Value) {
     set_text(body, &lines);
 }
 
-/// One rendered AX line for a snapshot node, or `None` for the unnamed
-/// generics `browser_ax_lines` prunes. Shared by the full render and by
-/// `mode=find` filtering so both judge the same string.
 fn ax_node_line(node: &Value) -> Option<String> {
     let name = str_field(node, "name");
     let value = str_field(node, "value");
@@ -2033,14 +2027,6 @@ pub fn apply_browser_find(body: &mut Value, params: &FindParams) {
     }
 }
 
-// --- `mode=find` regex subset -------------------------------------------------
-// Playwright's `regex` is a JS RegExp. Hand carries no regex crate, so
-// find supports the subset AX-line searches actually use: literals, `.`,
-// `* + ? {n,m}`, `^ $`, character classes (ranges, negation, \d\w\s and
-// friends), groups with `|` alternation, and the `/pat/flags` spelling
-// (only `i` changes matching). Anything else is refused at route time
-// with a typed error instead of silently mismatching.
-
 #[derive(Clone, Debug)]
 enum FindNode {
     Empty,
@@ -2059,7 +2045,6 @@ enum FindNode {
         min: u32,
         max: Option<u32>,
     },
-    /// K17 zero-width lookahead: `(?=...)` / `(?!...)`.
     LookAhead {
         negated: bool,
         node: Box<FindNode>,
@@ -2140,7 +2125,6 @@ impl FindParser {
                 (0, Some(1))
             }
             Some('{') => {
-                // {n}, {n,}, {n,m}; anything else is a parse refusal.
                 let save = self.pos;
                 self.pos += 1;
                 let mut lo = String::new();
@@ -2176,8 +2160,6 @@ impl FindParser {
             }
             _ => return Some(atom),
         };
-        // A lazy `*?` suffix changes preference, not whether a match
-        // exists; search only asks existence.
         if self.peek() == Some('?') {
             self.pos += 1;
         }
@@ -2202,9 +2184,6 @@ impl FindParser {
                         Some(':') => {
                             self.pos += 1;
                         }
-                        // K17: `(?=...)` positive / `(?!...)` negative
-                        // lookahead — full JS semantics for the subset
-                        // (zero-width assertion at the current position).
                         Some('=') => {
                             self.pos += 1;
                             lookahead = Some(false);
@@ -2257,7 +2236,6 @@ impl FindParser {
             other => FindNode::Char(other),
         };
         if in_class {
-            // parse_class unwraps the single-item class itself.
             return Some(node);
         }
         Some(node)
@@ -2296,8 +2274,6 @@ impl FindParser {
         Some(FindNode::Class { negated, items })
     }
 
-    /// One class element: a literal char, or a \d-style item pushed
-    /// directly (returning `None` for the char slot).
     fn class_char(&mut self, items: &mut Vec<FindClassItem>) -> Option<Option<char>> {
         let c = self.bump()?;
         if c != '\\' {
@@ -2323,7 +2299,6 @@ impl FindParser {
 
 pub fn find_regex_parse(pattern: &str) -> Option<FindRegex> {
     let (body, case_insensitive) = if let Some(rest) = pattern.strip_prefix('/') {
-        // /pat/flags: the closing slash is the LAST '/' in the string.
         let close = rest.rfind('/')?;
         let flags = &rest[close + 1..];
         if !flags
@@ -2382,8 +2357,6 @@ fn find_class_holds(items: &[FindClassItem], negated: bool, c: char, ci: bool) -
     hit != negated
 }
 
-/// All end positions `node` can reach from `pos` (existence search only,
-/// so no capture bookkeeping).
 fn find_match_ends(node: &FindNode, text: &[char], pos: usize, ci: bool, out: &mut Vec<usize>) {
     match node {
         FindNode::Empty => out.push(pos),
@@ -2463,8 +2436,6 @@ fn find_match_ends(node: &FindNode, text: &[char], pos: usize, ci: bool, out: &m
                 }
                 next.sort_unstable();
                 next.dedup();
-                // An empty-width iteration cannot make progress; stop
-                // after it so `()*` terminates.
                 if next.iter().all(|n| current.contains(n)) && count >= *min {
                     break;
                 }
@@ -2796,7 +2767,6 @@ mod tests {
         assert_eq!(session_allof[0]["then"]["required"], json!(["confirm"]));
         assert!(schema_of(&legacy, "browser_session").get("allOf").is_none());
 
-        // The modern list is the legacy list plus these branches: same names.
         fn names_of(list: &Value) -> Vec<String> {
             list["tools"]
                 .as_array()
@@ -2878,8 +2848,6 @@ mod tests {
         assert!(hits("/SIGN.IN/i", "e3 heading \"Sign in\""));
         assert!(find_regex_parse("/[/").is_none(), "unclosed class refuses");
         assert!(find_regex_parse("/a/q").is_none(), "unknown flag refuses");
-        // K17: lookahead is inside the subset (zero-width assertion at
-        // the current position, JS semantics).
         assert!(
             find_regex_parse("(?=x)").is_some(),
             "lookahead parses (K17)"

@@ -222,12 +222,6 @@ fn disable_auto_set_focus(auto: &Iface) -> Result<(), String> {
 }
 
 pub fn uia_available() -> bool {
-    // Probe on a deadline helper thread, never on the caller: initializing
-    // COM (or creating the UIAutomation object) on the calling thread can
-    // leave that thread unable to switch desktops after a later
-    // cross-desktop walk (SetThreadDesktop ERROR_BUSY 170). The helper is
-    // joined on the success path, so the caller thread's COM-apartment and
-    // desktop state are untouched on every exit.
     crate::deadline::bound(crate::deadline::Family::Uia, "uia_available", || {
         automation().is_ok()
     })
@@ -2675,11 +2669,6 @@ fn normalize_eol(s: &str) -> String {
 }
 
 fn texts_equal(actual: &str, expected: &str) -> bool {
-    // Providers normalize line endings differently from the caller's
-    // text (RichEdit paragraphs read back as \r where the caller sent
-    // \n, CRLF where the caller sent LF) and may append a trailing
-    // paragraph mark. Comparing byte-exact reported a landed write as
-    // a mismatch; compare endings-normalized instead.
     let a = normalize_eol(actual);
     let e = normalize_eol(expected);
     if a == e {

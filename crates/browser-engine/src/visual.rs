@@ -12,10 +12,6 @@ const DIFF_BUDGET: Duration = Duration::from_secs(20);
 
 const AA_EDGE_CONTRAST: i64 = 32;
 
-/// C44/C45/C48/C49: measured diff-path signals. DECODE_MS_PER_MP is
-/// the EMA milliseconds-per-megapixel of the in-page decode+diff;
-/// NOISE_EMA is the EMA max-channel-delta cluster floor observed on
-/// real compares. Both start unmeasured (legacy constants stand).
 static DECODE_MS_PER_MP_EMA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static NOISE_EMA_X10: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static LAST_MP_X100: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -56,8 +52,6 @@ pub fn derived_diff_budget_ms(width: i64, height: i64) -> u64 {
     }
     let mut mp_x100 = (width.max(0) as u64).saturating_mul(height.max(0) as u64) / 10_000;
     if mp_x100 == 0 {
-        // Pre-run the pixel size is known only after the in-page
-        // decode; budget from the last measured image instead.
         mp_x100 = LAST_MP_X100.load(std::sync::atomic::Ordering::Relaxed);
     }
     let est = mp_x100.saturating_mul(rate) / 100;
@@ -894,12 +888,6 @@ fn scratch_background_unsupported(detail: &str) -> ToolErr {
     )
 }
 
-/// File-access gate for the visual scratch page (K02): owned engines
-/// carry `--allow-file-access` by default behind the proven loopback
-/// bind, so compare proceeds there; an owned Obscura launched re-locked
-/// (`allowFileAccess:false`) refuses naming the re-enable channel; an
-/// attached/unknown engine keeps the typed refusal because its posture
-/// cannot be proven from outside.
 fn file_access_refusal(backend: &str, allow_file: bool) -> Option<ToolErr> {
     match backend {
         "chromium" => None,
@@ -931,8 +919,6 @@ fn visual_compare_refusal(backend: &str, allow_file: bool, _update: bool) -> Opt
     file_access_refusal(backend, allow_file)
 }
 
-/// Effective owned-Obscura file posture for the live Browser (agent
-/// arg, env, or derived default, in that precedence).
 async fn owned_allow_file(browser: &Browser) -> bool {
     browser
         .launch_info()
@@ -1309,8 +1295,6 @@ pub async fn png_diff(
         });
     }
     let num = |k: &str| v.get(k).and_then(|n| n.as_i64()).unwrap_or(0);
-    // C44/C45: record measured decode rate and baseline noise for
-    // the derived budget/threshold/cluster defaults.
     note_diff_noise(num("maxChannelDelta"));
     note_decode_ms(
         (num("w").max(0) as u64).saturating_mul(num("h").max(0) as u64) / 10_000,
@@ -1598,18 +1582,14 @@ mod tests {
 
     #[test]
     fn batch3_visual_derivations_fallbacks_and_noise() {
-        // Unmeasured: legacy constants stand.
         assert_eq!(derived_aa_contrast(), AA_EDGE_CONTRAST);
         assert_eq!(derived_threshold_default(), 0.1);
         assert_eq!(derived_min_diff_cluster(), 2);
         assert_eq!(derived_diff_budget_ms(800, 600), 20_000);
-        // Noise moves all three.
         note_diff_noise(100);
         assert!(derived_aa_contrast() > 32);
         assert!(derived_threshold_default() > 0.1);
         assert_eq!(derived_min_diff_cluster(), 8);
-        // Decode rate: 400ms for 0.48MP -> ~833ms/MP; budget for
-        // 0.48MP ~= 400ms + 2s floor band.
         note_decode_ms(48, 400);
         let b = derived_diff_budget_ms(800, 600);
         assert!((2000..20_000).contains(&b), "derived budget {b}");
@@ -1663,10 +1643,6 @@ mod tests {
     fn harness_receives_the_antialias_rule() {
         let opts = DiffOpts::default();
         assert!(opts.antialias, "AA is ignored by default");
-        // C49: the default cluster budget derives from measured noise
-        // (2 unmeasured); assert the derived contract, not the legacy
-        // literal, so sibling tests feeding the noise EMA cannot
-        // contaminate this wiring check.
         let expected_cluster = derived_min_diff_cluster();
         assert_eq!(
             opts.min_diff_cluster, expected_cluster,
@@ -1691,8 +1667,6 @@ mod tests {
 
     #[test]
     fn compare_gate_refuses_every_path_on_unproven_backend() {
-        // K02: owned Obscura unlocked (the default) proceeds on both
-        // paths; re-locked Obscura and unknown/attached engines refuse.
         for update in [false, true] {
             assert!(
                 visual_compare_refusal("obscura", true, update).is_none(),

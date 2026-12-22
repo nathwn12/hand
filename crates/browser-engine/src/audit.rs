@@ -3,9 +3,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::browser::Browser;
-use crate::tools::{check_unknown, ok_text, ToolCode, ToolErr, ToolReason};
+use crate::tools::{check_unknown, ok_text, ToolErr, ToolReason};
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub const ROW: &str = "B7";
 
 const CHECKS: [&str; 4] = ["overflow", "contrast", "focus", "targetSize"];
@@ -153,11 +153,7 @@ pub fn schema() -> Value {
 }
 
 fn invalid(prose: String, reason: ToolReason, arg: &str) -> ToolErr {
-    ToolErr::typed(
-        prose,
-        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": reason.as_str(),
-               "tool": "browser_audit", "arg": arg}),
-    )
+    crate::tools::invalid("browser_audit", prose, reason, arg)
 }
 
 fn validate_viewports(args: &Value) -> Result<Vec<i64>, ToolErr> {
@@ -570,6 +566,21 @@ mod tests {
         let bad = json!({"checks": ["typography"]});
         assert!(validate_checks(&bad).is_err());
         assert_eq!(ROW, "B7");
+    }
+
+    #[test]
+    fn invalid_pins_tool_literal() {
+        let err = super::invalid(
+            "probe prose".to_string(),
+            crate::tools::ToolReason::BadValue,
+            "probe_arg",
+        );
+        let prose = err.prose().to_string();
+        let env = err.envelope();
+        assert_eq!(env["structuredContent"]["tool"], "browser_audit");
+        assert_eq!(env["structuredContent"]["code"], "invalid_args");
+        assert_eq!(env["structuredContent"]["arg"], "probe_arg");
+        assert_eq!(prose, "probe prose");
     }
 
     #[test]

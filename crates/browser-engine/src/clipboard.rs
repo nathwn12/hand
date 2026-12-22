@@ -78,11 +78,7 @@ pub fn schema() -> Value {
 }
 
 fn invalid(prose: String, reason: ToolReason, arg: &str) -> ToolErr {
-    ToolErr::typed(
-        prose,
-        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": reason.as_str(),
-               "tool": "browser_clipboard", "arg": arg}),
-    )
+    crate::tools::invalid("browser_clipboard", prose, reason, arg)
 }
 
 fn origin_of(url: &str) -> Option<String> {
@@ -225,20 +221,6 @@ fn cap_text(text: &str) -> (String, bool) {
         end -= 1;
     }
     (text[..end].to_string(), true)
-}
-
-fn png_dimensions(bytes: &[u8]) -> Option<(i64, i64)> {
-    const SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    if bytes.len() < 24 || bytes[..8] != SIG || &bytes[12..16] != b"IHDR" {
-        return None;
-    }
-    let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?) as i64;
-    let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?) as i64;
-    if w > 0 && h > 0 {
-        Some((w, h))
-    } else {
-        None
-    }
 }
 
 fn unsupported_image(arg: &str, detail: String) -> ToolErr {
@@ -615,7 +597,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         if bytes.len() > clipboard_image_cap_bytes() {
             return Err(image_too_large(src_arg, bytes.len()));
         }
-        let dims = png_dimensions(&bytes).ok_or_else(|| {
+        let dims = mjpeg_avi::png_dimensions(&bytes).ok_or_else(|| {
             unsupported_image(
                 src_arg,
                 format!("bytes from '{src_arg}' are not a PNG image (only image/png is supported)"),
@@ -749,7 +731,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
                 json!({"code": ToolCode::TooLarge.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "browser_clipboard", "arg": "path", "bytes": bytes.len(), "cap": image_cap, "capBytes": image_cap}),
             ));
         }
-        let (w, h) = png_dimensions(&bytes).ok_or_else(|| {
+        let (w, h) = mjpeg_avi::png_dimensions(&bytes).ok_or_else(|| {
             unsupported_image(
                 "path",
                 "clipboard image/png bytes are not a PNG (bad signature/IHDR)".to_string(),
@@ -779,6 +761,21 @@ mod tests {
     use crate::tools::call;
     use std::collections::HashSet as TestSet;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn invalid_pins_tool_literal() {
+        let err = super::invalid(
+            "probe prose".to_string(),
+            crate::tools::ToolReason::BadValue,
+            "probe_arg",
+        );
+        let prose = err.prose().to_string();
+        let env = err.envelope();
+        assert_eq!(env["structuredContent"]["tool"], "browser_clipboard");
+        assert_eq!(env["structuredContent"]["code"], "invalid_args");
+        assert_eq!(env["structuredContent"]["arg"], "probe_arg");
+        assert_eq!(prose, "probe prose");
+    }
 
     #[test]
     fn clipboard_caps_derive_from_ram_above_legacy_floors() {
@@ -1088,9 +1085,12 @@ mod tests {
 
     #[test]
     fn clipboard_image_helpers_parse_png_sha_and_base64() {
-        assert_eq!(png_dimensions(&tiny_png_bytes(3, 5)), Some((3, 5)));
-        assert_eq!(png_dimensions(b"not a png at all........"), None);
-        assert_eq!(png_dimensions(&tiny_png_bytes(0, 5)), None);
+        assert_eq!(
+            mjpeg_avi::png_dimensions(&tiny_png_bytes(3, 5)),
+            Some((3, 5))
+        );
+        assert_eq!(mjpeg_avi::png_dimensions(b"not a png at all........"), None);
+        assert_eq!(mjpeg_avi::png_dimensions(&tiny_png_bytes(0, 5)), None);
         assert_eq!(
             sha256(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -1342,7 +1342,7 @@ mod tests {
         assert_eq!(rsc["capBytes"], clipboard_image_cap_bytes(), "{read}");
         let on_disk = std::fs::read(&out_path).expect("read_image wrote the file");
         assert_eq!(
-            png_dimensions(&on_disk),
+            mjpeg_avi::png_dimensions(&on_disk),
             Some((2, 2)),
             "file must be the 2x2 PNG"
         );

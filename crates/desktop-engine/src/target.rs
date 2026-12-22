@@ -70,8 +70,6 @@ impl TargetSpec {
         if t.is_empty() {
             return Err(TargetError::new(BAD, "target string is empty"));
         }
-        // A stringified JSON object target ({"hwnd":264014}) must parse as
-        // the object it names, never as a literal titleContains substring.
         if t.starts_with('{') {
             if let Ok(Value::Object(o)) = serde_json::from_str::<Value>(t) {
                 return Self::parse_object(&o);
@@ -347,8 +345,6 @@ fn row_of(hwnd: i64) -> Option<Row> {
     }
     let h = hwnd as HWND;
     unsafe {
-        // IsWindow reads false for foreign-desktop windows once the
-        // desktop handle closes; pid_of (kernel lookup) stays truthful.
         let pid = crate::pid_of(h);
         if pid == 0 {
             return None;
@@ -407,13 +403,6 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Desktop handles retained for the process lifetime. user32 reads on a
-/// foreign-desktop window (GetWindowThreadProcessId, GetWindowTextW,
-/// GetWindowRect, PrintWindow) only succeed while an HDESK handle to
-/// that desktop is open in this process; closing it after enumeration
-/// makes every later read on those windows fail. The set is bounded by
-/// the number of desktops on the station (a handful), so retaining is
-/// cheaper than re-opening per call and keeps later ops truthful.
 static RETAINED_DESKTOPS: std::sync::Mutex<Option<std::collections::HashMap<String, isize>>> =
     std::sync::Mutex::new(None);
 
@@ -474,7 +463,7 @@ pub fn rows_foreign(owner_hwnds: &std::collections::HashSet<i64>) -> Vec<Row> {
     let dbg = std::env::var_os("HAND_DEBUG_FOREIGN").is_some();
     let log = |m: String| {
         if dbg {
-            eprintln!("[rows_foreign] {m}");
+            ::hand_log::debug(module_path!(), format_args!("[rows_foreign] {m}"));
         }
     };
     unsafe {
@@ -527,10 +516,6 @@ pub fn rows_foreign(owner_hwnds: &std::collections::HashSet<i64>) -> Vec<Row> {
                 if owner_hwnds.contains(&h) {
                     continue;
                 }
-                // IsWindowVisible reads false for foreign-desktop windows
-                // once our handle to that desktop is closed (and can read
-                // false cross-process generally), so test the WS_VISIBLE
-                // style bit directly while the handle is still open.
                 let style = GetWindowLongPtrW(h as HWND, GWL_STYLE);
                 if style & WS_VISIBLE as isize == 0 {
                     log(format!("skip invisible hwnd={h}"));
@@ -542,8 +527,6 @@ pub fn rows_foreign(owner_hwnds: &std::collections::HashSet<i64>) -> Vec<Row> {
                     log(format!("row_of none hwnd={h}"));
                 }
             }
-            // Handle retained in RETAINED_DESKTOPS on purpose: later
-            // user32 reads on these windows need it open (see above).
         }
     }
     out
@@ -775,12 +758,6 @@ pub fn lock(spec: &TargetSpec) -> Result<TargetLock, TargetError> {
             let mut r = match resolve_from(spec, owner_rows) {
                 Ok(r) => r,
                 Err(owner_err) if owner_err.code == GONE => {
-                    // Foreign-desktop fallback (DEFECT A): windows on hidden
-                    // or private desktops are invisible to EnumWindows on
-                    // this thread's desktop. Owner hits and owner ambiguity
-                    // stay byte-identical; only a clean owner miss consults
-                    // other desktops, and a foreign miss returns the
-                    // original owner GONE error unchanged.
                     match resolve_from(spec, rows_foreign(&owner_hwnds)) {
                         Ok(r) => r,
                         Err(e) if e.code == AMBIGUOUS => return Err(e),
@@ -815,13 +792,6 @@ fn app_user_model_pkey() -> windows::Win32::Foundation::PROPERTYKEY {
 }
 
 pub fn app_id_of(hwnd: i64) -> Option<String> {
-    // Run the COM property-store query on a short-lived helper thread,
-    // never on the caller. Initializing an STA apartment (and querying a
-    // cross-desktop window's store) on the calling thread leaves that
-    // thread unable to switch desktops after a later cross-desktop UIA
-    // walk (SetThreadDesktop ERROR_BUSY 170); see the regression test in
-    // capture_background.rs. The helper is joined before returning, on
-    // every exit, so the caller's apartment/desktop state is untouched.
     match std::thread::Builder::new()
         .name("hand-appid".to_string())
         .spawn(move || app_id_of_direct(hwnd))
@@ -991,15 +961,12 @@ mod tests {
 
     #[test]
     fn spec_parses_stringified_object_target_not_as_title() {
-        // G2 lock: {"hwnd":264014} arriving as a string must lock the hwnd,
-        // not become titleContains={"hwnd":264014}.
         let s = TargetSpec::parse(&json!("{\"hwnd\":264014}")).unwrap();
         assert_eq!(s.hwnd, Some(264014));
         assert_eq!(s.title_contains, None);
         let s = TargetSpec::parse(&json!("{\"pid\":99,\"titleContains\":\"untitled\"}")).unwrap();
         assert_eq!(s.pid, Some(99));
         assert_eq!(s.title_contains.as_deref(), Some("untitled"));
-        // A plain title string still falls back to title_contains.
         let s = TargetSpec::parse(&json!("Untitled - Notepad")).unwrap();
         assert_eq!(s.title_contains.as_deref(), Some("Untitled - Notepad"));
         assert_eq!(s.hwnd, None);
@@ -1160,9 +1127,6 @@ mod tests {
         })
         .expect("hwnd lock resolves the foreign window");
         assert_eq!(by_hwnd.hwnd, fx.hwnd);
-        // app_id_of above RPCs into the desk thread (property store); give
-        // its queue a settle beat so the teardown desktop restore is not
-        // raced (SetThreadDesktop ERROR_BUSY) under parallel test load.
         std::thread::sleep(std::time::Duration::from_millis(250));
         let proof = desk.close();
         assert!(proof.proven, "teardown proven: {proof:?}");

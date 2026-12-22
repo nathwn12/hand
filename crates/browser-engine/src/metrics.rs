@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use crate::browser::Browser;
-use crate::tools::{check_unknown, ok_text, optional_string_arg, ToolCode, ToolErr, ToolReason};
+use crate::tools::{check_unknown, ok_text, optional_string_arg, ToolErr, ToolReason};
 
 pub fn schema() -> Value {
     json!({
@@ -123,11 +123,7 @@ const READ_METRICS_JS: &str = r#"(() => new Promise(resolve => {
 }))()"#;
 
 fn invalid(prose: String, reason: ToolReason, arg: &str) -> ToolErr {
-    ToolErr::typed(
-        prose,
-        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": reason.as_str(),
-               "tool": "browser_metrics", "arg": arg}),
-    )
+    crate::tools::invalid("browser_metrics", prose, reason, arg)
 }
 
 pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
@@ -246,6 +242,21 @@ mod tests {
     use serde_json::{json, Value};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn invalid_pins_tool_literal() {
+        let err = super::invalid(
+            "probe prose".to_string(),
+            crate::tools::ToolReason::BadValue,
+            "probe_arg",
+        );
+        let prose = err.prose().to_string();
+        let env = err.envelope();
+        assert_eq!(env["structuredContent"]["tool"], "browser_metrics");
+        assert_eq!(env["structuredContent"]["code"], "invalid_args");
+        assert_eq!(env["structuredContent"]["arg"], "probe_arg");
+        assert_eq!(prose, "probe prose");
+    }
 
     const METRICS_PAGE: &str = "<!doctype html><html><body><div id='anchor'>metrics fixture</div><script>requestAnimationFrame(function(){ setTimeout(function(){ var d = document.createElement('div'); d.style.height = '120px'; d.style.background = '#ccc'; document.body.insertBefore(d, document.getElementById('anchor')); }, 30); });</script></body></html>";
 

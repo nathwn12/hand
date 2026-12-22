@@ -1,23 +1,18 @@
 pub fn verbose_logs() -> bool {
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        ["HAND_DEBUG", "HAND_VERBOSE"]
-            .iter()
-            .any(|k| std::env::var(k).is_ok_and(|v| v == "1" || v == "true"))
-    });
-    *ON
+    hand_log::verbose()
 }
 
 #[macro_export]
 macro_rules! debug_eprintln {
     ($($arg:tt)*) => {
-        if $crate::verbose_logs() { eprintln!($($arg)*); }
+        ::hand_log::debug(module_path!(), format_args!($($arg)*));
     };
 }
 
 #[macro_export]
 macro_rules! err_eprintln {
     ($code:literal, $($arg:tt)*) => {
-        eprintln!("[hand] {}: {}", $code, format!($($arg)*));
+        ::hand_log::error(module_path!(), format_args!("{}: {}", $code, format!($($arg)*)));
     };
 }
 
@@ -989,7 +984,6 @@ pub(crate) fn exe_of_pid(pid: u32) -> String {
         if h.is_null() {
             return "unknown".to_string();
         }
-        // C125: grow until the measured path fits (size is in/out).
         let mut size: u32 = 512;
         let mut buf = vec![0u16; 512];
         let mut r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size);
@@ -1067,8 +1061,6 @@ fn desktop_name_of(
     unsafe {
         let mut buf = vec![0u16; 256];
         let mut needed: u32 = 0;
-        // C125: on failure `needed` carries the measured size;
-        // retry once with a buffer sized by it.
         let mut ok = GetUserObjectInformationW(
             hdesk as *mut _,
             UOI_NAME,
@@ -1400,8 +1392,6 @@ fn cand_public(c: &Cand) -> Map<String, Value> {
     m
 }
 
-/// C125: system message sized by measured need — grow the buffer
-/// until FormatMessageW fits instead of truncating at a fixed cap.
 fn format_system_message(flags: u32, code: u32) -> String {
     use windows_sys::Win32::System::Diagnostics::Debug::FormatMessageW;
     let mut size = 512usize;
@@ -1567,8 +1557,6 @@ pub fn provenance() -> Value {
             .and_then(|t| t.as_array())
             .map(|a| a.len())
             .unwrap_or(0),
-        // K35/C74/C75/C83-C85: effective derived knobs, echoed so a
-        // stranger can see what the engine actually resolved.
         "uiaTimeoutMs": deadline::effective_limit_ms(deadline::Family::Uia),
         "captureTimeoutMs": deadline::effective_limit_ms(deadline::Family::Capture),
         "memoEvictMs": shot::memo_evict_after().as_millis() as u64,

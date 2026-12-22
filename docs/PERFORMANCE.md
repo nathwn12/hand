@@ -5,7 +5,14 @@ reading taken by benchmarks/perf/run.mjs (Node process.hrtime.bigint()), every s
 a byte count from a real file or a real protocol frame, and nothing is estimated.
 Reproduce with "node benchmarks/perf/run.mjs" (optionally --exe <path> --reps N --json).
 
-## Current release: 0.9.0 (2026-12-15)
+## Last measured release: 0.9.0 (2026-12-15)
+
+RC3 [Unreleased] figures (Pine-measured; not re-timed by the docs pass —
+see CHANGELOG [Unreleased]): release exe 13,067,776 bytes (−13.0%),
+cold build −69% (Pine's warm own-build reference was 94.5 s), and an
+`opt-z` screenshot-encode tradeoff of +19% PNG / +23% JPEG runtime.
+The dated tables below remain the historical record; their exe sizes
+(0.4.0, 0.6.x) are not overwritten.
 
 Wall-clock timings from the live probes on the release exe (owner's
 machine, RX 9070 XT, interactive desktop with owner activity present).

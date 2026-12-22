@@ -1,14 +1,3 @@
-//! GPU visual path: hardware-adapter D3D11 device, ID3D11VideoProcessor
-//! scaling, and WinRT GraphicsCapture window capture. GPU-preferred: all
-//! rendering and resampling run on a compatible detected GPU when one is
-//! available; the CPU only copies finished pixels out of staging textures.
-//! When no compatible GPU device exists or a GPU operation fails, this
-//! module returns a typed `gpu_unavailable` error and callers fall back
-//! to their existing CPU paths.
-//!
-//! The `windows` 0.101 crate does not project IGraphicsCaptureItemInterop,
-//! IDirect3DDxgiInterfaceAccess, or CreateDirect3D11DeviceFromDXGIDevice,
-//! so the interop seams are spelled out here as raw COM vtables.
 use crate::cap::Img;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
@@ -36,8 +25,6 @@ fn gpu_err<T>(what: &str, e: impl std::fmt::Display) -> Result<T, String> {
 /// actually-enumerated adapter count (EnumAdapters ends the walk).
 const MAX_ADAPTERS: u32 = 4096;
 
-/// Raw `DXGI_ADAPTER_FLAG_SOFTWARE` bit as stored in
-/// `DXGI_ADAPTER_DESC1::Flags` (`u32` there, `i32` in the flag wrapper).
 const ADAPTER_FLAG_SOFTWARE: u32 = DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32;
 
 /// Adapter facts read from one DXGI description. `vendor_id` is carried
@@ -50,24 +37,13 @@ struct AdapterInfo {
     vendor_id: u32,
 }
 
-/// What an enumerated adapter is, from its description flags alone.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AdapterCandidate {
-    /// Hardware adapter: no software flag set. Ordinary candidate,
-    /// whatever brand/vendor/model the description names.
     Hardware,
-    /// Software adapter (e.g. WARP / Microsoft Basic Render): not a
-    /// detected hardware GPU, so it is never tried.
     Software,
-    /// Description unavailable (no `IDXGIAdapter1`/`GetDesc1`): the
-    /// classification is unknown, so device creation itself is the
-    /// capability test.
     Unknown,
 }
 
-/// Pure candidate classification from `DXGI_ADAPTER_DESC1::Flags` when a
-/// description was read. Vendor/device/model are deliberately not
-/// inputs: any brand is an ordinary candidate in enumeration order.
 fn classify_adapter(info: Option<AdapterInfo>) -> AdapterCandidate {
     match info {
         Some(info) if info.flags & ADAPTER_FLAG_SOFTWARE != 0 => AdapterCandidate::Software,
@@ -76,9 +52,6 @@ fn classify_adapter(info: Option<AdapterInfo>) -> AdapterCandidate {
     }
 }
 
-/// Whether device creation should be attempted on this candidate.
-/// Software adapters are skipped; unknown-description adapters are
-/// tried because `D3D11CreateDevice` success is the honest test.
 fn should_try_adapter(candidate: AdapterCandidate) -> bool {
     !matches!(candidate, AdapterCandidate::Software)
 }
@@ -247,7 +220,6 @@ pub fn gpu_scale(img: &Img, tw: i32, th: i32) -> Result<Img, String> {
     let vctx: ID3D11VideoContext = ctx
         .cast()
         .map_err(|e| format!("error: gpu_unavailable: video context: {e}"))?;
-    // Upload source as BGRA (channel swizzle is marshaling, not rendering).
     let mut bgra = Vec::with_capacity((sw * sh * 4) as usize);
     for p in img.px.chunks(3) {
         bgra.extend_from_slice(&[p[2], p[1], p[0], 255]);
@@ -350,8 +322,6 @@ pub fn gpu_scale(img: &Img, tw: i32, th: i32) -> Result<Img, String> {
     readback_rgba(&ctx, &dev, &dst_tex, twu, thu)
 }
 
-// ---- Manual COM interop seams the windows crate does not project ----
-
 const IID_GRAPHICS_CAPTURE_ITEM: GUID = GUID::from_u128(0x79C3_F95B_31F7_4EC2_A464_632E_F5D3_0760);
 const IID_GRAPHICS_CAPTURE_ITEM_INTEROP: GUID =
     GUID::from_u128(0x3628_E81B_3CAC_4C60_B7F4_23CE_0E0C_3356);
@@ -384,9 +354,6 @@ type ComHr = windows::core::HRESULT;
 
 #[repr(C)]
 struct CaptureItemInteropVtbl {
-    // IGraphicsCaptureItemInterop derives from IUnknown (its projected
-    // vtable in the windows crate is IUnknown_Vtbl + CreateForWindow +
-    // CreateForMonitor), so CreateForWindow is slot 3.
     _query_interface: usize,
     _add_ref: usize,
     _release: usize,
@@ -402,9 +369,6 @@ struct DxgiAccessVtbl {
     get_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> ComHr,
 }
 
-// Two parameters only (dxgi device, out IInspectable**); there is no
-// riid parameter. A 3-arg call passed &IID as the out-pointer, so the
-// callee stored the device through a GUID constant in .rdata -> AV.
 #[link(name = "d3d11")]
 extern "system" {
     fn CreateDirect3D11DeviceFromDXGIDevice(device: *mut c_void, out: *mut *mut c_void) -> ComHr;
@@ -470,10 +434,6 @@ pub fn capture_window_graphics(hwnd: i64, timeout_ms: u64) -> Result<Img, String
     use windows::Graphics::Capture::Direct3D11CaptureFramePool;
     use windows::Graphics::DirectX::DirectXPixelFormat;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-    // DWM only composes the session's interactive desktop ("Default").
-    // Capturing a window that lives on any other desktop yields black
-    // frames (and can fault inside DWM capture), so refuse typed here
-    // and let the caller take its CPU/PrintWindow lane.
     let win_desk = crate::window_desktop_name(hwnd as windows_sys::Win32::Foundation::HWND);
     match win_desk.as_deref() {
         Some(name) if name.eq_ignore_ascii_case("Default") => {}
@@ -529,9 +489,6 @@ pub fn capture_window_graphics(hwnd: i64, timeout_ms: u64) -> Result<Img, String
         .StartCapture()
         .map_err(|e| format!("error: gpu_unavailable: start capture: {e}"))?;
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-    // Keep each frame alive until its pixels are copied out (pool-owned
-    // texture), and skip all-black warmup frames: the first delivered
-    // frame is routinely black before the window's first real present.
     let mut result: Result<Img, String> = Err(
         "error: gpu_unavailable: no capture frame before timeout (window not rendering?)"
             .to_string(),
@@ -584,9 +541,6 @@ mod tests {
         Img { w, h, px }
     }
 
-    // Representative PCI vendor IDs used only as classification inputs
-    // proving the logic never branches on vendor: every brand must come
-    // out as the same ordinary candidate for the same flags.
     const VENDOR_NVIDIA: u32 = 0x10DE;
     const VENDOR_AMD: u32 = 0x1002;
     const VENDOR_INTEL: u32 = 0x8086;
@@ -607,7 +561,6 @@ mod tests {
             );
             assert!(!should_try_adapter(candidate), "vendor 0x{vendor_id:04x}");
         }
-        // The software bit alone decides, whatever other bits are set.
         let mixed = ADAPTER_FLAG_SOFTWARE | 1 | 4;
         assert_eq!(
             classify_adapter(Some(info(mixed, VENDOR_AMD))),
@@ -675,7 +628,6 @@ mod tests {
                 Err(e) => eprintln!("SKIP gpu_scale (no hardware adapter here): {e}"),
             }
         }
-        // Same-size is a passthrough even with no GPU.
         let same = gpu_scale(&src, 8, 8).expect("same-size passthrough");
         assert_eq!(same.px, src.px);
     }

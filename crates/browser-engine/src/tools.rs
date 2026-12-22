@@ -940,6 +940,14 @@ pub(crate) fn check_unknown(tool: &str, args: &Value, allowed: &[&str]) -> Resul
     Ok(())
 }
 
+pub(crate) fn invalid(tool: &str, prose: String, reason: ToolReason, arg: &str) -> ToolErr {
+    ToolErr::typed(
+        prose,
+        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": reason.as_str(),
+               "tool": tool, "arg": arg}),
+    )
+}
+
 fn with_received(mut sc: Value, args: &Value) -> Value {
     let mut received: Vec<String> = args
         .as_object()
@@ -953,10 +961,6 @@ fn with_received(mut sc: Value, args: &Value) -> Value {
 }
 
 fn alias_target(tool: &str, args: &Value) -> Result<Option<String>, ToolErr> {
-    // K16: `target=` is a third spelling of the same alias (the legacy
-    // surface and drop already accepted it; the modern surface now
-    // does too). Any two spellings at once stay the existing typed
-    // ambiguous refusal.
     let element = args.get("element").and_then(|v| v.as_str());
     let selector = args.get("selector").and_then(|v| v.as_str());
     let target = args.get("target").and_then(|v| v.as_str());
@@ -976,7 +980,6 @@ fn alias_target(tool: &str, args: &Value) -> Result<Option<String>, ToolErr> {
     Ok(element.or(selector).or(target).map(str::to_string))
 }
 
-/// K29 agent `timeoutMs` for the actionability wait.
 fn agent_timeout_ms(args: &Value) -> Option<u64> {
     args.get("timeoutMs")
         .and_then(|v| v.as_i64())
@@ -1013,9 +1016,6 @@ pub(crate) fn optional_string_arg(
     }
 }
 
-/// CDP modifier bitmask from the Playwright-style `modifiers` names:
-/// Alt=1, Control=2, Meta=4, Shift=8. ControlOrMeta is Control off macOS
-/// (this engine builds for Windows). Unknown names are a typed refusal.
 fn modifier_mask(tool: &str, modifiers: Option<&Value>) -> Result<u32, ToolErr> {
     let bad = |detail: String| {
         ToolErr::typed(
@@ -1086,9 +1086,6 @@ fn parse_point_arg(tool: &str, args: &Value) -> Result<Option<(f64, f64)>, ToolE
     }
 }
 
-/// Iteration-2: map a frame-local CSS point to main-viewport
-/// coordinates: bounds-check inside the frame (typed refusal),
-/// then chain-map through frame-owner offsets.
 async fn map_frame_point(
     browser: &Browser,
     tool: &str,
@@ -1117,7 +1114,6 @@ async fn map_frame_point(
         .unwrap_or((x, y)))
 }
 
-/// Iteration-2: hover by bare point (one mouseMoved, no press).
 async fn point_hover(
     browser: &Browser,
     x: f64,
@@ -1316,9 +1312,6 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
                 json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "click", "arg": "point"}),
             ));
         }
-        // Iteration-2: frame= scopes the point to that iframe
-        // (frame-local CSS px, bounds-checked in-frame, mapped to
-        // main-viewport coordinates for dispatch).
         let frame_fid = frame_id_ok("click", args.get("frame").and_then(|v| v.as_str()))?;
         let (dx, dy) = match &frame_fid {
             Some(fid) => map_frame_point(browser, "click", fid, x, y).await?,
@@ -1340,8 +1333,6 @@ async fn dispatch_click(browser: &Browser, args: &Value) -> Result<Value, ToolEr
         )
         .await?;
         if let Some(fid) = &frame_fid {
-            // point_click returns a full envelope: mirror its extra fields
-            // into structuredContent and the text copy (same pattern).
             let extra = json!({"frame": fid, "framePoint": {"x": x, "y": y, "space": "frame_css"}});
             if let Some(sc) = reply
                 .get_mut("structuredContent")
@@ -1449,12 +1440,6 @@ async fn tool_type_entry(browser: &Browser, args: &Value) -> Value {
     let bound_ms = derive_actionability_bound_ms(browser, agent_timeout_ms(args)).await;
     let act = Box::pin(actionability_wait(browser, &el, frame.as_deref(), bound_ms)).await;
     if act["verdict"] == "timeout" && selector_editing_host(browser, &el, frame.as_deref()).await {
-        // Zero-size editing hosts (Monaco EditContext) never
-        // become actionable by box metrics but accept input
-        // once focused. Go straight to the VERIFIED ladder
-        // (never tool_type's unverified READY path): only a
-        // read-back-proven landing may turn this timeout into
-        // a success; a declined ladder keeps the timeout error.
         if let Some(v) = editing_host_type(browser, &el, &text, slowly, frame.as_deref()).await {
             if submit {
                 if let Err(e) = submit_enter(browser).await {
@@ -1506,10 +1491,6 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     "snapshotId",
                     "context",
                     "page",
-                    // Internal: the surface's find route forces a full
-                    // render (never the unchanged shortcut), so it can
-                    // filter nodes on every call. Not in the published
-                    // schema; clients use browser_observe mode=find.
                     "force",
                 ],
             ) {
@@ -1641,9 +1622,6 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     }
                 },
             };
-            // C05: no fixed ceiling â€” the agent bound is validated as a
-            // positive integer only; the capture path never upscales
-            // beyond the measured source, so a large bound is inert.
             let max_px_arg = match args.get("max_px") {
                 None => None,
                 Some(v) => match v.as_i64() {
@@ -1657,11 +1635,6 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                     }
                 },
             };
-            // C04/K27: omitted + purpose=view derives from the live
-            // viewport readback (long edge x device scale); proof and
-            // omitted purpose stay native. No readback -> native.
-            // Kept in a helper so this dispatch frame stays small
-            // (form_submit_click_survives_debug_stack guards the stack).
             let max_px = screenshot_effective_max_px(browser, purpose, max_px_arg).await;
             let deterministic = args
                 .get("deterministic")
@@ -1858,9 +1831,6 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 return e.envelope();
             }
             let steps = match args.get("steps") {
-                // C54: omitted steps derive from the measured dispatch
-                // RTT (flood protection): a fast engine interpolates
-                // more events inside the same dispatch budget.
                 None => {
                     let rtt = browser.measured_rtt_ms().await;
                     (400 / (rtt + 8)).clamp(2, 64) as usize
@@ -2115,8 +2085,6 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
             if let Err(e) = check_unknown("upload", args, &["element", "selector", "target", "paths", "frame", "maxBytes"]) {
                 return e.envelope();
             }
-            // No element = answer a pending file chooser (the teacher's
-            // browser_file_upload flow); element names the input directly.
             let el = match alias_target("upload", args) {
                 Ok(Some(target)) => target,
                 Ok(None) => String::new(),
@@ -2140,9 +2108,6 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 });
             let paths = match paths {
                 Some(p) => p,
-                // paths stays schema-required (selector-alias contract):
-                // cancelling a pending chooser is paths:[] explicitly,
-                // never an omitted arg.
                 None => {
                     return ToolErr::typed(
                         "upload: missing required arg 'paths' (array of strings)".to_string(),
@@ -2187,7 +2152,6 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
             if let Err(e) = check_unknown("hover", args, &["element", "selector", "target", "frame", "point"]) {
                 return e.envelope();
             }
-            // Iteration-2: hover by bare point (no element needed).
             let point = match parse_point_arg("hover", args) {
                 Ok(p) => p,
                 Err(e) => return e.envelope(),
@@ -2544,17 +2508,12 @@ async fn blank_load_err(
     err
 }
 
-/// C72 derived submit/click presence deadline from the measured
-/// RTT EMA and last navigation settle.
 async fn derive_submit_cap_ms(browser: &Browser) -> u64 {
     let rtt = browser.measured_rtt_ms().await;
     let settle = browser.measured_nav_settle_ms().await;
     (rtt * 16).max(settle).clamp(500, 30_000)
 }
 
-/// K30/C15 derived load cap: agent `timeoutMs` wins; otherwise
-/// twice the last measured navigation settle (floored by 16x the
-/// RTT EMA and a 2s beat) â”œÃ³Ã”Ã©Â¼Ã”Ã‡Ã˜ a slow page gets the time it measured.
 async fn derive_load_cap_ms(browser: &Browser, agent_ms: Option<u64>) -> u64 {
     if let Some(ms) = agent_ms {
         return ms;
@@ -2696,9 +2655,6 @@ fn ax_eq(a: &str, b: &str) -> bool {
     ax_norm(a).to_lowercase() == ax_norm(b).to_lowercase()
 }
 
-/// C55-C58: reply-slice caps derived from the token char budget
-/// (legacy values at the default budget: AX name 80, value 60,
-/// type 20, page text 12000, eval chunk 100, misc take 24).
 fn derived_ax_caps() -> (usize, usize, usize) {
     let budget = crate::browser::token_char_budget();
     let name = crate::browser::budget_slice(budget, 1600, 20).min(240);
@@ -3818,7 +3774,6 @@ async fn emit_paged_snapshot(
 }
 
 fn ok_snapshot(text: String, mut structured: Value) -> Value {
-    // #5 provenance: snapshot nodes/names/text are page-controlled content.
     if let Some(o) = structured.as_object_mut() {
         o.insert("content_trust".to_string(), json!("untrusted_page_content"));
     }
@@ -4219,7 +4174,6 @@ const ENRICH_FN: &str = r#"function(...rest) {
   });
 }"#;
 
-/// C55: ENRICH_FN with derived AX slice caps substituted.
 fn enrich_fn() -> String {
     let (_, value_cap, type_cap) = derived_ax_caps();
     ENRICH_FN
@@ -4467,8 +4421,6 @@ mod tests {
             "the step was dispatched: {accepted}"
         );
 
-        // K28: no 120000 clamp any more Ã”Ã‡Ã¶ an over-historical-bound
-        // timeoutMs is accepted as given and echoed per step.
         let mut over_bound = steps;
         over_bound["timeoutMs"] = json!(120_001);
         let accepted_over = super::call("run", &over_bound, &browser).await;
@@ -5050,8 +5002,6 @@ mod tests {
 
     #[test]
     fn view_max_px_derives_from_viewport_long_edge_and_dpr() {
-        // Both directions (K27 probe): a phone viewport and a wide
-        // high-DPI viewport derive different bounds; no signal -> None.
         assert_eq!(super::view_max_px_for(390, 844, 1.0), Some(844));
         assert_eq!(super::view_max_px_for(800, 600, 1.0), Some(800));
         assert_eq!(super::view_max_px_for(2560, 1440, 2.0), Some(5120));
@@ -5096,9 +5046,6 @@ mod tests {
             crate::clipboard::sha256(&on_disk),
             "sha256 of file bytes: {view}"
         );
-        // C04/K27: the view bound derives from the live viewport â€” the
-        // same readback the dispatch used, recomputed here so the test
-        // follows whatever display the host reports.
         let (vw, vh, vdpr) = browser.viewport_readback().await.expect("readback");
         let bound = super::view_max_px_for(vw, vh, vdpr);
         let expected_w = bound.map(|b| b.min(2000)).unwrap_or(2000);
@@ -6225,7 +6172,8 @@ async fn capture_until_stable(
             return Ok((frame, verdict));
         }
         last = Some(frame);
-        if std::time::Instant::now() >= deadline {
+        let remain = deadline.saturating_duration_since(std::time::Instant::now());
+        if remain.is_zero() {
             let verdict = json!({"verdict":"unfrozen","code":"unfrozen","mode":"stable-poll"});
             if !force {
                 return Err(ToolErr::typed(
@@ -6236,11 +6184,15 @@ async fn capture_until_stable(
             }
             return Ok((last.expect("a frame was captured"), verdict));
         }
+        // Pace re-captures by measured RTT instead of full-tilt spam.
+        let poll = derive_poll_ms(browser.measured_rtt_ms().await, remain.as_millis() as u64);
+        tokio::time::sleep(std::time::Duration::from_millis(
+            poll.min(remain.as_millis() as u64),
+        ))
+        .await;
     }
 }
 
-/// C10: stability attempt budget derived from the measured capture
-/// latency Ã”Ã‡Ã¶ about 3s of captures, at least the historical 3 tries.
 fn derive_stability_attempts(first_capture_ms: u64) -> u64 {
     (3_000 / first_capture_ms.max(1)).clamp(CAPTURE_STABILITY_ATTEMPTS, 16)
 }
@@ -6250,8 +6202,6 @@ async fn capture_stable(
     opts: &crate::capture::Options,
 ) -> Result<(crate::capture::Capture, Value), ToolErr> {
     let cap_t0 = std::time::Instant::now();
-    // Boxed so the capture future's frame lives on the heap, not
-    // nested on the call stack (debug stack depth in deep chains).
     let first = Box::pin(crate::capture::capture(browser, opts))
         .await
         .map_err(ToolErr::from)?;
@@ -6284,10 +6234,6 @@ async fn capture_stable(
     }
 }
 
-/// C04/K27 derivation: the `purpose=view` long-edge bound is the live
-/// viewport long edge at the live device scale â€” the largest image the
-/// agent can actually see at 1:1. Pure so both directions are unit
-/// pinned; `None` (no viewport signal) means native size, no invention.
 async fn screenshot_effective_max_px(
     browser: &Browser,
     purpose: Option<&str>,
@@ -6658,10 +6604,6 @@ async fn tool_layout(browser: &Browser, args: &Value) -> Result<Value, ToolErr> 
         .map(|v| ok_text(v.to_string()))
 }
 
-/// Iteration-2: elementFromPoint probe - the reverse of point click.
-/// What WOULD receive a trusted click at (x, y), answered without
-/// sending input. Read-only. __X__/__Y__/__CAP__ are substituted with
-/// already-parsed finite numbers only.
 const HIT_PROBE_JS: &str = "(() => { const X = __X__, Y = __Y__, CAP = __CAP__; \
     const r1 = n => Math.round(n * 10) / 10; \
     const desc = el => { if (!el) return null; \
@@ -7250,14 +7192,6 @@ pub(crate) fn shadow_closed(tool: &str, selector: &str) -> ToolErr {
     )
 }
 
-#[allow(dead_code)]
-const ACTIONABILITY_BOUND_MS: u64 = 1500;
-#[allow(dead_code)]
-const ACTIONABILITY_POLL_MS: u64 = 50;
-
-/// K29/C20 derived bound: the larger of 8x the measured first-probe
-/// RTT and 4x the poll cadence, floored by one historical probe so an
-/// unmeasured engine still waits. Agent `timeoutMs` wins when given.
 async fn derive_actionability_bound_ms(browser: &Browser, agent_ms: Option<u64>) -> u64 {
     if let Some(ms) = agent_ms {
         return ms;
@@ -7747,11 +7681,6 @@ async fn ax_hover(
     ))
 }
 
-/// One insert path for every `type` addressing mode: a single
-/// `Input.insertText` normally, or per-character trusted key events when
-/// `slowly` is set (Playwright `pressSequentially` semantics: each char
-/// fires keydown/keypress/input on the focused element). Characters with
-/// no key mapping fall back to a one-char insertText.
 async fn insert_type_text(browser: &Browser, text: &str, slowly: bool) -> Result<(), String> {
     if !slowly {
         return browser.insert_text(text).await;
@@ -8172,8 +8101,6 @@ async fn tool_wheel(
         .mouse_wheel(x, y, dx, dy)
         .await
         .map_err(ToolErr::from)?;
-    // C70: settle cap and poll derive from the measured RTT Ã”Ã‡Ã¶ a
-    // slow-render page gets a longer window than an instant one.
     let rtt = browser.measured_rtt_ms().await;
     let settle_cap_ms = (rtt * 24).clamp(300, 10_000);
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(settle_cap_ms);
@@ -8190,10 +8117,6 @@ async fn tool_wheel(
         }
         if cur == last {
             stable += 1;
-            // Early stable-break only once movement was seen: two stable
-            // reads before the first scroll frame lands would report
-            // moved:false for a scroll that arrives a poll later. With no
-            // movement observed, the full settle window is the evidence.
             if stable >= 2 && moved_seen {
                 break;
             }
@@ -8274,9 +8197,6 @@ struct RunStep {
     timed_out: bool,
 }
 
-/// K28/C21: admitted step count derived from the reply token budget
-/// (itself from the CDP payload ceiling / RAM), so a fast tool batch
-/// admits more steps than the same batch on a small-payload engine.
 fn derive_max_run_steps() -> usize {
     (token_char_budget() / 512).clamp(64, 2048)
 }
@@ -8594,10 +8514,6 @@ async fn tool_run(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     Ok(ok_text(reply.to_string()))
 }
 
-/// One `slider` form step: set an `input[type=range]` to the numeric
-/// `value` (range-checked in-page) and dispatch input+change, the way
-/// a fill on a range control behaves. `field` is a CSS selector or an
-/// @eN snapshot ref.
 async fn form_slider(browser: &Browser, field: &str, value: &str) -> Result<(), String> {
     let want: f64 = value
         .trim()
@@ -8663,12 +8579,6 @@ async fn tool_form(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        // Early per-step refusals (radio uncheck) share the error-step
-        // shape below; the slider future is boxed so this function's
-        // own frame stays small (form_submit_click_survives_debug_stack
-        // guards the debug stack; re-baselined 2 MiB -> 4 MiB by the
-        // Batch 1 launch/dispatch growth, still far under production
-        // thread stacks).
         let early_error: Option<String> = if action == "radio"
             && matches!(
                 value.trim().to_ascii_lowercase().as_str(),
@@ -8863,9 +8773,6 @@ async fn tool_drag(
     Ok(ok_text(out.to_string()))
 }
 
-/// Drop mode of `drag` (`drop:true`): no press, no source. MIME `data`
-/// items and/or local `paths` files are dispatched to the target as
-/// CDP dragEnter/dragOver/drop through drag interception.
 async fn tool_drop(
     browser: &Browser,
     to: Option<&str>,
@@ -8905,8 +8812,6 @@ async fn tool_drop(
             items.push(json!({"mimeType": k, "data": s, "title": "", "baseURL": ""}));
         }
     }
-    // K21/C29: cap derived from the payload ceiling and RAM (agent
-    // `maxBytes` wins); the refusal names the effective cap.
     let drop_cap = derive_file_cap_bytes(agent_max_bytes);
     let mut files = Vec::with_capacity(paths.len());
     for p in paths {
@@ -8928,9 +8833,6 @@ async fn tool_drop(
                 json!({"code": ToolCode::TooLarge.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "drag", "path": p, "capBytes": drop_cap}),
             ));
         }
-        // CDP DragData.files is an array of path strings on this engine
-        // (probed: DragDataFile objects fail deserialization with
-        // "string value expected"); the browser reads each file itself.
         files.push(json!(p));
     }
     let file_count = files.len();
@@ -8943,9 +8845,6 @@ async fn tool_drop(
     let restore = guard.disable().await;
     let drag_events = dispatched.map_err(ToolErr::from)?;
     restore.map_err(ToolErr::from)?;
-    // C32: settle derived from the measured RTT instead of a blind
-    // 80ms â”œÃ³Ã”Ã©Â¼Ã”Ã‡Ã˜ poll the page until a probe answers twice at poll pace
-    // or the derived settle window (8x RTT) elapses.
     {
         let rtt = browser.measured_rtt_ms().await;
         let settle_ms = (rtt * 8).max(50);
@@ -9189,11 +9088,6 @@ fn type_not_editable(tool: &str, detail: &str, ctx: &Value) -> ToolErr {
 }
 
 fn editing_host_probe_js(sel: &str) -> String {
-    // Finds and focuses the real editing host inside a non-editable
-    // container (Monaco's EditContext surface, a contenteditable, or a
-    // textarea/input): the container itself refuses typing, but the
-    // host accepts Input.insertText once focused, with no OS focus
-    // change (CDP input is focus-independent).
     format!(
         "(() => {{ const el = document.querySelector({sel}); if (!el) return 'NOTFOUND'; const hostSel = 'textarea,[contenteditable=\"\"],[contenteditable=\"true\"],.native-edit-context'; let host = (el.matches && el.matches(hostSel)) ? el : el.querySelector(hostSel); if (!host) {{ const a = document.activeElement; if (a && el.contains(a) && a.matches(hostSel)) host = a; }} if (!host) return 'NOHOST'; try {{ host.focus(); }} catch (e) {{ return 'FOCUSFAIL'; }} return document.activeElement === host ? 'HOST' : 'HOSTUNFOCUSED'; }})()"
     )
@@ -9220,10 +9114,6 @@ async fn editing_host_read(browser: &Browser, frame: Option<&str>, expr: &str) -
 }
 
 fn text_landed(before: &str, after: &str, needle: &str) -> bool {
-    // Landing proof for the editing-host ladder: the needle's
-    // occurrence count must INCREASE. A plain contains() check is a
-    // false positive whenever the needle already existed in the
-    // document and anything unrelated changed during the poll.
     if needle.is_empty() || after == before {
         return false;
     }
@@ -9255,13 +9145,6 @@ async fn editing_host_type(
     slowly: bool,
     frame: Option<&str>,
 ) -> Option<Value> {
-    // Verified ladder for editors whose container refuses typing but
-    // whose focused host accepts input (Monaco EditContext above all):
-    // Input.insertText silently no-ops there (proven against VS Code:
-    // Playwright fill/type fail the same way), so every step is proven
-    // by read-back before it may claim success — synthetic paste event
-    // next (the VS Code team's own monaco-paste recipe), then per-key
-    // dispatch. No step touches the OS clipboard.
     if text.is_empty() {
         return None;
     }
@@ -9282,8 +9165,6 @@ async fn editing_host_type(
         }
     }
     if via.is_empty() {
-        // Synthetic paste: Monaco's EditContext controller handles the
-        // paste event as a first-class entry point.
         let lit = serde_json::to_string(text).ok()?;
         let paste_expr = format!(
             "(() => {{ const el = document.querySelector({sel}); if (!el) return false; const hostSel = 'textarea,[contenteditable=\"\"],[contenteditable=\"true\"],.native-edit-context'; let host = (el.matches && el.matches(hostSel)) ? el : el.querySelector(hostSel); if (!host) return false; try {{ host.focus(); }} catch (e) {{}} const dt = new DataTransfer(); dt.setData('text/plain', {lit}); host.dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: dt, bubbles: true, cancelable: true }})); return true; }})()"
@@ -9299,8 +9180,6 @@ async fn editing_host_type(
         }
     }
     if via.is_empty() {
-        // Per-key dispatch is proven on Monaco (each keyDown lands),
-        // at the cost of auto-pairing side effects in code editors.
         insert_type_text(browser, text, true).await.ok()?;
         if editing_host_poll(browser, frame, &text_now, &needle, &before).await {
             via = "editing-host-per-key";
@@ -9630,8 +9509,6 @@ async fn tool_console(
     limit: Option<i64>,
     level: Option<&str>,
 ) -> Result<Value, ToolErr> {
-    // C28: the clamp ceiling reads the ring's live derived cap (C25);
-    // an omitted limit returns the whole filtered ring.
     let cap = browser.console_cap().await;
     let lim = limit.unwrap_or(cap as i64).clamp(1, cap.max(1) as i64) as usize;
     match action {
@@ -9657,8 +9534,6 @@ async fn tool_upload(
     frame: Option<&str>,
     agent_max_bytes: Option<u64>,
 ) -> Result<Value, ToolErr> {
-    // K20/C31: per-file cap derived like K21 (agent maxBytes wins);
-    // the chooser poll budget derives from the measured RTT.
     let file_cap = derive_file_cap_bytes(agent_max_bytes);
     let check_files = |tool: &str, paths: &[String]| -> Result<(), ToolErr> {
         for p in paths {
@@ -9686,9 +9561,6 @@ async fn tool_upload(
         Ok(())
     };
     if element.is_empty() {
-        // Chooser flow: a trusted click opened Page.fileChooserOpened;
-        // answer it (empty paths dismisses it). Poll briefly because
-        // the opening event can lag the click that triggered it.
         let rtt = browser.measured_rtt_ms().await;
         let poll_budget_ms = (rtt * 8).max(250);
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(poll_budget_ms);
@@ -9965,9 +9837,6 @@ async fn tool_wait_for(
     expression: Option<&str>,
 ) -> Result<Value, ToolErr> {
     let wait_started = std::time::Instant::now();
-    // K15/C16: an agent `ms`/`time` is used as given (no 30000 clamp â”œÃ³Ã”Ã©Â¼Ã”Ã‡Ã˜
-    // the outer tool budget is the bound). Omitted derives from the
-    // measured navigation settle and eval-RTT EMA.
     let budget_ms: i64 = match ms.or_else(|| time_secs.map(|t| (t * 1000.0) as i64)) {
         Some(v) => v.max(0),
         None => {
@@ -9979,9 +9848,6 @@ async fn tool_wait_for(
             }
             let settle = browser.measured_nav_settle_ms().await;
             if network_idle {
-                // C17: the idle budget derives from the observed
-                // inter-request gaps (8x the hint), floored at 2s so
-                // a quiet window can actually be observed.
                 let hint = browser.measured_idle_hint_ms().await;
                 (hint * 8)
                     .max(rtt * 16)
@@ -10045,10 +9911,6 @@ async fn tool_wait_for(
                 }
             }
             if done && (text_lit.is_some() || gone_lit.is_some()) {
-                // text: present wins when textGone is also given (first event);
-                // textGone alone: absent wins. An eval error counts as
-                // "not proven" for text and as absent for textGone is unsafe,
-                // so an error leaves done=false in both spellings.
                 let mut text_present = false;
                 let mut gone_present = false;
                 let mut text_failed = false;
@@ -10146,9 +10008,6 @@ async fn tool_wait_for(
         }
     }
     if network_idle {
-        // C17: omitted idle window derives from the observed
-        // inter-request gaps in the net ring (median x2), falling
-        // back to 8x the measured RTT.
         let idle_ms = match idle_ms {
             Some(v) => v.max(0),
             None => {
@@ -10504,8 +10363,6 @@ fn key_map(key: &str) -> Option<(String, String, u32, Option<String>)> {
     })
 }
 
-/// K18: measured post-key readback {activeElement, selectionStart,
-/// selectionEnd, valueLength} â”œÃ³Ã”Ã©Â¼Ã”Ã‡Ã˜ lengths only, never the value text.
 async fn key_readback(browser: &Browser) -> Value {
     let expr = "(() => { const el = document.activeElement; if (!el) return JSON.stringify({activeElement:null,selectionStart:null,selectionEnd:null,valueLength:null}); const g = (f) => { try { return f(); } catch (e) { return null; } }; const vl = g(() => typeof el.value === 'string' ? el.value.length : null); return JSON.stringify({activeElement: el.tagName || null, selectionStart: g(() => el.selectionStart), selectionEnd: g(() => el.selectionEnd), valueLength: vl}); })()";
     match browser.eval(expr).await {
@@ -11633,17 +11490,11 @@ async fn storage_load(r: &StorageReq<'_>, args: &Value) -> Result<Value, ToolErr
     ))
 }
 
-/// Public media emulation (Playwright `browser_emulate_media`): omitted
-/// keys keep their current emulated value, `null` clears one key back to
-/// the engine default. Read-back is by `matchMedia` eval, viewport-style:
-/// `matched` is true only when every requested state reads back true (and
-/// every cleared state's previous value no longer reads back true).
 #[expect(
     clippy::too_many_lines,
     reason = "one validation table per emulated feature keeps the refusal messages identical in shape"
 )]
 async fn tool_emulate_media(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
-    // (public key, CDP feature name, allowed values)
     let table: [(&str, &str, &[&str]); 4] = [
         ("colorScheme", "prefers-color-scheme", &["light", "dark"]),
         (
@@ -11660,7 +11511,6 @@ async fn tool_emulate_media(browser: &Browser, args: &Value) -> Result<Value, To
             json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::BadValue.as_str(), "tool": "viewport", "arg": arg}),
         )
     };
-    // Merge over the last applied params so omitted means unchanged.
     let state = browser.media_state().await.map_err(ToolErr::from)?;
     let mut media = state
         .get("media")
@@ -11686,7 +11536,6 @@ async fn tool_emulate_media(browser: &Browser, args: &Value) -> Result<Value, To
     };
     let mut applied = serde_json::Map::new();
     let mut cleared: Vec<&str> = Vec::new();
-    // requested (feature, value) pairs and cleared previous values, for matched
     let mut want_true: Vec<(String, String)> = Vec::new();
     let mut want_false: Vec<(String, String)> = Vec::new();
     for (key, feature, allowed) in table {
@@ -11756,10 +11605,6 @@ async fn tool_emulate_media(browser: &Browser, args: &Value) -> Result<Value, To
             None => unreachable!("contains_key checked above"),
         }
     }
-    // K26: generic passthrough â”œÃ³Ã”Ã©Â¼Ã”Ã‡Ã˜ `features` is a {name: value|null}
-    // map of arbitrary media features (prefers-reduced-data, inverted-
-    // colors, ...). null clears that feature. Names/values are the
-    // agent's; the readback below proves each one in-page.
     if let Some(obj) = args.get("features").and_then(Value::as_object) {
         for (name, v) in obj {
             match v {
@@ -11794,9 +11639,6 @@ async fn tool_emulate_media(browser: &Browser, args: &Value) -> Result<Value, To
         .emulate_media_set(params)
         .await
         .map_err(ToolErr::from)?;
-    // Read back every requested query so `matched` is measured, not
-    // assumed â”œÃ³Ã”Ã©Â¼Ã”Ã‡Ã˜ built from the want lists, so arbitrary features
-    // read back the same way the known four always have.
     let queries: Vec<String> = want_true
         .iter()
         .chain(want_false.iter())
@@ -11927,8 +11769,6 @@ async fn tool_viewport(browser: &Browser, args: &Value) -> Result<Value, ToolErr
         }
         Ok(n)
     };
-    // K37: a single-dimension call preserves the other dimension
-    // from the live readback; dsf omitted keeps the current DPR.
     let (cur_w, cur_h, cur_dpr) = browser.viewport_readback().await?;
     if args.get("width").is_none() && args.get("height").is_none() {
         return Err(ToolErr::typed(
@@ -12004,8 +11844,6 @@ async fn tool_tabs(
             )),
         }
     };
-    // K37: select (and close) may name the tab by targetId or a
-    // title substring instead of its volatile index.
     let named_index: Option<usize> = if index.is_none()
         && (target_id.is_some() || title_contains.is_some())
     {
@@ -12266,8 +12104,6 @@ async fn tool_network(
     index: Option<i64>,
     part: Option<&str>,
 ) -> Result<Value, ToolErr> {
-    // C27: the clamp ceiling reads the ring's live derived cap (C24);
-    // an omitted limit returns the whole filtered ring.
     let cap = browser.net_cap().await;
     let lim = limit.unwrap_or(cap as i64).clamp(1, cap.max(1) as i64) as usize;
     match action {
@@ -12415,20 +12251,12 @@ mod text_landed_tests {
 
     #[test]
     fn counts_increase_only() {
-        // Plain contains() trap: needle existed before, unrelated edit.
         assert!(!text_landed("hello world", "hello world!", "hello"));
-        // Real landing appends an occurrence.
         assert!(text_landed("hello world", "hello world hello", "hello"));
-        // Empty needle never lands (matches() on "" counts chars+1).
         assert!(!text_landed("", "abc", ""));
-        // Unchanged document never lands.
         assert!(!text_landed("abc", "abc", "abc"));
-        // Replacement that shrinks the count does not land.
         assert!(!text_landed("aaa", "aa", "a"));
-        // First occurrence in an empty doc.
         assert!(text_landed("", "x", "x"));
-        // Overlapping needle counts non-overlapping matches (same as
-        // the poll sees): "aa" in "aaa" = 1 before, "aaaa" = 2 after.
         assert!(text_landed("aaa", "aaaa", "aa"));
     }
 }

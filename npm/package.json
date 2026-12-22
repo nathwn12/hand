@@ -1,6 +1,6 @@
 {
   "name": "hand-mcp",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "description": "11-tool MCP server for headless Chrome (CDP) and background Windows desktop automation.",
   "keywords": [
     "mcp",
@@ -39,8 +39,6 @@
   "files": [
     "bin/",
     "hand.exe",
-    "obscura.exe",
-    "obscura-worker.exe",
     "vcruntime140.dll",
     "vcruntime140_1.dll",
     "obscura-manifest.json",

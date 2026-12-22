@@ -36,15 +36,32 @@ impl OcrUnavailable {
     }
 }
 
-fn block_ready<F: std::future::Future>(future: F) -> F::Output {
+// One WinRT op on one frame is sub-second measured; 30s is the hard ceiling.
+const BLOCK_READY_DEADLINE: Duration = Duration::from_secs(30);
+
+fn block_ready<F: std::future::Future>(future: F) -> Result<F::Output, OcrUnavailable> {
     use std::task::{Context, Poll, Waker};
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
     let mut fut = Box::pin(future);
+    let deadline = Instant::now() + BLOCK_READY_DEADLINE;
     loop {
         match fut.as_mut().poll(&mut cx) {
-            Poll::Ready(v) => return v,
-            Poll::Pending => std::thread::sleep(Duration::from_millis(1)),
+            Poll::Ready(v) => return Ok(v),
+            Poll::Pending => {
+                if crate::cancel::cancelled() {
+                    return Err(OcrUnavailable::Failed(
+                        "cancelled while waiting for the OCR engine".to_string(),
+                    ));
+                }
+                if Instant::now() >= deadline {
+                    return Err(OcrUnavailable::Failed(format!(
+                        "OCR engine future did not complete within {:?}",
+                        BLOCK_READY_DEADLINE
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
     }
 }
@@ -72,18 +89,18 @@ pub fn ocr_png(png: &[u8]) -> Result<Vec<Word>, OcrUnavailable> {
     let stream = r(InMemoryRandomAccessStream::new())?;
     let writer = r(DataWriter::CreateDataWriter(&stream))?;
     r(writer.WriteBytes(png))?;
-    r(block_ready(r(writer.StoreAsync())?.into_future()))?;
-    r(block_ready(r(writer.FlushAsync())?.into_future()))?;
+    r(block_ready(r(writer.StoreAsync())?.into_future())?)?;
+    r(block_ready(r(writer.FlushAsync())?.into_future())?)?;
     r(stream.Seek(0))?;
     let decoder = r(block_ready(
         r(BitmapDecoder::CreateAsync(&stream))?.into_future(),
-    ))?;
+    )?)?;
     let bitmap = r(block_ready(
         r(decoder.GetSoftwareBitmapAsync())?.into_future(),
-    ))?;
+    )?)?;
     let result = r(block_ready(
         r(engine.RecognizeAsync(&bitmap))?.into_future(),
-    ))?;
+    )?)?;
     let lines = r(result.Lines())?;
     let mut out = Vec::new();
     for i in 0..r(lines.Size())? {
@@ -190,8 +207,6 @@ fn ink_ratio(img: &crate::cap::Img, w: &Word, thr: u8) -> f64 {
 
 fn confidence(img: &crate::cap::Img, w: &Word, med_h: f64, thr: u8) -> (f64, f64) {
     let ink = ink_ratio(img, w, thr);
-    // C124: glyph term relative to the measured median word height
-    // of this capture (was a fixed /24px assumption).
     let glyph = w.h as f64 / med_h.max(1.0);
     let width = ((w.w / w.h.max(1.0)).clamp(0.2, 2.0)) as f64;
     let v = (0.30 + 0.45 * ink + 0.15 * glyph.min(1.0) + 0.10 * width / 2.0).clamp(0.0, 1.0);
@@ -357,8 +372,6 @@ fn image_region(
     lines: &[LineGroup],
     dpi: u32,
 ) -> Option<([f64; 4], f64, usize)> {
-    // C123: probe cell size from the window DPI (16px at 96dpi,
-    // scaled, banded 8..64); 16 until DPI is known.
     let cell = if dpi >= 72 {
         ((16.0 * dpi as f64 / 96.0).round() as i32).clamp(8, 64)
     } else {
@@ -976,9 +989,6 @@ pub fn render_fixture() -> Result<Fixture, String> {
 
 static CLASS_ATOM: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
 
-// Per-window click recording for the canvas fixture (#4): the last posted
-// LBUTTONDOWN client point and a click count, keyed by hwnd so parallel
-// canvas tests cannot overwrite each other's record.
 static CANVAS_CLICKS: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<i64, (i32, i32)>>,
 > = std::sync::OnceLock::new();
@@ -1117,16 +1127,11 @@ fn paint_canvas(hdc: windows_sys::Win32::Graphics::Gdi::HDC) {
     }
 }
 
-/// Fixture windows share one position and stay topmost, so parallel
-/// tests would cover each other's click points (the point guard
-/// refuses a sibling fixture). Serialize open..drop instead.
 static CANVAS_OPEN_SERIAL: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
 
 pub struct CanvasWindow {
     pub hwnd: i64,
     thread: Option<std::thread::JoinHandle<()>>,
-    // Declared last so it drops last: the window is gone (Drop posts
-    // WM_CLOSE and joins the thread) before the next fixture opens.
     _serial: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -1176,9 +1181,6 @@ impl CanvasWindow {
                 return;
             }
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            // Fixture presentation: stay topmost so the point guard sees
-            // this window (not whatever covers the click point) as the
-            // screen-point owner during the click tests.
             SetWindowPos(
                 hwnd,
                 HWND_TOPMOST,

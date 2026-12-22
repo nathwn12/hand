@@ -39,17 +39,11 @@ fn burst_budget() -> std::time::Duration {
     derived_burst_budget()
 }
 
-/// K32/C101/C104: measured per-action ms EMA drives the burst
-/// budget and the admitted action count. No sample -> legacy caps.
 static ACTION_EMA_MS: AtomicU64 = AtomicU64::new(0);
-/// C108: measured wait_for condition-check latency EMA (ms).
 static COND_EMA_MS: AtomicU64 = AtomicU64::new(0);
-/// C105: measured OpenClipboard success latency EMA (ms).
 static CLIP_OPEN_EMA_MS: AtomicU64 = AtomicU64::new(0);
-/// C111: measured pixel-noise EMA (median abs delta of repeat grabs).
 static PIXEL_NOISE_EMA: AtomicU64 = AtomicU64::new(0);
 
-/// C111 sampler: median per-channel abs delta between repeat grabs.
 fn pixel_noise_sample(prev: [i64; 3], cur: [i64; 3]) -> u64 {
     let mut deltas = [
         (cur[0] - prev[0]).abs(),
@@ -436,8 +430,6 @@ fn utf16_units(s: &str) -> Vec<u16> {
 }
 
 fn posted_text_units(s: &str) -> Vec<u16> {
-    // Byte-exact contract: one posted unit per UTF-16 unit of the
-    // input, line breaks included (desktop_matrix type_is_exact).
     utf16_units(s)
 }
 
@@ -561,10 +553,6 @@ fn derived_verify_settle_cap_ms() -> u64 {
 }
 
 fn apply_pixel_verify(m: &mut Map<String, Value>, target: i64, before: &crate::cap::Img) {
-    // F3: an async paint may not have landed when the first
-    // after-capture runs, which would misread as "unchanged".
-    // Poll until two consecutive captures are identical (paint
-    // settled) or the derived cap elapses; the last capture wins.
     let started = Instant::now();
     let cap = Duration::from_millis(derived_verify_settle_cap_ms());
     let mut prev: Option<crate::cap::Img> = None;
@@ -630,10 +618,6 @@ fn apply_pixel_verify(m: &mut Map<String, Value>, target: i64, before: &crate::c
 }
 
 fn mark_unchanged_failed(m: &mut Map<String, Value>, verb: &str) {
-    // A verified key/hotkey whose settled pixels did not change was
-    // almost certainly not accepted (posted to a non-accepting window).
-    // Reporting ok:true beside effect:unchanged claimed success the
-    // tool's own measurement disproved; fail honestly instead.
     let unchanged = m
         .get("effect")
         .and_then(|v| v.as_str())
@@ -1056,15 +1040,6 @@ unsafe fn clipboard_snapshot_open(attempts: u32) -> Result<ClipboardPrevious, Cl
             image = Some(dib);
         }
     }
-    // Direct generic capture: every remaining HGLOBAL-backed format
-    // (PNG, HTML Format, RTF, registered private formats) is copied
-    // byte-exact by id, so a screenshot clipboard (image plus its PNG
-    // twin and friends) snapshots completely instead of declaring
-    // Incomplete and refusing every restore-mode write. Only formats
-    // that cannot be restored byte-exact stay Incomplete: delayed
-    // renders (NULL data), GDI-object formats without a CF_DIB twin,
-    // and anything over the snapshot caps. Restore mode refuses on
-    // Incomplete rather than destroying what it cannot put back.
     const MAX_EXTRA_BYTES: usize = 64 * 1024 * 1024;
     let mut extra: Vec<(u32, Vec<u8>)> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
@@ -1419,18 +1394,6 @@ fn img_to_dib(img: &crate::cap::Img) -> Result<Vec<u8>, String> {
     Ok(dib)
 }
 
-fn png_dimensions(bytes: &[u8]) -> Result<(i64, i64), String> {
-    let bad = |m: String| format!("bad_image_format: {m}");
-    if bytes.len() < 24 || bytes[12..16] != *b"IHDR" {
-        return Err(bad("png missing IHDR".to_string()));
-    }
-    let be =
-        |i: usize| u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as i64;
-    let (w, h) = (be(16), be(20));
-    check_clip_image_dims(w, h)?;
-    Ok((w, h))
-}
-
 fn parse_clip_image_file(bytes: &[u8]) -> Result<ClipImageFile, String> {
     let bad = |m: String| format!("bad_image_format: {m}");
     check_clip_image_len(bytes.len()).map_err(|e| format!("too_large: {e}"))?;
@@ -1445,7 +1408,20 @@ fn parse_clip_image_file(bytes: &[u8]) -> Result<ClipImageFile, String> {
         source_bytes,
     };
     if bytes.len() >= 8 && bytes[0..8] == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] {
-        let _ = png_dimensions(bytes)?;
+        match mjpeg_avi::png_dimensions(bytes) {
+            Some((w, h)) => check_clip_image_dims(w, h)?,
+            None => {
+                if bytes.len() >= 24 && &bytes[12..16] == b"IHDR" {
+                    // Zero-dimension header: keep the prior refusal text.
+                    let be = |i: usize| {
+                        u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]])
+                            as i64
+                    };
+                    check_clip_image_dims(be(16), be(20))?;
+                }
+                return Err(bad("png missing IHDR".to_string()));
+            }
+        }
         let img = crate::cap::decode_png_rgba(bytes).map_err(&bad)?;
         let dib = rgba_to_dib(&img)?;
         return Ok(done(dib, img.w as i64, img.h as i64, "png"));
@@ -1780,12 +1756,6 @@ impl ClipboardLedger {
                 }
             }
         } else {
-            // Re-check before every later write: if the owner copied
-            // something new since our snapshot (or our last write),
-            // overwriting would destroy their newer clipboard. The
-            // remaining race is snapshot-close to first-write inside
-            // this burst's first write (separate OpenClipboard
-            // sessions); noted in the run ledger.
             let expected = if self.writes > 0 {
                 self.seq_after_write
             } else {
@@ -1819,10 +1789,6 @@ impl ClipboardLedger {
         let Some(previous) = self.previous.clone() else {
             return;
         };
-        // Zero-steal guard: if the clipboard sequence moved past our
-        // own last write, the owner copied something new mid-burst.
-        // Restoring would destroy their newer copy; keep theirs and
-        // report the foreign write instead.
         if self.seq_after_write != 0
             && unsafe { GetClipboardSequenceNumber() } != self.seq_after_write
         {
@@ -1861,11 +1827,6 @@ impl ClipboardLedger {
         } else if self.writes > 0 && self.restore {
             "failed"
         } else if self.restore && self.previous.is_some() {
-            // Restore was requested and a snapshot exists, but no
-            // write landed (or the write failed before wrote()): the
-            // owner's clipboard was never overwritten, so this is
-            // "not_needed" on a clean path and "failed" only when an
-            // error was recorded — never "not_requested".
             if self.error.is_some() {
                 "failed"
             } else {
@@ -2160,10 +2121,7 @@ fn sm_get_text_timeout(hwnd: HWND, cap_chars: usize) -> Option<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EmPaste {
-    /// Inserted and read-back verified.
     Landed,
-    /// Refused BEFORE sending (pre-send read failed or empty text):
-    /// the clipboard fallback path is safe to try.
     Declined,
     /// The send happened but the outcome cannot be proven (send
     /// timeout, after-read failure, changed-but-unverifiable text,
@@ -2173,13 +2131,6 @@ enum EmPaste {
 }
 
 fn em_replacesel_outcome(dest: i64, text: &str) -> EmPaste {
-    // Clipboard-free paste for real edit children: EM_REPLACESEL
-    // inserts at the caret/selection through the control's own
-    // message handler — no global clipboard write, no modifier
-    // keystrokes, no focus change. Verified by reading the control
-    // text back (WM_GETTEXT): the inserted text must be present and
-    // the text must have grown (or stayed equal only when an equal
-    // selection was replaced, which read-back contains() covers).
     use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG};
     const EM_REPLACESEL: u32 = 0x00C2;
     if text.is_empty() {
@@ -2203,20 +2154,11 @@ fn em_replacesel_outcome(dest: i64, text: &str) -> EmPaste {
         )
     };
     if ok == 0 {
-        // Send timed out or errored after dispatch: the control may
-        // already have inserted. Never fall back to a second insert.
         return EmPaste::Unknown;
     }
     let Some(after) = sm_get_text_timeout(hwnd, 1 << 20) else {
         return EmPaste::Unknown;
     };
-    // Replacing a selection larger than the inserted text shrinks
-    // the document; the invariants are: text changed, inserted text
-    // present, and growth never exceeds the inserted length. RichEdit
-    // converts `\n` to `\r\n`, so presence/growth are judged with
-    // `\r` stripped from both sides. An unchanged document is
-    // Unknown, not Declined: an equal-size replacement leaves the
-    // text identical and cannot be proven either way post-send.
     let strip = |s: &str| -> String { s.chars().filter(|c| *c != '\r').collect() };
     let (before_n, after_n, text_n) = (strip(&before), strip(&after), strip(text));
     if after != before
@@ -2230,13 +2172,6 @@ fn em_replacesel_outcome(dest: i64, text: &str) -> EmPaste {
 }
 
 fn is_chromium_top(hwnd: i64) -> bool {
-    // Chromium-family top-levels (Chrome, Brave, Edge, VS Code/Electron)
-    // translate posted keyboard messages in their own window handler and
-    // read modifier state from the thread key state, which posted
-    // KEYDOWNs never set: a posted Ctrl+V degrades to a literal "v".
-    // Owner-desktop keyboard verbs must refuse modified combos there and
-    // route the caller to the browser engine (CDP attach), which
-    // delivers real modifier events with zero foreground steal.
     unsafe {
         let mut buf = [0u16; 128];
         let n = windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(
@@ -2740,12 +2675,6 @@ fn run_click_postcondition(
         .unwrap_or_else(|_| derived_postcondition_ms())
         .clamp(100, 10000);
     let (dwm, _fb) = crate::dwm_rect(target as HWND);
-    // The stable wait below BitBlts the calling thread's screen, so it can
-    // never observe a window on another desktop (desktop:"hidden" targets):
-    // it would sample unrelated owner-screen pixels and time out. Poll the
-    // window itself with PrintWindow instead, and if that cannot observe
-    // the window either, leave the click's effect unverified rather than
-    // failing a delivered click on pixels that were never the target's.
     let cross_desktop = match (
         crate::thread_desktop_name(),
         crate::window_desktop_name(target as HWND),
@@ -2861,8 +2790,6 @@ thread_local! {
 }
 
 fn wf_nap(t0: &Instant, timeout_s: f64, poll_s: f64) -> bool {
-    // C108: time since the previous nap returned approximates the
-    // condition-check duration; feed the condition-latency EMA.
     LAST_NAP_RETURN.with(|c| {
         if let Some(prev) = c.borrow_mut().take() {
             note_condition_ms(prev.elapsed().as_millis() as u64);
@@ -2887,6 +2814,9 @@ fn wf_nap(t0: &Instant, timeout_s: f64, poll_s: f64) -> bool {
     LAST_NAP_RETURN.with(|c| *c.borrow_mut() = Some(Instant::now()));
     crate::cancel::cancelled()
 }
+
+// 1ms polls spin the grab loop at ~1kHz for up to 5 minutes.
+const WAIT_FOR_POLL_FLOOR_MS: i64 = 5;
 
 fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
     let state_raw = match a.get("state") {
@@ -2922,12 +2852,14 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
         }
     };
     LAST_WAIT_BUDGET.with(|c| c.set((timeout_ms, poll_ms)));
-    if timeout_ms < 0 || poll_ms <= 0 {
+    if timeout_ms < 0 || poll_ms < WAIT_FOR_POLL_FLOOR_MS {
         return wf_done(
             t0,
             false,
             false,
-            Some("timeout_ms must be >= 0 and poll_ms > 0".to_string()),
+            Some(format!(
+                "timeout_ms must be >= 0 and poll_ms >= {WAIT_FOR_POLL_FLOOR_MS}"
+            )),
         );
     }
     if timeout_ms > 300000 {
@@ -3053,8 +2985,6 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
             if let Ok(img) = bitblt_grab(x as i32, y as i32, 1, 1) {
                 if img.px.len() >= 3 {
                     let cur = [img.px[0] as i64, img.px[1] as i64, img.px[2] as i64];
-                    // C111: feed the pixel-noise EMA from repeat grabs
-                    // so the derived tolerance leaves the 12 fallback.
                     if let Some(prev) = prev_px {
                         ema_obs(&PIXEL_NOISE_EMA, pixel_noise_sample(prev, cur));
                     }
@@ -3646,8 +3576,6 @@ fn match_element(
             ),
             None => {
                 let b = body.trim();
-                // Observe returns bare durable keys ("<fp>#<ordinal>");
-                // accept that exact form without the "key:" prefix.
                 if is_bare_element_key(b) {
                     ("key".to_string(), b.to_string())
                 } else {
@@ -4153,10 +4081,7 @@ struct RealInput {
     points: Vec<(i64, i64)>,
     queued: Vec<INPUT>,
     moves: i64,
-    // Coalesced absolute move: only the final screen point is sent (one
-    // SendInput at flush); intermediate moves overwrite this slot.
     pending_move: Option<(i64, i64)>,
-    // Result indices whose entries await the pending move's flush outcome.
     pending_move_idx: Vec<usize>,
 }
 
@@ -4357,8 +4282,6 @@ fn real_pointer_step(
             } else {
                 let dx = opt_py_int(ad, "dx", 0)?;
                 let dy = opt_py_int(ad, "dy", 0)?;
-                // A coalesced absolute move has not reached the OS cursor
-                // yet; chain the relative delta onto its point instead.
                 let (cx, cy) = st
                     .real
                     .as_ref()
@@ -4457,8 +4380,6 @@ fn real_pointer_step(
         }
     };
     if let Some(real) = st.real.as_mut() {
-        // Absolute moves are coalesced into pending_move (guarded again at
-        // flush); only the final point is re-guarded and sent there.
         if !(verb == "move" && absolute_move) {
             real.points.extend_from_slice(&guarded);
         }
@@ -4523,16 +4444,12 @@ fn real_pointer_step(
             d.insert("via".to_string(), Value::from("none"));
             return Ok(d);
         }
-        // Coalesce: record only the final point; flush sends it in one
-        // SendInput batch and marks this entry if that send fails.
         if let Some(real) = st.real.as_mut() {
             real.moves += move_count;
             real.pending_move = Some((sx, sy));
             real.pending_move_idx.push(st.results.len());
         }
     } else {
-        // A non-move pointer verb carries its own leading move in this
-        // batch, so any coalesced move is superseded (dropped, not sent).
         if verb != "move" {
             if let Some(real) = st.real.as_mut() {
                 real.pending_move = None;
@@ -4721,7 +4638,6 @@ fn fail_pending_move(results: &mut [Map<String, Value>], idx: &[usize], msg: &st
     }
 }
 
-// Coalesced posted hover: (hwnd, client x, client y, final result index).
 type PendingHover = (i64, i64, i64, usize);
 
 fn flush_pending_hover(
@@ -4883,13 +4799,6 @@ impl<'a> DoArgs<'a> {
     }
 }
 
-// Attached modifier delivery was removed: the attach API proved
-// unreliable in this process
-// (ERROR_INVALID_PARAMETER on every queue-init variant across
-// standalone probes, while the identical pattern attaches in a
-// .NET process), so modified combos to child controls refuse typed
-// instead. See the posted_hotkey_unsupported branches in key/hotkey.
-
 fn spawn_quote(s: &str) -> String {
     if !s.contains([' ', '\t', '"']) {
         return s.to_string();
@@ -4912,14 +4821,6 @@ fn spawn_owner_desktop(
     settle_ms: i64,
     place: (Option<i64>, Option<i64>, Option<i64>, Option<i64>),
 ) -> (Option<i64>, Map<String, Value>, Option<String>) {
-    // Owner-desktop spawn, best-effort tier: there is no mechanism
-    // that guarantees a visible window without activation (researched:
-    // STARTF_FORCEBACKGROUND, SW_SHOWNOACTIVATE startup and
-    // LockSetForegroundWindow all fail from a non-foreground server).
-    // This spawns suspended, resumes, polls for the window at 5ms, and
-    // restores the entry foreground the moment a change is observed.
-    // Every measurement is reported; nothing here claims zero-steal.
-    // The guaranteed tier remains desktop:"hidden".
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, GetExitCodeProcess, ResumeThread, STARTUPINFOW,
     };
@@ -4957,11 +4858,6 @@ fn spawn_owner_desktop(
     let mut pi: windows_sys::Win32::System::Threading::PROCESS_INFORMATION =
         unsafe { std::mem::zeroed() };
     const CREATE_SUSPENDED: u32 = 0x0000_0004;
-    // Explicit temp CWD: inheriting the server's CWD lets spawned
-    // apps drop CWD-relative junk in the host repo (live evidence: a
-    // literal "%SystemDrive%\ProgramData\...\Caches" tree appeared
-    // at the hand repo root from an app resolving env paths against
-    // its working directory).
     let mut cwd_wide: Vec<u16> = std::env::temp_dir()
         .to_string_lossy()
         .encode_utf16()
@@ -5374,7 +5270,6 @@ pub fn do_burst(args: &DoArgs) -> String {
         }),
     };
 
-    // Coalesced posted hover awaiting its single WM_MOUSEMOVE post.
     let mut pending_hover: Option<PendingHover> = None;
 
     for (i, a) in actions.iter().enumerate() {
@@ -5420,10 +5315,6 @@ pub fn do_burst(args: &DoArgs) -> String {
         let typ = typ_v.as_str().unwrap_or("\u{0}");
         let has_element =
             matches!(ad.get("element"), Some(v) if py_truthy(v) && !py_str(v).trim().is_empty());
-        // K35: per-call UIA deadline override for this action. Scoped to
-        // the verbs whose schemas carry timeout_ms (invoke/set_value/
-        // click/type): other verbs keep legacy timeout_ms semantics
-        // (retarget lock budget where 0 = try-once, wait_for wait budget).
         let overrides_deadline = matches!(typ, "invoke" | "set_value" | "click" | "type");
         let action_timeout = if overrides_deadline {
             match ad.get("timeout_ms") {
@@ -5656,8 +5547,6 @@ pub fn do_burst(args: &DoArgs) -> String {
         };
 
         let step: Result<Option<Map<String, Value>>, String> = (|| {
-            // Flush a coalesced hover before any action that is not itself
-            // a deferrable hover x/y post, so posts keep burst order.
             let defer_hover = typ == "hover" && !has_element && is_bg_postable && !dry_run;
             if !defer_hover {
                 flush_pending_hover(&mut pending_hover, &mut st.results, &mut posted_total);
@@ -5855,8 +5744,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                 }
                 let (ok_b, err_b, n_b) = if defer_hover {
-                    // Coalesce consecutive hovers: validate the point now,
-                    // post only the final one (see flush_pending_hover).
                     match bg_point(target, ad, target_lock.is_some()) {
                         Ok((cx, cy)) => {
                             pending_hover = Some((target, cx, cy, st.results.len()));
@@ -6887,10 +6774,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                     note_action_ms(t0.elapsed().as_millis() as u64);
                     return Ok(Some(d));
                 }
-                // Route posted keys to the focused writable child (the
-                // same routing `type` already uses): posted to the bare
-                // top-level they never reach a child edit control, so
-                // Enter/Tab/arrows silently did nothing on Win32 editors.
                 let dest = bg_text_target(tgt);
                 let modified = match &code {
                     KeyCode::Vk(vk, shift) => {
@@ -6913,17 +6796,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                     return Ok(Some(d));
                 }
                 if modified && dest != tgt {
-                    // Shifted/symbol keys need real modifier state at
-                    // TranslateMessage time; plain posting types the
-                    // unshifted char. Attached modifier delivery is
-                    // explicitly unsupported in this build: the attach
-                    // API proved unreliable (ERROR_INVALID_PARAMETER)
-                    // in this process across standalone probes (every
-                    // queue-init variant, including COM init and window
-                    // anchoring), so no attach or keyboard-state-write
-                    // code ships. Refuse
-                    // typed, posting nothing, with or without the
-                    // allow_keyboard_state compatibility flag.
                     let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                     d.insert("code".to_string(), Value::from("posted_hotkey_unsupported"));
                     d.insert(
@@ -7215,16 +7087,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                     return Ok(Some(d));
                 }
                 if modified && dest != tgt {
-                    // Plain posted combos lose their modifiers (Uni
-                    // letters post WM_CHAR, typed literally). Attached
-                    // modifier delivery is explicitly unsupported in
-                    // this build: the attach API proved unreliable
-                    // (ERROR_INVALID_PARAMETER) in this process across
-                    // standalone probes (every queue-init variant,
-                    // including COM init and window anchoring), so no
-                    // attach or keyboard-state-write code ships. Refuse
-                    // typed, posting nothing, with or without the
-                    // allow_keyboard_state compatibility flag.
                     let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                     d.insert("code".to_string(), Value::from("posted_hotkey_unsupported"));
                     d.insert(
@@ -7435,10 +7297,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                     }
                     return Ok(Some(d));
                 }
-                // Clipboard-free first: a real edit child accepts
-                // EM_REPLACESEL directly, verified by read-back. Only
-                // when that route declines do we touch the owner's
-                // global clipboard (ledger snapshot + seq guard).
                 let mut em_pasted = false;
                 if paste_wm && !dry_run {
                     if let Some(text) = &text_opt {
@@ -7449,10 +7307,6 @@ pub fn do_burst(args: &DoArgs) -> String {
                             }
                             EmPaste::Declined => {}
                             EmPaste::Unknown => {
-                                // Sent but unverifiable: the text may
-                                // already be inserted. Refuse instead
-                                // of falling back to clipboard+WM_PASTE,
-                                // which would insert it a second time.
                                 let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                                 m.insert("code".to_string(), Value::from("paste_unverified"));
                                 m.insert(
@@ -7501,13 +7355,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                 let mut posted = 0i64;
                 let mut failed = false;
                 if em_pasted {
-                    // Already inserted and read-back verified above;
-                    // no clipboard write and no keystrokes happened.
                 } else if paste_wm {
-                    // A real edit child handles WM_PASTE directly; the
-                    // posted Ctrl+V sequence cannot be trusted there
-                    // either, because posted modifier KEYDOWNs never set
-                    // the thread key state the control reads.
                     if bg_post(dest, 0x0302, 0, 0) {
                         posted = 1;
                     } else {
@@ -9116,12 +8964,9 @@ mod tests {
 
     #[test]
     fn pixel_noise_sample_is_the_median_channel_delta() {
-        // C111 sampler: median of the three per-channel abs deltas.
         assert_eq!(pixel_noise_sample([10, 20, 30], [11, 25, 29]), 1);
         assert_eq!(pixel_noise_sample([0, 0, 0], [9, 3, 6]), 6);
         assert_eq!(pixel_noise_sample([100, 100, 100], [100, 100, 100]), 0);
-        // Feeding the EMA moves the derived tolerance off the 12
-        // fallback (restore afterwards so siblings stay unmeasured).
         let saved = PIXEL_NOISE_EMA.swap(20, Ordering::Relaxed);
         assert_eq!(derived_pixel_tolerance(), 40);
         PIXEL_NOISE_EMA.store(saved, Ordering::Relaxed);
@@ -9129,17 +8974,10 @@ mod tests {
 
     #[test]
     fn batch3_burst_derivations_follow_measurements() {
-        // Unmeasured fallbacks stand until samples exist. (Other
-        // tests may have noted samples; assert bands, not values.)
         assert!(derived_wait_timeout_ms() >= 1000);
         assert!((5..=250).contains(&derived_wait_poll_ms()));
         let clicks = effective_max_click_count();
         assert!((2..=100).contains(&clicks), "click cap {clicks}");
-        // Feeding a slow per-action EMA shrinks the admitted count
-        // and the derived budget band engages. Save/restore around
-        // the seed: ACTION_EMA_MS is process-global, and leaving
-        // 2000ms behind makes sibling burst tests see a ~150-action
-        // derived cap instead of the unmeasured 256 protocol cap.
         let saved_ema = ACTION_EMA_MS.swap(0, Ordering::Relaxed);
         note_action_ms(2000);
         let budget = derived_burst_budget();
@@ -9149,15 +8987,11 @@ mod tests {
         assert!((30_000..=300_000).contains(&budget.as_millis()));
         assert!((1..=256).contains(&cap));
         assert!((10..=500).contains(&key_hold));
-        // Postcondition/state derivations follow the UIA RTT EMA.
         crate::deadline::note_op_latency(crate::deadline::Family::Uia, 300);
-        // Bands, not exact values: earlier tests in this binary may already
-        // have noted UIA RTT samples, so the EMA need not be exactly 300.
         assert!((500..=3000).contains(&derived_postcondition_ms()));
         assert!((5..=50).contains(&derived_postcondition_poll_ms()));
         assert!(derived_state_change_timeout_ms() >= 100);
         assert!((2..=50).contains(&derived_state_poll_ms()));
-        // RAM-derived clipboard caps stay at or above legacy floors.
         assert!(max_clip_chars() >= MAX_CLIP_CHARS);
         assert!(max_clip_image_bytes() >= MAX_CLIP_IMAGE_BYTES);
         assert!(max_clip_image_pixels() >= MAX_CLIP_IMAGE_PIXELS);
@@ -9339,8 +9173,6 @@ mod tests {
             "posted click must carry a postcondition: {r}"
         );
         assert_eq!(r["postcondition"]["kind"], Value::from("stable"));
-        // The UIA snap may legitimately fire first (effect pattern-returned);
-        // either way a raw coordinate click is never promoted to verified.
         assert!(
             r["effect"]
                 .as_str()
@@ -9392,9 +9224,6 @@ mod tests {
         println!("SCROLL_DRAG_VERIFY_OK changed+bbox");
     }
 
-    /// #5: a posted click with verify:true must report mechanical pixel
-    /// evidence (changed/bbox/effect), exactly like scroll and drag,
-    /// instead of silently ignoring the verify request.
     #[test]
     fn click_verify_reports_pixel_fields() {
         let _g = crate::fixture::desktop();
@@ -9557,8 +9386,6 @@ mod tests {
         ];
         results[0].insert("posted".to_string(), Value::from(0));
         results[1].insert("posted".to_string(), Value::from(0));
-        // An unallocated handle value: PostMessageW must refuse it (hwnd 0
-        // would broadcast WM_MOUSEMOVE and report success).
         let mut pending: Option<PendingHover> = Some((123_456_789, 5, 5, 1));
         let mut posted_total = 0i64;
         flush_pending_hover(&mut pending, &mut results, &mut posted_total);
@@ -10555,8 +10382,6 @@ mod tests {
 
     #[test]
     fn check_clip_len_bounds() {
-        // C106: the effective bound derives from RAM (floored at the
-        // legacy constant); the refusal names the effective cap.
         let cap = max_clip_chars();
         assert!(check_clip_len(0).is_ok());
         assert!(check_clip_len(cap).is_ok());
@@ -10649,10 +10474,6 @@ mod tests {
         let actions: Vec<Value> = (0..BURST_MAX_ACTIONS)
             .map(|_| serde_json::json!({"type": "wait", "ms": 0}))
             .collect();
-        // Deterministic seam: pin the per-action EMA at unmeasured
-        // (0) so the derived cap is the 256 protocol cap this test
-        // asserts, regardless of samples sibling tests noted into
-        // the process-global EMA. Restore before asserting.
         let saved_ema = ACTION_EMA_MS.swap(0, Ordering::Relaxed);
         let out = do_burst(&DoArgs {
             settle_ms: 0,
@@ -11291,7 +11112,6 @@ mod tests {
                 hit.expect("key hit").get("path").and_then(Value::as_str),
                 Some(entries[i]["path"].as_str().unwrap())
             );
-            // The bare durable key observe returns must resolve too.
             let (bare, berr, _) = match_element(&entries, Some(&Value::from(key.clone())), None);
             assert!(berr.is_none(), "bare {key} must resolve: {berr:?}");
             assert_eq!(
@@ -12746,9 +12566,6 @@ mod tests {
         let hwnd = fx.edit() as i64;
         let actions = vec![
             serde_json::json!({"type": "type", "text": "x"}),
-            // verify:false: this test pins delivery mode, and a
-            // verified no-pixel-change key now honestly fails
-            // (effect_unchanged) instead of reporting ok:true.
             serde_json::json!({"type": "key", "name": "a", "verify": false}),
             serde_json::json!({"type": "hotkey", "keys": ["ctrl", "c"], "verify": false}),
         ];
@@ -12806,10 +12623,6 @@ mod tests {
         let fg_before = crate::fixture::foreground_now();
         let owned = crate::fixture::OwnedWindows::new().with_fixture(&fx);
         let cur_before = cursor_now();
-        // Click point is empty client area (fixture is 400x360, controls
-        // end at x=270): a plain click over an invokable control is
-        // snap-activated via UIA and posts nothing, which would defeat
-        // this test's posted-delivery purpose.
         let actions = vec![
             serde_json::json!({"type": "click", "x": 350, "y": 340}),
             serde_json::json!({"type": "type", "text": "hi"}),
@@ -13105,9 +12918,6 @@ mod tests {
         let payload = sc(&out);
         let r = &payload["results"][0];
         assert_eq!(r["ok"], Value::from(true), "{r}");
-        // A real edit child takes WM_PASTE directly: no posted
-        // Ctrl+V sequence (whose modifiers never register), routed
-        // to the child control rather than the bare top-level.
         assert_eq!(r["via"], Value::from("clipboard-wm-paste"), "{r}");
         assert_eq!(r["posted"], Value::from(1), "{r}");
         assert_eq!(r["routed_child"], Value::from(true), "{r}");
@@ -13439,10 +13249,6 @@ mod tests {
         );
         println!("KB_OPTIN_NO_LATE_DELIVERY_OK");
     }
-
-    // Attached-delivery restore-on-error coverage was removed with
-    // the delivery path itself (see KB_OPTIN_REFUSES_OK above): no
-    // attach or keyboard-state-write code remains to restore.
 
     #[test]
     fn verify_true_on_a_no_op_key_reports_unchanged() {
@@ -14053,7 +13859,7 @@ mod tests {
         assert_eq!((back.w, back.h), (2, 1));
         assert_eq!(back.px, img.px);
         let png = crate::cap::encode_png(&img).expect("encode png");
-        assert_eq!(png_dimensions(&png).expect("png dims"), (2, 1));
+        assert_eq!(mjpeg_avi::png_dimensions(&png).expect("png dims"), (2, 1));
         let parsed_png = parse_clip_image_file(&png).expect("parse png");
         assert_eq!(parsed_png.format, "png");
         assert_eq!(
@@ -14097,7 +13903,8 @@ mod tests {
         fake_png.extend_from_slice(b"IHDR");
         fake_png.extend_from_slice(&9000u32.to_be_bytes());
         fake_png.extend_from_slice(&9000u32.to_be_bytes());
-        let e = png_dimensions(&fake_png).unwrap_err();
+        let (w, h) = mjpeg_avi::png_dimensions(&fake_png).expect("fake png dims");
+        let e = check_clip_image_dims(w, h).unwrap_err();
         assert!(e.contains("too_large"), "{e}");
         let img = crate::cap::Img {
             w: 1,
