@@ -554,7 +554,9 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
   console.log(`prod-ladder-register: knob-unresolved=${openU} parity-gap-rows=${gapRows} parity-accepted-rows=${parity.accepted}`);
   if (openU || gapRows) fail('prod-ladder-register', `unresolved register items block release (knob U-rows=${openU}, parity GAP rows=${gapRows}: ${parity.problems.join('; ')}); clear them with live proof or do not ship`);
   let work, tarballName, tarball, launcher, version, bytes, sha256, files;
-  const bundleObscura = (process.env.HAND_BUNDLE_OBSCURA || '').trim() !== '0';
+  // Explicit opt-in only, matching stage.mjs: the FixA' default path never
+  // bundles the Obscura executables (Rust provisions them first-run).
+  const bundleObscura = (process.env.HAND_BUNDLE_OBSCURA || '').trim() === '1';
   if (binLauncher) {
     // The installed artifact is the subject: its own version identity is the
     // fixture, so build, pack, extract and the HEAD-vs-version proof are skipped.
@@ -567,6 +569,8 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
     }
     work = mkdtempSync(join(tmpdir(), 'hand-release-'));
     tarballName = step('pack', () => {
+      // Thread only the derived opt-in into the prepack stage: '1' reaches
+      // stage.mjs solely when HAND_BUNDLE_OBSCURA=1 was set explicitly.
       const out = npmOut(['pack', '--pack-destination', work], { cwd: here, env: { ...process.env, HAND_BUNDLE_OBSCURA: bundleObscura ? '1' : '0' } });
       return out.split(/\r?\n/).filter(Boolean).pop();
     });
@@ -827,8 +831,38 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
         return pinList;
       });
       const missing = obscuraBundleFailures(files, pins.map((pin) => pin.name));
-      if (missing.length) fail('pack', `bundled obscura missing from tarball: ${missing.join(', ')}; packing runs the prepack stage with HAND_BUNDLE_OBSCURA on unless it is set to 0`);
+      if (missing.length) fail('pack', `bundled obscura missing from tarball: ${missing.join(', ')}; packing runs the prepack stage with the full bundle only under explicit HAND_BUNDLE_OBSCURA=1`);
       console.log(`pack: bundled obscura verified (${pins.length} pinned files)`);
+    } else {
+      // FixA' default acceptance: the Obscura executables are absent by
+      // design (Rust provisions them first-run) and must stay absent; the
+      // runtime DLLs and manifest are required and pin-verified.
+      const present = new Set(files.map((name) => String(name).replace(/^package\//, '')));
+      const forbidden = ['obscura.exe', 'obscura-worker.exe'].filter((name) => present.has(name));
+      if (forbidden.length) fail('pack', `obscura executables must not be in the FixA' tarball (Rust provisions Obscura first-run): ${forbidden.join(', ')}`);
+      const required = ['hand.exe', 'vcruntime140.dll', 'vcruntime140_1.dll', 'obscura-manifest.json'];
+      const missingRequired = required.filter((name) => !present.has(name));
+      if (missingRequired.length) fail('pack', `required runtime files missing from tarball: ${missingRequired.join(', ')}`);
+      const dllPins = step('obscura-pins', () => {
+        let manifest;
+        try {
+          manifest = JSON.parse(readFileSync(join(work, 'package', 'obscura-manifest.json'), 'utf8'));
+        } catch (e) {
+          throw new Error(`packed obscura-manifest.json unreadable: ${e.message}`);
+        }
+        const pinList = (Array.isArray(manifest.files) ? manifest.files : [])
+          .filter((pin) => pin.name === 'vcruntime140.dll' || pin.name === 'vcruntime140_1.dll');
+        if (pinList.length !== 2) throw new Error('packed obscura-manifest.json does not pin both runtime DLLs; refusing to prove unverified DLLs');
+        const entries = pinList.map((pin) => {
+          const path = join(work, 'package', pin.name);
+          if (!existsSync(path)) return { name: pin.name, size: -1, sha256: '' };
+          return { name: pin.name, size: statSync(path).size, sha256: createHash('sha256').update(readFileSync(path)).digest('hex') };
+        });
+        const problems = obscuraPinFileProblems(entries, pinList);
+        if (problems.length) throw new Error(`packed obscura DLL pins failed: ${problems.join('; ')}`);
+        return pinList;
+      });
+      console.log(`pack: FixA' runtime verified (obscura exes absent; ${required.length} required entries present; ${dllPins.length} DLL pins verified)`);
     }
   }
   return { work, tarballName, tarball, version, handshake, bytes, sha256, files };

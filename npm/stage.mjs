@@ -17,7 +17,10 @@ const noticesSource = join(here, "..", "THIRD-PARTY-NOTICES.md");
 const noticesDest = join(here, "THIRD-PARTY-NOTICES.md");
 const obscuraManifestSource = join(repo, "crates", "browser-engine", "scripts", "obscura-manifest.json");
 const obscuraManifestDest = join(here, "obscura-manifest.json");
-const bundleObscura = (process.env.HAND_BUNDLE_OBSCURA || "").trim() !== "0";
+// Explicit opt-in only. The default (FixA') path never bundles the Obscura
+// executables — Rust provisions them first-run — but always stages the
+// pinned runtime DLLs and manifest below.
+const bundleObscura = (process.env.HAND_BUNDLE_OBSCURA || "").trim() === "1";
 
 for (const [source, label] of [
   [binarySource, "release binary"],
@@ -80,33 +83,37 @@ function extractZip(zipPath, destDir) {
 }
 
 async function stageObscura() {
-  const stagedNames = ["obscura.exe", "obscura-worker.exe", "vcruntime140.dll", "vcruntime140_1.dll", "obscura-manifest.json"];
-  if (!bundleObscura) {
-    for (const name of stagedNames) rmSync(join(here, name), { force: true });
-    console.log("stage: obscura bundling disabled (HAND_BUNDLE_OBSCURA=0); staged obscura files removed");
-    return;
-  }
+  const exeNames = ["obscura.exe", "obscura-worker.exe"];
+  const dllNames = ["vcruntime140.dll", "vcruntime140_1.dll"];
   let manifest;
   try {
     manifest = JSON.parse(readFileSync(obscuraManifestSource, "utf8"));
   } catch (error) {
-    console.error(`stage: obscura bundling is on but the pinned manifest is unreadable at ${obscuraManifestSource}: ${error.message}`);
-    console.error("stage: fix the manifest, or pack without obscura with HAND_BUNDLE_OBSCURA=0");
+    console.error(`stage: the pinned obscura manifest is unreadable at ${obscuraManifestSource}: ${error.message}`);
+    console.error("stage: fix the manifest; refusing to stage unverified obscura runtime files");
     process.exit(1);
   }
   const files = Array.isArray(manifest.files) ? manifest.files : [];
   const asset = manifest.asset || {};
   if (!files.length || !manifest.browser?.version || !asset.name || !asset.url || !asset.sha256 || !Number.isFinite(Number(asset.size))) {
-    console.error(`stage: obscura bundling is on but ${obscuraManifestSource} lacks files, browser.version, or asset name/url/sha256/size; refusing to pack an unpinned bundle`);
+    console.error(`stage: ${obscuraManifestSource} lacks files, browser.version, or asset name/url/sha256/size; refusing to pack an unpinned bundle`);
     process.exit(1);
   }
+  const dllPins = files.filter((file) => dllNames.includes(file.name));
+  if (dllPins.length !== dllNames.length) {
+    console.error(`stage: ${obscuraManifestSource} does not pin both runtime DLLs (${dllNames.join(", ")}); refusing to stage unverified DLLs`);
+    process.exit(1);
+  }
+  // Verification scope is exactly what this path stages: the full pinned set
+  // for an explicit bundle, only the runtime DLLs on the FixA' default path.
+  const needed = bundleObscura ? files : dllPins;
   const versioned = `${manifest.browser.version}-${String(asset.sha256).slice(0, 8)}`;
   const stagingDir = join(repo, ".build", "obscura-staging", versioned);
   const tried = [];
   let source = null;
   const explicit = (process.env.HAND_OBSCURA_DIR || "").trim();
   if (explicit) {
-    const problems = pinProblems(explicit, files);
+    const problems = pinProblems(explicit, needed);
     if (problems.length) {
       console.error(`stage: HAND_OBSCURA_DIR=${explicit} failed pinned verification: ${problems.join("; ")}`);
       process.exit(1);
@@ -120,7 +127,7 @@ async function stageObscura() {
     const local = (process.env.LOCALAPPDATA || "").trim();
     if (local) candidates.push(join(local, "gladius", "obscura", versioned));
     for (const candidate of candidates) {
-      const problems = pinProblems(candidate, files);
+      const problems = pinProblems(candidate, needed);
       if (!problems.length) {
         source = candidate;
         break;
@@ -154,7 +161,7 @@ async function stageObscura() {
   if (!source && zipPath) {
     try {
       extractZip(zipPath, stagingDir);
-      const problems = pinProblems(stagingDir, files);
+      const problems = pinProblems(stagingDir, needed);
       if (!problems.length) source = stagingDir;
       else tried.push(`${stagingDir} (from ${zipPath}): ${problems.join("; ")}`);
     } catch (error) {
@@ -162,25 +169,51 @@ async function stageObscura() {
     }
   }
   if (!source) {
-    console.error("stage: obscura bundling is on but no verified pinned obscura files were found; refusing to pack");
+    console.error(`stage: no verified pinned ${bundleObscura ? "obscura files" : "runtime DLLs"} were found; refusing to pack`);
     for (const line of tried) console.error(`stage: tried ${line}`);
     console.error(`stage: place the pinned obscura v${manifest.browser.version} files in HAND_OBSCURA_DIR, or provision them per crates/browser-engine/scripts/obscura-manifest.json`);
-    console.error("stage: pack without obscura with HAND_BUNDLE_OBSCURA=0");
     process.exit(1);
   }
-  for (const file of files) {
-    copyFileSync(join(source, file.name), join(here, file.name));
+  if (bundleObscura) {
+    for (const file of files) {
+      copyFileSync(join(source, file.name), join(here, file.name));
+    }
+  } else {
+    // FixA' default: never stage the executables (Rust provisions them
+    // first-run), and remove any stale copies left by an earlier bundle so
+    // a dirty tree cannot smuggle them into the pack.
+    for (const name of exeNames) {
+      const stale = join(here, name);
+      if (existsSync(stale)) {
+        rmSync(stale, { force: true });
+        console.log(`stage: removed stale ${stale} (FixA' default never bundles obscura executables)`);
+      }
+    }
+    for (const pin of dllPins) {
+      copyFileSync(join(source, pin.name), join(here, pin.name));
+    }
   }
   copyFileSync(obscuraManifestSource, obscuraManifestDest);
-  const problems = pinProblems(here, files);
+  const problems = pinProblems(here, needed);
   if (problems.length) {
     console.error(`stage: staged obscura verification failed: ${problems.join("; ")}`);
     process.exit(1);
   }
-  for (const file of files) {
+  if (!bundleObscura) {
+    for (const name of exeNames) {
+      if (existsSync(join(here, name))) {
+        console.error(`stage: ${join(here, name)} present after FixA' staging; refusing to pack`);
+        process.exit(1);
+      }
+    }
+  }
+  for (const file of needed) {
     console.log(`stage: ${join(here, file.name)} <- ${join(source, file.name)} sha256=${file.sha256}`);
   }
   console.log(`stage: ${obscuraManifestDest} <- ${obscuraManifestSource}`);
+  if (!bundleObscura) {
+    console.log("stage: FixA' default: obscura executables not staged (HAND_BUNDLE_OBSCURA=1 opts in); runtime DLLs + manifest staged and pin-verified");
+  }
 }
 
 await stageObscura();

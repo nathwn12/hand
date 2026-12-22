@@ -53,46 +53,11 @@ fn cdp_ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig 
 
 /// Total physical RAM in bytes, measured from the OS (never a constant).
 /// `None` when the probe is unavailable on this platform.
-#[cfg(windows)]
 pub fn system_ram_bytes() -> Option<u64> {
-    #[repr(C)]
-    struct MemoryStatusEx {
-        dw_length: u32,
-        dw_memory_load: u32,
-        ull_total_phys: u64,
-        ull_avail_phys: u64,
-        ull_total_page_file: u64,
-        ull_avail_page_file: u64,
-        ull_total_virtual: u64,
-        ull_avail_virtual: u64,
-        ull_avail_extended_virtual: u64,
+    match mjpeg_avi::total_system_ram_bytes() {
+        0 => None,
+        n => Some(n),
     }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
-    }
-    let mut st = MemoryStatusEx {
-        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
-        dw_memory_load: 0,
-        ull_total_phys: 0,
-        ull_avail_phys: 0,
-        ull_total_page_file: 0,
-        ull_avail_page_file: 0,
-        ull_total_virtual: 0,
-        ull_avail_virtual: 0,
-        ull_avail_extended_virtual: 0,
-    };
-    let ok = unsafe { GlobalMemoryStatusEx(&mut st) };
-    if ok != 0 && st.ull_total_phys > 0 {
-        Some(st.ull_total_phys)
-    } else {
-        None
-    }
-}
-
-#[cfg(not(windows))]
-pub fn system_ram_bytes() -> Option<u64> {
-    None
 }
 
 /// Host work-area size (px) and display scale (DPI/96), measured from the
@@ -156,16 +121,10 @@ pub(crate) fn ring_byte_budget() -> usize {
     }
 }
 
-/// Initial count cap for a ring: the byte budget divided by a minimum
-/// per-entry overhead estimate (the smallest entry the ring can hold),
-/// clamped to never sit below the historical floor entries. The live cap
-/// replaces this as real entries are measured (`ring_observe`).
 fn ring_initial_cap(floor: usize) -> usize {
     (ring_byte_budget() / 256).clamp(floor, 8192)
 }
 
-/// Recompute a ring's live count cap from its measured average entry
-/// size. Monotonic within a launch: the returned cap never shrinks.
 fn ring_observe_cap(current: usize, total_bytes: usize, count: usize) -> usize {
     if count == 0 || total_bytes == 0 {
         return current;
@@ -219,13 +178,10 @@ pub(crate) fn token_char_budget() -> usize {
 }
 
 /// One slice length within `budget` chars, at least `floor`.
-#[allow(dead_code)]
 pub(crate) fn budget_slice(budget: usize, divisor: usize, floor: usize) -> usize {
     (budget / divisor.max(1)).max(floor)
 }
 
-/// Last measured owned-launch duration (ms); 0 = unmeasured. The
-/// K07 startup default derives from it after the first launch.
 static LAST_LAUNCH_MS: AtomicU64 = AtomicU64::new(0);
 
 /// K07/C128 default startup budget from the measured spawn latency:
@@ -326,8 +282,6 @@ impl ConsoleMsg {
 /// importers that need a safe lower bound keep compiling.
 pub const CONSOLE_CAP: usize = 200;
 
-/// Measured byte size of one console entry (for ring byte-budget
-/// eviction). Field lengths plus a fixed per-entry overhead estimate.
 fn console_entry_bytes(m: &ConsoleMsg) -> usize {
     m.mtype.len() + m.text.len() + m.url.len() + 64
 }
@@ -419,9 +373,6 @@ impl NavObs {
 /// importers that need a safe lower bound keep compiling.
 pub const NET_CAP: usize = 500;
 
-/// Measured byte size of one network entry (for ring byte-budget
-/// eviction): header/body payloads dominate, so they are serialized
-/// once per insert/mutation rather than estimated.
 fn net_entry_bytes(e: &NetEntry) -> usize {
     e.request_id.len()
         + e.method.len()
@@ -519,7 +470,7 @@ impl EngineOwnership {
 
 enum Engine {
     Owned {
-        child: Box<tokio::process::Child>,
+        child: OwnedChild,
         pid: u32,
         #[cfg(windows)]
         _job: Option<std::os::windows::io::OwnedHandle>,
@@ -527,7 +478,7 @@ enum Engine {
         _profile: ProfileDir,
     },
     OwnedObscura {
-        child: Box<tokio::process::Child>,
+        child: OwnedChild,
         pid: u32,
         #[cfg(windows)]
         _job: Option<std::os::windows::io::OwnedHandle>,
@@ -574,9 +525,6 @@ pub fn cdp_url_override() -> Option<String> {
 }
 
 pub fn backend_name() -> String {
-    // Env-only resolution for status reads (no launch arg in hand):
-    // HAND_BROWSER is honored here exactly as at launch (K04); an
-    // invalid value is refused at launch and falls through here.
     if let Ok(Some(choice)) = hand_browser_choice() {
         return choice.as_str().to_string();
     }
@@ -595,9 +543,6 @@ pub fn backend_info() -> Value {
         Ok(BackendCaps::Render) => "render",
         Err(_) => "invalid",
     };
-    // K34: effective knob values + sources ride every status read so an
-    // adaptive claim is verifiable from outside. Posture here is the
-    // env/default resolution (no launch arg has been applied yet).
     let posture = resolve_obscura_posture(&LaunchOptions::default())
         .map(|(p, _, _)| p)
         .unwrap_or(ObscuraPosture {
@@ -673,9 +618,6 @@ pub struct ObscuraPosture {
     pub allow_file_access: bool,
 }
 
-/// Parse an env boolean channel: `1/true/yes/on` and `0/false/no/off`
-/// (case-insensitive). Anything else is a typed refusal at launch, never
-/// a silent fallback (K07-family rule applied to posture channels).
 fn parse_bool_env(key: &str, value: &str) -> Result<bool, String> {
     match value.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Ok(true),
@@ -768,8 +710,6 @@ fn parse_backend_choice(raw: &str, source: &str) -> Result<Option<BackendChoice>
     }
 }
 
-/// `HAND_BROWSER` (K04): the selector the npm shim always honored, now
-/// readable by the Rust binary too so direct `hand.exe` launches match.
 fn hand_browser_choice() -> Result<Option<BackendChoice>, String> {
     match std::env::var("HAND_BROWSER") {
         Ok(v) => parse_backend_choice(&v, "HAND_BROWSER"),
@@ -833,7 +773,6 @@ pub fn resolve_launch_viewport(opts: &LaunchOptions) -> Option<EffectiveViewport
     None
 }
 
-/// Stored-viewport JSON in the shape the viewport tool has always used.
 fn viewport_json(v: &EffectiveViewport) -> Value {
     let dsf = if v.device_scale_factor == 1.0 {
         json!(1)
@@ -886,13 +825,11 @@ fn new_shared(sink: WsSink, excluded_contexts: Arc<Mutex<HashMap<String, String>
     })
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 async fn resolve_ws_url(raw: &str) -> Result<String, String> {
     resolve_ws_url_with_timeout(raw, Duration::from_secs(10)).await
 }
 
-/// C14: the /json/version fetch timeout is the caller's remaining
-/// startup budget, not a fixed 10s.
 async fn resolve_ws_url_with_timeout(raw: &str, budget: Duration) -> Result<String, String> {
     let s = raw.trim();
     if s.starts_with("ws://") || s.starts_with("wss://") {
@@ -905,22 +842,19 @@ async fn resolve_ws_url_with_timeout(raw: &str, budget: Duration) -> Result<Stri
         } else {
             format!("{base}/json/version")
         };
-        let client = reqwest::Client::builder()
-            .timeout(budget)
-            .build()
-            .map_err(|e| format!("cdp http client: {e}"))?;
-        let resp = client
-            .get(&ver_url)
-            .send()
+        let (status, reason, text) = crate::fetch::http_get_text(&ver_url, budget)
             .await
             .map_err(|e| format!("cdp GET {ver_url}: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("cdp GET {ver_url}: http {}", resp.status()));
+        if !(200..300).contains(&status) {
+            return Err(format!(
+                "cdp GET {ver_url}: http {status}{}",
+                if reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {reason}")
+                }
+            ));
         }
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| format!("cdp GET {ver_url} body: {e}"))?;
         let v: Value =
             serde_json::from_str(&text).map_err(|e| format!("cdp {ver_url}: bad json: {e}"))?;
         let ws = v
@@ -943,8 +877,6 @@ async fn attach(
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
     budget: Duration,
 ) -> Result<Inner, String> {
-    // C129: attach ws resolution + connect are bounded by the
-    // startup budget remainder instead of running unbounded.
     let ws_url = resolve_ws_url_with_timeout(raw, budget).await?;
     debug_eprintln!("[gladius] backend: external-cdp {ws_url} (attach; engine not owned)");
     let (ws, _) = tokio::time::timeout(
@@ -1819,10 +1751,6 @@ impl Browser {
         let r = send_session(&shared, "Emulation.clearDeviceMetricsOverride", json!({}))
             .await
             .map(|(_, v)| v);
-        // Popups evaluated through eval_in_target (or auto-attached as
-        // page targets) carry the stored override on their own
-        // sessions; clearing only the active session would leave the
-        // reset half-applied there. Best-effort per extra session.
         let extra_sessions: Vec<String> = shared
             .extra_sessions
             .lock()
@@ -2278,7 +2206,16 @@ impl Browser {
             .await?;
         let mut out = Vec::new();
         let mut cur = frame_id.to_string();
+        // A cyclic parent map must not loop a timed command forever.
+        let walk_cap = parents.len() + 1;
+        let mut steps = 0usize;
         loop {
+            if steps > walk_cap {
+                return Err(format!(
+                    "targets: frame parent walk exceeded {walk_cap} steps (cyclic frame map?)"
+                ));
+            }
+            steps += 1;
             let parent = parents.get(&cur).cloned().unwrap_or_default();
             if parent.is_empty() {
                 break;
@@ -2395,7 +2332,16 @@ impl Browser {
         let mut levels = Vec::new();
         let (mut ax, mut ay) = (x, y);
         let mut cur = frame_id.to_string();
+        // A cyclic parent map must not loop a timed command forever.
+        let walk_cap = parents.len() + 1;
+        let mut steps = 0usize;
         loop {
+            if steps > walk_cap {
+                return Err(format!(
+                    "targets: frame parent walk exceeded {walk_cap} steps (cyclic frame map?)"
+                ));
+            }
+            steps += 1;
             let parent = parents.get(&cur).cloned().unwrap_or_default();
             if parent.is_empty() {
                 break;
@@ -2554,7 +2500,6 @@ impl Browser {
     pub async fn tabs_select(&self, index: usize) -> Result<Value, String> {
         let shared = self.shared().await?;
         ensure_session(&shared).await?;
-        // C71: tab-select settle derived from the measured RTT EMA.
         let rtt = shared.rtt_ema_ms.load(Ordering::SeqCst);
         let settle_ms = (rtt * 16).clamp(100, 5_000).max(100);
         let settle_deadline = Instant::now() + Duration::from_millis(settle_ms);
@@ -2705,6 +2650,7 @@ impl Browser {
                         kill_tree_bounded(pid).await;
                         let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
                     }
+                    child.disarm();
                     #[cfg(windows)]
                     drop(job);
                     if let Err(e) = sweep_profile_dir(profile.path()).await {
@@ -2738,6 +2684,7 @@ impl Browser {
                         kill_tree_bounded(pid).await;
                         let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
                     }
+                    child.disarm();
                     #[cfg(windows)]
                     drop(job);
                 }
@@ -2918,8 +2865,6 @@ impl Browser {
             let remaining = deadline.saturating_duration_since(Instant::now());
             match tokio::time::timeout(remaining, self.eval("document.readyState")).await {
                 Ok(Ok(Value::String(s))) if s == "complete" => {
-                    // C15/K30 signal: the observed settle feeds the
-                    // wait/default derivations.
                     shared
                         .nav_settle_ms
                         .store(started.elapsed().as_millis() as u64, Ordering::SeqCst);
@@ -2980,9 +2925,6 @@ impl Browser {
         }
     }
 
-    /// Live console cap without launching (state already held by caller
-    /// paths passes through `console_cap`; this one reads the guard
-    /// directly because `console_get` cloned the ring out of it).
     async fn console_cap_live(&self) -> usize {
         self.console_cap().await
     }
@@ -3129,9 +3071,10 @@ impl Browser {
     ) -> Result<Value, String> {
         let shared = self.shared().await?;
         let mut deadline = Instant::now() + cap;
-        // K22: while receivedBytes keeps increasing the deadline
-        // extends by one base cap from the last progress Ã¢â‚¬â€ a slow
-        // drip completes, a stalled link still times out.
+        // Progress may extend the deadline, never past this outer cap.
+        const DOWNLOAD_OUTER_FACTOR: u32 = 10;
+        const DOWNLOAD_OUTER_MIN: Duration = Duration::from_secs(300);
+        let outer_deadline = Instant::now() + (cap * DOWNLOAD_OUTER_FACTOR).max(DOWNLOAD_OUTER_MIN);
         let mut last_received: u64 = 0;
 
         let notify = shared.download_notify.clone();
@@ -3199,7 +3142,7 @@ impl Browser {
             if extend_on_progress && received_now > last_received {
                 last_received = received_now;
 
-                deadline = deadline.max(Instant::now() + cap);
+                deadline = deadline.max(Instant::now() + cap).min(outer_deadline);
             }
             if Instant::now() >= deadline {
                 if seen {
@@ -3670,12 +3613,6 @@ impl Browser {
                 }
             }
         };
-        // The stored viewport is a browser-level preference (attach_to
-        // replays it on the active session): a popup session must get
-        // the same override before it is evaluated, on the cached and
-        // freshly-attached paths alike. Worker targets returned above;
-        // service workers likewise carry no window to size, so they
-        // skip the replay instead of failing it.
         if !matches!(ttype, "worker" | "shared_worker" | "service_worker") {
             apply_stored_viewport(&shared, &sid).await.map_err(|e| {
                 format!("targets: cannot apply stored viewport to {target_id} before evaluate: {e}")
@@ -3747,9 +3684,6 @@ impl Browser {
         budget: Duration,
     ) -> Result<bool, String> {
         let deadline = Instant::now() + budget;
-        // C19: backoff bounds derive from the RTT EMA (was a fixed
-        // 50ms..500ms ladder): start at one derived poll, cap at
-        // 10x RTT in a 100ms..2s band.
         let rtt0 = self.measured_rtt_ms().await;
         let backoff_cap_ms = (rtt0 * 10).clamp(100, 2_000);
         let mut wait = Duration::from_millis(derive_poll_ms(rtt0, budget.as_millis() as u64));
@@ -4174,9 +4108,6 @@ impl Browser {
         Ok(p.clone())
     }
 
-    /// K19: if the held dialog has outlived its derived timeout,
-    /// answer it from policy and mark `held_expired` Ã¢â‚¬â€ never silent,
-    /// never blocked forever. Returns the (possibly updated) record.
     async fn expire_held_dialog(&self, shared: &Arc<Shared>) -> Option<DialogRecord> {
         let rec = shared.dialog.lock().await.clone()?;
         if !rec.held || rec.held_since_ms == 0 {
@@ -4357,8 +4288,6 @@ async fn send_raw(
     params: Value,
     session: Option<String>,
 ) -> Result<Value, String> {
-    // C13: timeout derived from the measured RTT EMA (30s only until
-    // the first sample exists).
     let rtt = shared.rtt_ema_ms.load(Ordering::SeqCst);
     send_raw_with_timeout(
         shared,
@@ -4420,9 +4349,6 @@ async fn send_raw_with_timeout(
     session: Option<String>,
     timeout: Duration,
 ) -> Result<Value, String> {
-    // RTT EMA recorded at this leaf (shared already in hand) for
-    // Runtime.evaluate round-trips â€” the signal every derivation
-    // reads, with no extra poll depth added anywhere.
     let rtt_t0 = (method == "Runtime.evaluate").then_some(Instant::now());
     let id = shared.next_id.fetch_add(1, Ordering::SeqCst);
     let mut envelope = serde_json::Map::new();
@@ -4610,12 +4536,6 @@ async fn attach_to(shared: &Arc<Shared>, target_id: &str) -> Result<String, Stri
     Ok(sid)
 }
 
-/// Replay the stored viewport override onto one session. Popup page
-/// targets never pass through `attach_to`, so `eval_in_target` and
-/// the auto-attach handler apply the preference through here instead.
-/// No stored viewport is a no-op success; a failed override
-/// propagates so the caller can surface it rather than evaluate
-/// against an un-sized window.
 async fn apply_stored_viewport(shared: &Arc<Shared>, session: &str) -> Result<Value, String> {
     let params = shared.viewport.lock().await.clone();
     match params {
@@ -4817,8 +4737,6 @@ async fn settle_new_tab(shared: &Arc<Shared>, expect_page: bool) {
     }
 }
 
-/// Severity rank of a captured console type (CDP `Runtime.consoleAPICalled`
-/// type or `Log.entryAdded` level).
 fn console_rank(mtype: &str) -> i64 {
     match mtype.trim().to_ascii_lowercase().as_str() {
         "error" => 3,
@@ -4828,9 +4746,6 @@ fn console_rank(mtype: &str) -> i64 {
     }
 }
 
-/// Minimum rank for a Playwright-style `level` filter (error|warning|info|debug,
-/// each inclusive of more severe messages). Unknown levels map to `None`
-/// (treated as no filter here; the tool layer rejects them typed).
 fn console_level_rank(level: &str) -> Option<i64> {
     match level.trim().to_ascii_lowercase().as_str() {
         "error" => Some(3),
@@ -4841,7 +4756,6 @@ fn console_level_rank(level: &str) -> Option<i64> {
     }
 }
 
-/// Split a `/pattern/flags` literal; a bare pattern takes no flags.
 fn split_regex_literal(pattern: &str) -> (&str, &str) {
     let t = pattern.trim();
     if let Some(rest) = t.strip_prefix('/') {
@@ -4861,8 +4775,6 @@ async fn push_console(shared: &Arc<Shared>, msg: ConsoleMsg) {
     let sz = console_entry_bytes(&msg);
     shared.console_bytes.fetch_add(sz, Ordering::SeqCst);
     q.push_back(msg);
-    // C25: evict by measured bytes against the RAM-derived budget and
-    // by the monotonic count cap derived from observed entry sizes.
     let total = shared.console_bytes.load(Ordering::SeqCst);
     let cap = ring_observe_cap(
         shared.console_cap_live.load(Ordering::SeqCst),
@@ -5072,8 +4984,6 @@ async fn record_request(shared: &Arc<Shared>, p: &Value) {
     net_ring_push(shared, &mut q, entry);
 }
 
-/// C24 push path: byte-budget + monotonic derived-cap eviction,
-/// mirroring `push_console`. Caller holds the `net_log` lock.
 fn net_ring_push(shared: &Arc<Shared>, q: &mut VecDeque<NetEntry>, entry: NetEntry) {
     let sz = net_entry_bytes(&entry);
     shared.net_bytes.fetch_add(sz, Ordering::SeqCst);
@@ -5133,8 +5043,6 @@ async fn record_response(shared: &Arc<Shared>, p: &Value) {
         if headers.as_object().is_some_and(|o| !o.is_empty()) {
             e.response_headers = headers;
         }
-        // Keep the byte accounting honest after header growth; the
-        // count cap re-derives from the new average on the next push.
         let after = net_entry_bytes(e);
         if after >= before {
             shared.net_bytes.fetch_add(after - before, Ordering::SeqCst);
@@ -5267,6 +5175,9 @@ async fn record_nav_failed(shared: &Arc<Shared>, p: &Value) {
     }));
 }
 
+// A wedged sink must never stall CDP dispatch past one frame ack.
+const SCREENCAST_ACK_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+
 async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
     while let Some(msg) = stream.next().await {
         let text = match msg {
@@ -5304,9 +5215,6 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
             if !data.is_empty() {
                 let mut q = shared.screencast_frames.lock().await;
                 let frame_bytes = data.len();
-                // C26: byte-budget ring like C24/C25 — evict oldest by
-                // measured bytes against the RAM budget, count cap
-                // derives from the observed average frame size.
                 let budget = ring_byte_budget();
                 while (shared.screencast_bytes.load(Ordering::SeqCst) + frame_bytes > budget
                     && !q.is_empty())
@@ -5350,7 +5258,12 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
             let (tx, _rx) = oneshot::channel();
             shared.pending.lock().unwrap().insert(ack_id, tx);
             let mut sink = shared.sink.lock().await;
-            if sink.send(Message::Text(text.into())).await.is_err() {
+            let sent = tokio::time::timeout(
+                SCREENCAST_ACK_SEND_TIMEOUT,
+                sink.send(Message::Text(text.into())),
+            )
+            .await;
+            if !matches!(sent, Ok(Ok(()))) {
                 shared.pending.lock().unwrap().remove(&ack_id);
             }
             continue;
@@ -5727,6 +5640,19 @@ pub fn derive_obscura_workers(opts: &LaunchOptions) -> Result<u32, String> {
     Ok(cores.min(by_ram).clamp(1, 8) as u32)
 }
 
+fn reap_after_kill(child: &mut tokio::process::Child) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => return,
+        }
+    }
+}
+
 struct ChildGuard {
     child: Option<tokio::process::Child>,
     pid: u32,
@@ -5737,11 +5663,54 @@ impl Drop for ChildGuard {
         if let Some(mut c) = self.child.take() {
             kill_tree(self.pid);
             let _ = c.start_kill();
+            reap_after_kill(&mut c);
         }
     }
 }
 
-#[allow(dead_code)]
+struct OwnedChild {
+    child: Option<tokio::process::Child>,
+    pid: u32,
+}
+
+impl OwnedChild {
+    fn new(child: tokio::process::Child, pid: u32) -> Self {
+        Self {
+            child: Some(child),
+            pid,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.child.take();
+    }
+}
+
+impl std::ops::Deref for OwnedChild {
+    type Target = tokio::process::Child;
+
+    fn deref(&self) -> &Self::Target {
+        self.child.as_ref().expect("owned child present")
+    }
+}
+
+impl std::ops::DerefMut for OwnedChild {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.child.as_mut().expect("owned child present")
+    }
+}
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            kill_tree(self.pid);
+            let _ = c.start_kill();
+            reap_after_kill(&mut c);
+        }
+    }
+}
+
+#[cfg(test)]
 fn headed_requested() -> bool {
     match std::env::var("GLADIUS_HEADED") {
         Ok(v) => {
@@ -5763,10 +5732,6 @@ async fn launch(
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
     opts: LaunchOptions,
 ) -> Result<Inner, String> {
-    // K06: `headed:true` is an agent knob now. Owned engines refuse
-    // typed naming the pinned headless shell; attach proceeds (the
-    // external browser may be headed). The GLADIUS_HEADED env is a
-    // hint only Ã¢â‚¬â€ it no longer kill-switches every launch.
     let choice = resolve_backend(&opts)?;
     if opts.headed == Some(true) && choice != BackendChoice::Attach {
         return Err(format!(
@@ -5796,13 +5761,19 @@ const PINNED_ZIP_SHORT8: &str = "9655950d";
 const CHROMIUM_ENV: &str = "GLADIUS_CHROMIUM";
 const CHROMIUM_CACHE_ENV: &str = "GLADIUS_CHROMIUM_CACHE";
 const CHROMIUM_EXE_REL: &str = "chrome-headless-shell-win64/chrome-headless-shell.exe";
-const PINNED_OBSCURA_VERSION: &str = "0.2.7";
-const PINNED_OBSCURA_ZIP_SHORT8: &str = "be983b66";
-const OBSCURA_ENV: &str = "GLADIUS_OBSCURA_EXE";
-const OBSCURA_CACHE_ENV: &str = "GLADIUS_OBSCURA_CACHE";
-const OBSCURA_EXE_NAME: &str = "obscura.exe";
-const OBSCURA_MANIFEST: &str = "crates/browser-engine/scripts/obscura-manifest.json";
-const OBSCURA_PINNED_FILES: &[(&str, &str, u64)] = &[
+pub(crate) const PINNED_OBSCURA_VERSION: &str = "0.2.7";
+pub(crate) const PINNED_OBSCURA_ZIP_SHORT8: &str = "be983b66";
+// Pinned upstream zip asset (asset.* in crates/browser-engine/scripts/obscura-manifest.json).
+pub(crate) const PINNED_OBSCURA_ZIP_URL: &str =
+    "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.7/obscura-x86_64-windows.zip";
+pub(crate) const PINNED_OBSCURA_ZIP_SIZE: u64 = 72427564;
+pub(crate) const PINNED_OBSCURA_ZIP_SHA256: &str =
+    "be983b663552e11faf8c1e07696578bad622dbeb48afb9f59036032ca8e97fb3";
+pub(crate) const OBSCURA_ENV: &str = "GLADIUS_OBSCURA_EXE";
+pub(crate) const OBSCURA_CACHE_ENV: &str = "GLADIUS_OBSCURA_CACHE";
+pub(crate) const OBSCURA_EXE_NAME: &str = "obscura.exe";
+pub(crate) const OBSCURA_MANIFEST: &str = "crates/browser-engine/scripts/obscura-manifest.json";
+pub(crate) const OBSCURA_PINNED_FILES: &[(&str, &str, u64)] = &[
     (
         "obscura-worker.exe",
         "c00afa8372820e114c0736e8e8d949e0884da28ec8718e9d422057951f2bc110",
@@ -5825,14 +5796,14 @@ const OBSCURA_PINNED_FILES: &[(&str, &str, u64)] = &[
     ),
 ];
 
-fn obscura_pin_for(name: &str) -> Option<(&'static str, u64)> {
+pub(crate) fn obscura_pin_for(name: &str) -> Option<(&'static str, u64)> {
     OBSCURA_PINNED_FILES
         .iter()
         .find(|(n, _, _)| *n == name)
         .map(|(_, sha, size)| (*sha, *size))
 }
 
-fn verify_obscura_pin(
+pub(crate) fn verify_obscura_pin(
     path: &std::path::Path,
     expected_sha256: &str,
     expected_size: u64,
@@ -5878,7 +5849,7 @@ fn verify_obscura_pin(
     Ok(())
 }
 
-fn verify_obscura_siblings(dir: &std::path::Path) -> Result<(), String> {
+pub(crate) fn verify_obscura_siblings(dir: &std::path::Path) -> Result<(), String> {
     for (name, sha, size) in OBSCURA_PINNED_FILES {
         verify_obscura_pin(&dir.join(name), sha, *size)?;
     }
@@ -6028,7 +5999,7 @@ fn recheck_obscura_identity(
     Ok(())
 }
 
-struct VerifiedObscuraExe {
+pub(crate) struct VerifiedObscuraExe {
     path: std::path::PathBuf,
     file: std::fs::File,
     identity: ObscuraFileIdentity,
@@ -6100,9 +6071,6 @@ const OBSCURA_VERIFIED_SERVE_HELP_FRAGMENT: &str = "--host <HOST>\n          [de
 const OBSCURA_VERIFIED_EXE_SHA256: &str =
     "34555bac6fd0e0bbeccea052bf94894896a11cc81d4bf45eee7e4deb56238dea";
 const OBSCURA_VERIFIED_BIND_FLAGS: &[&str] = &[OBSCURA_VERIFIED_HOST_FLAG];
-/// Capability flags the owned Obscura launch may carry (K01/K02): bare
-/// form, at most once each, and only behind the proven loopback bind
-/// (I01). The `=` form is never accepted Ã¢â‚¬â€ it is not the pinned shape.
 const OBSCURA_ALLOW_FLAGS: &[&str] = &["--allow-private-network", "--allow-file-access"];
 
 fn obscura_bind_evidence_pinned() -> bool {
@@ -6116,9 +6084,6 @@ fn obscura_bind_evidence_pinned() -> bool {
 }
 
 fn obscura_loopback_bind_proven(argv: &[String]) -> bool {
-    // Capability flags may ride along (K01/K02, default-on behind this
-    // bind proof) but only in the pinned bare shape, at most once each;
-    // an `=` form or a duplicate is an unproven argv and refuses.
     for f in OBSCURA_ALLOW_FLAGS {
         let bare = argv.iter().filter(|a| a.as_str() == *f).count();
         let eq_form = argv
@@ -6242,7 +6207,7 @@ fn obscura_selected() -> bool {
     })
 }
 
-fn find_verified_obscura() -> Result<VerifiedObscuraExe, String> {
+pub(crate) fn find_verified_obscura() -> Result<VerifiedObscuraExe, String> {
     if let Ok(p) = std::env::var(OBSCURA_ENV) {
         if !p.trim().is_empty() {
             let cand = std::path::PathBuf::from(p.trim());
@@ -6260,10 +6225,6 @@ fn find_verified_obscura() -> Result<VerifiedObscuraExe, String> {
             ));
         }
     }
-    // K36: exe-adjacent bundled probe (parity with the JS
-    // BUNDLED_OBSCURA_FILES layout): obscura.exe beside this binary
-    // or under an `obscura/` sibling directory is verified against
-    // the same pin before the cache chain is consulted.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             for cand in [
@@ -6319,7 +6280,7 @@ pub(crate) fn find_obscura() -> Result<std::path::PathBuf, String> {
     Ok(find_verified_obscura()?.path)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn obscura_argv(port: u16, posture: &ObscuraPosture) -> Vec<String> {
     obscura_argv_with_opts(port, posture, &LaunchOptions::default())
 }
@@ -6336,9 +6297,6 @@ fn obscura_argv_with_opts(
         "--port".to_string(),
         port.to_string(),
     ];
-    // K11: workers always pass (derived from cores/RAM when the
-    // agent did not set them); the remaining serve knobs pass when
-    // the agent set them, so engine defaults stay engine defaults.
     let workers = derive_obscura_workers(opts).unwrap_or(1);
     argv.push(format!("--workers={workers}"));
     if let Some(n) = opts.obscura_max_connections {
@@ -6376,13 +6334,12 @@ fn obscura_argv_with_opts(
     argv
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn chromium_argv(
     port: u16,
     profile_dir: &std::path::Path,
     window: Option<(u32, u32)>,
 ) -> Vec<String> {
-    // Historical signature: derived flags (gpu follows render caps).
     let (gpu, mute, site, _) =
         resolve_chromium_flags(&LaunchOptions::default()).unwrap_or((false, true, true, ""));
     chromium_argv_with_flags(port, profile_dir, window, gpu, mute, site)
@@ -6570,8 +6527,6 @@ async fn launch_owned_chromium_once(
     let profile = ProfileDir::create()?;
     let chromium = find_chromium()?;
     debug_eprintln!("[gladius] profile: {}", profile.path().display());
-    // K09/C02: agent size wins; else the measured host work-area; else
-    // no --window-size (engine default) rather than an invented size.
     let launch_vp = resolve_launch_viewport(&opts);
     let window = launch_vp.as_ref().map(|v| (v.width, v.height));
     let mut std_cmd = std::process::Command::new(&chromium);
@@ -6594,6 +6549,7 @@ async fn launch_owned_chromium_once(
         std_cmd.creation_flags(0x08000000);
     }
     let spawned = Command::from(std_cmd)
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("spawn chromium: {e}"))?;
     let mut guard = ChildGuard {
@@ -6684,8 +6640,6 @@ async fn launch_owned_chromium_once(
     let (sink, stream) = ws.split();
     let shared = new_shared(sink, excluded_contexts);
     shared.owned.store(true, Ordering::SeqCst);
-    // C03: the stored default is the same derived/agent viewport the
-    // argv window carried Ã¢â‚¬â€ never a second, divergent literal.
     if let Some(vp) = &launch_vp {
         *shared.viewport.lock().await = Some(viewport_json(vp));
     }
@@ -6700,7 +6654,7 @@ async fn launch_owned_chromium_once(
             _record: Some(record),
             #[cfg(windows)]
             _job: job,
-            child: Box::new(child),
+            child: OwnedChild::new(child, pid),
             pid,
         },
         shared,
@@ -6720,9 +6674,6 @@ async fn launch_owned_obscura(
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
     opts: LaunchOptions,
 ) -> Result<Inner, String> {
-    // K08: Obscura gets the same retry wrapper Chromium has Ã¢â‚¬â€
-    // attempts only on the child-exited-early class, count from the
-    // agent `retries` or the shared launch-attempts derivation.
     retry_attempts(
         opts.retries.unwrap_or(OWNED_LAUNCH_ATTEMPTS),
         |e: &String| e.starts_with("obscura child exited during startup:"),
@@ -6738,6 +6689,7 @@ async fn launch_owned_obscura_once(
     let launch_t0 = Instant::now();
     let (deadline, _) = resolve_startup_timeout(&opts)?;
     let (posture, _, _) = resolve_obscura_posture(&opts)?;
+    crate::provision::provision_obscura_if_miss().await?;
     let mut verified_obscura = find_verified_obscura()?;
     let obscura = verified_obscura.path.clone();
     let port = {
@@ -6766,6 +6718,7 @@ async fn launch_owned_obscura_once(
         std_cmd.creation_flags(0x08000000);
     }
     let spawned = Command::from(std_cmd)
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("spawn obscura: {e}"))?;
     let mut guard = ChildGuard {
@@ -6853,9 +6806,6 @@ async fn launch_owned_obscura_once(
     let (sink, stream) = ws.split();
     let shared = new_shared(sink, excluded_contexts);
     shared.owned.store(true, Ordering::SeqCst);
-    // K09/C03 unified: Obscura stores the same derived/agent viewport
-    // Chromium does; attach applies it as the pending emulation
-    // override, so launch readback == derived value on both engines.
     if let Some(vp) = resolve_launch_viewport(&opts) {
         *shared.viewport.lock().await = Some(viewport_json(&vp));
     }
@@ -6868,7 +6818,7 @@ async fn launch_owned_obscura_once(
         engine: Engine::OwnedObscura {
             #[cfg(windows)]
             _job: job,
-            child: Box::new(child),
+            child: OwnedChild::new(child, pid),
             pid,
         },
         shared,
@@ -6891,9 +6841,6 @@ impl ProfileDir {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        // C36: retry until the startup budget is spent, not a fixed
-        // 100 tries Ã¢â‚¬â€ a contended temp dir gets the same budget the
-        // launch itself has, named in the refusal.
         let budget = startup_timeout().unwrap_or(Duration::from_secs(30));
         let deadline = Instant::now() + budget;
         let mut tries = 0u64;
@@ -6921,8 +6868,6 @@ impl ProfileDir {
 
 impl Drop for ProfileDir {
     fn drop(&mut self) {
-        // C37: retry until the dir is actually gone or a budget
-        // derived from the measured entry count is spent.
         let entries = count_profile_entries(&self.path);
         let budget_ms = (entries * 10).clamp(500, 10_000);
         let deadline = Instant::now() + Duration::from_millis(budget_ms);
@@ -6957,8 +6902,6 @@ impl Drop for ProfileDir {
     }
 }
 
-/// Measured entry count under a path (bounded walk) Ã¢â‚¬â€ the signal
-/// C37/C38 deadlines derive from.
 fn count_profile_entries(path: &std::path::Path) -> u64 {
     let mut count: u64 = 0;
     let mut stack = vec![path.to_path_buf()];
@@ -6979,8 +6922,6 @@ fn count_profile_entries(path: &std::path::Path) -> u64 {
 }
 
 async fn sweep_profile_dir(path: &std::path::Path) -> Result<(), String> {
-    // C38: deadline from the measured file count/size walk Ã¢â‚¬â€ a tiny
-    // profile finishes in about a second, a huge one gets more.
     let entries = count_profile_entries(path);
     let budget_ms = (entries * 5).clamp(1_000, 60_000);
     let deadline = Instant::now() + Duration::from_millis(budget_ms);
@@ -7200,6 +7141,10 @@ fn process_cmdline(pid: u32) -> Option<String> {
             }
             _ => {
                 let _ = child.kill();
+                let reap_deadline = Instant::now() + Duration::from_secs(1);
+                while matches!(child.try_wait(), Ok(None)) && Instant::now() < reap_deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 return None;
             }
         }
@@ -7354,6 +7299,10 @@ fn kill_tree(pid: u32) {
                         "[gladius] kill_tree: taskkill for pid {pid} timed out after 5s (bounded); giving up"
                     );
                     let _ = child.kill();
+                    let reap_deadline = Instant::now() + Duration::from_secs(1);
+                    while matches!(child.try_wait(), Ok(None)) && Instant::now() < reap_deadline {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(50));
@@ -7377,6 +7326,7 @@ async fn kill_tree_bounded(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(0x08000000);
+    cmd.kill_on_drop(true);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -7404,6 +7354,7 @@ async fn kill_tree_bounded(pid: u32) {
                 "[gladius] kill_tree: taskkill for pid {pid} timed out after 5s (bounded); giving up"
             );
             let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
         }
     }
 }
@@ -7582,7 +7533,10 @@ mod tests {
             use std::os::windows::process::CommandExt;
             std_cmd.creation_flags(0x08000000);
         }
-        let child = Command::from(std_cmd).spawn().expect("spawn sleeper");
+        let child = Command::from(std_cmd)
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn sleeper");
         let pid = child.id().expect("sleeper pid");
         let profile = ProfileDir::create().expect("profile");
         let inner = Inner {
@@ -7591,7 +7545,7 @@ mod tests {
                 _record: None,
                 #[cfg(windows)]
                 _job: None,
-                child: Box::new(child),
+                child: OwnedChild::new(child, pid),
                 pid,
             },
             shared: shared.clone(),
@@ -7717,7 +7671,10 @@ mod tests {
             use std::os::windows::process::CommandExt;
             std_cmd.creation_flags(0x08000000);
         }
-        let child = Command::from(std_cmd).spawn().expect("spawn sleeper");
+        let child = Command::from(std_cmd)
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn sleeper");
         let pid = child.id().expect("sleeper pid");
         let profile = ProfileDir::create().expect("profile");
         let inner = Inner {
@@ -7726,7 +7683,7 @@ mod tests {
                 _record: None,
                 #[cfg(windows)]
                 _job: None,
-                child: Box::new(child),
+                child: OwnedChild::new(child, pid),
                 pid,
             },
             shared: shared.clone(),
@@ -8794,6 +8751,7 @@ mod tests {
             std_cmd.creation_flags(0x08000000);
         }
         let child = Command::from(std_cmd)
+            .kill_on_drop(true)
             .spawn()
             .expect("spawn external sleeper");
         let pid = child.id().expect("external sleeper pid");
@@ -9004,8 +8962,6 @@ mod tests {
             "re-lock must restore the exact pre-unlock argv plus derived workers: {relocked:?}"
         );
         obscura_launch_preflight(&relocked).expect("re-locked loopback argv must pass preflight");
-        // Posture resolution: default ON, env re-locks, agent wins, and
-        // the inherited engine env is adopted (then scrubbed at spawn).
         let (_lock, _env) = EnvGuard::hold(&[
             "HAND_OBSCURA_ALLOW_PRIVATE_NETWORK",
             "HAND_OBSCURA_ALLOW_FILE_ACCESS",
@@ -9082,8 +9038,6 @@ mod tests {
         let info = backend_info();
         assert_eq!(info.get("backend"), Some(&json!("external-cdp")));
         assert_eq!(info.get("cdpUrl"), Some(&json!("ws://127.0.0.1:9/")));
-        // K04/K03: HAND_BROWSER is Rust-readable now and beats the
-        // obscura opt-in env; the launch arg beats both.
         std::env::remove_var("GLADIUS_CDP_URL");
         std::env::set_var("HAND_BROWSER", "chromium");
         assert_eq!(
@@ -9218,6 +9172,27 @@ mod tests {
             &sha[..8],
             "runtime pin drift: zip sha8"
         );
+        let asset = man.get("asset").expect("manifest asset");
+        assert_eq!(
+            PINNED_OBSCURA_ZIP_URL,
+            asset
+                .get("url")
+                .and_then(|v| v.as_str())
+                .expect("manifest asset.url"),
+            "runtime pin drift: zip url"
+        );
+        assert_eq!(
+            PINNED_OBSCURA_ZIP_SIZE,
+            asset
+                .get("size")
+                .and_then(|v| v.as_u64())
+                .expect("manifest asset.size"),
+            "runtime pin drift: zip size"
+        );
+        assert_eq!(
+            PINNED_OBSCURA_ZIP_SHA256, sha,
+            "runtime pin drift: zip sha256"
+        );
     }
 
     #[test]
@@ -9277,8 +9252,6 @@ mod tests {
         );
         obscura_launch_preflight(&good).expect("pinned space-form --host 127.0.0.1 must pass");
         assert!(obscura_loopback_bind_proven(&good));
-        // K01/K02: each capability flag bare-once behind the proven bind
-        // passes; duplicates and `=` forms stay refused (in `bad` below).
         let v0 = |parts: &[&str]| parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         for (label, argv) in [
             (
@@ -9604,8 +9577,6 @@ mod tests {
         for on in ["1", "true", "TRUE", "yes"] {
             std::env::set_var("GLADIUS_HEADED", on);
             assert!(headed_requested(), "must request headed: {on:?}");
-            // K06: the env is a hint only now Ã¢â‚¬â€ the agent arg refuses
-            // typed for owned engines (attach keeps its browser).
             match launch(
                 no_excluded_contexts(),
                 LaunchOptions {
@@ -9626,7 +9597,6 @@ mod tests {
 
     #[test]
     fn batch2_derivations_follow_measured_signals() {
-        // K15/C16 wait default: settle wins, RTT scaled.
         assert_eq!(derive_wait_default_ms(10, 500), 500);
         assert_eq!(derive_wait_default_ms(100, 0), 800);
         assert_eq!(derive_wait_default_ms(0, 0), 250);
@@ -9634,11 +9604,9 @@ mod tests {
         assert_eq!(derive_cdp_timeout_ms(0), 30_000);
         assert_eq!(derive_cdp_timeout_ms(100), 2_000);
         assert_eq!(derive_cdp_timeout_ms(1_000), 12_000);
-        // Poll: half RTT, 5..250 band, never past a quarter remaining.
         assert_eq!(derive_poll_ms(100, 100_000), 50);
         assert_eq!(derive_poll_ms(10_000, 100_000), 250);
         assert_eq!(derive_poll_ms(100, 40), 10);
-        // K07 startup default from measured last launch.
         assert_eq!(derive_startup_default_ms(0), 30_000);
         assert_eq!(derive_startup_default_ms(2_000), 6_000);
         assert_eq!(derive_startup_default_ms(200_000), 300_000);
@@ -9649,7 +9617,6 @@ mod tests {
         // K21 file cap: agent wins; derived stays at/above 1MiB floor.
         assert_eq!(derive_file_cap_bytes(Some(7)), 7);
         assert!(derive_file_cap_bytes(None) >= (1 << 20));
-        // RTT EMA: first sample seeds, then 7/8 decay.
         assert_eq!(rtt_observe(0, 40), 40);
         assert_eq!(rtt_observe(80, 40), 75);
     }
@@ -9657,9 +9624,6 @@ mod tests {
     #[test]
     fn chromium_argv_matches_launch_contract_once_and_no_more() {
         let dir = std::env::temp_dir().join("gladius-argv-probe");
-        // K09/C02: the window size is a parameter now (agent value or
-        // host-derived); this test pins the argv *shape* with an
-        // explicit size, and separately pins the derivation source.
         let argv = chromium_argv(19431, &dir, Some((1440, 900)));
         let derived = resolve_launch_viewport(&LaunchOptions {
             viewport: Some(LaunchViewport {
@@ -9743,8 +9707,6 @@ mod tests {
         ];
         want.sort_unstable();
         assert_eq!(flags, want, "no extra or duplicated flags: {argv:?}");
-        // K10: derived flags Ã¢â‚¬â€ gpu follows render caps (on by
-        // default, so no --disable-gpu); gpu off restores it once.
         assert!(
             !argv.iter().any(|a| a == "--disable-gpu"),
             "gpu derived on for render caps: {argv:?}"

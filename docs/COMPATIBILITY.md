@@ -216,7 +216,7 @@ does not list the domain. Measured limits on that engine:
 Vendor performance claims for that engine (resident memory, load and
 startup times) were **not** measured here and are claims, not receipts.
 The pinned artifact's signature was not verified; hash pinning against
-the manifest is the integrity control. The bundled Obscura default and
+the manifest is the integrity control. The owned Obscura backend and
 owned Chromium launch are specified in
 [NONCHROMIUM-BACKEND.md](NONCHROMIUM-BACKEND.md); this section records
 only the measured external-attach evidence.

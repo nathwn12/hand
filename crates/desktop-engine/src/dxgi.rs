@@ -210,18 +210,28 @@ pub struct DxgiOutput {
     pub device: String,
 }
 
+// Real hosts enumerate a handful; past these the driver is lying.
+const DXGI_MAX_ADAPTERS: u32 = 64;
+const DXGI_MAX_OUTPUTS: usize = 256;
+
 pub fn dxgi_outputs() -> Result<Vec<DxgiOutput>, String> {
     let factory: windows::Win32::Graphics::Dxgi::IDXGIFactory1 =
         unsafe { CreateDXGIFactory1().map_err(|e| format!("dxgi factory: {e}"))? };
     let mut out = Vec::new();
     let mut ai = 0u32;
     loop {
+        if ai >= DXGI_MAX_ADAPTERS || out.len() >= DXGI_MAX_OUTPUTS {
+            break;
+        }
         let adapter = match unsafe { factory.EnumAdapters1(ai) } {
             Ok(a) => a,
             Err(_) => break,
         };
         let mut oi = 0u32;
         loop {
+            if out.len() >= DXGI_MAX_OUTPUTS {
+                break;
+            }
             let output = match unsafe { adapter.EnumOutputs(oi) } {
                 Ok(o) => o,
                 Err(_) => break,

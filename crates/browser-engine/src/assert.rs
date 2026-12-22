@@ -7,7 +7,7 @@ use crate::tools::{
     check_unknown, ok_text, optional_string_arg, typed_marker, ToolCode, ToolErr, ToolReason,
 };
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub const ROW: &str = "B2";
 
 pub fn schema() -> Value {
@@ -37,11 +37,7 @@ pub fn schema() -> Value {
 }
 
 fn invalid(prose: String, reason: ToolReason, arg: &str) -> ToolErr {
-    ToolErr::typed(
-        prose,
-        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": reason.as_str(),
-               "tool": "browser_assert", "arg": arg}),
-    )
+    crate::tools::invalid("browser_assert", prose, reason, arg)
 }
 
 fn validate_network_expected(expected: &Value) -> Result<(), ToolErr> {
@@ -1080,6 +1076,21 @@ mod tests {
     #[test]
     fn row_is_b2() {
         assert_eq!(ROW, "B2");
+    }
+
+    #[test]
+    fn invalid_pins_tool_literal() {
+        let err = super::invalid(
+            "probe prose".to_string(),
+            crate::tools::ToolReason::BadValue,
+            "probe_arg",
+        );
+        let prose = err.prose().to_string();
+        let env = err.envelope();
+        assert_eq!(env["structuredContent"]["tool"], "browser_assert");
+        assert_eq!(env["structuredContent"]["code"], "invalid_args");
+        assert_eq!(env["structuredContent"]["arg"], "probe_arg");
+        assert_eq!(prose, "probe prose");
     }
 
     #[test]

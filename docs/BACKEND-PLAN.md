@@ -14,7 +14,7 @@
 | 0. Pin the artifact | Obscura v0.2.7 pinned (name, size, SHA-256) in `npm/release.mjs` and the manifest; hash-only integrity, signature status recorded honestly |
 | 1. Launcher routes | `HAND_BROWSER`, `GLADIUS_OBSCURA_EXE`, `GLADIUS_OBSCURA_CACHE`, `GLADIUS_CHROMIUM`, `GLADIUS_CDP_URL` per the backend spec; bundled exe injected only when no override is set |
 | 2. Parity evidence | AX tree, labels, click/type, assertions, and screenshots measured on the real artifact; context-destroy leak and root-name limit recorded as carried limits |
-| 3. Bundled default | Obscura ships in the npm tarball beside `hand.exe`; first start downloads nothing; `HAND_BROWSER=chromium` forces the pinned Chrome fallback download |
+| 3. Provisioned default | Obscura executables removed from the npm tarball; first owned-Obscura launch downloads and verifies the pinned artifact into the local cache; `HAND_BROWSER=chromium` forces the pinned Chrome fallback download |
 | 4. Gates | Engine harness per-URL comparison, 30-task fixture hooked to the release check, no-steal suite, presence checks (`--check` A1) |
 
 ## Governing specs

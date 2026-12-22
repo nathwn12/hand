@@ -438,10 +438,6 @@ fn settle_frames_names_the_attempt_count_when_the_target_never_settles() {
     assert!(error.contains("3 comparisons (4 frames)"), "{error}");
 }
 
-// ---- lane C: observe/act/shot on occluded, minimized and hidden windows ----
-
-/// Read-only clipboard snapshot (text only, compared by equality, never
-/// printed). `None` means no readable unicode text was present.
 fn clipboard_text() -> Option<String> {
     for _ in 0..5 {
         if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
@@ -480,9 +476,6 @@ fn structured(frame: &serde_json::Value) -> serde_json::Value {
     frame["result"]["structuredContent"].clone()
 }
 
-/// The reply-side no-steal fields. With `strict` they must all be present
-/// and true (screenshot/do replies); without it a present field must be
-/// true and an absent one is tolerated (elements replies vary).
 fn assert_reply_unchanged(sc: &serde_json::Value, strict: bool, what: &str) {
     for key in [
         "foregroundUnchanged",
@@ -496,9 +489,6 @@ fn assert_reply_unchanged(sc: &serde_json::Value, strict: bool, what: &str) {
     }
 }
 
-/// `do` replies carry foreground/cursor fields plus a `clipboard` writes
-/// object instead of a top-level `clipboardUnchanged`; assert both shapes,
-/// and rely on the direct clipboard read in each test for the strict check.
 fn assert_do_unchanged(sc: &serde_json::Value, what: &str) {
     for key in ["foregroundUnchanged", "cursorUnchanged"] {
         assert_eq!(
@@ -569,23 +559,14 @@ fn occluded_observe_act_and_shot_leave_owner_state_unchanged() {
         "the upper fixture must fully cover the lower one"
     );
 
-    // Observe: the covered window stays listed, flagged occluded, and its
-    // element tree still walks.
     let list = structured(&call("list_windows", json!({})));
     let row = listed_row(&list, lower.hwnd).expect("occluded window must stay listed");
     assert_eq!(row["occluded"], json!(true), "listing row: {row}");
     assert_eq!(row["minimized"], json!(false), "listing row: {row}");
-    // The elements walk runs inline here: it used to leave the calling
-    // thread unable to switch desktops (SetThreadDesktop ERROR_BUSY 170),
-    // which forced it last in this test. The `uia_available` probe now runs
-    // on a helper thread, and
-    // `elements_walk_leaves_thread_able_to_switch_desktop_immediately`
-    // pins the immediate-switch behaviour.
     let els = structured(&call("elements", json!({"target": {"hwnd": lower.hwnd}})));
     assert_eq!(els["backend"], json!("uia"), "elements: {els}");
     assert_reply_unchanged(&els, false, "occluded elements");
 
-    // Act: posted delivery only, zero injected events, no clipboard write.
     let act = structured(&call(
         "do",
         json!({"target": {"hwnd": lower.hwnd}, "actions": [
@@ -602,7 +583,6 @@ fn occluded_observe_act_and_shot_leave_owner_state_unchanged() {
         assert_eq!(r["delivery"], json!("posted"), "{r}");
     }
 
-    // Shot: PrintWindow to a memory DC, occluded-full named, nothing stolen.
     let covered = capture_to(lower.hwnd, &out_path());
     assert_reply_unchanged(&covered, true, "occluded screenshot");
     assert_eq!(covered["capture"]["occlusion"], json!("full"), "{covered}");
@@ -654,17 +634,13 @@ fn minimized_observe_act_and_shot_never_restore_or_steal() {
         "fixture must be minimized"
     );
 
-    // Observe: minimized stays listed with minimized:true and the tree walks.
     let list = structured(&call("list_windows", json!({})));
     let row = listed_row(&list, f.hwnd).expect("minimized window must stay listed");
     assert_eq!(row["minimized"], json!(true), "listing row: {row}");
-    // Elements walk runs inline (see the regression test at the end of
-    // this file for the thread-desktop defect it used to trigger).
     let els = structured(&call("elements", json!({"target": {"hwnd": f.hwnd}})));
     assert_eq!(els["backend"], json!("uia"), "elements: {els}");
     assert_reply_unchanged(&els, false, "minimized elements");
 
-    // Shot: typed window_minimized refusal, never a restore.
     let shot = call(
         "screenshot",
         json!({"target": {"hwnd": f.hwnd}, "max_px": null, "fmt": "png"}),
@@ -677,8 +653,6 @@ fn minimized_observe_act_and_shot_never_restore_or_steal() {
     assert!(text.contains("window_minimized"), "got: {text}");
     assert_reply_unchanged(&structured(&shot), true, "minimized screenshot refusal");
 
-    // Act: messages may post best-effort, but nothing is injected, nothing
-    // takes the foreground, and the window is never restored to click it.
     let act = structured(&call(
         "do",
         json!({"target": {"hwnd": f.hwnd}, "actions": [
@@ -747,21 +721,15 @@ fn hidden_window_unlisted_typed_shot_and_posted_act_without_steal() {
         "fixture must be hidden"
     );
 
-    // Observe: fully hidden stays OUT of the default listing, but an
-    // explicit-hwnd lock still walks its tree.
     let list = structured(&call("list_windows", json!({})));
     assert!(
         listed_row(&list, f.hwnd).is_none(),
         "hidden window must not appear in the default listing"
     );
-    // Elements walk runs inline (see the regression test at the end of
-    // this file for the thread-desktop defect it used to trigger).
     let els = structured(&call("elements", json!({"target": {"hwnd": f.hwnd}})));
     assert_eq!(els["backend"], json!("uia"), "elements by hwnd: {els}");
     assert_reply_unchanged(&els, false, "hidden elements");
 
-    // Shot: a typed refusal (the memory-DC frame is blank while hidden),
-    // never a show/restore/activate to make pixels appear.
     let shot = call(
         "screenshot",
         json!({"target": {"hwnd": f.hwnd}, "max_px": null, "fmt": "png"}),
@@ -782,7 +750,6 @@ fn hidden_window_unlisted_typed_shot_and_posted_act_without_steal() {
         "shot must never show a hidden window"
     );
 
-    // Act: posted only, zero injected events, window stays hidden.
     let act = structured(&call(
         "do",
         json!({"target": {"hwnd": f.hwnd}, "actions": [
@@ -811,35 +778,24 @@ fn hidden_window_unlisted_typed_shot_and_posted_act_without_steal() {
     assert_no_unattributed_pointer_move(cursor_before, tick_before, mark);
 }
 
-/// Regression: a full `elements` call (target lock, then a UIA walk of a
-/// window on another desktop) used to leave the calling thread unable to
-/// switch desktops afterwards (`SetThreadDesktop` ERROR_BUSY 170,
-/// persisting past 2 s), forcing lane-C tests to run `elements` last.
-/// The caller-thread `uia_available` probe was the trigger; it now runs
-/// on a helper thread. This pins the immediate switch in both
-/// configurations plus a following list/screenshot on the same thread.
 #[test]
 fn elements_walk_leaves_thread_able_to_switch_desktop_immediately() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let desk = private_desk::PrivateDesk::start().expect("private desk");
     let f = desk.fixture(WindowKind::Controls).expect("fixture");
 
-    // From the owner desktop (the original repro): elements on the
-    // cross-desktop fixture, then enter the private desktop immediately.
     let els = structured(&call("elements", json!({"target": {"hwnd": f.hwnd}})));
     assert_eq!(els["backend"], json!("uia"), "elements: {els}");
     assert_reply_unchanged(&els, false, "elements from owner");
     desk.enter()
         .expect("enter private desktop immediately after elements walk");
 
-    // Entered: elements again on the target desktop, then leave at once.
     let els2 = structured(&call("elements", json!({"target": {"hwnd": f.hwnd}})));
     assert_eq!(els2["backend"], json!("uia"), "elements entered: {els2}");
     assert_reply_unchanged(&els2, false, "elements entered");
     desk.leave()
         .expect("leave to owner desktop immediately after elements walk");
 
-    // Following calls on the same thread still work.
     let list = structured(&call("list_windows", json!({})));
     assert!(
         list["windows"].is_array(),
@@ -853,8 +809,6 @@ fn elements_walk_leaves_thread_able_to_switch_desktop_immediately() {
     let _ = std::fs::remove_file(&shot_path);
 }
 
-// ---- lane hand-2: foreign-desktop resolution from the owner thread ----
-
 #[test]
 fn foreign_desktop_window_captures_by_title_and_pid_from_owner() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -863,7 +817,6 @@ fn foreign_desktop_window_captures_by_title_and_pid_from_owner() {
     let mark = delivery_mark();
     let desk = private_desk::PrivateDesk::start().expect("private desk");
     let fixture = desk.fixture(WindowKind::Paint).expect("paint fixture");
-    // No desk.enter(): every call below runs on the owner desktop thread.
     let membership = desk.membership(fixture.hwnd);
     assert!(
         membership.absent_from_owner_enum_windows
@@ -871,10 +824,6 @@ fn foreign_desktop_window_captures_by_title_and_pid_from_owner() {
         "fixture lives only on the private desktop: {membership:?}"
     );
 
-    // Title carries the in-process legs: this process also owns transient
-    // UAC-indicator top-levels, so a bare pid/exe spec is honestly
-    // ambiguous here. The pid field still participates via the combined
-    // spec, and the hidden-process test below proves a bare foreign pid.
     let targets = [
         json!({"titleContains": fixture.title}),
         json!({"titleContains": fixture.title, "pid": std::process::id()}),
@@ -924,8 +873,6 @@ fn foreign_desktop_window_captures_by_title_and_pid_from_owner() {
         "harness never made its window foreground"
     );
     assert_no_unattributed_pointer_move(cursor_before, tick_before, mark);
-    // Settle beat for the property-store RPC aftermath on the desk thread
-    // (see the target.rs unit twin) so teardown restore is not raced.
     std::thread::sleep(Duration::from_millis(250));
     let proof = desk.close();
     assert!(proof.proven, "teardown proven: {proof:?}");

@@ -76,9 +76,6 @@ fn median_ms(samples: &[f64]) -> f64 {
     sorted[sorted.len() / 2]
 }
 
-/// Samples per timed op. Nine so the budget below can trim the two
-/// largest transient spikes and still assert a non-trivial tier (the
-/// third-largest sample) against the unchanged median-based budget.
 const SAMPLES: usize = 9;
 
 fn report(op: &str, samples_ms: &[f64]) {

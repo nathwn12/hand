@@ -12,6 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 mjpeg-avi = { path = "../mjpeg-avi" }
+hand-log = { path = "../hand-log" }
 windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",

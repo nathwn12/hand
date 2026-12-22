@@ -5,9 +5,10 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { acquireLock, bundledObscuraExe, cleanupProvision, deriveLockTimeoutMs, provision, provisionLockPath, recoverStaleLock, releaseLock, shouldProvision, tryAcquireLock, verifyCache } from './bin/hand-mcp.js';
+import { acquireLock, bundledObscuraExe, cleanupProvision, defaultObscuraCacheEnv, deriveLockTimeoutMs, provision, provisionLockPath, recoverStaleLock, releaseLock, shouldProvision, tryAcquireLock, verifyCache } from './bin/hand-mcp.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TAR = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
@@ -357,13 +358,17 @@ test('verifyCache ignores runtime log droppings but still rejects other extras',
   assert.ok(check.errors.some((e) => /extra file chrome-headless-shell-win64\/extra\.txt/.test(e)), check.errors.join('; '));
 });
 
-test('shouldProvision skips chromium provisioning when obscura is configured', () => {
-  assert.equal(shouldProvision({}, null), true);
+test('shouldProvision only on explicit HAND_BROWSER=chromium; no obscura-absent fall-through', () => {
+  assert.equal(shouldProvision({}, null), false);
   assert.equal(shouldProvision({}, 'obscura.exe'), false);
   assert.equal(shouldProvision({ GLADIUS_OBSCURA_EXE: 'obscura.exe' }, null), false);
   assert.equal(shouldProvision({ GLADIUS_OBSCURA_CACHE: 'cache' }, null), false);
+  assert.equal(shouldProvision({ HAND_BROWSER: 'chromium' }, null), true);
+  assert.equal(shouldProvision({ HAND_BROWSER: ' Chromium ' }, null), true);
+  assert.equal(shouldProvision({ HAND_BROWSER: 'obscura' }, null), false);
   assert.equal(shouldProvision({ HAND_BROWSER: 'chromium', GLADIUS_OBSCURA_EXE: 'obscura.exe' }, null), true);
   assert.equal(shouldProvision({ GLADIUS_CHROMIUM: 'chrome.exe' }, null), false);
+  assert.equal(shouldProvision({ GLADIUS_CHROMIUM: 'chrome.exe', HAND_BROWSER: 'chromium' }, null), false);
   assert.equal(shouldProvision({ HAND_BROWSER: 'chromium', HAND_SKIP_PROVISION: '1' }, null), false);
 });
 
@@ -605,4 +610,21 @@ test('bundledObscuraExe selects the bundled browser only when the caller chose n
   assert.equal(bundledObscuraExe({ GLADIUS_CHROMIUM: 'chrome.exe' }, true), null);
   assert.equal(bundledObscuraExe({ GLADIUS_OBSCURA_EXE: 'obscura.exe' }, true), null);
   assert.equal(bundledObscuraExe({ GLADIUS_OBSCURA_CACHE: 'cache' }, true), null);
+});
+
+test('defaultObscuraCacheEnv injects only when every explicit signal is absent', () => {
+  const local = 'C:\\Users\\tester\\AppData\\Local';
+  assert.equal(defaultObscuraCacheEnv({ LOCALAPPDATA: local }), join(local, 'gladius', 'obscura'), 'unset-all injects the LOCALAPPDATA default');
+  assert.equal(defaultObscuraCacheEnv({ LOCALAPPDATA: local, GLADIUS_OBSCURA_CACHE: 'cache' }), null, 'explicit cache wins unchanged');
+  assert.equal(defaultObscuraCacheEnv({ LOCALAPPDATA: local, HAND_BROWSER: 'chromium' }), null, 'HAND_BROWSER=chromium blocks injection');
+  assert.equal(defaultObscuraCacheEnv({ LOCALAPPDATA: local, HAND_BROWSER: 'obscura' }), null, 'HAND_BROWSER=obscura already opted in');
+  assert.equal(defaultObscuraCacheEnv({ LOCALAPPDATA: local, GLADIUS_CDP_URL: 'ws://127.0.0.1:9/' }), null, 'CDP attach wins');
+  assert.equal(defaultObscuraCacheEnv({ LOCALAPPDATA: local, GLADIUS_OBSCURA_EXE: 'obscura.exe' }), null, 'explicit or bundled exe wins');
+});
+
+test('defaultObscuraCacheEnv trims whitespace signals and falls back to homedir AppData Local', () => {
+  const local = 'C:\\Users\\tester\\AppData\\Local';
+  assert.equal(defaultObscuraCacheEnv({ LOCALAPPDATA: local, GLADIUS_OBSCURA_CACHE: '  ', HAND_BROWSER: ' ', GLADIUS_CDP_URL: '', GLADIUS_OBSCURA_EXE: '  ' }), join(local, 'gladius', 'obscura'), 'whitespace-only signals count as unset');
+  assert.equal(defaultObscuraCacheEnv({}), join(homedir(), 'AppData', 'Local', 'gladius', 'obscura'), 'missing LOCALAPPDATA falls back to homedir shape');
+  assert.equal(defaultObscuraCacheEnv({ LOCALAPPDATA: '  ' }), join(homedir(), 'AppData', 'Local', 'gladius', 'obscura'), 'blank LOCALAPPDATA falls back to homedir shape');
 });

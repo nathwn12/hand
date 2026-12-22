@@ -116,10 +116,6 @@ fn near(actual: f64, expected: f64, label: &str) {
 
 #[test]
 fn scrolled_element_visual_save_change_compare_update_compare() {
-    // Deep debug-build async chains (call -> screenshot -> capture
-    // -> CDP send) exceed the default 2MB test-thread stack at
-    // opt-level 0; run the body on an explicit 32MB stack thread
-    // instead of depending on ambient RUST_MIN_STACK.
     let handle = std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
@@ -144,8 +140,6 @@ async fn scrolled_element_visual_body() {
     std::fs::create_dir_all(&visual_dir).expect("visual dir");
     std::env::set_var("GLADIUS_VISUAL_DIR", &visual_dir);
     let browser = Browser::new();
-    // Pin a viewport shorter than the 1420px fixture: the derived host
-    // viewport (K09) can exceed it and leave nothing to scroll.
     browser
         .launch_now_with(LaunchOptions {
             backend: None,

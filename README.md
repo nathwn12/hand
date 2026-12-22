@@ -23,7 +23,7 @@ captures, reads, and sends nothing on a timer.
 
 ### Browser
 
-Headless browser over CDP (bundled Obscura by default; see
+Headless browser over CDP (owned Obscura backend; see
 [Browser backends](#browser-backends)). Shots and waits are evidence, never eyes:
 you locate targets from `browser_observe`, then act by ref — except the pixel
 fallback `point={x,y}` (main frame only) for surfaces with no resolvable
@@ -99,9 +99,9 @@ npx -y hand-mcp --version
 A global install is refused by design; the client spawns npx and hand runs in
 the client's process tree. Build from source with `cargo build --release`;
 check the build with `.\target\release\hand.exe doctor`. A direct
-`hand.exe` defaults to the Chromium cache backend. The bundled Obscura
-engine is wired by default only through the npm tarball launcher
-(`npm/bin/hand-mcp.js` conditions).
+`hand.exe` defaults to the Chromium cache backend. The owned Obscura
+backend, when configured, downloads its pinned engine on first launch
+(see [Browser backends](#browser-backends)).
 
 ## MCP hosts
 
@@ -119,6 +119,18 @@ server can run it:
   }
 }
 ```
+
+No browser environment is needed when you run hand through npm. When
+`GLADIUS_OBSCURA_CACHE` is unset and none of `HAND_BROWSER`,
+`GLADIUS_CDP_URL`, or `GLADIUS_OBSCURA_EXE` is set, the npm launcher
+sets `GLADIUS_OBSCURA_CACHE` for you to the `gladius\obscura` folder
+under your Windows local app-data directory, so the owned Obscura
+backend runs and hand downloads its pinned engine on first launch.
+An explicit value always wins: set `GLADIUS_OBSCURA_CACHE` yourself
+to move the cache, set `HAND_BROWSER=chromium` to force the pinned
+Chrome for Testing build instead, or — running a direct `hand.exe`
+with no launcher — set `HAND_BROWSER=obscura` to force the owned
+backend.
 
 Known config locations (shapes verified against each host's docs; the hosts
 themselves were not tested):
@@ -141,7 +153,8 @@ Environment syntax differs by host; use the shape each host documents.
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `GLADIUS_CDP_URL` | unset | Attach to an external CDP engine. hand does not launch, kill, or sweep it; it closes only pages it created. |
-| `GLADIUS_OBSCURA_EXE` / `GLADIUS_OBSCURA_CACHE` | bundled | Supply your own Obscura executable or cache instead of the bundled one. |
+| `GLADIUS_OBSCURA_EXE` | unset | Supply your own Obscura executable instead of the auto-provisioned pinned copy. |
+| `GLADIUS_OBSCURA_CACHE` | unset | Cache root for the owned Obscura backend. Via the npm launcher, unset means the launcher injects the default `gladius\obscura` folder under your Windows local app-data directory (when no `HAND_BROWSER`, `GLADIUS_CDP_URL`, or `GLADIUS_OBSCURA_EXE` is set); a direct `hand.exe` resolves that same default root itself once Obscura is selected. Set it explicitly to relocate the cache. |
 | `HAND_BROWSER` | unset | `chromium` or `obscura`: force the owned backend in both the npm shim and direct `hand.exe` (a `backend` launch arg wins over it). |
 | `HAND_OBSCURA_ALLOW_PRIVATE_NETWORK` / `HAND_OBSCURA_ALLOW_FILE_ACCESS` | on | `0` re-locks the matching owned-Obscura capability flag for the launch (a launch arg wins over env). |
 | `HAND_BROWSER_CALLS` / `HAND_DESKTOP_CALLS` | derived | Positive integer override for the derived concurrency slots (echoed in `hand_status.effective`). |
@@ -151,12 +164,16 @@ Environment syntax differs by host; use the shape each host documents.
 | `GLADIUS_CHROMIUM_CACHE` | unset | Override the Chromium cache root. |
 | `HAND_SKIP_PROVISION` | unset | Skip launcher auto-provisioning; set to `1` only when a browser is already present. |
 | `HAND_DEBUG` | unset | Print engine diagnostics to stderr. Off by default; a healthy run is silent. |
+| `HAND_LOG_LEVEL` | `warn` | Stderr log level: `off`, `error`, `warn`, `info`, or `debug`. `HAND_DEBUG`/`HAND_VERBOSE=1` imply `debug` when unset. |
 
 ## Browser backends
 
-The npm tarball bundles the paired Obscura browser beside `hand.exe`. The
-first `mcp` start uses it and downloads nothing; every bundled file is
-verified against `obscura-manifest.json` before launch. Set
+The npm tarball ships `hand.exe` without the Obscura executables. On
+the first launch of the owned Obscura backend, hand downloads the
+pinned Obscura artifact into the local cache, verifies the archive
+and every extracted file against `obscura-manifest.json` (SHA-256),
+and launches it — no separate install step. A verified copy already
+beside `hand.exe` (dev tree) or in the cache is reused as-is. Set
 `HAND_BROWSER=chromium` to force the pinned Chrome for Testing
 `chrome-headless-shell` build (158.0.8127.36): the launcher then downloads
 it on first use, verifies size and SHA-256, and caches it. `GLADIUS_CDP_URL`
@@ -193,7 +210,8 @@ engine exits, and mute is unverified. Details and pins:
   but hand does not detect secrets in pages or screenshots — supply
   `redact[]` literals and mask rects yourself.
 - No telemetry or upload path. Outbound traffic comes only from
-  caller-named URLs, the pinned Chrome download (Chromium forced only),
+  caller-named URLs, the pinned Obscura download (first owned-Obscura
+  launch only), the pinned Chrome download (Chromium forced only),
   and an external CDP endpoint named by `GLADIUS_CDP_URL`.
 - One process serves both domains; there is no crash isolation between
   them. macOS and Linux are not supported. A cancelled or budget-expired

@@ -1,0 +1,13 @@
+[package]
+name = "hand-log"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Std-only structured stderr logger shared by hand's binary and engines"
+rust-version = "1.95"
+
+[lib]
+name = "hand_log"
+path = "src/lib.rs"
+
+[dependencies]

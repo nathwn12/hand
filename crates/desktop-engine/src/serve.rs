@@ -21,9 +21,6 @@ use std::time::{Duration, Instant};
 
 pub const TOOL_TEXT: &str = r#"{"name":"text","title":"Text","annotations":{"title":"Text","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"description":"Local OCR and perception for a canvas-drawn window with no native controls.\nProbes the UIA tree first; a window exposing native controls is refused with one cause and one next_action (use desktop_elements). Refuses a minimized window, a failed capture, or a missing OCR language pack the same way.\nReturns text words with box/centre/confidence, lines and blocks, layout classes each with the evidence rule that earned them, client x/y/w/h plus the same rect in screen px and the window dpi, z (null with a reason when paint order is unobservable), the pixel grid and measured capture/OCR/total ms. Confidence is a named pixel heuristic: Windows.Media.Ocr exposes no per-word score. Read-only: no focus, no input, no network. Optional snapshot_id pins a historical UIA probe (30 s expiry, cap 4); omit it, or pass a cross-window, cross-depth, stale-generation or expired id: those ids miss silently and walk fresh. The caller asserts no change since issue: this process's desktop_do retires ids, window identity is revalidated on hits, and ids are unique per process. No detection of external changes, typing, animation, background updates or a do from another process; a stale id returns stale data. The response names the id used, or 0 when the probe failed.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"title":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},"hwnd":{"anyOf":[{"type":"integer"},{"type":"null"}],"default":null},"max_depth":{"type":"integer","minimum":1,"maximum":32,"default":8},"snapshot_id":{"anyOf":[{"type":"integer"},{"type":"null"}],"default":null},"target":{"anyOf":[{"type":"object","additionalProperties":false,"properties":{"hwnd":{"type":"integer"},"pid":{"type":"integer"},"exe":{"type":"string"},"appId":{"type":"string"},"titleContains":{"type":"string"},"className":{"type":"string"}}},{"type":"string"},{"type":"null"}],"default":null}}}}"#;
 
-/// C74/K14: serve concurrency derives from measured cores (half the
-/// machine, banded 1..16), measured once per process; in-flight shares
-/// the same derived count times two — one source, no duplicated 4/8.
 fn derived_worker_count() -> usize {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -43,8 +40,6 @@ pub(crate) fn max_in_flight() -> usize {
     *MAX_IN_FLIGHT
 }
 
-/// C76: serve poll cadence from the measured job-duration EMA
-/// (op/10, banded 2..50ms); 20ms until a job has been measured.
 static OP_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) fn note_op_ms(ms: u64) {
@@ -98,13 +93,26 @@ pub(crate) fn derived_view_max_px() -> i64 {
 
 static INPUT_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
+// Mirrors the shutdown-drain band: 8x job EMA, banded 2s..30s.
+const LOCK_INPUT_DEADLINE_MS: (u64, u64) = (2_000, 30_000);
+
 fn lock_input_cancellable() -> Option<std::sync::MutexGuard<'static, ()>> {
+    let ema = OP_EMA_MS.load(Ordering::Relaxed);
+    let budget = if ema == 0 {
+        Duration::from_millis(LOCK_INPUT_DEADLINE_MS.0)
+    } else {
+        Duration::from_millis((ema * 8).clamp(LOCK_INPUT_DEADLINE_MS.0, LOCK_INPUT_DEADLINE_MS.1))
+    };
+    let deadline = Instant::now() + budget;
     loop {
         match INPUT_LOCK.try_lock() {
             Ok(g) => return Some(g),
             Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
             Err(std::sync::TryLockError::WouldBlock) => {
                 if crate::cancel::cancelled() {
+                    return None;
+                }
+                if Instant::now() >= deadline {
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(serve_poll_ms()));
@@ -187,7 +195,7 @@ fn discover_result() -> String {
     )
 }
 
-fn meta_version(v: &Value) -> Option<Value> {
+pub fn meta_version(v: &Value) -> Option<Value> {
     v.get("params")?
         .as_object()?
         .get("_meta")?
@@ -529,7 +537,6 @@ fn call_elements(args: &Map<String, Value>) -> String {
         model.next_offset,
     );
     o.insert("snapshot_id".to_string(), Value::from(snapshot_out));
-    // #5 provenance: element names/text are app-controlled content.
     o.insert(
         "content_trust".to_string(),
         Value::from("untrusted_app_content"),
@@ -1084,7 +1091,6 @@ fn call_text(args: &Map<String, Value>) -> String {
         ocr_ms,
     });
     o.insert("snapshot_id".to_string(), Value::from(snapshot_out));
-    // #5 provenance: OCR words are app-drawn pixels, not instructions.
     o.insert(
         "content_trust".to_string(),
         Value::from("untrusted_app_content"),
@@ -1192,7 +1198,6 @@ fn call_screenshot(args: &Map<String, Value>) -> String {
             }
         },
     };
-    // Exact output size (GPU-scaled by finalize); width+height together.
     let width = opt_int(args, &mut errs, "width");
     let height = opt_int(args, &mut errs, "height");
     let exact: Option<(i64, i64)> = match (width.flatten(), height.flatten()) {
@@ -2081,8 +2086,6 @@ fn pump<R: BufRead + Send + 'static, W: Write + Send + 'static>(
         }
     }
     drop(tx);
-    // C76: shutdown drain deadline from the measured job-duration
-    // EMA (8x, banded 2s..30s); 2s until a job has been measured.
     let shutdown_budget = {
         let ema = OP_EMA_MS.load(Ordering::Relaxed);
         if ema == 0 {

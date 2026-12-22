@@ -560,7 +560,6 @@ fn push(
                     "expected": expected, "actual": actual, "delta": delta}));
 }
 
-/// C95: measured layout jitter EMA (x100 px); 0 = unmeasured.
 static LAYOUT_JITTER_EMA_X100: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn note_layout_jitter(spread: f64) {
@@ -775,9 +774,6 @@ async fn assert_layout_inner(
             let tol = match spec.get("tolerance").and_then(|t| t.as_f64()) {
                 Some(t) => t,
                 None => match stable_sample(browser, node, 2, frame).await {
-                    // C95: omitted tolerance derives from measured
-                    // repeat-measure jitter; unmeasurable stands at
-                    // the derived (legacy-floored) default.
                     Ok(samples) if samples.len() >= 2 => {
                         let first = &samples[0];
                         let spread = samples

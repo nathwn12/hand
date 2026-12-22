@@ -4,8 +4,6 @@ use std::process::Command;
 
 fn main() {
     watch_git_paths();
-    println!("cargo:rerun-if-changed=src");
-    println!("cargo:rerun-if-changed=crates");
     println!("cargo:rerun-if-changed=skills");
 
     let sha = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
@@ -118,7 +116,10 @@ fn generate_skills() {
         out.push_str("    },\n");
     }
     out.push_str("];\n");
-    fs::write(&out_path, out).expect("write skills.rs");
+    let unchanged = fs::read(&out_path).is_ok_and(|old| old == out.as_bytes());
+    if !unchanged {
+        fs::write(&out_path, out).expect("write skills.rs");
+    }
 }
 
 fn collect_dir(

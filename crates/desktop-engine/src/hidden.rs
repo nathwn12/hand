@@ -27,9 +27,6 @@ const SETUP_TIMEOUT_MS: u64 = 8000;
 const TITLE_STEM_TIMEOUT_MS: u64 = 1000;
 const TEARDOWN_TIMEOUT_MS: u32 = 3000;
 
-/// C118/C119: measured hidden-desktop op-latency EMAs (ms) per recv
-/// family: 0=cover handoff, 1=ready, 2=ack. Derived budgets follow
-/// 4x EMA banded around the legacy values; polls follow EMA/20.
 static HIDDEN_EMA_MS: [std::sync::atomic::AtomicU64; 3] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
@@ -592,10 +589,6 @@ fn owner(
             }
         };
         let mut cmd = build_command_line(&program, &args);
-        // Explicit temp CWD (see burst spawn_owner_desktop): inheriting
-        // the server CWD lets spawned apps litter the host repo with
-        // CWD-relative artifacts ("%SystemDrive%\ProgramData\..." tree
-        // observed live at the hand repo root).
         let mut cwd_wide: Vec<u16> = std::env::temp_dir()
             .to_string_lossy()
             .encode_utf16()
@@ -614,10 +607,6 @@ fn owner(
             start.startup(),
             &mut pi,
         ) != 0;
-        // ERROR_ACCESS_DENIED (5): packaged/stub programs (e.g. the Win11
-        // Notepad stub) can refuse creation inside a job list. Retry once
-        // jobless; containment then rests on the explicit teardown below
-        // (close + terminate by pid) and hard_kill_cover reports false.
         let mut jobless = false;
         if !created && GetLastError() == 5 {
             use windows_sys::Win32::System::Threading::STARTUPINFOW;
@@ -668,8 +657,6 @@ fn owner(
         drop(start);
 
         if jobless {
-            // No cover to hand over: dropping the sender makes the parent
-            // record hard_kill_cover=false instead of waiting out a timeout.
             drop(tx_cover);
             drop(cover);
         } else {
@@ -744,7 +731,9 @@ fn owner(
             error: None,
         });
 
-        let _ = rx_go.recv();
+        // 30s floor: a leaked caller must not park this thread forever.
+        const HIDDEN_GO_FLOOR: Duration = Duration::from_secs(30);
+        let _ = rx_go.recv_timeout(derived_ack_timeout().max(HIDDEN_GO_FLOOR));
 
         let alive = match hwnd {
             Some(h) => IsWindow(h as HWND) != 0,
@@ -780,9 +769,6 @@ fn owner(
         CloseHandle(pi.hProcess);
         let restored = SetThreadDesktop(original) != 0;
         let closed = CloseDesktop(hdesk) != 0;
-        // Release any engine-retained handle to this desktop (rows_foreign
-        // retains for later foreign reads) so the probe measures leaks,
-        // not the deliberate cache.
         crate::target::release_retained_desktop(&name);
         let open_null = wait_open_null(&name_w, 2000);
         let _ = tx_done.send(Done {

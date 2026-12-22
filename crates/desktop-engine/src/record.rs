@@ -20,8 +20,6 @@ const MAX_MAX_PX: i64 = 1280;
 const DEFAULT_QUALITY: i64 = 75;
 const LATE_TOLERANCE: Duration = Duration::from_millis(2);
 
-/// K31/C96-C100: measured capture+encode frame-ms EMA, frame-period
-/// jitter EMA, and content-entropy EMA drive the record defaults.
 static FRAME_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static JITTER_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ENTROPY_EMA_X100: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -452,9 +450,6 @@ where
             }
             let late = now.saturating_duration_since(target);
             if late < late_tolerance() {
-                // C100: only accepted-slot lateness feeds the jitter
-                // EMA, so the tolerance tracks real scheduling jitter
-                // without letting overrun slots widen it unboundedly.
                 note_jitter_ms(late.as_millis() as u64);
                 if now < target {
                     clock.sleep(target - now);
@@ -1001,7 +996,6 @@ mod tests {
         assert!(cfg.warnings.iter().all(|w| w["field"].is_string()));
 
         let defaults = parse(&args(out.to_string_lossy().as_ref())).expect("defaults");
-        // C96-C99: omitted knobs take the measured-signal defaults.
         assert_eq!(defaults.duration_ms, derived_duration_default_ms() as u64);
         assert_eq!(defaults.fps, derived_fps_default() as u32);
         assert_eq!(defaults.max_px, derived_record_max_px_default());

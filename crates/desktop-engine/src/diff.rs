@@ -206,7 +206,6 @@ fn image_object(iw: i64, ih: i64, fmt: &str, quality: i64) -> Value {
 
 pub const REGION_CAP: usize = 128;
 
-/// C133: measured average serialized region-entry bytes (EMA).
 static REGION_BYTES_EMA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// C133: region-list cap from a 64KiB region budget over the
@@ -376,7 +375,6 @@ pub fn derived_diff_threshold(base: &Img, next: &Img) -> u8 {
     (med * 2).clamp(0, 32) as u8
 }
 
-/// C93: measured finalize (encode) latency EMA for the diff path.
 static ENCODE_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub fn note_encode_ms(ms: u64) {
@@ -423,10 +421,6 @@ pub fn dispatch_diff_overwrite(a: &DiffArgs, overwrite: bool) -> String {
         Ok(v) => v,
         Err(e) => return err_payload(vec![("error", Value::from(e))]),
     };
-    // C94: omitted threshold derives from the pair's own noise floor
-    // (2x median absolute channel delta, sampled); identical pairs
-    // derive 0. C93: omitted max_px derives from the native frame
-    // size scaled by the measured encode-latency EMA.
     let thr: u8 = match a.threshold {
         Some(tv) => tv as u8,
         None => derived_diff_threshold(&base, &next),
@@ -806,9 +800,6 @@ mod tests {
 
     #[test]
     fn derived_region_cap_follows_measured_entry_bytes() {
-        // C133: 64KiB budget / measured avg entry bytes, banded
-        // 16..512; legacy 128 unmeasured. Save/restore the EMA so
-        // sibling diff tests stay order-independent.
         let saved = REGION_BYTES_EMA.swap(0, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(derived_region_cap(), REGION_CAP);
         REGION_BYTES_EMA.store(1024, std::sync::atomic::Ordering::Relaxed);

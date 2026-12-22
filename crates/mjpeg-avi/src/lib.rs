@@ -28,6 +28,16 @@ fn list(id: &[u8; 4], data: &[u8]) -> Vec<u8> {
     out
 }
 
+#[doc(hidden)]
+pub fn le32_at(buf: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(buf[at..at + 4].try_into().unwrap())
+}
+
+#[doc(hidden)]
+pub fn find(buf: &[u8], needle: &[u8]) -> Option<usize> {
+    buf.windows(needle.len()).position(|w| w == needle)
+}
+
 pub fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let mut i = 0usize;
     while i + 9 < bytes.len() {
@@ -46,6 +56,65 @@ pub fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         i += 2;
     }
     None
+}
+
+pub fn png_dimensions(bytes: &[u8]) -> Option<(i64, i64)> {
+    const SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    if bytes.len() < 24 || bytes[..8] != SIG || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?) as i64;
+    let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?) as i64;
+    if w > 0 && h > 0 {
+        Some((w, h))
+    } else {
+        None
+    }
+}
+
+/// Total physical RAM in bytes via `GlobalMemoryStatusEx`; 0 when the
+/// probe is unavailable (non-Windows, call failure, or a 0 report).
+/// Callers that fall back to a legacy cap map 0 to their `None` arm.
+#[cfg(windows)]
+pub fn total_system_ram_bytes() -> u64 {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+    let mut st = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+    let ok = unsafe { GlobalMemoryStatusEx(&mut st) };
+    if ok != 0 && st.ull_total_phys > 0 {
+        st.ull_total_phys
+    } else {
+        0
+    }
+}
+
+#[cfg(not(windows))]
+pub fn total_system_ram_bytes() -> u64 {
+    0
 }
 
 pub fn avi_mjpeg(frames: &[Vec<u8>], fps: u32) -> Vec<u8> {
@@ -144,97 +213,102 @@ pub fn avi_mjpeg(frames: &[Vec<u8>], fps: u32) -> Vec<u8> {
     out
 }
 
+#[doc(hidden)]
+pub fn check_avi_writer_emits_riff_movi_chunks_and_index() {
+    let frames = vec![
+        vec![0xFF, 0xD8, 0x01],
+        vec![0xFF, 0xD8, 0x02, 0x03],
+        vec![0xFF, 0xD8, 0x04, 0x05, 0xFF],
+    ];
+    let avi = avi_mjpeg(&frames, 10);
+    assert_eq!(&avi[0..4], b"RIFF", "RIFF magic");
+    assert_eq!(&avi[8..12], b"AVI ", "AVI form type");
+    assert_eq!(
+        le32_at(&avi, 4) as usize,
+        avi.len() - 8,
+        "RIFF size = file - 8"
+    );
+    for id in [
+        &b"hdrl"[..],
+        &b"avih"[..],
+        &b"strl"[..],
+        &b"strh"[..],
+        &b"strf"[..],
+    ] {
+        assert!(find(&avi, id).is_some(), "missing {id:?}");
+    }
+    let avih = find(&avi, b"avih").expect("avih chunk");
+    assert_eq!(le32_at(&avi, avih + 4), 56, "AVIMAINHEADER is 56 bytes");
+    let strl = avih + 8 + 56;
+    assert_eq!(&avi[strl..strl + 4], b"LIST", "strl LIST follows avih");
+    assert_eq!(&avi[strl + 8..strl + 12], b"strl", "strl list type");
+
+    let movi = find(&avi, b"movi").expect("movi list");
+    let idx = find(&avi, b"idx1").expect("idx1 index");
+    assert!(movi < idx, "movi precedes idx1");
+
+    let chunks: Vec<usize> = avi[..idx]
+        .windows(4)
+        .enumerate()
+        .filter_map(|(at, w)| (w == b"00dc").then_some(at))
+        .collect();
+    assert_eq!(chunks.len(), frames.len(), "one 00dc chunk per frame");
+    for (at, frame) in chunks.iter().zip(&frames) {
+        let len = le32_at(&avi, at + 4) as usize;
+        assert_eq!(len, frame.len(), "chunk length excludes pad");
+        assert_eq!(&avi[at + 8..at + 8 + len], frame.as_slice());
+        if len % 2 == 1 {
+            assert_eq!(avi[at + 8 + len], 0, "odd frame is zero padded");
+        }
+    }
+
+    let idx_entries = le32_at(&avi, idx + 4) as usize / 16;
+    assert_eq!(idx_entries, chunks.len(), "idx1 count equals 00dc count");
+    let first_offset = le32_at(&avi, idx + 16) as usize;
+    assert_eq!(
+        first_offset, 4,
+        "first idx1 offset is 4 from the movi FOURCC"
+    );
+    assert_eq!(&avi[movi + first_offset..movi + first_offset + 4], b"00dc");
+    for (k, &chunk_at) in chunks.iter().enumerate() {
+        let entry = idx + 8 + k * 16;
+        assert_eq!(&avi[entry..entry + 4], b"00dc");
+        let offset = le32_at(&avi, entry + 8) as usize;
+        let len = le32_at(&avi, entry + 12) as usize;
+        assert_eq!(movi + offset, chunk_at, "idx1 points at a real movi chunk");
+        assert_eq!(len, le32_at(&avi, chunk_at + 4) as usize);
+    }
+}
+
+#[doc(hidden)]
+pub fn check_avih_is_56_bytes_and_strl_starts_after_it() {
+    let avi = avi_mjpeg(&[vec![0xFF, 0xD8, 0x01]], 10);
+    let avih = find(&avi, b"avih").expect("avih chunk");
+    assert_eq!(le32_at(&avi, avih + 4), 56, "AVIMAINHEADER size is 56");
+    let strl = avih + 8 + 56;
+    assert_eq!(&avi[strl..strl + 4], b"LIST");
+    assert_eq!(
+        &avi[strl + 8..strl + 12],
+        b"strl",
+        "56-byte avih leaves strl here"
+    );
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{avi_mjpeg, jpeg_dimensions};
-
-    fn le32_at(buf: &[u8], at: usize) -> u32 {
-        u32::from_le_bytes(buf[at..at + 4].try_into().unwrap())
-    }
-
-    fn find(buf: &[u8], needle: &[u8]) -> Option<usize> {
-        buf.windows(needle.len()).position(|w| w == needle)
-    }
+    use super::{
+        avi_mjpeg, check_avi_writer_emits_riff_movi_chunks_and_index,
+        check_avih_is_56_bytes_and_strl_starts_after_it, find, jpeg_dimensions, le32_at,
+    };
 
     #[test]
     fn avi_writer_emits_riff_movi_chunks_and_index() {
-        let frames = vec![
-            vec![0xFF, 0xD8, 0x01],
-            vec![0xFF, 0xD8, 0x02, 0x03],
-            vec![0xFF, 0xD8, 0x04, 0x05, 0xFF],
-        ];
-        let avi = avi_mjpeg(&frames, 10);
-        assert_eq!(&avi[0..4], b"RIFF", "RIFF magic");
-        assert_eq!(&avi[8..12], b"AVI ", "AVI form type");
-        assert_eq!(
-            le32_at(&avi, 4) as usize,
-            avi.len() - 8,
-            "RIFF size = file - 8"
-        );
-        for id in [
-            &b"hdrl"[..],
-            &b"avih"[..],
-            &b"strl"[..],
-            &b"strh"[..],
-            &b"strf"[..],
-        ] {
-            assert!(find(&avi, id).is_some(), "missing {id:?}");
-        }
-        let avih = find(&avi, b"avih").expect("avih chunk");
-        assert_eq!(le32_at(&avi, avih + 4), 56, "AVIMAINHEADER is 56 bytes");
-        let strl = avih + 8 + 56;
-        assert_eq!(&avi[strl..strl + 4], b"LIST", "strl LIST follows avih");
-        assert_eq!(&avi[strl + 8..strl + 12], b"strl", "strl list type");
-
-        let movi = find(&avi, b"movi").expect("movi list");
-        let idx = find(&avi, b"idx1").expect("idx1 index");
-        assert!(movi < idx, "movi precedes idx1");
-
-        let chunks: Vec<usize> = avi[..idx]
-            .windows(4)
-            .enumerate()
-            .filter_map(|(at, w)| (w == b"00dc").then_some(at))
-            .collect();
-        assert_eq!(chunks.len(), frames.len(), "one 00dc chunk per frame");
-        for (at, frame) in chunks.iter().zip(&frames) {
-            let len = le32_at(&avi, at + 4) as usize;
-            assert_eq!(len, frame.len(), "chunk length excludes pad");
-            assert_eq!(&avi[at + 8..at + 8 + len], frame.as_slice());
-            if len % 2 == 1 {
-                assert_eq!(avi[at + 8 + len], 0, "odd frame is zero padded");
-            }
-        }
-
-        let idx_entries = le32_at(&avi, idx + 4) as usize / 16;
-        assert_eq!(idx_entries, chunks.len(), "idx1 count equals 00dc count");
-        let first_offset = le32_at(&avi, idx + 16) as usize;
-        assert_eq!(
-            first_offset, 4,
-            "first idx1 offset is 4 from the movi FOURCC"
-        );
-        assert_eq!(&avi[movi + first_offset..movi + first_offset + 4], b"00dc");
-        for (k, &chunk_at) in chunks.iter().enumerate() {
-            let entry = idx + 8 + k * 16;
-            assert_eq!(&avi[entry..entry + 4], b"00dc");
-            let offset = le32_at(&avi, entry + 8) as usize;
-            let len = le32_at(&avi, entry + 12) as usize;
-            assert_eq!(movi + offset, chunk_at, "idx1 points at a real movi chunk");
-            assert_eq!(len, le32_at(&avi, chunk_at + 4) as usize);
-        }
+        check_avi_writer_emits_riff_movi_chunks_and_index();
     }
 
     #[test]
     fn avih_is_56_bytes_and_strl_starts_after_it() {
-        let avi = avi_mjpeg(&[vec![0xFF, 0xD8, 0x01]], 10);
-        let avih = find(&avi, b"avih").expect("avih chunk");
-        assert_eq!(le32_at(&avi, avih + 4), 56, "AVIMAINHEADER size is 56");
-        let strl = avih + 8 + 56;
-        assert_eq!(&avi[strl..strl + 4], b"LIST");
-        assert_eq!(
-            &avi[strl + 8..strl + 12],
-            b"strl",
-            "56-byte avih leaves strl here"
-        );
+        check_avih_is_56_bytes_and_strl_starts_after_it();
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Non-Chromium browser backend
 
-Status: shipped behavior. The bundled Obscura browser is the default since
+Status: shipped behavior. The owned Obscura browser is the default since
 0.8.0; Chromium stays available as the forced fallback; external CDP
 attach is explicit. Decision: [ADR-0007](../adr/0007-non-chromium-backend.yaml).
 Implementation sequence is complete; see [BACKEND-PLAN.md](BACKEND-PLAN.md).
@@ -15,7 +15,7 @@ Capability tags: `measured` (observed on the recorded artifact),
 
 | Mode | Selection | Ownership | `initialize` label |
 | --- | --- | --- | --- |
-| Owned Obscura (bundled) | Default when bundled files are present (every normal install) | hand launches, owns, reaps; pinned `--host 127.0.0.1` bind preflight | `obscura` |
+| Owned Obscura (provisioned) | Default; pinned artifact downloaded into the local cache on first launch when no verified copy is present | hand launches, owns, reaps; pinned `--host 127.0.0.1` bind preflight | `obscura` |
 | Owned Obscura (supplied) | `GLADIUS_OBSCURA_EXE` or `GLADIUS_OBSCURA_CACHE` set | hand launches, owns, reaps | `obscura` |
 | Owned Chromium | `HAND_BROWSER=chromium`, or `GLADIUS_CHROMIUM` set | hand launches, owns, reaps; private profile swept on close | `chromium` |
 | External attach | `GLADIUS_CDP_URL` set explicitly | Not owned, not reaped, never relaunched; no profile created or swept | `external-cdp` plus `cdpUrl` |
@@ -29,9 +29,12 @@ Environment contract:
 - Unknown `GLADIUS_BACKEND_CAPS` values are refused typed on the tool
   path and reported `invalid` in the cold handshake; no fallback is
   guessed. Under `dom-only`, pixel tools refuse typed — never fake pixels.
-- The launcher points `GLADIUS_OBSCURA_EXE` at the bundled `obscura.exe`
-  only when none of `GLADIUS_OBSCURA_EXE`, `GLADIUS_OBSCURA_CACHE`, or
-  `GLADIUS_CHROMIUM` is set and `HAND_BROWSER` is not `chromium`.
+- When a verified `obscura.exe` sits beside the launcher (dev tree),
+  the launcher points `GLADIUS_OBSCURA_EXE` at it only when none of
+  `GLADIUS_OBSCURA_EXE`, `GLADIUS_OBSCURA_CACHE`, or `GLADIUS_CHROMIUM`
+  is set and `HAND_BROWSER` is not `chromium`. Otherwise the Rust
+  launch path provisions the pinned artifact (see Distribution
+  contract).
 - Every override is explicit user configuration, disclosed in
   `initialize` (backend, caps, attach URL). Nothing is selected silently.
 
@@ -46,11 +49,14 @@ no signature claim is made anywhere.
 
 Two modes, both under the same controls:
 
-- **Packaged (default):** the pinned Obscura artifact ships inside the
-  npm tarball beside `hand.exe`. First start downloads nothing.
-- **Provisioned (fallback):** hand fetches the pinned artifact on first
-  use and states that it needs network access. Used only on a measured
-  limit excess or when the exact packed file list is unprovable.
+- **Provisioned (default):** the npm tarball ships `hand.exe` without
+  the Obscura executables. On the first owned-Obscura launch, hand
+  downloads the pinned Obscura 0.2.7 artifact into the local cache,
+  verifies the archive and every extracted file against the manifest,
+  and launches it — no separate install step. First launch therefore
+  needs network access; later launches reuse the verified cache.
+- **Adjacent (dev tree):** a verified `obscura.exe` beside `hand.exe`
+  is used as-is, with no download.
 
 Controls for both modes:
 
@@ -64,8 +70,9 @@ Controls for both modes:
   download, and only a named, owner-approved, reviewed change rewrites a
   pin (manifest, script, and runtime pins in lockstep; drift fails
   closed). There is no runtime auto-update path.
-- Claim "bundled" only for packaged mode. Record measured tarball bytes
-  and the registry limit before choosing packaged mode.
+- Never claim "bundled" for the npm tarball: it ships without the
+  Obscura executables. Record measured tarball bytes and the registry
+  limit before choosing packaged mode for any distribution.
 - The Chromium chain is the model: pin, archive hash, per-file hashes,
   exact set, refusal without force, cache keyed by version and hash
   prefix, per-file re-verification on every reuse (`verifyCache`).

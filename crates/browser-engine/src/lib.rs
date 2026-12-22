@@ -1,25 +1,20 @@
 #![recursion_limit = "256"]
 
 pub fn verbose_logs() -> bool {
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        ["HAND_DEBUG", "HAND_VERBOSE"]
-            .iter()
-            .any(|k| std::env::var(k).is_ok_and(|v| v == "1" || v == "true"))
-    });
-    *ON
+    hand_log::verbose()
 }
 
 #[macro_export]
 macro_rules! debug_eprintln {
     ($($arg:tt)*) => {
-        if $crate::verbose_logs() { eprintln!($($arg)*); }
+        ::hand_log::debug(module_path!(), format_args!($($arg)*));
     };
 }
 
 #[macro_export]
 macro_rules! err_eprintln {
     ($code:literal, $($arg:tt)*) => {
-        eprintln!("[hand] {}: {}", $code, format!($($arg)*));
+        ::hand_log::error(module_path!(), format_args!("{}: {}", $code, format!($($arg)*)));
     };
 }
 
@@ -34,6 +29,7 @@ mod fetch;
 mod layout;
 mod metrics;
 mod net;
+mod provision;
 mod tools;
 mod trace;
 mod visual;

@@ -291,11 +291,7 @@ fn fallback_candidate(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn invalid(prose: String, reason: ToolReason, arg: &str) -> ToolErr {
-    ToolErr::typed(
-        prose,
-        json!({"code": ToolCode::InvalidArgs.as_str(), "reason": reason.as_str(),
-               "tool": "browser_download", "arg": arg}),
-    )
+    crate::tools::invalid("browser_download", prose, reason, arg)
 }
 
 fn cancelled(prose: String, code: ToolCode, reason: ToolReason, record: &Value) -> ToolErr {
@@ -308,6 +304,9 @@ fn cancelled(prose: String, code: ToolCode, reason: ToolReason, record: &Value) 
                "receivedBytes": record.get("receivedBytes").cloned().unwrap_or(Value::Null)}),
     )
 }
+
+// One hour: past this the caller's own budget owns the wait, not us.
+const DOWNLOAD_TIMEOUT_MS_CEILING: u64 = 3_600_000;
 
 pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     let started = Instant::now();
@@ -360,22 +359,32 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
                 .collect()
         })
         .unwrap_or_default();
-    // K22/C30: agent timeoutMs wins; otherwise the base cap derives
-    // from the measured RTT-to-first-byte signal (eval RTT EMA x8,
-    // floored) and the wait extends while progress flows.
     let agent_timeout = args.get("timeoutMs").is_some();
     let timeout_ms = match args.get("timeoutMs") {
         None => {
             let rtt = browser.measured_rtt_ms().await;
             (rtt * 8).max(2_000)
         }
-        Some(v) => v.as_u64().ok_or_else(|| {
-            invalid(
-                "browser_download: 'timeoutMs' must be an integer >= 0".to_string(),
-                ToolReason::BadValue,
-                "timeoutMs",
-            )
-        })?,
+        Some(v) => {
+            let ms = v.as_u64().ok_or_else(|| {
+                invalid(
+                    "browser_download: 'timeoutMs' must be an integer >= 0".to_string(),
+                    ToolReason::BadValue,
+                    "timeoutMs",
+                )
+            })?;
+            if ms > DOWNLOAD_TIMEOUT_MS_CEILING {
+                return Err(invalid(
+                    format!(
+                        "browser_download: 'timeoutMs' {} exceeds the {} ms ceiling",
+                        ms, DOWNLOAD_TIMEOUT_MS_CEILING
+                    ),
+                    ToolReason::BadValue,
+                    "timeoutMs",
+                ));
+            }
+            ms
+        }
     };
     let max_bytes = match args.get("maxBytes") {
         None => None,
@@ -445,13 +454,7 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
         .await
         .map_err(ToolErr::fallback)?;
 
-    // Behavior is armed above, before any click: a trigger element
-    // (export button creating a blob/form download) or the page's own
-    // a[download] link both land in `dir` from here on.
     let mut link_count: Option<u64> = None;
-    // Outcomes are captured, not `?`-exited, until the disarm below:
-    // every exit past the armed behavior (click failure, missing link,
-    // wait failure) must restore behavior=default.
     let click_outcome: Result<(), ToolErr> = if let Some(trig) = &trigger {
         match crate::tools::tool_click(browser, trig, trigger_frame.as_deref(), false, "left", 1, 0)
             .await
@@ -503,13 +506,6 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     let record = match wait_outcome {
         Ok(record) => record,
         Err(e) => {
-            // No record reached us (click/eval failure, or download_wait
-            // itself errored): filename/guid are unknowable here, so only
-            // the caller-named new .crdownload can be swept. Plain-name
-            // cleanup_partials is deliberately not used: the click may
-            // have failed before dispatch, and a pre-existing file with
-            // the same plain name must survive. A guid-named partial
-            // under a different suggested name is a known residual.
             if let Some(name) = &filename {
                 cleanup.observe(name);
             }
@@ -552,10 +548,6 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
     }
     let state = record.get("state").and_then(|v| v.as_str()).unwrap_or("");
     if state != "completed" {
-        // download_wait returns a timeout record without cancelling the
-        // underlying download: Chromium keeps writing and could recreate
-        // the partial (or rename it to the final name) after cleanup.
-        // Stop the writer first; terminal states need no cancel.
         if state == "timeout" {
             if let Some(guid) = record
                 .get("guid")
@@ -764,6 +756,21 @@ mod tests {
         open_confined_file, plain_file_name, schema, sha256, CleanupOwnership,
     };
     use std::io::Read;
+
+    #[test]
+    fn invalid_pins_tool_literal() {
+        let err = super::invalid(
+            "probe prose".to_string(),
+            crate::tools::ToolReason::BadValue,
+            "probe_arg",
+        );
+        let prose = err.prose().to_string();
+        let env = err.envelope();
+        assert_eq!(env["structuredContent"]["tool"], "browser_download");
+        assert_eq!(env["structuredContent"]["code"], "invalid_args");
+        assert_eq!(env["structuredContent"]["arg"], "probe_arg");
+        assert_eq!(prose, "probe prose");
+    }
 
     #[test]
     fn sha256_matches_known_vectors() {
@@ -1062,11 +1069,6 @@ mod tests {
 
     #[test]
     fn no_record_sweep_removes_only_new_caller_named_crdownload() {
-        // Mirrors the no-record error path in handle(): with no CDP record
-        // only the caller filename is observed, and the crdownload-only
-        // sweep must remove a new same-name partial while preserving a
-        // pre-existing same-name partial, a concurrent other-name partial,
-        // and any plain same-name file.
         let root = tempfile::tempdir().expect("temp root");
         let dir = root.path().join("dl");
         std::fs::create_dir_all(&dir).expect("dl");
@@ -1074,9 +1076,6 @@ mod tests {
         std::fs::write(&preexisting, b"keep").expect("seed preexisting");
         let mut ownership = CleanupOwnership::begin(&dir);
         ownership.observe("report.txt");
-        // A fresh download recreates the same-name partial during the
-        // call window; model it under a different name so the pre-existing
-        // fixture and the new fixture coexist, plus the other fixtures.
         let fresh_other = dir.join("report (1).txt.crdownload");
         let concurrent = dir.join("other.txt.crdownload");
         let plain = dir.join("report.txt");
@@ -1103,7 +1102,6 @@ mod tests {
             "concurrent other-name partial survives"
         );
 
-        // And the owned-name case: a new caller-named partial is removed.
         let root2 = tempfile::tempdir().expect("temp root 2");
         let dir2 = root2.path().join("dl");
         std::fs::create_dir_all(&dir2).expect("dl2");

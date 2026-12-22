@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::browser::Browser;
 use crate::tools::{check_unknown, ok_text, ToolCode, ToolErr, ToolReason};
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub const ROW: &str = "B6";
 
 const TOOL: &str = "browser_trace";
@@ -31,7 +31,6 @@ const ALLOWED: &[&str] = &[
 const MAX_REDACTIONS: usize = 64;
 const DEFAULT_VIDEO_MS: u64 = 3000;
 
-/// C50/C51/C53: measured screencast signals from completed traces.
 static FPS_EMA_X10: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FRAME_ENTROPY_X100: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -647,8 +646,6 @@ async fn produce(
     let mut redactions = Vec::new();
     if har {
         let mut text = har_text(browser).await;
-        // C50: effective cap follows the HAR entry count (one
-        // startedDateTime per entry plus one for the page).
         let har_entries = text
             .matches("\"startedDateTime\"")
             .count()
@@ -827,11 +824,10 @@ pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_redactions, avi_mjpeg, byte_entropy, clamp_note, derived_every_nth,
-        derived_max_redactions, derived_screencast_quality, derived_video_default_ms, handle,
-        iso_utc, note_frame_entropy, note_screencast_fps, pad_slots, rollback_error, traces,
-        video_duration_arg, video_slots, ToolErr, TraceState, DEFAULT_VIDEO_MS, MARKER,
-        MAX_VIDEO_MS, MIN_VIDEO_MS, ROW,
+        apply_redactions, byte_entropy, clamp_note, derived_every_nth, derived_max_redactions,
+        derived_screencast_quality, derived_video_default_ms, handle, iso_utc, note_frame_entropy,
+        note_screencast_fps, pad_slots, rollback_error, traces, video_duration_arg, video_slots,
+        ToolErr, TraceState, DEFAULT_VIDEO_MS, MARKER, MAX_VIDEO_MS, MIN_VIDEO_MS, ROW,
     };
     use serde_json::json;
 
@@ -953,14 +949,6 @@ mod tests {
         assert_eq!(iso_utc(1_700_000_000_000), "2023-11-14T22:13:20.000Z");
     }
 
-    fn le32_at(buf: &[u8], at: usize) -> u32 {
-        u32::from_le_bytes(buf[at..at + 4].try_into().unwrap())
-    }
-
-    fn find(buf: &[u8], needle: &[u8]) -> Option<usize> {
-        buf.windows(needle.len()).position(|w| w == needle)
-    }
-
     #[test]
     fn padding_repeats_previous_frame_across_gaps_and_tail() {
         let f = |n: u8| vec![0xFF, 0xD8, n];
@@ -1042,83 +1030,12 @@ mod tests {
 
     #[test]
     fn avi_writer_emits_riff_movi_chunks_and_index() {
-        let frames = vec![
-            vec![0xFF, 0xD8, 0x01],
-            vec![0xFF, 0xD8, 0x02, 0x03],
-            vec![0xFF, 0xD8, 0x04, 0x05, 0xFF],
-        ];
-        let avi = avi_mjpeg(&frames, 10);
-        assert_eq!(&avi[0..4], b"RIFF", "RIFF magic");
-        assert_eq!(&avi[8..12], b"AVI ", "AVI form type");
-        assert_eq!(
-            le32_at(&avi, 4) as usize,
-            avi.len() - 8,
-            "RIFF size = file - 8"
-        );
-        for id in [
-            &b"hdrl"[..],
-            &b"avih"[..],
-            &b"strl"[..],
-            &b"strh"[..],
-            &b"strf"[..],
-        ] {
-            assert!(find(&avi, id).is_some(), "missing {id:?}");
-        }
-        let avih = find(&avi, b"avih").expect("avih chunk");
-        assert_eq!(le32_at(&avi, avih + 4), 56, "AVIMAINHEADER is 56 bytes");
-        let strl = avih + 8 + 56;
-        assert_eq!(&avi[strl..strl + 4], b"LIST", "strl LIST follows avih");
-        assert_eq!(&avi[strl + 8..strl + 12], b"strl", "strl list type");
-
-        let movi = find(&avi, b"movi").expect("movi list");
-        let idx = find(&avi, b"idx1").expect("idx1 index");
-        assert!(movi < idx, "movi precedes idx1");
-
-        let chunks: Vec<usize> = avi[..idx]
-            .windows(4)
-            .enumerate()
-            .filter_map(|(at, w)| (w == b"00dc").then_some(at))
-            .collect();
-        assert_eq!(chunks.len(), frames.len(), "one 00dc chunk per frame");
-        for (at, frame) in chunks.iter().zip(&frames) {
-            let len = le32_at(&avi, at + 4) as usize;
-            assert_eq!(len, frame.len(), "chunk length excludes pad");
-            assert_eq!(&avi[at + 8..at + 8 + len], frame.as_slice());
-            if len % 2 == 1 {
-                assert_eq!(avi[at + 8 + len], 0, "odd frame is zero padded");
-            }
-        }
-
-        let idx_entries = le32_at(&avi, idx + 4) as usize / 16;
-        assert_eq!(idx_entries, chunks.len(), "idx1 count equals 00dc count");
-        let first_offset = le32_at(&avi, idx + 16) as usize;
-        assert_eq!(
-            first_offset, 4,
-            "first idx1 offset is 4 from the movi FOURCC"
-        );
-        assert_eq!(&avi[movi + first_offset..movi + first_offset + 4], b"00dc");
-        for (k, &chunk_at) in chunks.iter().enumerate() {
-            let entry = idx + 8 + k * 16;
-            assert_eq!(&avi[entry..entry + 4], b"00dc");
-            let offset = le32_at(&avi, entry + 8) as usize;
-            let len = le32_at(&avi, entry + 12) as usize;
-            assert_eq!(movi + offset, chunk_at, "idx1 points at a real movi chunk");
-            assert_eq!(len, le32_at(&avi, chunk_at + 4) as usize);
-        }
+        mjpeg_avi::check_avi_writer_emits_riff_movi_chunks_and_index();
     }
 
     #[test]
     fn avih_is_56_bytes_and_strl_starts_after_it() {
-        let avi = avi_mjpeg(&[vec![0xFF, 0xD8, 0x01]], 10);
-        let avih = find(&avi, b"avih").expect("avih chunk");
-        assert_eq!(le32_at(&avi, avih + 4), 56, "AVIMAINHEADER size is 56");
-        let strl = avih + 8 + 56;
-        assert_eq!(&avi[strl..strl + 4], b"LIST");
-        assert_eq!(
-            &avi[strl + 8..strl + 12],
-            b"strl",
-            "56-byte avih leaves strl here"
-        );
+        mjpeg_avi::check_avih_is_56_bytes_and_strl_starts_after_it();
     }
 
     #[test]
