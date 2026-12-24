@@ -352,7 +352,10 @@ jobs:
           echo "env-suites legs result: $result (advisory, non-blocking)"
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    concurrency:
+      group: hand-github-release
+      cancel-in-progress: false
     runs-on: windows-2022
     timeout-minutes: 30
     permissions:
@@ -378,7 +381,8 @@ jobs:
         run: |
           set -euo pipefail
           DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          NOTES="Latest build ${TAG} at ${SHA} on ${DATE}. Rebuilt on every version tag; the asset is overwritten, never accumulated."
+          SHORT="${SHA:0:12}"
+          NOTES="Latest build ${TAG} at ${SHORT} (${SHA}) on ${DATE}. Rebuilt on every version tag or manual dispatch; the asset is overwritten, never accumulated."
           if gh release view release >/dev/null 2>&1; then
             gh release delete release --yes --cleanup-tag
           fi
