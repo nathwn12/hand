@@ -325,6 +325,12 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File crates\browser-engine\scripts\fetch-chromium.ps1
       - name: ${{ matrix.name }}
         id: runleg
+        # Debug builds poll deep nested async chains (test -> launch ->
+        # navigate -> CDP send) on the libtest thread stack, which the
+        # default stack size overflows (STATUS_STACK_OVERFLOW). Give test
+        # threads 32MiB, matching the wrapped integration tests.
+        env:
+          RUST_MIN_STACK: "33554432"
         if: ${{ (matrix.when == 'full' && steps.scope.outputs.full == 'true') || (matrix.when == 'browser-or-full' && (steps.scope.outputs.browser == 'true' || steps.scope.outputs.full == 'true')) }}
         run: ${{ matrix.cmd }}
       - name: env-suite summary

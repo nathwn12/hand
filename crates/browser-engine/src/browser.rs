@@ -802,6 +802,27 @@ async fn resolve_ws_url_with_timeout(raw: &str, budget: Duration) -> Result<Stri
     Err("GLADIUS_CDP_URL must be a ws://, wss://, http:// or https:// endpoint".to_string())
 }
 
+async fn connect_ws_spawned(
+    request: WsRequest,
+    timeout: Duration,
+    timeout_message: String,
+    ws_url: &str,
+) -> Result<WsStream, String> {
+    let config = cdp_ws_config();
+    let mut handle =
+        tokio::spawn(async move { connect_async_with_config(request, Some(config), false).await });
+    let result = tokio::time::timeout(timeout, &mut handle).await;
+    let (ws, _) = match result {
+        Ok(Ok(result)) => result.map_err(|e| format!("ws connect {ws_url}: {e}"))?,
+        Ok(Err(e)) => return Err(format!("ws connect {ws_url}: {e}")),
+        Err(_) => {
+            handle.abort();
+            return Err(timeout_message);
+        }
+    };
+    Ok(ws)
+}
+
 async fn attach(
     raw: &str,
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
@@ -809,18 +830,20 @@ async fn attach(
 ) -> Result<Inner, String> {
     let ws_url = resolve_ws_url_with_timeout(raw, budget).await?;
     debug_eprintln!("[gladius] backend: external-cdp {ws_url} (attach; engine not owned)");
-    let (ws, _) = tokio::time::timeout(
+    let request = ws_url
+        .as_str()
+        .into_client_request()
+        .map_err(|e| format!("ws connect {ws_url}: {e}"))?;
+    let ws = connect_ws_spawned(
+        request,
         budget,
-        connect_async_with_config(&ws_url, Some(cdp_ws_config()), false),
-    )
-    .await
-    .map_err(|_| {
         format!(
             "ws connect {ws_url} timed out after {}ms of attach budget",
             budget.as_millis()
-        )
-    })?
-    .map_err(|e| format!("ws connect {ws_url}: {e}"))?;
+        ),
+        &ws_url,
+    )
+    .await?;
     let (sink, stream) = ws.split();
     let shared = new_shared(sink, excluded_contexts);
     let reader = tokio::spawn(reader_loop(stream, shared.clone()));
@@ -6464,18 +6487,16 @@ async fn launch_owned_chromium_once(
     let remaining = startup_remaining(start, deadline).ok_or_else(|| {
         format!("timeout waiting for chromium ws connect on {ws_url}: startup budget exhausted")
     })?;
-    let (ws, _) = tokio::time::timeout(
+    let ws = connect_ws_spawned(
+        ws_request,
         remaining,
-        connect_async_with_config(ws_request, Some(cdp_ws_config()), false),
-    )
-    .await
-    .map_err(|_| {
         format!(
             "ws connect {ws_url} timed out after {}ms of remaining startup budget",
             remaining.as_millis()
-        )
-    })?
-    .map_err(|e| format!("ws connect {ws_url}: {e}"))?;
+        ),
+        &ws_url,
+    )
+    .await?;
     check_chromium_child(&mut guard)?;
     if start.elapsed() >= deadline {
         return Err(format!(
@@ -6628,18 +6649,16 @@ async fn launch_owned_obscura_once(
     let remaining = startup_remaining(start, deadline).ok_or_else(|| {
         format!("timeout waiting for obscura ws connect on {ws_url}: startup budget exhausted")
     })?;
-    let (ws, _) = tokio::time::timeout(
+    let ws = connect_ws_spawned(
+        ws_request,
         remaining,
-        connect_async_with_config(ws_request, Some(cdp_ws_config()), false),
-    )
-    .await
-    .map_err(|_| {
         format!(
             "ws connect {ws_url} timed out after {}ms of remaining startup budget",
             remaining.as_millis()
-        )
-    })?
-    .map_err(|e| format!("ws connect {ws_url}: {e}"))?;
+        ),
+        &ws_url,
+    )
+    .await?;
     check_obscura_child(&mut guard)?;
     if start.elapsed() >= deadline {
         return Err(format!(
