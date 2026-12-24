@@ -533,7 +533,7 @@ pub fn backend_name() -> String {
     } else if obscura_selected() {
         "obscura".to_string()
     } else {
-        "chromium".to_string()
+        default_backend().as_str().to_string()
     }
 }
 
@@ -717,8 +717,29 @@ fn hand_browser_choice() -> Result<Option<BackendChoice>, String> {
     }
 }
 
+fn env_nonblank(k: &str) -> bool {
+    std::env::var(k)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// Zero-signal default (bare `hand.exe`, no wrapper env): keep Chromium
+/// when it is configured or already provisioned — every install that
+/// works today is preserved — otherwise pick Obscura, which the launch
+/// path provisions pinned on first use instead of failing typed.
+fn default_backend() -> BackendChoice {
+    if env_nonblank(CHROMIUM_ENV) || env_nonblank(CHROMIUM_CACHE_ENV) {
+        return BackendChoice::Chromium;
+    }
+    if find_chromium().is_ok() {
+        return BackendChoice::Chromium;
+    }
+    BackendChoice::Obscura
+}
+
 /// Backend precedence (K03): launch arg > `HAND_BROWSER` env >
-/// `GLADIUS_CDP_URL` (attach) > verified obscura opt-in env > chromium.
+/// `GLADIUS_CDP_URL` (attach) > verified obscura opt-in env >
+/// configured/provisioned chromium > obscura (provisioned on launch).
 pub fn resolve_backend(opts: &LaunchOptions) -> Result<BackendChoice, String> {
     if let Some(raw) = &opts.backend {
         if let Some(choice) = parse_backend_choice(raw, "backend")? {
@@ -734,7 +755,7 @@ pub fn resolve_backend(opts: &LaunchOptions) -> Result<BackendChoice, String> {
     if obscura_selected() {
         return Ok(BackendChoice::Obscura);
     }
-    Ok(BackendChoice::Chromium)
+    Ok(default_backend())
 }
 
 /// Effective launch viewport (K09/C02/C03): the agent value when given,
@@ -6200,11 +6221,9 @@ pub(crate) fn find_chromium() -> Result<std::path::PathBuf, String> {
 }
 
 fn obscura_selected() -> bool {
-    [OBSCURA_ENV, OBSCURA_CACHE_ENV].iter().any(|k| {
-        std::env::var(k)
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false)
-    })
+    [OBSCURA_ENV, OBSCURA_CACHE_ENV]
+        .iter()
+        .any(|k| env_nonblank(k))
 }
 
 pub(crate) fn find_verified_obscura() -> Result<VerifiedObscuraExe, String> {
@@ -9006,10 +9025,22 @@ mod tests {
             "GLADIUS_CDP_URL",
             "GLADIUS_OBSCURA_EXE",
             "GLADIUS_OBSCURA_CACHE",
+            "GLADIUS_CHROMIUM",
+            "GLADIUS_CHROMIUM_CACHE",
             "HAND_BROWSER",
+            "LOCALAPPDATA",
+            "USERPROFILE",
+            "HOME",
         ]);
         assert!(!obscura_selected());
-        assert_eq!(backend_name(), "chromium");
+        std::env::set_var("LOCALAPPDATA", r"C:\no-such-gladius-dir-xyz\localappdata");
+        std::env::set_var("USERPROFILE", r"C:\no-such-gladius-dir-xyz\userprofile");
+        std::env::set_var("HOME", r"C:\no-such-gladius-dir-xyz\home");
+        assert_eq!(
+            backend_name(),
+            "obscura",
+            "zero-signal clean machine must default to provisionable obscura"
+        );
         std::env::set_var(
             "GLADIUS_OBSCURA_EXE",
             r"C:\no-such-gladius-dir-xyz\obscura.exe",
@@ -9058,6 +9089,24 @@ mod tests {
             BackendChoice::Obscura,
             "launch arg must beat HAND_BROWSER"
         );
+        std::env::remove_var("HAND_BROWSER");
+        std::env::remove_var("GLADIUS_OBSCURA_EXE");
+        std::env::remove_var("GLADIUS_OBSCURA_CACHE");
+        assert_eq!(
+            resolve_backend(&LaunchOptions::default()).expect("resolve"),
+            BackendChoice::Obscura,
+            "zero-signal fallthrough must pick provisionable obscura"
+        );
+        std::env::set_var(
+            "GLADIUS_CHROMIUM_CACHE",
+            r"C:\no-such-gladius-dir-xyz\chromium-cache",
+        );
+        assert_eq!(
+            resolve_backend(&LaunchOptions::default()).expect("resolve"),
+            BackendChoice::Chromium,
+            "configured chromium cache env must keep chromium"
+        );
+        std::env::remove_var("GLADIUS_CHROMIUM_CACHE");
         std::env::set_var("HAND_BROWSER", "netscape");
         assert!(
             resolve_backend(&LaunchOptions::default()).is_err(),
