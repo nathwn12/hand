@@ -1,33 +1,4 @@
-<#
-.SYNOPSIS
-  Provisions the OWN pinned Chrome-for-Testing chrome-headless-shell (win64).
 
-.DESCRIPTION
-  Resolves one
-  PINNED Chrome-for-Testing build (a version string, never a channel name),
-  downloads the chrome-headless-shell zip, verifies the zip AND every
-  extracted file against scripts/chromium-manifest.json (whose sha256 values
-  were computed BY US from the real downloaded files - the upstream CfT JSON
-  endpoints carry no sha256 field), and extracts atomically into an owned
-  cache root. Re-verifies hashes on reuse and refuses on mismatch.
-
-  Owned paths ONLY: the cache root below plus the system temp dir. This
-  script never reads, writes, or launches an ambient or shared browser and
-  never touches the user's installed Brave/Edge/Chrome profiles. It does grant
-  the Windows AppContainer SID (ALL APPLICATION PACKAGES, S-1-15-2-1) read and
-  execute on the owned browser tree: without that grant Chrome's sandboxed
-  processes cannot open chrome-headless-shell.exe (0x5), the network service crash-loops,
-  and the first navigation is cancelled before a socket is opened.
-
-  Recovery: delete the cache dir shown below (or re-run with -Force) and run
-  this script again.
-
-  Update path: -Check resolves the newest Stable CfT build from
-  last-known-good-versions.json, compares it with the pin, prints both plus
-  whether an update is available, and downloads nothing. -Update resolves the
-  newest Stable (or an explicit -Version override), recomputes the entire
-  manifest from the real downloaded files when it differs from the pin, and
-  is a no-op (no download, no rewrite) when it equals the pin.
 param(
   [string]$SourcePath = '',
   [switch]$Force,
