@@ -1,8 +1,8 @@
 name: dependabot-auto-merge
 
 on:
-  # zizmor: ignore[dangerous-triggers] -- Dependabot PRs need a write token to arm merge; no PR code runs
-  pull_request_target:
+  # pull_request is safe here: job is guarded to dependabot[bot] same-repo PRs only, and no PR-head code is checked out or executed (fetch-metadata + gh api only); same-repo branches get a write token under the permissions block
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
