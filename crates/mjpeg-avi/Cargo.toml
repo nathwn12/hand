@@ -10,4 +10,7 @@ rust-version = "1.95"
 name = "mjpeg_avi"
 path = "src/lib.rs"
 
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", tag = "v0.4.0" }
+
 [dependencies]
