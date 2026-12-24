@@ -61,9 +61,6 @@ pub(crate) fn serve_poll_ms() -> u64 {
     }
 }
 
-/// C77/K31: purpose=view default max_px from the monitor union long
-/// edge scaled by system DPI/96, halved for token economy, banded
-/// 320..4096; 1024 until monitors are measurable.
 pub(crate) fn derived_view_max_px() -> i64 {
     let rects = crate::display_monitors();
     if rects.is_empty() {
@@ -93,7 +90,6 @@ pub(crate) fn derived_view_max_px() -> i64 {
 
 static INPUT_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
-// Mirrors the shutdown-drain band: 8x job EMA, banded 2s..30s.
 const LOCK_INPUT_DEADLINE_MS: (u64, u64) = (2_000, 30_000);
 
 fn lock_input_cancellable() -> Option<std::sync::MutexGuard<'static, ()>> {
@@ -406,7 +402,6 @@ fn call_elements(args: &Map<String, Value>) -> String {
             return wrapped_text(&py_dumps(&Value::Object(payload)));
         }
     };
-    // K35: per-call UIA deadline override for this walk.
     let _timeout_guard = crate::deadline::scope_timeout_override(timeout_ms_v);
     let mut locked: Option<crate::target::TargetLock> = None;
     let (hwnd_r, err, cands) = match tg {

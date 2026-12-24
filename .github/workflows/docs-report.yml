@@ -19,7 +19,7 @@ jobs:
       - name: docs gate (strict, phase 2)
         run: node docs-check.mjs --strict
       - name: link check (offline, report-only)
-        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8
         with:
           args: --no-progress --offline '**/*.md'
           fail: false

@@ -1,11 +1,3 @@
-//! Representative browser inspect -> act -> verify over the real
-//! MCP endpoint, against a local deterministic fixture and the owned pinned
-//! `chrome-headless-shell`.
-//!
-//! This is a live test by design. It proves the hand process launches the
-//! engine it reports, not a mock. A missing browser fails the test with the
-//! engine's own "provision it" message rather than skipping silently.
-
 mod common;
 
 use std::io::{BufRead, BufReader, Write};
@@ -116,9 +108,6 @@ impl Drop for Fixture {
 }
 
 fn serve(mut stream: TcpStream) -> std::io::Result<()> {
-    // Accepted sockets inherit the listener's nonblocking mode on Windows.
-    // Without this, a read before the request arrives returns WouldBlock and
-    // drops the stream, which Chrome sees as ERR_CONNECTION_ABORTED.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -173,9 +162,6 @@ fn browser_inspect_act_verify_and_stale_ref_refusal() {
         Some(format!("{}/", fixture.base).as_str())
     );
     assert_eq!(nav_sc["title"].as_str(), Some("Hand Fixture"));
-    // K09/C03: the launch default derives from the measured host
-    // work-area/DPI (never a fixed 1440x900 literal); what this test
-    // pins on any host is stored == live readback, everywhere.
     let vp_w = nav_sc["viewport"]["width"]
         .as_i64()
         .expect("viewport width");
@@ -232,7 +218,6 @@ fn browser_inspect_act_verify_and_stale_ref_refusal() {
         "the delivered click must have produced the DOM effect"
     );
 
-    // `selector` aliases `element`; both together are refused, never guessed.
     let by_selector = s.call("browser_click", json!({"selector": "#go"}));
     assert!(
         !is_error(&by_selector),
@@ -317,7 +302,6 @@ fn browser_inspect_act_verify_and_stale_ref_refusal() {
     let alive = s.call("browser_evaluate", json!({"expression": "document.title"}));
     assert_eq!(structured(&alive)["value"].as_str(), Some("Hand Next"));
 
-    // An undefined result is a void success; an explicit null is not void.
     let void = s.call("browser_evaluate", json!({"expression": "void 0"}));
     assert!(!is_error(&void), "void 0 must be ok: {}", text_of(&void));
     let void_sc = structured(&void);
@@ -527,9 +511,6 @@ fn browser_inspect_act_verify_and_stale_ref_refusal() {
     );
 }
 
-/// A freeze applied before element resolution must be undone on the error
-/// path. A missing target returns typed before capture; the page must be left
-/// with no freeze style, no restore registry and a running animation.
 #[test]
 fn freeze_with_missing_element_restores_motion() {
     let mut s = Session::spawn();
@@ -576,8 +557,6 @@ fn freeze_with_missing_element_restores_motion() {
     );
 }
 
-/// A per-step timeout drops the future mid-freeze, so a batch cannot restore.
-/// Refuse the combination with a typed error instead of leaking a frozen page.
 #[test]
 fn run_refuses_a_freezing_screenshot_step() {
     let mut s = Session::spawn();
@@ -595,8 +574,6 @@ fn run_refuses_a_freezing_screenshot_step() {
     assert_eq!(sc["arg"], json!("freeze"), "{sc}");
 }
 
-/// `selector` is a published alias: a client that prunes undeclared keys must
-/// see it in the schema. `element` stays canonical and both are named in anyOf.
 #[test]
 fn element_tools_publish_selector_alias_in_their_schema() {
     let mut s = Session::spawn();
@@ -625,8 +602,6 @@ fn element_tools_publish_selector_alias_in_their_schema() {
             "{name} must not publish a root combinator: {schema}"
         );
     }
-    // Screenshot's element target was always optional; it keeps both property
-    // names but has no anyOf and no required target.
     let shot = &tool(&tools, "browser_shot")["inputSchema"];
     assert!(
         shot["properties"]["selector"].is_object(),

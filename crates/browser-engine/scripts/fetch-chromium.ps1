@@ -1,34 +1,4 @@
-<#
-.SYNOPSIS
-  Provisions the OWN pinned Chrome-for-Testing chrome-headless-shell (win64).
 
-.DESCRIPTION
-  Resolves one
-  PINNED Chrome-for-Testing build (a version string, never a channel name),
-  downloads the chrome-headless-shell zip, verifies the zip AND every
-  extracted file against scripts/chromium-manifest.json (whose sha256 values
-  were computed BY US from the real downloaded files - the upstream CfT JSON
-  endpoints carry no sha256 field), and extracts atomically into an owned
-  cache root. Re-verifies hashes on reuse and refuses on mismatch.
-
-  Owned paths ONLY: the cache root below plus the system temp dir. This
-  script never reads, writes, or launches an ambient or shared browser and
-  never touches the user's installed Brave/Edge/Chrome profiles. It does grant
-  the Windows AppContainer SID (ALL APPLICATION PACKAGES, S-1-15-2-1) read and
-  execute on the owned browser tree: without that grant Chrome's sandboxed
-  processes cannot open chrome-headless-shell.exe (0x5), the network service crash-loops,
-  and the first navigation is cancelled before a socket is opened.
-
-  Recovery: delete the cache dir shown below (or re-run with -Force) and run
-  this script again.
-
-  Update path: -Check resolves the newest Stable CfT build from
-  last-known-good-versions.json, compares it with the pin, prints both plus
-  whether an update is available, and downloads nothing. -Update resolves the
-  newest Stable (or an explicit -Version override), recomputes the entire
-  manifest from the real downloaded files when it differs from the pin, and
-  is a no-op (no download, no rewrite) when it equals the pin.
-#>
 param(
   [string]$SourcePath = '',
   [switch]$Force,
@@ -40,7 +10,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# Pin (keep in lockstep with scripts/chromium-manifest.json).
 $PinnedVersion = '158.0.8127.36'
 $Platform = 'win64'
 $AssetName = 'chrome-headless-shell-win64.zip'
@@ -138,10 +107,6 @@ function Get-RelFiles([string]$Dir) {
 }
 
 function Test-ChromeSandboxAce([string]$Exe) {
-  # Get-Acl renders this capability ACE as an NTAccount named
-  # 'APPLICATION PACKAGE AUTHORITY\ALL APPLICATION PACKAGES', and SDDL renders
-  # it as either the 'AC' alias or the literal SID S-1-15-2-1. Translate()
-  # throws on that NTAccount, so compare the SDDL account field instead.
   $sddl = (Get-Acl -LiteralPath $Exe).Sddl
   $idx = $sddl.IndexOf('D:')
   if ($idx -lt 0) { return $false }
@@ -334,12 +299,6 @@ if ($Update) {
     [System.IO.File]::WriteAllText($selfPath, $selfText, [System.Text.UTF8Encoding]::new($false))
     Write-Host 'updated pin constants in scripts/fetch-chromium.ps1'
 
-    # Same-pass runtime pin: src/browser.rs searches the versioned cache dir
-    # `<version>-<zip-sha8>`, so a manifest-only bump would provision the new
-    # browser while the executable still searches the OLD directory. Rewrite
-    # the runtime constants here and VALIDATE in this same pass (fail closed
-    # on any mismatch); the `pinned_runtime_matches_manifest` unit test
-    # re-validates on every suite run so drift can never ship silently.
     $newShort8 = $newZipHash.Substring(0, 8)
     $oldShort8 = $ExpectedZipSha256.Substring(0, 8)
     $browserRs = Join-Path $PSScriptRoot '../src/browser.rs'
@@ -429,8 +388,6 @@ if ($Update) {
 
 $present = Test-PinnedBrowserPresent
 if ($present) {
-  # Re-applied on every reuse: a cache RESTORE can bring back an ACL that
-  # denies the AppContainer SID even though bytes and hashes are intact.
   Grant-ChromeSandboxRead $CacheDir $ExePath
   Write-Host ('already present, verified: {0} matches the pin; sandbox read confirmed; nothing changed.' -f $ExePath)
   exit 0
@@ -478,7 +435,6 @@ if ($zipLen -ne $ExpectedZipSize) {
   exit 1
 }
 
-# Stage beside the target (same volume) so the final move is an atomic rename.
 if (-not (Test-Path -LiteralPath $CacheRoot)) {
   New-Item -ItemType Directory -Path $CacheRoot | Out-Null
 }
@@ -502,7 +458,6 @@ try {
   $want = @{}
   foreach ($e in $Browser.files) { $want[$e.name] = $e }
   $actual = Get-RelFiles $stage
-  # Manifest names are zip-relative (include the top dir); actuals are stage-relative: identical sets.
   if ($actual.Count -ne $want.Count) {
     Write-Host ('staged file set mismatch: found={0} expected={1}; wrote nothing.' -f $actual.Count, $want.Count)
     exit 1

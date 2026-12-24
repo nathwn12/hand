@@ -1,10 +1,3 @@
-// First-run provisioning of the pinned Obscura set into the cache the
-// Rust lookup already reads (see browser::find_verified_obscura).
-// No-op on every hit or explicit user choice; downloads the pinned
-// upstream zip only on a true miss, verifies it, and publishes the
-// verified set by atomic rename. A corrupt pre-existing cache leaf is
-// refused by name, never deleted or downloaded over.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,9 +8,7 @@ use crate::browser::{
     PINNED_OBSCURA_ZIP_URL,
 };
 
-/// Whole-transfer bound for the pinned zip download.
 const PROVISION_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
-/// Per-read bound; no body data for this long aborts the download.
 const PROVISION_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 const PROVISION_ERR_PREFIX: &str = "obscura provisioning failed";
@@ -61,7 +52,6 @@ fn env_nonempty(key: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Cache root exactly as find_verified_obscura resolves it.
 fn obscura_cache_root() -> Option<PathBuf> {
     match std::env::var(OBSCURA_CACHE_ENV) {
         Ok(v) if !v.trim().is_empty() => Some(PathBuf::from(v.trim())),
@@ -78,7 +68,6 @@ fn obscura_leaf_name() -> String {
     format!("{PINNED_OBSCURA_VERSION}-{PINNED_OBSCURA_ZIP_SHORT8}")
 }
 
-/// Exe-adjacent candidates in find_verified_obscura order (existence probe only).
 fn adjacent_obscura_paths() -> Vec<PathBuf> {
     match std::env::current_exe() {
         Ok(exe) => match exe.parent() {
@@ -102,7 +91,6 @@ fn leaf_is_empty(leaf: &Path) -> bool {
     }
 }
 
-/// Removes `leaf` only when it is an empty directory. Returns true when removed.
 fn remove_empty_leaf_dir(leaf: &Path) -> bool {
     if !leaf_is_empty(leaf) {
         return false;
@@ -121,10 +109,6 @@ fn provision_err(reason: String, leaf: &Path) -> String {
     format!("{PROVISION_ERR_PREFIX}: {reason}")
 }
 
-/// No-op unless the pinned Obscura set is missing everywhere the
-/// existing lookup looks. Hooks into launch_owned_obscura_once ahead
-/// of find_verified_obscura, whose errors still stand for every
-/// skip case (explicit env path, corrupt adjacent exe).
 pub(crate) async fn provision_obscura_if_miss() -> Result<(), String> {
     let cdp_url_set = env_nonempty("GLADIUS_CDP_URL");
     let env_exe_set = env_nonempty(OBSCURA_ENV);
@@ -182,7 +166,6 @@ pub(crate) async fn provision_obscura_if_miss() -> Result<(), String> {
     }
 }
 
-/// Verifies a downloaded zip file against explicit expected size + SHA-256.
 pub(crate) fn verify_zip_file(
     path: &Path,
     expected_sha256: &str,
@@ -274,9 +257,6 @@ async fn download_and_publish(cache_root: &Path, leaf: &Path) -> Result<(), Stri
     }
 }
 
-/// Traversal-safe extraction of exactly the pinned entry set:
-/// enclosed names only, every entry a pinned file of pinned size,
-/// no duplicates, no extras, nothing missing.
 fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
     let file =
         std::fs::File::open(zip_path).map_err(|e| format!("open {}: {e}", zip_path.display()))?;
@@ -356,7 +336,6 @@ mod tests {
     #[test]
     fn provision_decision_matrix() {
         let base = ProvisionInputs::default();
-        // Attach bypass wins over everything, even a corrupt leaf.
         assert_eq!(
             decide(&ProvisionInputs {
                 cdp_url_set: true,
@@ -365,7 +344,6 @@ mod tests {
             }),
             ProvisionDecision::Skip
         );
-        // Explicit user path: never download over it.
         assert_eq!(
             decide(&ProvisionInputs {
                 env_exe_set: true,
@@ -374,7 +352,6 @@ mod tests {
             }),
             ProvisionDecision::Skip
         );
-        // Any verified candidate (env/adjacent/cache) is a hit.
         assert_eq!(
             decide(&ProvisionInputs {
                 candidate_verified: true,
@@ -390,7 +367,6 @@ mod tests {
             }),
             ProvisionDecision::Skip
         );
-        // Corrupt adjacent exe: skip so the existing find error stands.
         assert_eq!(
             decide(&ProvisionInputs {
                 adjacent_exists: true,
@@ -399,7 +375,6 @@ mod tests {
             }),
             ProvisionDecision::Skip
         );
-        // Leaf exists but unverified and non-empty: refuse, never overwrite.
         assert_eq!(
             decide(&ProvisionInputs {
                 leaf_exists: true,
@@ -407,7 +382,6 @@ mod tests {
             }),
             ProvisionDecision::RefuseCorrupt
         );
-        // Empty leaf dir: removable, then provisioning may publish.
         assert_eq!(
             decide(&ProvisionInputs {
                 leaf_exists: true,
@@ -416,7 +390,6 @@ mod tests {
             }),
             ProvisionDecision::Provision
         );
-        // True miss: nothing exists anywhere.
         assert_eq!(decide(&base), ProvisionDecision::Provision);
     }
 

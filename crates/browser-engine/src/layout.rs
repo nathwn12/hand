@@ -570,9 +570,6 @@ fn note_layout_jitter(spread: f64) {
     slot.store(next, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// C95: default box tolerance from measured repeat-measure jitter,
-/// floored at the legacy 0.5px so stable layouts behave exactly as
-/// before; capped 4px. Unmeasured stands at 0.5.
 pub(crate) fn derived_layout_tolerance() -> f64 {
     let ema = LAYOUT_JITTER_EMA_X100.load(std::sync::atomic::Ordering::Relaxed);
     if ema == 0 {

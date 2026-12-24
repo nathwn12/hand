@@ -1,6 +1,3 @@
-//! Lifecycle: EOF is shutdown. A launched owned browser must not outlive the
-//! server, and the process must exit cleanly and promptly.
-
 mod common;
 
 use std::time::{Duration, Instant};

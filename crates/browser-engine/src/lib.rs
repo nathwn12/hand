@@ -72,10 +72,6 @@ pub fn engine_info() -> serde_json::Value {
     let backend = backend_info();
     let mut info = provenance_from(&backend);
     if let Some(obj) = info.as_object_mut() {
-        // Carry every backend_info field through (caps, cdpUrl, and the
-        // K34 effective values: payload ceiling, posture defaults,
-        // derived viewport, system signals) — status must not drop
-        // adapted values on the floor between the two shapes.
         if let Some(bobj) = backend.as_object() {
             for (k, v) in bobj {
                 if k != "backend" {

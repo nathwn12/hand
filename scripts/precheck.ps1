@@ -1,5 +1,3 @@
-# Manual pre-push check: same static gates as .githooks/pre-push, with timing.
-# Run scripts\precheck.ps1 for the fast gates, or -Full to add the serial suite.
 [CmdletBinding()]
 param(
     [switch]$Full
@@ -10,7 +8,6 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 
-# Cap cargo parallelism so gates never saturate an 8-core machine.
 if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '4' }
 
 function Invoke-Gate {

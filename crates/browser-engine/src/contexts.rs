@@ -13,10 +13,6 @@ use crate::tools::{check_unknown, ok_text, typed_marker, ToolCode, ToolErr, Tool
 
 pub const TOOL: &str = "context";
 
-/// C39: derived context-name limit from the OS path-limit signal —
-/// the classic MAX_PATH budget minus the temp base the engine
-/// storage may join under and a suffix reserve, banded sane. The
-/// refusal stays typed and names the effective limit.
 pub fn derive_context_name_max() -> usize {
     let base_len = std::env::temp_dir().as_os_str().len();
     260usize.saturating_sub(base_len + 64).clamp(16, 128)

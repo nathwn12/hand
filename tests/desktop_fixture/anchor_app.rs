@@ -1,18 +1,4 @@
 #![windows_subsystem = "windows"]
-//! Anchor fixture for the 14-case capture matrix. The test compiles this file
-//! with plain `rustc` (no crates, no cargo) and launches it on the owner
-//! desktop. It is the independent oracle for geometry and for no-steal:
-//!
-//! * a WS_POPUP 1280x720 window, so client origin == window origin;
-//! * a 1-px MAGENTA rectangle painted on the outermost client pixels;
-//! * a GREEN cross painted at the exact client coordinate `CROSS`;
-//! * an EDIT, a toggle CHECKBOX and a SELECT/EXPAND COMBOBOX, whose own
-//!   notifications are journaled, so effect states get live proof;
-//! * a `WM_SNAP` request that journals the OS foreground, cursor and clipboard
-//!   sequence itself, independent of the engine's own no-steal block.
-//!
-//! The app journal is written by its own window procedure. Posting WM_SNAP
-//! moves nothing: no foreground, pointer or clipboard API is ever called.
 
 include!("anchor_layout.rs");
 
@@ -166,9 +152,6 @@ fn colour(c: (u8, u8, u8)) -> u32 {
     c.0 as u32 | ((c.1 as u32) << 8) | ((c.2 as u32) << 16)
 }
 
-/// Paint the anchor into ANY hdc (screen WM_PAINT or PrintWindow's WM_PRINT).
-/// Border is the outermost client pixel row/column; the cross is a plus at the
-/// exact client coordinate CROSS. Children paint over it in their own procs.
 unsafe fn paint(hdc: Handle, w: i32, h: i32) {
     let brush = CreateSolidBrush(colour(BACKGROUND));
     let rc = Rect {
@@ -242,7 +225,7 @@ unsafe extern "system" fn wndproc(hwnd: Handle, msg: u32, w: usize, l: isize) ->
                 journal(&format!("{EV_TOGGLE}={}", if checked != 0 { 1 } else { 0 }));
             }
             if id == COMBO_ID && code == CBN_SELCHANGE {
-                let sel = SendMessageW(l as Handle, 0x0147, 0, 0); // CB_GETCURSEL
+                let sel = SendMessageW(l as Handle, 0x0147, 0, 0);
                 journal(&format!("{EV_SELECT}={sel}"));
             }
             0
@@ -296,7 +279,6 @@ fn child(parent: Handle, class: &str, text: Option<&str>, style: u32, id: i32, r
 }
 
 fn main() {
-    // Physical client pixels on every monitor: the anchor math trusts this.
     unsafe {
         SetProcessDpiAwarenessContext((-4isize) as Handle);
     }

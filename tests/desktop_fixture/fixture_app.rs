@@ -1,29 +1,5 @@
 #![windows_subsystem = "windows"]
-//! Controlled Windows fixture for hand's desktop act/verify acceptance test.
-//!
-//! The test compiles this file with `rustc` (no crates, no cargo) and hands
-//! the executable to `desktop_do {desktop:"hidden", background:<exe>}`. The
-//! engine then creates a private desktop, launches THIS program on it with
-//! `background_args = [<journal file>]`, and drives it with posted messages.
-//!
-//! The point of a separate program is evidence: this app records what actually
-//! arrived at its controls in its own journal, written by its own window
-//! procedure. That is an oracle independent of anything the server reports
-//! about the same call, so "delivered" (the tool posted messages) and "the
-//! application acted" (the app's own record) can be told apart.
-//!
-//! One window, `WS_POPUP` (no border, so client origin == window origin), with
-//! an EDIT (id 100) that accepts text, a read-only status EDIT (id 102), and a
-//! BUTTON (id 101). A posted click lands on the top-level window's client
-//! pixels, so the window hit-tests the point against `BUTTON` and, when it is
-//! inside, invokes the BUTTON control itself (`BM_CLICK`): the native control
-//! sends its `BN_CLICKED` notification, and that is what flips the fixture's
-//! state. Nothing here is a reimplementation of a button's semantics.
-//!
 //! Safety: it never activates itself (`SW_SHOWNOACTIVATE`), never calls the
-//! pointer or foreground APIs, never touches the clipboard, never reads the
-//! owner's desktop. It lives on the private desktop the engine created and
-//! dies on `WM_CLOSE` from that engine.
 
 include!("layout.rs");
 
@@ -117,14 +93,9 @@ const EN_CHANGE: u32 = 0x0300;
 const BN_CLICKED: u32 = 0;
 const BM_CLICK: u32 = 0x00F5;
 
-/// Where the journal goes; set once from argv before any window exists.
 static JOURNAL: OnceLock<String> = OnceLock::new();
-/// The status control, so the click handler can update it without the HWND
-/// travelling through the message parameters.
 static STATUS_HWND: AtomicUsize = AtomicUsize::new(0);
-/// The button control the posted click is routed to.
 static BUTTON_HWND: AtomicUsize = AtomicUsize::new(0);
-/// True while a button-down inside the button is outstanding.
 static ARMED: AtomicBool = AtomicBool::new(false);
 static TOGGLED: AtomicBool = AtomicBool::new(false);
 static ASYNC_TITLE: OnceLock<String> = OnceLock::new();
@@ -163,7 +134,6 @@ fn set_text(hwnd: Handle, text: &str) {
     }
 }
 
-/// Client point packed into a mouse message's lParam, signed.
 fn lparam_point(l: isize) -> (i32, i32) {
     ((l as u16 as i16) as i32, ((l >> 16) as u16 as i16) as i32)
 }

@@ -1,25 +1,4 @@
-//! D9 red-first proof: the 14-case capture matrix (spec Appendix C).
-//!
-//! ONE controlled anchor fixture is launched once. Every case captures through
-//! the product's public `tools/call` route and asserts, on the same frame:
-//!   1. the green anchor cross lands within 1 px of its known screen coordinate,
-//!   2. the no-steal block is clean (foreground, cursor, clipboard, noSteal),
-//!   3. the typed result (success shape or typed refusal code), and
-//!   4. the decoded image dimensions equal the requested rect.
-//!
-//! Cases that need hardware this machine does not have (a second monitor, an
-//! elevated process, the UAC secure desktop) or a monitor scale it is not set
-//! to report `Unverified: <reason>` by name and assert nothing false. They never
-//! pass by omission. The stall hook makes D13 the LAST case: it is consumed
-//! once per process.
-//!
-//! The fixture source is compiled with plain `rustc` at test time, like
-//! `fixture_app.rs`. Until that source exists this test fails at runtime with
-//! `fixture source must exist`, which is the red line this slice starts from.
-
 #[path = "desktop_fixture/anchor_layout.rs"]
-// Shared vocabulary: each matrix test uses a subset, and the fixture app
-// includes the same file, so unused items here are not dead in the product.
 #[allow(dead_code)]
 mod anchor_layout;
 
@@ -30,8 +9,6 @@ use std::process::Command;
 
 use desktop_engine::cap::decode_png;
 use desktop_engine::private_desk::{OwnerDeskGuard, PrivateDesk, WindowKind};
-
-// ---- Win32 reads the test needs to attribute no-steal and measure DPI ----
 
 #[link(name = "user32")]
 extern "system" {
@@ -209,10 +186,6 @@ fn pid_of(hwnd: i64) -> u32 {
     pid
 }
 
-/// Clipboard must be bit-for-bit unchanged. A cursor or foreground delta is a
-/// defect only when it is ours: a fresh input tick attributes a cursor move to
-/// the owner, and a foreground window owned by the fixture or this test is a
-/// steal. Same rule as `server_regressions.rs`.
 fn assert_globals_held(before: Globals, after: Globals, owned_pids: &[u32], what: &str) {
     assert_eq!(
         after.clip, before.clip,
@@ -257,8 +230,6 @@ fn report_owner_guard(label: &str, change: &desktop_engine::private_desk::OwnerC
     );
     assert!(change.no_steal(), "{label}: {change:?}");
 }
-
-// ---- public tool route ----
 
 thread_local! {
     static DESK_NAME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
@@ -407,12 +378,6 @@ fn b64_decode(s: &str) -> Vec<u8> {
     out
 }
 
-// ---- anchor geometry ----
-
-/// Locate the green cross centroid inside a decoded capture, restricted to the
-/// fixture's reported window rect (mapped into image space). Nothing about the
-/// CROSS coordinate is used to find it: a displaced cross is found and measured,
-/// not silently matched at the expected spot.
 fn cross_screen(sc: &Value, img: &desktop_engine::cap::Img, win_rect: [i64; 4]) -> (f64, f64) {
     let src = &sc["source"];
     let (sx, sy) = (
@@ -453,13 +418,6 @@ fn cross_screen(sc: &Value, img: &desktop_engine::cap::Img, win_rect: [i64; 4]) 
     (sx + cx * sw / img.w as f64, sy + cy * sh / img.h as f64)
 }
 
-/// The no-steal block is the same on success and on a typed refusal.
-/// Foreground and clipboard are strict. The physical pointer is TELEMETRY:
-/// the owner's mouse ticks every few hundred ms on this machine, and the
-/// engine has no cursor writer at all (statically proven by no_steal.rs), so
-/// a positional `cursorUnchanged:false` is an external move, not a steal. The
-/// block still has to carry a readable, typed pointer verdict and a clean
-/// import audit.
 fn assert_no_steal_block(sc: &Value, what: &str) {
     for key in [
         "foregroundUnchanged",
@@ -498,10 +456,6 @@ fn assert_no_steal_block(sc: &Value, what: &str) {
         json!(false),
         "{what}: the target was activated: {ns}"
     );
-    // Foreground is strict for OUR changes only. The owner's terminal takes
-    // focus constantly on this desktop; the engine attributes that
-    // (`externalChange:true`, `stolen:false`). An unattributed change is a
-    // steal and must fail. Same rule as no_steal.rs::assert_foreground_held.
     if sc["foregroundUnchanged"] == json!(false) {
         assert_eq!(
             ns["foreground"]["externalChange"],
@@ -582,15 +536,12 @@ fn assert_anchor(sc: &Value, png_b64: &str, expected: (f64, f64), win_rect: [i64
     );
 }
 
-// ---- the controlled fixture ----
-
 struct AnchorFixture {
     hprocess: *mut c_void,
     hthread: *mut c_void,
     dir: PathBuf,
     hwnd: i64,
     journal: PathBuf,
-    /// Screen CLIENT origin and cross offset, read from the app's own journal.
     client_origin: (i64, i64),
     cross: (i64, i64),
 }
@@ -713,8 +664,6 @@ impl AnchorFixture {
         Some((o, c))
     }
 
-    /// Ask the app to snapshot the OS globals into its own journal, read them
-    /// back, and return the last `snap` line. Posting a message moves nothing.
     fn snapshot(&self) -> String {
         unsafe {
             PostMessageW(self.hwnd as *mut c_void, anchor_layout::WM_SNAP, 0, 0);
@@ -778,8 +727,6 @@ impl Drop for AnchorFixture {
     }
 }
 
-/// The product's own window row owns the DPI scale claim; `GetDpiForWindow`
-/// on the fixture is the independent physical cross-check.
 fn measured_scale(fixture: &AnchorFixture) -> f64 {
     let dpi = unsafe { GetDpiForWindow(fixture.hwnd as *mut c_void) } as f64;
     let listed = call("list_windows", json!({}));
@@ -865,8 +812,6 @@ impl Verdict {
     }
 }
 
-/// One case. `id` is the Appendix C row. Every real case ends with the same
-/// four assertions; hardware-gated cases return Unverified before asserting.
 fn run_case(ctx: &Ctx<'_>, id: &str) -> Verdict {
     let fixture = &ctx.fixture;
     let win = fixture.window_rect();
@@ -1032,8 +977,6 @@ fn run_case(ctx: &Ctx<'_>, id: &str) -> Verdict {
             ctx.move_fixture(-200, -160);
             let g0 = globals_now();
             let moved = fixture.window_rect();
-            // WS_POPUP: client origin == window origin. Derive the expectation
-            // from the ACTUAL post-move rect, not the launch-time origin.
             let moved_exp = (
                 (moved[0] + fixture.cross.0) as f64,
                 (moved[1] + fixture.cross.1) as f64,
@@ -1083,7 +1026,6 @@ fn run_case(ctx: &Ctx<'_>, id: &str) -> Verdict {
                 json!("printwindow"),
                 "an occluded window must still be captured through PrintWindow: {sc}"
             );
-            // DEFECT (headless runner): occlusion bytes differ from baseline with no interactive desktop.
             let live = std::env::var("HAND_LIVE_DESKTOP").as_deref() == Ok("1");
             if live {
                 assert_eq!(
@@ -1192,7 +1134,6 @@ fn run_case(ctx: &Ctx<'_>, id: &str) -> Verdict {
             Verdict::Pass("mask uniform black, named in result, no cross leak".into())
         }
         "D13" => {
-            // The stall hook is one-shot per process: D13 must be last.
             std::env::set_var("PUPPET_TEST_STALL_CAPTURE_MS", "800");
             std::env::set_var("PUPPET_CAPTURE_TIMEOUT_MS", "50");
             let g0 = globals_now();
@@ -1234,7 +1175,6 @@ fn run_case(ctx: &Ctx<'_>, id: &str) -> Verdict {
     }
 }
 
-/// An opaque window placed over the fixture without activation, for D9.
 struct Cover<'d> {
     desk: &'d PrivateDesk,
     hwnd: i64,
@@ -1386,8 +1326,6 @@ fn capture_matrix_all_14_cases() {
     let change = guard.end();
     report_owner_guard("MATRIX", &change);
 }
-
-// ---- ground-truth conformance matrix (public MCP wire protocol) ----
 
 mod common;
 
@@ -1620,7 +1558,6 @@ impl ConfClipboard {
     }
     fn read(&self) -> String {
         unsafe {
-            // An empty or non-text clipboard is a valid state and needs no open.
             if IsClipboardFormatAvailable(13) == 0 {
                 return String::new();
             }
@@ -1723,11 +1660,6 @@ fn conf_hidden(
     conf_call(s, "desktop_do", args)
 }
 
-// The envelope cannot promote a posted click's effect on this private desktop:
-// auto_postcondition:false skips the stable-settle wait, so each result keeps
-// effect:"unverified" with delivery posted. The cooperating app's journal is
-// the proof: it records the control, id and client point that received each
-// posted message. No vacuous ok assertion stands in for delivery.
 #[test]
 fn click_lands_on_the_named_control() {
     let _g = conf_serial();
@@ -1757,8 +1689,6 @@ fn click_lands_on_the_named_control() {
             "{r}"
         );
         assert!(result["posted"].as_i64().unwrap_or(0) >= 1, "{r}");
-        // Honest envelope limitation: a raw x/y click is delivered but its
-        // effect is never promoted from delivery on a private desktop.
         assert_eq!(
             result["effect"],
             serde_json::Value::from("unverified"),
@@ -1849,9 +1779,6 @@ fn scroll_changes_the_offset() {
     let desk = PrivateDesk::start().expect("private desk");
     let app = ConfApp::build().launch_on(&desk);
     let _scope = DeskScope::enter(&desk);
-    // DEFECT (headless runner): the first PrintWindow capture of the
-    // private-desk fixture can return an all-zero (full_blank) frame before
-    // the window first paints; on an interactive desktop it renders.
     let live = std::env::var("HAND_LIVE_DESKTOP").as_deref() == Ok("1");
     let target = serde_json::json!({"target": {"hwnd": app.hwnd}, "fmt": "png", "max_px": null, "allow_blank": !live});
     if !live {
@@ -1963,10 +1890,6 @@ fn copy_reads_the_selection() {
         ]),
         serde_json::Value::Null,
     );
-    // Read the fixture's own ground truth before the clipboard assertion so
-    // an empty clipboard_get read is diagnosed against the fixture's copy and
-    // selection instead of a bare "text mismatch". Empty is never a pass; a
-    // non-empty mismatch stays a plain assertion failure.
     let copy = app.last(|l| l.starts_with("copy_hex="), "the fixture's copy");
     let sel = app.last(|l| l.starts_with("selection="), "the selection");
     let row = r["results"][4].clone();
@@ -2108,10 +2031,6 @@ fn double_click_posts_one_dblclk() {
     let desk = PrivateDesk::start().expect("private desk");
     let app = ConfApp::build().launch_on(&desk);
     let _scope = DeskScope::enter(&desk);
-    // Target-scoped client coordinates: with a locked hwnd, x/y are client
-    // pixels of that target, never hidden-screen pixels resolved elsewhere.
-    // auto_postcondition:false drops the settle wait this runner cannot satisfy;
-    // the journal, not the envelope effect, proves which control was hit.
     let r = conf_call_local(
         "do",
         serde_json::json!({
@@ -2160,18 +2079,6 @@ fn double_click_posts_one_dblclk() {
     report_owner_guard("DBLCLK", &change);
 }
 
-// UNPROVABLE LIVE CASE (narrow): desktop_do focus_window with
-// allow_foreground:true must activate a private-desktop target, but Windows
-// refuses SetForegroundWindow from a caller that owns neither the foreground
-// nor the last input ("SetForegroundWindow was refused by Windows; no other
-// window was changed"). AllowSetForegroundWindow from the test process cannot
-// grant it. With --include-ignored on this candidate the case produced no
-// terminal test result (focus_repro.txt records only the test start); the run
-// was stopped rather than allowed to finish. The target
-// journals no WM_ACTIVATE, so activation and the focus_guard restore half
-// cannot be observed without fabricating a foreground owner. Ignored only for
-// that activation half; the no-steal/focus_guard behaviour is proven by the
-// desktop_do_focus_guard assertion in scripts/acceptance/live.mjs.
 #[ignore = "foreground activation unprovable on a private desktop; no terminal result on this runner"]
 #[test]
 fn focus_is_restored() {
@@ -2422,10 +2329,6 @@ fn clipboard_contention_does_not_fail() {
     let _g = conf_serial();
     let _clip = ConfClipboard::save();
     let mut s = common::Session::spawn();
-    // Deterministic precondition: seed a known CF_UNICODETEXT and prove it is
-    // readable before contending. Without the seed, clipboard_get returns the
-    // normal `no_text_format` state, which the typed-refusal branch below would
-    // misread as a contention failure.
     const SEED: &str = "contention-seed";
     _clip.write(SEED);
     assert_eq!(
@@ -2433,8 +2336,6 @@ fn clipboard_contention_does_not_fail() {
         SEED,
         "clipboard must hold CF_UNICODETEXT before contention"
     );
-    // Do not read until the holder really owns the clipboard; otherwise the
-    // reader can win the race and no contention is ever exercised.
     let (opened_tx, opened_rx) = std::sync::mpsc::channel();
     let holder = std::thread::spawn(move || unsafe {
         for _ in 0..30 {

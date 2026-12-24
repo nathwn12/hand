@@ -9,14 +9,10 @@ use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 
-/// C132 derived fetch cap: a quarter of the reply token budget
-/// (itself RAM/payload-derived), banded 16KiB..4MiB.
 pub(crate) fn derive_fetch_cap_bytes() -> usize {
     (crate::browser::token_char_budget() / 4).clamp(16 * 1024, 4 * 1024 * 1024)
 }
 
-/// C132 timeout from the derived cap at a floor throughput of
-/// 64KiB/s, banded 1s..60s; `HAND_FETCH_TIMEOUT_MS` overrides.
 pub(crate) fn derive_fetch_timeout_ms(cap_bytes: usize) -> u64 {
     if let Ok(v) = std::env::var("HAND_FETCH_TIMEOUT_MS") {
         if let Ok(n) = v.trim().parse::<u64>() {
@@ -27,12 +23,6 @@ pub(crate) fn derive_fetch_timeout_ms(cap_bytes: usize) -> u64 {
     }
     ((cap_bytes / 1024) * 1000 / 64).clamp(1_000, 60_000) as u64
 }
-
-// Minimal HTTP/1.1 GET client over tokio TCP (+ rustls for https).
-// This replaces reqwest, which only the two GET sites in this crate
-// used; the behavior they relied on is preserved: redirects (up to 10),
-// chunked / content-length / close-delimited bodies, and native-root
-// TLS verification for https.
 
 struct ParsedUrl {
     secure: bool,
@@ -100,7 +90,6 @@ fn parse_url(url: &str) -> Result<ParsedUrl, String> {
     })
 }
 
-/// Host part of an absolute http(s) URL, for cookie-domain matching.
 pub(crate) fn url_host(url: &str) -> Option<String> {
     let p = parse_url(url).ok()?;
     if p.host.is_empty() {
@@ -208,10 +197,6 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
     if roots.is_empty() {
         return Err("no native root certificates loaded".to_string());
     }
-    // Ring provider (no post-quantum key exchange; rustls deprecates its
-    // constructor for that reason only). `builder_with_provider` needs no
-    // process-global install; tungstenite's wss path uses the ring
-    // crate feature enabled in Cargo.toml.
     #[allow(deprecated)]
     let provider = rustls::crypto::ring::default_provider();
     let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
@@ -474,7 +459,6 @@ async fn open_get(url: &str, user_agent: Option<&str>) -> Result<OpenResponse, S
     Err("too many redirects".to_string())
 }
 
-/// GET `url` (following redirects), returning (status, reason, body text).
 pub(crate) async fn http_get_text(
     url: &str,
     timeout: Duration,
@@ -499,10 +483,6 @@ pub(crate) async fn http_get_text(
     }
 }
 
-/// Streaming GET (following redirects, at most 10) to a file on disk:
-/// hashes SHA-256 on the fly, aborts as soon as more than `max_bytes`
-/// arrive, and bounds every wait (whole transfer by `total_timeout`,
-/// each body read by `idle_timeout`). Returns (bytes written, hex sha256).
 pub(crate) async fn http_get_to_file(
     url: &str,
     dest: &std::path::Path,

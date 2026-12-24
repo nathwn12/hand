@@ -1,8 +1,3 @@
-//! Row B3 over the real MCP stdio route: `browser_network` mock, offline,
-//! failure injection and restore, proved against a loopback fixture and the
-//! owned pinned Chrome 158. One browser at a time, as in `tests/selectors.rs`:
-//! concurrent launches make a live navigation flake before any assertion runs.
-
 mod common;
 
 use std::io::{BufRead, BufReader, Write};
@@ -85,8 +80,6 @@ impl Drop for Fixture {
 }
 
 fn serve(mut stream: TcpStream) -> std::io::Result<()> {
-    // Windows accepted sockets inherit nonblocking mode; reset it or a read
-    // before the request lands drops the stream as ERR_CONNECTION_ABORTED.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -157,8 +150,6 @@ fn net(s: &mut Session, args: Value) -> Value {
     s.call("browser_network", args)
 }
 
-/// Fetch from a named context's own page, so a context-scoped route can be
-/// proved against the page that actually lives in that context.
 fn ctx_fetch(s: &mut Session, name: &str) -> String {
     let expr = "fetch('/network.json', {cache:'no-store'}).then(r => r.json()) \
                 .then(j => 'value:' + j.value).catch(e => 'error:' + e.name)";
@@ -291,10 +282,6 @@ fn abort_fails_the_fetch_and_restore_lifts_it() {
     );
 }
 
-/// The teardown-drop-loss guard shape applied to interception: a route armed
-/// against a named context is removed by that context's VERIFIED teardown,
-/// not by a later restore. Restoring by the context id after destroy must find
-/// nothing left; that is the receipt that the route died with its context.
 #[test]
 fn a_context_route_dies_with_its_context() {
     let _serial = serial();

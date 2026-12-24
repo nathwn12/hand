@@ -1,9 +1,3 @@
-// Control layout for the baseline locator fixture. Included by baseline_app.rs
-// only; layout.rs is deliberately never included here.
-//
-// Only BUTTON, EDIT and STATIC controls are used. Win32 ComboBox and ListBox
-// proxies expose extra raw children, which would break the 20-entry raw UIA
-// count. Checkboxes and the radio are BUTTON classes with their own styles.
 
 pub const WINDOW_CLASS: &str = "HandBaselineFixture";
 pub const WINDOW_TITLE_PREFIX: &str = "hand-baseline-fixture";
@@ -46,9 +40,6 @@ const fn ctrl(
     }
 }
 
-/// Twenty distinct controls. Six push buttons carry OK-A..OK-F; no two
-/// controls share a fingerprint, so every snapshot key is unique. The raw UIA
-/// walk of this window has exactly 20 accepted entries.
 pub static MAIN: [Control; 20] = [
     ctrl(1, "BUTTON", "OK-A", 0, 0),
     ctrl(2, "BUTTON", "OK-B", 0, 1),
@@ -72,8 +63,6 @@ pub static MAIN: [Control; 20] = [
     ctrl(20, "STATIC", "Static-20", SS_LEFT, 19),
 ];
 
-/// Twenty-one controls: nineteen distinct ids 1..19 and one duplicate pair
-/// of identical OK buttons with control id 0. Used only for the ambiguity gate.
 pub static AMBIGUOUS: [Control; 21] = [
     ctrl(1, "BUTTON", "OK-A", 0, 0),
     ctrl(2, "BUTTON", "OK-B", 0, 1),

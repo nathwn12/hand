@@ -72,9 +72,6 @@ pub fn png_dimensions(bytes: &[u8]) -> Option<(i64, i64)> {
     }
 }
 
-/// Total physical RAM in bytes via `GlobalMemoryStatusEx`; 0 when the
-/// probe is unavailable (non-Windows, call failure, or a 0 report).
-/// Callers that fall back to a legacy cap map 0 to their `None` arm.
 #[cfg(windows)]
 pub fn total_system_ram_bytes() -> u64 {
     #[repr(C)]

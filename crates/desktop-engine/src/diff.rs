@@ -208,9 +208,6 @@ pub const REGION_CAP: usize = 128;
 
 static REGION_BYTES_EMA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// C133: region-list cap from a 64KiB region budget over the
-/// measured average entry size, banded 16..512; the legacy 128
-/// stands until a diff has been measured.
 pub fn derived_region_cap() -> usize {
     let avg = REGION_BYTES_EMA.load(std::sync::atomic::Ordering::Relaxed);
     if avg == 0 {
@@ -351,7 +348,6 @@ pub fn dispatch_diff(a: &DiffArgs) -> String {
     dispatch_diff_overwrite(a, false)
 }
 
-/// C94: derived diff threshold from the operand pair's noise floor.
 pub fn derived_diff_threshold(base: &Img, next: &Img) -> u8 {
     let n = (base.w as usize * base.h as usize).min(next.w as usize * next.h as usize);
     if n == 0 {
@@ -387,8 +383,6 @@ pub fn note_encode_ms(ms: u64) {
     ENCODE_EMA_MS.store(next, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// C93: derived diff max_px from the native frame long edge, scaled
-/// down when measured encode latency is high (banded 320..4096).
 pub fn derived_diff_max_px(img: &Img) -> i64 {
     let native = img.w.max(img.h) as i64;
     let ema = ENCODE_EMA_MS.load(std::sync::atomic::Ordering::Relaxed);

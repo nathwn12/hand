@@ -1,9 +1,3 @@
-//! Shared MCP session helpers for hand's integration tests.
-//!
-//! The real executable is spawned over pipes, so these tests exercise the
-//! public end-user route: one process, one stdio MCP connection, the published
-//! catalog.
-
 #![allow(dead_code)]
 
 use std::io::{BufRead, BufReader, Write};
@@ -27,17 +21,6 @@ impl Session {
         Self::spawn_with_env(&[])
     }
 
-    /// Spawn the server with a hermetic inherited environment.
-    ///
-    /// A developer's shell must not decide what a suite exercises: an inherited
-    /// `GLADIUS_CDP_URL` would attach every "owned engine" assertion to their
-    /// own browser, a budget env would change timing, and a capability env would
-    /// remove the rendering path. The test hooks are stripped too, so only a
-    /// test that opts in through `env` can enable them.
-    ///
-    /// Explicit `env` entries are applied AFTER the removals, because a test
-    /// that deliberately starts an external fixture (`context_wire`) must still
-    /// be able to pass its own URL. Inherited values never win.
     pub fn spawn_modern() -> Self {
         Self::spawn_impl(&[], "2026-07-28")
     }
@@ -100,12 +83,10 @@ impl Session {
         stdin.flush().expect("flush frame");
     }
 
-    /// Close the write half: the server must treat EOF as shutdown.
     pub fn close_stdin(&mut self) {
         self.stdin.take();
     }
 
-    /// Wait for a bounded exit; panics (after killing) if the server hangs.
     pub fn wait_exit(&mut self, timeout: Duration) -> std::process::ExitStatus {
         let deadline = std::time::Instant::now() + timeout;
         loop {
@@ -128,7 +109,6 @@ impl Session {
         serde_json::from_str(&line).expect("response is JSON")
     }
 
-    /// `Some(frame)` within `timeout`, `None` when nothing arrived.
     pub fn recv_timeout(&mut self, timeout: Duration) -> Option<Value> {
         self.rx
             .recv_timeout(timeout)
@@ -219,10 +199,6 @@ pub fn text_of(resp: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// A freshly launched engine can still be committing its own about:blank
-/// navigation when the caller's first `browser_navigate` lands; Chrome then
-/// aborts one of them with net::ERR_ABORTED. Retry ONLY that transient, so a
-/// real navigate failure still fails the caller.
 pub fn navigate_with_retry(s: &mut Session, url: &str) -> Value {
     let mut last = Value::Null;
     for attempt in 0..3 {

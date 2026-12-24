@@ -26,8 +26,6 @@ pub(crate) fn measured_rtt_ms(f: Family) -> u64 {
     RTT_EMA_MS[f.idx()].load(Ordering::Relaxed)
 }
 
-/// Derived default: 8x measured RTT + 250ms, floored at 500ms, capped
-/// at MAX_TIMEOUT. With no sample yet, the family default stands.
 pub(crate) fn derived_default(f: Family) -> Duration {
     let rtt = measured_rtt_ms(f);
     if rtt == 0 {
@@ -36,9 +34,6 @@ pub(crate) fn derived_default(f: Family) -> Duration {
     Duration::from_millis((rtt * 8 + 250).clamp(500, MAX_TIMEOUT.as_millis() as u64))
 }
 
-/// Effective limit: derived default, with a valid env value acting as
-/// a ceiling (min of the two). Garbage env is ignored (typed parse
-/// stays in parse_limit for the clamp contract).
 pub(crate) fn effective_limit_ms(f: Family) -> u64 {
     let derived = derived_default(f);
     match std::env::var(f.limit_var()).ok() {
@@ -169,7 +164,6 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Restores the previous override on drop, including early returns.
 pub(crate) struct TimeoutOverrideGuard(Option<u64>);
 
 impl Drop for TimeoutOverrideGuard {
@@ -382,9 +376,6 @@ mod tests {
 
     #[test]
     fn per_op_cheap_samples_do_not_shrink_the_walk_budget() {
-        // Cheap activates must not pull an expensive walk's budget
-        // down to the 500ms floor: an unmeasured op stands at the
-        // family default no matter what sibling ops sampled.
         for _ in 0..8 {
             note_op_sample(Family::Uia, "test_cheap_activate", 10);
         }
@@ -424,7 +415,6 @@ mod tests {
             limit_for_op(Family::Uia, "test_override_op"),
             Duration::from_millis(3450)
         );
-        // The env ceiling does not cap an explicit per-call override.
         std::env::set_var("PUPPET_UIA_TIMEOUT_MS", "100");
         {
             let _g = scope_timeout_override(Some(777));

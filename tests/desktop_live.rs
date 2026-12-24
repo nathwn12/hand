@@ -1,11 +1,3 @@
-//! Read-only half: discover and inspect a real Windows window
-//! through the desktop engine, without taking the foreground or moving the
-//! physical pointer.
-//!
-//! The acting half (background UIA pattern / posted-message actuation with a
-//! proven state change) is not part of this slice; it is reported as missing
-//! rather than claimed.
-
 mod common;
 
 use common::{is_error, structured, text_of, Session};
@@ -68,13 +60,6 @@ fn report_owner_guard(label: &str, change: &OwnerChange) {
     assert!(change.no_steal(), "{label}: {change:?}");
 }
 
-/// These proofs are about an interactive user's real desktop: a bare session
-/// (a hosted CI runner) has no foreground holder, so the test's own window
-/// spawns legitimately move the foreground and the no-steal assertions stop
-/// meaning what they mean on a working desktop (measured: the occlusion
-/// proof failed on a runner because spawning moved the foreground). Run them
-/// only when HAND_LIVE_DESKTOP=1 names a real interactive session; a skip
-/// always prints its reason.
 fn live_desktop() -> bool {
     let on = std::env::var("HAND_LIVE_DESKTOP").as_deref() == Ok("1");
     if !on {
@@ -258,8 +243,6 @@ fn image_data(frame: &serde_json::Value) -> String {
         .to_string()
 }
 
-/// Runtime red line: the capture result names the method that produced the
-/// pixels. On the pre-fix binary `captureMethod` is absent.
 #[test]
 fn screenshot_reports_capture_method() {
     if !live_desktop() {
@@ -289,10 +272,6 @@ fn screenshot_reports_capture_method() {
     report_owner_guard("CAPTURE_METHOD", &change);
 }
 
-/// D5 live proof. The controlled fixture app is covered by an opaque window
-/// of ours; PrintWindow still returns the fixture's OWN pixels (the baseline
-/// and occluded images are byte-identical), and the no-steal evidence reports
-/// foregroundUnchanged. A BitBlt/DXGI screen crop would return the cover.
 #[test]
 fn occluded_live_window_captures_with_foreground_unchanged() {
     if !live_desktop() {

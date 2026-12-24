@@ -6184,7 +6184,6 @@ async fn capture_until_stable(
             }
             return Ok((last.expect("a frame was captured"), verdict));
         }
-        // Pace re-captures by measured RTT instead of full-tilt spam.
         let poll = derive_poll_ms(browser.measured_rtt_ms().await, remain.as_millis() as u64);
         tokio::time::sleep(std::time::Duration::from_millis(
             poll.min(remain.as_millis() as u64),
@@ -8201,7 +8200,6 @@ fn derive_max_run_steps() -> usize {
     (token_char_budget() / 512).clamp(64, 2048)
 }
 
-/// K28/C22 default per-step budget from the measured RTT EMA.
 fn derive_run_step_default_ms(rtt_ms: u64) -> u64 {
     (rtt_ms * 24).max(5_000)
 }

@@ -8,7 +8,6 @@ use std::fs;
 #[test]
 fn skills_extension_advertised() {
     let mut s = Session::spawn();
-    // initialize response already received in Session::spawn; re-issue to inspect caps
     let resp = s.request(
         "initialize",
         json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}),
@@ -124,7 +123,6 @@ fn skills_list_and_read() {
     let desc = skill["frontmatter"]["description"].as_str().unwrap();
     assert!(!desc.is_empty() && desc.len() <= 1024);
 
-    // digest/size check against on-disk bytes
     let manifest = env!("CARGO_MANIFEST_DIR");
     let bytes = fs::read(format!("{}/skills/routing/SKILL.md", manifest)).expect("read skill");
     let mut h = Sha256::new();
@@ -137,12 +135,10 @@ fn skills_list_and_read() {
     let digest = format!("sha256:{}", hex);
 
     let resources = skill["resources"].as_array().expect("resources");
-    // sorted by uri
     let uris: Vec<&str> = resources.iter().filter_map(|r| r["uri"].as_str()).collect();
     let mut sorted = uris.clone();
     sorted.sort();
     assert_eq!(uris, sorted, "resources not sorted");
-    // includes SKILL.md
     let skill_md_res = resources
         .iter()
         .find(|r| r["uri"] == "skill://routing/SKILL.md")
@@ -150,7 +146,6 @@ fn skills_list_and_read() {
     assert_eq!(skill_md_res["digest"], digest);
     assert_eq!(skill_md_res["size"], bytes.len() as u64);
 
-    // resources/read returns same bytes
     let read_resp = s.request("resources/read", json!({"uri": "skill://routing/SKILL.md"}));
     assert_eq!(read_resp["result"]["resultType"], "complete");
     assert_eq!(read_resp["result"]["ttlMs"], 3600000);
@@ -165,8 +160,6 @@ fn skills_list_and_read() {
         contents[0]["text"].as_str().unwrap().as_bytes(),
         bytes.as_slice()
     );
-    // The raw scalar is what a strict YAML consumer parses. An unquoted
-    // colon-space is the known hazard; a quoted value may carry it legally.
     let raw = contents[0]["text"].as_str().unwrap();
     let value = raw
         .lines()
@@ -180,7 +173,6 @@ fn skills_list_and_read() {
         "unquoted description carries a colon-space: {value}"
     );
 
-    // skills/get
     let get_resp = s.request("skills/get", json!({"uri": "skill://routing/SKILL.md"}));
     assert_eq!(
         get_resp["result"]["skill"]["uri"],
@@ -190,7 +182,6 @@ fn skills_list_and_read() {
     assert_eq!(get_resp["result"]["ttlMs"], 0);
     assert_eq!(get_resp["result"]["cacheScope"], "private");
 
-    // unknown skill uri -> -32602
     let bad = s.request("skills/get", json!({"uri": "skill://nope/SKILL.md"}));
     assert_eq!(bad["error"]["code"], -32602);
 }
@@ -205,9 +196,6 @@ fn skills_get_unknown_returns_error() {
     assert_eq!(bad["error"]["code"], -32602);
 }
 
-/// The provider rejects a function whose *root* parameters schema is not a
-/// plain object. Enumerate the live catalog rather than a hard-coded list so a
-/// new tool cannot reintroduce the defect.
 #[test]
 fn every_advertised_tool_schema_has_a_valid_root() {
     let mut s = Session::spawn();
@@ -277,9 +265,6 @@ fn resources_list_answers_with_embedded_skill_resources() {
     );
 }
 
-/// `initialize` negotiates the peer's supported version. A 2026-07-28 peer
-/// stays modern for the rest of the connection even without a per-request
-/// `_meta` marker; a legacy peer keeps the older, marker-free result shape.
 #[test]
 fn negotiated_modern_revision_marks_every_result() {
     let mut s = Session::spawn();
@@ -330,9 +315,6 @@ fn negotiated_modern_revision_marks_every_result() {
     assert_eq!(read["result"]["resultType"], "complete");
 }
 
-/// The deleted root `anyOf` never rejected anything: the provider refused the
-/// whole tool list before validation ran. The handler still rejects a targetless
-/// call, which is what actually enforces the rule.
 #[test]
 fn assert_layout_without_ref_or_selector_is_rejected_by_the_handler() {
     let mut s = Session::spawn();

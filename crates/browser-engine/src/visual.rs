@@ -43,8 +43,6 @@ pub fn note_decode_ms(megapixels_x100: u64, elapsed_ms: u64) {
     }
 }
 
-/// C44: diff budget from image megapixels x measured decode rate,
-/// banded 2s..120s; 20s until a decode has been measured.
 pub fn derived_diff_budget_ms(width: i64, height: i64) -> u64 {
     let rate = DECODE_MS_PER_MP_EMA.load(std::sync::atomic::Ordering::Relaxed);
     if rate == 0 {
@@ -58,7 +56,6 @@ pub fn derived_diff_budget_ms(width: i64, height: i64) -> u64 {
     (est + 2000).clamp(2000, 120_000)
 }
 
-/// C45: AA edge contrast from measured baseline noise.
 pub fn derived_aa_contrast() -> i64 {
     let noise_x10 = NOISE_EMA_X10.load(std::sync::atomic::Ordering::Relaxed);
     if noise_x10 == 0 {
@@ -68,8 +65,6 @@ pub fn derived_aa_contrast() -> i64 {
     }
 }
 
-/// C48: default diff threshold from measured baseline noise
-/// (single source; tools.rs mirrors through this function).
 pub fn derived_threshold_default() -> f64 {
     let noise_x10 = NOISE_EMA_X10.load(std::sync::atomic::Ordering::Relaxed);
     if noise_x10 == 0 {
@@ -80,8 +75,6 @@ pub fn derived_threshold_default() -> f64 {
     }
 }
 
-/// C49: default min-diff-cluster floor from measured noise
-/// clusters (noisier baselines demand larger real-change runs).
 pub fn derived_min_diff_cluster() -> i64 {
     let noise_x10 = NOISE_EMA_X10.load(std::sync::atomic::Ordering::Relaxed);
     if noise_x10 == 0 {
@@ -113,9 +106,6 @@ pub fn visual_dir() -> PathBuf {
     }
 }
 
-/// C46: baseline cap derived from free disk / measured average
-/// baseline bytes (banded 50..5000); GLADIUS_VISUAL_CAP overrides;
-/// 500 until the store is measurable.
 pub fn visual_cap() -> i64 {
     if let Ok(v) = std::env::var("GLADIUS_VISUAL_CAP") {
         if let Ok(n) = v.trim().parse::<i64>() {
@@ -270,7 +260,6 @@ pub fn sanitise_name(raw: &str) -> Result<String, String> {
             "visual: name '{raw}' sanitises to dots only; refused"
         ));
     }
-    // C47: name length follows the reply token budget share.
     let name_budget = (crate::browser::token_char_budget() / 16).clamp(64, 512);
     if out.len() > name_budget {
         out.truncate(name_budget);
@@ -1593,7 +1582,6 @@ mod tests {
         note_decode_ms(48, 400);
         let b = derived_diff_budget_ms(800, 600);
         assert!((2000..20_000).contains(&b), "derived budget {b}");
-        // Name budget follows the token budget band.
         let nb = (crate::browser::token_char_budget() / 16).clamp(64, 512);
         assert!((64..=512).contains(&nb));
     }

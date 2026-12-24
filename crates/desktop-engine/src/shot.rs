@@ -100,8 +100,6 @@ fn frame_sig(img: &Img, title: &str, dwm: &[i32; 4]) -> (String, (i32, i32, i32,
     )
 }
 
-/// C83/C84/C88: total physical RAM via GlobalMemoryStatusEx; None
-/// when the call fails (callers fall back to their legacy caps).
 pub fn total_ram_bytes() -> Option<u64> {
     match mjpeg_avi::total_system_ram_bytes() {
         0 => None,
@@ -109,8 +107,6 @@ pub fn total_ram_bytes() -> Option<u64> {
     }
 }
 
-/// C86: reuse window from measured capture latency (deadline Capture
-/// EMA): static windows reuse longer, slow captures reuse shorter.
 pub fn reuse_window_ms() -> u64 {
     let rtt = crate::deadline::measured_rtt_ms(crate::deadline::Family::Capture);
     if rtt == 0 {
@@ -124,8 +120,6 @@ pub const REUSE_WINDOW_MS: u64 = 2000;
 
 const REUSE_MAX_PX_BYTES: usize = 32 * 1024 * 1024;
 
-/// C87: probe grid from image size; cells ~ sqrt(pixels)/16 per side,
-/// banded. Deterministic in (w,h) so frame comparisons stay stable.
 pub fn probe_grid(w: usize, h: usize) -> (usize, usize) {
     let side = ((w.saturating_mul(h) as f64).sqrt() / 16.0) as usize;
     let side = side.clamp(4, 128);
@@ -134,8 +128,6 @@ pub fn probe_grid(w: usize, h: usize) -> (usize, usize) {
     (rows.max(4), cols.max(4))
 }
 
-/// C88: reuse pixel byte ceiling from a RAM fraction (1/64 of RAM,
-/// banded 4MiB..256MiB); legacy 32MiB when RAM is unmeasurable.
 pub fn reuse_max_px_bytes() -> usize {
     match total_ram_bytes() {
         Some(ram) => ((ram / 64) as usize).clamp(4 * 1024 * 1024, 256 * 1024 * 1024),
@@ -260,10 +252,6 @@ pub unsafe fn capture_window(hwnd: HWND, allow_crop_fallback: bool) -> Result<Ca
     capture_window_with_frame(hwnd, allow_crop_fallback, CaptureFrame::Window)
 }
 
-/// Capture one explicit frame. The window frame is the default entry point's
-/// frame; a caller that needs client pixels asks for them by name and never
-/// gets a silently mixed rect.
-///
 /// # Safety
 /// hwnd must be a live window handle; it is passed to the Win32 window APIs as a raw pointer.
 pub unsafe fn capture_window_with_frame(
@@ -274,10 +262,6 @@ pub unsafe fn capture_window_with_frame(
     capture_window_with_frame_opts(hwnd, allow_crop_fallback, frame, false)
 }
 
-/// Capture one frame with an explicit blank-frame override. `allow_blank`
-/// skips only the detector refusal; every reply still reports the measured
-/// blank_check and detector verdict.
-///
 /// # Safety
 /// hwnd must be a live window handle.
 pub unsafe fn capture_window_with_frame_opts(
@@ -928,8 +912,6 @@ fn note_text_len(n: usize) {
     TEXT_LEN_EMA.store(next, Ordering::Relaxed);
 }
 
-/// C82: element text cap follows the measured average element text
-/// length (2x EMA, banded 1k..64k chars); 4000 until measured.
 pub fn element_text_cap() -> usize {
     let ema = TEXT_LEN_EMA.load(Ordering::Relaxed) as usize;
     if ema == 0 {
@@ -1318,8 +1300,6 @@ fn approx_model_bytes(model: &ElementModel) -> usize {
         .sum()
 }
 
-/// C83: memo entry cap from RAM fraction / measured model bytes
-/// (budget 1/128 of RAM, banded 1..64); legacy 4 until measured.
 pub fn memo_cap() -> usize {
     let avg = MODEL_BYTES_EMA.load(Ordering::Relaxed) as usize;
     match (total_ram_bytes(), avg) {
@@ -1328,7 +1308,6 @@ pub fn memo_cap() -> usize {
     }
 }
 
-/// C84: walk-cache entry cap, same RAM/measured-bytes derivation.
 pub fn walk_cap() -> usize {
     let avg = MODEL_BYTES_EMA.load(Ordering::Relaxed) as usize;
     match (total_ram_bytes(), avg) {
@@ -1337,8 +1316,6 @@ pub fn walk_cap() -> usize {
     }
 }
 
-/// C78: element page cap from a 64KiB page budget over the measured
-/// average entry bytes, banded 20..2000; legacy 200 until measured.
 pub fn derived_element_cap() -> usize {
     let avg = ENTRY_BYTES_EMA.load(Ordering::Relaxed) as usize;
     match 65536usize.checked_div(avg) {
@@ -1364,12 +1341,6 @@ fn note_mutation() {
     }
 }
 
-/// C85: derived evict TTL = 4x measured inter-mutation gap, banded
-/// 5s..300s; 30s until mutations are measured. The 5s floor (the
-/// derived-wait default quantum) must stay above the >2s reply
-/// cadence a snapshot pin exists to survive: under dense mutation
-/// traffic the gap EMA collapses toward 0, and a 1s floor evicted
-/// pins between replies while the generation was unchanged.
 pub fn derived_memo_evict_ms() -> u64 {
     let gap = MUTATION_GAP_EMA_MS.load(Ordering::Relaxed);
     if gap == 0 {

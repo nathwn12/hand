@@ -25,11 +25,6 @@ type WsStream = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 type WsSink = futures_util::stream::SplitSink<WsStream, Message>;
 type WsReader = futures_util::stream::SplitStream<WsStream>;
 
-/// CDP websocket message ceiling (C12, AGENT-SET): the default is derived
-/// from measured RAM (a fixed fraction of total physical memory, clamped
-/// to a sane band); `HAND_CDP_MAX_PAYLOAD_BYTES` raises/lowers it per
-/// process. The effective value is echoed in `hand_status`/`launch_info`
-/// so a refusal naming it is verifiable from outside.
 pub fn cdp_max_payload() -> usize {
     if let Ok(v) = std::env::var("HAND_CDP_MAX_PAYLOAD_BYTES") {
         if let Ok(n) = v.trim().parse::<usize>() {
@@ -51,8 +46,6 @@ fn cdp_ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig 
         .max_frame_size(Some(cap))
 }
 
-/// Total physical RAM in bytes, measured from the OS (never a constant).
-/// `None` when the probe is unavailable on this platform.
 pub fn system_ram_bytes() -> Option<u64> {
     match mjpeg_avi::total_system_ram_bytes() {
         0 => None,
@@ -60,9 +53,6 @@ pub fn system_ram_bytes() -> Option<u64> {
     }
 }
 
-/// Host work-area size (px) and display scale (DPI/96), measured from the
-/// OS for the derived launch viewport (K09/C02/C03). `(0, 0, 1.0)` means
-/// no display signal was available; callers then store no invented size.
 #[cfg(windows)]
 pub fn host_display() -> (u32, u32, f64) {
     #[repr(C)]
@@ -109,11 +99,6 @@ pub fn host_display() -> (u32, u32, f64) {
     (0, 0, 1.0)
 }
 
-/// Byte budget for one event ring (C24/C25), derived from measured RAM:
-/// a small fraction of total memory, clamped to a band any host can hold.
-/// Entries evict by bytes first; the count cap derives from the observed
-/// average entry size against this budget and only grows within a launch
-/// (agents holding ring indexes never see the cap move under them).
 pub(crate) fn ring_byte_budget() -> usize {
     match system_ram_bytes() {
         Some(ram) => (ram / 16384).clamp(1 << 20, 16 << 20) as usize,
@@ -134,7 +119,6 @@ fn ring_observe_cap(current: usize, total_bytes: usize, count: usize) -> usize {
     current.max(derived)
 }
 
-/// EMA update for a measured round-trip (ms); 0 = unmeasured yet.
 pub(crate) fn rtt_observe(cur: u64, sample_ms: u64) -> u64 {
     if cur == 0 {
         sample_ms.max(1)
@@ -143,9 +127,6 @@ pub(crate) fn rtt_observe(cur: u64, sample_ms: u64) -> u64 {
     }
 }
 
-/// C13: per-command timeout from the measured eval-RTT EMA. Unmeasured
-/// keeps the historical 30s (first enable calls run before any RTT
-/// sample exists); once measured it is 12x RTT in a 2s..300s band.
 pub(crate) fn derive_cdp_timeout_ms(rtt_ms: u64) -> u64 {
     if rtt_ms == 0 {
         30_000
@@ -154,39 +135,26 @@ pub(crate) fn derive_cdp_timeout_ms(rtt_ms: u64) -> u64 {
     }
 }
 
-/// Poll cadence from measured RTT and the time left: half an RTT,
-/// never busier than 5ms, never lazier than 250ms, and never past
-/// the remaining budget fraction.
 pub(crate) fn derive_poll_ms(rtt_ms: u64, remaining_ms: u64) -> u64 {
     let from_rtt = if rtt_ms == 0 { 50 } else { (rtt_ms / 2).max(1) };
     let cap = (remaining_ms / 4).max(5);
     from_rtt.clamp(5, 250).min(cap.max(5))
 }
 
-/// K15/C16 default wait budget: the larger of the last measured
-/// navigation settle and eight sample RTTs, with a small measured
-/// floor so an unmeasured engine still waits a beat.
 pub(crate) fn derive_wait_default_ms(rtt_ms: u64, settle_ms: u64) -> u64 {
     settle_ms.max(rtt_ms * 8).max(rtt_ms * 2).max(250)
 }
 
-/// Character budget for reply text slices (C55Ã¢â‚¬â€œC58 family): a fixed
-/// small fraction of the CDP payload ceiling, so the truncation
-/// follows the same RAM/env signal as C12 instead of a literal.
 pub(crate) fn token_char_budget() -> usize {
     (cdp_max_payload() / 4096).clamp(1024, 1 << 20)
 }
 
-/// One slice length within `budget` chars, at least `floor`.
 pub(crate) fn budget_slice(budget: usize, divisor: usize, floor: usize) -> usize {
     (budget / divisor.max(1)).max(floor)
 }
 
 static LAST_LAUNCH_MS: AtomicU64 = AtomicU64::new(0);
 
-/// K07/C128 default startup budget from the measured spawn latency:
-/// max(3x last, last + 2s) in a 5s..300s band; first launch uses the
-/// 30s unmeasured fallback (echoed with its source in launch_info).
 pub(crate) fn derive_startup_default_ms(last_ms: u64) -> u64 {
     if last_ms == 0 {
         30_000
@@ -195,16 +163,10 @@ pub(crate) fn derive_startup_default_ms(last_ms: u64) -> u64 {
     }
 }
 
-/// Startup poll cadence from the remaining startup budget: a
-/// twentieth of what is left, in a 10ms..250ms band.
 pub(crate) fn startup_poll_ms(remaining_ms: u64) -> u64 {
     (remaining_ms / 20).clamp(10, 250)
 }
 
-/// K21/C29 + K20 upload cap: agent `maxBytes` wins; otherwise the
-/// smaller of a quarter of the CDP payload ceiling and a RAM
-/// fraction (measured total RAM / 256), floored so a tiny host
-/// still moves ordinary files.
 pub(crate) fn derive_file_cap_bytes(agent_max: Option<u64>) -> u64 {
     if let Some(n) = agent_max {
         return n;
@@ -220,20 +182,12 @@ pub struct DialogRecord {
     pub message: String,
     pub url: String,
     pub accepted: bool,
-    /// True while the dialog is held unanswered (hold policy): the page
-    /// script is blocked until `dialog_resolve` answers it.
     pub held: bool,
-    /// K19: wall-clock ms when the dialog was held (expiry derives
-    /// from it); `held_expired` marks a timeout auto-answer.
     pub held_since_ms: u64,
     pub held_expired: bool,
-    /// CDP session the dialog opened on (resolve must answer there).
     pub session: Option<String>,
 }
 
-/// K19 derived hold timeout: agent `holdTimeoutMs` wins; otherwise
-/// four measured navigation settles (floored by 100x RTT), banded
-/// 5s..300s so a held page never blocks forever.
 pub(crate) fn derive_dialog_hold_timeout_ms(
     rtt_ms: u64,
     nav_settle_ms: u64,
@@ -276,10 +230,6 @@ impl ConsoleMsg {
     }
 }
 
-/// Historical console-ring floor (C25): the live cap starts at or above
-/// this and derives upward from measured entry bytes against the RAM
-/// byte budget (`Browser::console_cap`). Kept as the floor constant so
-/// importers that need a safe lower bound keep compiling.
 pub const CONSOLE_CAP: usize = 200;
 
 fn console_entry_bytes(m: &ConsoleMsg) -> usize {
@@ -307,11 +257,8 @@ pub struct NetEntry {
     pub blocked_reason: Option<String>,
     pub canceled: Option<bool>,
     pub ts: u64,
-    /// Request headers object from `Network.requestWillBeSent` ({} when absent).
     pub request_headers: Value,
-    /// Response headers object from `Network.responseReceived` ({} when absent).
     pub response_headers: Value,
-    /// Request `postData` when the request carried a body.
     pub request_body: Option<String>,
 }
 
@@ -367,10 +314,6 @@ impl NavObs {
     }
 }
 
-/// Historical network-ring floor (C24): the live cap starts at or above
-/// this and derives upward from measured entry bytes against the RAM
-/// byte budget (`Browser::net_cap`). Kept as the floor constant so
-/// importers that need a safe lower bound keep compiling.
 pub const NET_CAP: usize = 500;
 
 fn net_entry_bytes(e: &NetEntry) -> usize {
@@ -390,11 +333,7 @@ fn net_entry_bytes(e: &NetEntry) -> usize {
 pub struct DialogPolicy {
     pub accept: bool,
     pub prompt_text: String,
-    /// When true, dialogs are recorded and held unanswered until the
-    /// caller resolves them (`dialog_resolve`); when false (default) the
-    /// reader answers immediately from `accept`, as before.
     pub hold: bool,
-    /// K19 agent hold timeout (ms); None derives from measured signals.
     pub hold_timeout_ms: Option<u64>,
 }
 
@@ -533,7 +472,7 @@ pub fn backend_name() -> String {
     } else if obscura_selected() {
         "obscura".to_string()
     } else {
-        "chromium".to_string()
+        default_backend().as_str().to_string()
     }
 }
 
@@ -568,30 +507,19 @@ pub fn backend_info() -> Value {
     out
 }
 
-/// Per-launch agent knobs (K01/K02/K03/K09): every field is optional;
-/// `None` means "derive" (env, then measured system/engine signals).
-/// The resolved effective values are echoed back by `launch_info`.
 #[derive(Clone, Debug, Default)]
 pub struct LaunchOptions {
-    /// `obscura` | `chromium` | `attach` (attach needs GLADIUS_CDP_URL).
     pub backend: Option<String>,
     pub allow_private_network: Option<bool>,
     pub allow_file_access: Option<bool>,
     pub viewport: Option<LaunchViewport>,
-    /// K07: agent startup budget (ms); invalid env typed-refuses.
     pub startup_timeout_ms: Option<u64>,
-    /// K08: launch attempts (both engines, same wrapper).
     pub retries: Option<usize>,
-    /// K06: headed is refused typed for owned engines (the pinned
-    /// shell cannot go headed); attach keeps the external browser.
     pub headed: Option<bool>,
-    /// K05: `render` | `dom-only` caps override for this launch.
     pub caps: Option<String>,
-    /// K10: derived-on flag toggles (agent/env win over derivation).
     pub gpu: Option<bool>,
     pub mute: Option<bool>,
     pub site_per_process: Option<bool>,
-    /// K11: Obscura serve knobs mirrored into argv when set.
     pub obscura_workers: Option<u32>,
     pub obscura_max_connections: Option<u32>,
     pub obscura_stealth: Option<bool>,
@@ -611,7 +539,6 @@ pub struct LaunchViewport {
     pub mobile: Option<bool>,
 }
 
-/// Resolved Obscura capability posture for one owned launch (K01/K02/K12).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ObscuraPosture {
     pub allow_private_network: bool,
@@ -635,12 +562,6 @@ fn env_bool(key: &str) -> Result<Option<bool>, String> {
     }
 }
 
-/// Resolve the owned-Obscura posture. Precedence per flag: launch arg >
-/// `HAND_OBSCURA_ALLOW_*` env > inherited engine env (private network
-/// only, K12: adopted and then mirrored into argv, with the child env
-/// scrubbed at spawn so declared posture == engine posture) > derived
-/// default ON. Default-on is safe only behind the invariant loopback
-/// bind proof (`obscura_launch_preflight`, I01), which stays unchanged.
 pub fn resolve_obscura_posture(
     opts: &LaunchOptions,
 ) -> Result<(ObscuraPosture, &'static str, &'static str), String> {
@@ -671,7 +592,6 @@ pub fn resolve_obscura_posture(
     ))
 }
 
-/// The posture a status read reports before any launch arg is applied.
 pub fn obscura_posture_default() -> ObscuraPosture {
     resolve_obscura_posture(&LaunchOptions::default())
         .map(|(p, _, _)| p)
@@ -717,8 +637,22 @@ fn hand_browser_choice() -> Result<Option<BackendChoice>, String> {
     }
 }
 
-/// Backend precedence (K03): launch arg > `HAND_BROWSER` env >
-/// `GLADIUS_CDP_URL` (attach) > verified obscura opt-in env > chromium.
+fn env_nonblank(k: &str) -> bool {
+    std::env::var(k)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn default_backend() -> BackendChoice {
+    if env_nonblank(CHROMIUM_ENV) || env_nonblank(CHROMIUM_CACHE_ENV) {
+        return BackendChoice::Chromium;
+    }
+    if find_chromium().is_ok() {
+        return BackendChoice::Chromium;
+    }
+    BackendChoice::Obscura
+}
+
 pub fn resolve_backend(opts: &LaunchOptions) -> Result<BackendChoice, String> {
     if let Some(raw) = &opts.backend {
         if let Some(choice) = parse_backend_choice(raw, "backend")? {
@@ -734,13 +668,9 @@ pub fn resolve_backend(opts: &LaunchOptions) -> Result<BackendChoice, String> {
     if obscura_selected() {
         return Ok(BackendChoice::Obscura);
     }
-    Ok(BackendChoice::Chromium)
+    Ok(default_backend())
 }
 
-/// Effective launch viewport (K09/C02/C03): the agent value when given,
-/// else the measured host work-area at the measured display scale.
-/// `None` means no display signal existed; callers then store no
-/// invented size (the engine default stands and is read back on use).
 #[derive(Clone, Debug)]
 pub struct EffectiveViewport {
     pub width: u32,
@@ -1482,8 +1412,6 @@ impl Browser {
         self.expire_held_dialog(&shared).await
     }
 
-    /// The pending file chooser opened by a trusted click
-    /// (`Page.fileChooserOpened`), if any. Cleared when answered.
     pub async fn pending_file_chooser(&self) -> Option<FileChooserRecord> {
         let guard = self.state.lock().await;
         let inner = match guard.as_ref() {
@@ -1496,10 +1424,6 @@ impl Browser {
         v
     }
 
-    /// Answer the pending file chooser with `DOM.setFileInputFiles` on
-    /// its backend node (empty `paths` dismisses/cancels the chooser).
-    /// Typed errors when nothing is pending or the engine opened the
-    /// chooser without a backend node.
     pub async fn answer_file_chooser(&self, paths: &[String]) -> Result<Value, String> {
         let shared = self.shared().await?;
         let rec = match shared.file_chooser.lock().await.clone() {
@@ -1659,9 +1583,6 @@ impl Browser {
         send_raw(&shared, method, params, None).await
     }
 
-    /// Measured signals every Batch-2/3 derivation reads (K34 echo):
-    /// eval-RTT EMA, last navigation settle, and the network-idle
-    /// hint from observed inter-request gaps in the net ring.
     pub async fn measured_rtt_ms(&self) -> u64 {
         match self.shared().await {
             Ok(s) => s.rtt_ema_ms.load(Ordering::SeqCst),
@@ -1684,8 +1605,6 @@ impl Browser {
         }
     }
 
-    /// Median inter-request gap (ms) over the live net ring, doubled;
-    /// 0 when fewer than two timestamped entries exist.
     pub async fn measured_idle_hint_ms(&self) -> u64 {
         let Ok(shared) = self.shared().await else {
             return 0;
@@ -1768,7 +1687,6 @@ impl Browser {
             .await;
         }
         if let Some((bw, bh, _)) = before {
-            // C130: cap and poll derived from the measured RTT EMA.
             let rtt = shared.rtt_ema_ms.load(Ordering::SeqCst);
             let cap_ms = (rtt * 12).clamp(250, 5_000).max(250);
             let deadline = Instant::now() + Duration::from_millis(cap_ms);
@@ -1803,9 +1721,6 @@ impl Browser {
         Ok((w as i64, h as i64, dpr))
     }
 
-    /// The last `Emulation.setEmulatedMedia` params this process applied
-    /// through the public emulate path, so a later call that omits a key
-    /// keeps that key's current value (Playwright omitted=unchanged).
     pub async fn media_state(&self) -> Result<Value, String> {
         let shared = self.shared().await?;
         let state = shared.media.lock().await.clone();
@@ -1871,10 +1786,6 @@ impl Browser {
             .await
     }
 
-    /// Cross-process routing settle for a bare move (point hover into an
-    /// OOPIF): mirror mouse_click_cross_process - the move routes into
-    /// the child renderer asynchronously, so the settle belongs to the
-    /// dispatch, not to caller timing luck.
     pub async fn mouse_move_cross_process(&self, x: f64, y: f64) -> Result<(), String> {
         self.mouse_move(x, y).await?;
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;
@@ -2057,9 +1968,6 @@ impl Browser {
         Ok((sent + 1, drag))
     }
 
-    /// Drop `data` (CDP DragData) onto a viewport point with no press:
-    /// dragEnter, dragOver, drop through CDP drag interception. The
-    /// caller owns `set_drag_intercept(true)` and its guard.
     pub async fn dispatch_drop(&self, to: (f64, f64), data: Value) -> Result<usize, String> {
         let (x1, y1) = to;
         let mut drag = 0usize;
@@ -2206,7 +2114,6 @@ impl Browser {
             .await?;
         let mut out = Vec::new();
         let mut cur = frame_id.to_string();
-        // A cyclic parent map must not loop a timed command forever.
         let walk_cap = parents.len() + 1;
         let mut steps = 0usize;
         loop {
@@ -2332,7 +2239,6 @@ impl Browser {
         let mut levels = Vec::new();
         let (mut ax, mut ay) = (x, y);
         let mut cur = frame_id.to_string();
-        // A cyclic parent map must not loop a timed command forever.
         let walk_cap = parents.len() + 1;
         let mut steps = 0usize;
         loop {
@@ -2721,13 +2627,7 @@ impl Browser {
         Ok(info["backend"].as_str().unwrap_or("chromium").to_string())
     }
 
-    /// Launch (or relaunch) the owned engine with agent knobs and return
-    /// the effective-value receipt (K34): backend, resolved Obscura
-    /// posture + sources, effective viewport + source, payload ceiling.
     pub async fn launch_now_with(&self, opts: LaunchOptions) -> Result<Value, String> {
-        // Validate before storing/closing: a refused launch (headed,
-        // bad caps, bad startup env) must not tear down the live
-        // engine or poison the respawn opts with unlaunchable values.
         let choice = resolve_backend(&opts)?;
         if opts.headed == Some(true) && choice != BackendChoice::Attach {
             return Err(format!(
@@ -2743,10 +2643,6 @@ impl Browser {
         Ok(self.launch_info().await)
     }
 
-    /// Effective values for the live engine (or the env/default
-    /// resolution before first launch). Sources name where each value
-    /// came from: agent / env / inherited-env / derived-default /
-    /// host-display.
     pub async fn launch_info(&self) -> Value {
         let opts = self.launch_opts.lock().unwrap().clone();
         let (posture, private_source, file_source) = match resolve_obscura_posture(&opts) {
@@ -2809,14 +2705,11 @@ impl Browser {
         })
     }
 
-    /// K05 effective caps for the live launch (agent/env/derived).
     pub fn effective_caps(&self) -> Result<BackendCaps, String> {
         let opts = self.launch_opts.lock().unwrap().clone();
         effective_caps(&opts).map(|(c, _)| c)
     }
 
-    /// Live derived network-ring count cap (C24/C27): the launch's
-    /// monotonic cap when an engine is up, else the derived initial cap.
     pub async fn net_cap(&self) -> usize {
         let guard = self.state.lock().await;
         match guard.as_ref() {
@@ -2825,7 +2718,6 @@ impl Browser {
         }
     }
 
-    /// Live derived console-ring count cap (C25/C28).
     pub async fn console_cap(&self) -> usize {
         let guard = self.state.lock().await;
         match guard.as_ref() {
@@ -3071,7 +2963,6 @@ impl Browser {
     ) -> Result<Value, String> {
         let shared = self.shared().await?;
         let mut deadline = Instant::now() + cap;
-        // Progress may extend the deadline, never past this outer cap.
         const DOWNLOAD_OUTER_FACTOR: u32 = 10;
         const DOWNLOAD_OUTER_MIN: Duration = Duration::from_secs(300);
         let outer_deadline = Instant::now() + (cap * DOWNLOAD_OUTER_FACTOR).max(DOWNLOAD_OUTER_MIN);
@@ -3772,15 +3663,6 @@ impl Browser {
         }
     }
 
-    /// Network list with an optional substring `filter`, an optional JS
-    /// `regex` (bare pattern or `/pat/flags`) over the URL, and 1-based
-    /// `index` values (position in the full ring, so `network_detail`
-    /// addresses the same entry). `include_static` mirrors the teacher's
-    /// `static:` switch: `Some(false)` excludes static-resource entries
-    /// (script, stylesheet, image, font, media, manifest); `Some(true)`
-    /// and `None` keep every entry (the historical Hand default).
-    /// `total` counts the filtered selection on the unfiltered ring;
-    /// `count` is the returned (limit-capped) tail.
     pub async fn network_get_filtered(
         &self,
         filter: Option<&str>,
@@ -3852,9 +3734,6 @@ impl Browser {
                "count": take, "total": total, "cap": self.net_cap().await}))
     }
 
-    /// Match URLs against a JS RegExp in the active page (one evaluation).
-    /// Accepts a bare pattern or `/pat/flags`. An invalid pattern is a
-    /// typed `invalid_args`/`bad_value` marker naming `regex`.
     pub async fn regex_match_urls(
         &self,
         pattern: &str,
@@ -3887,10 +3766,6 @@ impl Browser {
         }
     }
 
-    /// One ring entry by its 1-based list `index`, with captured headers
-    /// and (unless `part` narrows it) the response body fetched live via
-    /// `Network.getResponseBody`. `part` is one of request-headers,
-    /// request-body, response-headers, response-body.
     pub async fn network_detail(&self, index: usize, part: Option<&str>) -> Result<Value, String> {
         if self.ensure_network().await.is_err() {
             return Err(typed_marker(
@@ -4138,8 +4013,6 @@ impl Browser {
         Some(updated)
     }
 
-    /// Answer the currently held dialog (hold policy) on the session it
-    /// opened on, clearing the record. Typed errors when nothing is held.
     pub async fn dialog_resolve(
         &self,
         accept: bool,
@@ -5175,7 +5048,6 @@ async fn record_nav_failed(shared: &Arc<Shared>, p: &Value) {
     }));
 }
 
-// A wedged sink must never stall CDP dispatch past one frame ack.
 const SCREENCAST_ACK_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
@@ -5399,11 +5271,6 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
                         .lock()
                         .await
                         .insert(tid.to_string(), sid.to_string());
-                    // Worker sessions carry their own console and network
-                    // traffic; enable the domains the page-session reader
-                    // records, or SW logs/requests never arrive. Spawned:
-                    // this loop itself delivers the responses, so awaiting
-                    // send_raw here would deadlock until timeout.
                     if matches!(ttype, "service_worker" | "shared_worker" | "worker") {
                         let shared2 = shared.clone();
                         let sid2 = sid.to_string();
@@ -5421,14 +5288,6 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
                             }
                         });
                     } else if ttype == "page" {
-                        // Page popups never pass through attach_to, so
-                        // the stored viewport would never reach them.
-                        // Spawned like the worker enables above: this
-                        // loop delivers the responses, so awaiting
-                        // send_raw here would deadlock until timeout.
-                        // eval_in_target replays synchronously before
-                        // evaluating, so a lost spawn race surfaces
-                        // there instead of evaluating an un-sized popup.
                         let shared2 = shared.clone();
                         let sid2 = sid.to_string();
                         tokio::spawn(async move {
@@ -5555,8 +5414,6 @@ fn startup_timeout() -> Result<Duration, String> {
     resolve_startup_timeout(&LaunchOptions::default()).map(|(d, _)| d)
 }
 
-/// K07/C128: agent `startupTimeoutMs` > env (invalid typed-refuses,
-/// never a silent 30s) > derived from the last measured launch.
 pub fn resolve_startup_timeout(opts: &LaunchOptions) -> Result<(Duration, &'static str), String> {
     if let Some(ms) = opts.startup_timeout_ms {
         return Ok((Duration::from_millis(ms), "agent"));
@@ -5583,9 +5440,6 @@ pub fn resolve_startup_timeout(opts: &LaunchOptions) -> Result<(Duration, &'stat
     ))
 }
 
-/// K05 effective caps: launch arg (`caps`) > env > derived Render.
-/// The screenshot gate reads this, so an agent `caps:"dom-only"`
-/// launch blocks typed exactly like the env channel.
 pub fn effective_caps(opts: &LaunchOptions) -> Result<(BackendCaps, &'static str), String> {
     if let Some(raw) = &opts.caps {
         return Ok((parse_backend_caps(raw)?, "agent"));
@@ -5596,9 +5450,6 @@ pub fn effective_caps(opts: &LaunchOptions) -> Result<(BackendCaps, &'static str
     }
 }
 
-/// K10 derived Chromium flag toggles: agent, then env
-/// (`HAND_BROWSER_*`), then derivation (gpu follows render caps;
-/// mute and site isolation default on for headless proof tasks).
 pub fn resolve_chromium_flags(
     opts: &LaunchOptions,
 ) -> Result<(bool, bool, bool, &'static str), String> {
@@ -5618,8 +5469,6 @@ pub fn resolve_chromium_flags(
     Ok((gpu, mute, site, src))
 }
 
-/// K11 derived Obscura worker count: agent > env > measured cores
-/// capped by RAM (one worker per ~2GiB, at least 1, at most 8).
 pub fn derive_obscura_workers(opts: &LaunchOptions) -> Result<u32, String> {
     if let Some(n) = opts.obscura_workers {
         return Ok(n.max(1));
@@ -5763,7 +5612,6 @@ const CHROMIUM_CACHE_ENV: &str = "GLADIUS_CHROMIUM_CACHE";
 const CHROMIUM_EXE_REL: &str = "chrome-headless-shell-win64/chrome-headless-shell.exe";
 pub(crate) const PINNED_OBSCURA_VERSION: &str = "0.2.7";
 pub(crate) const PINNED_OBSCURA_ZIP_SHORT8: &str = "be983b66";
-// Pinned upstream zip asset (asset.* in crates/browser-engine/scripts/obscura-manifest.json).
 pub(crate) const PINNED_OBSCURA_ZIP_URL: &str =
     "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.7/obscura-x86_64-windows.zip";
 pub(crate) const PINNED_OBSCURA_ZIP_SIZE: u64 = 72427564;
@@ -6200,11 +6048,9 @@ pub(crate) fn find_chromium() -> Result<std::path::PathBuf, String> {
 }
 
 fn obscura_selected() -> bool {
-    [OBSCURA_ENV, OBSCURA_CACHE_ENV].iter().any(|k| {
-        std::env::var(k)
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false)
-    })
+    [OBSCURA_ENV, OBSCURA_CACHE_ENV]
+        .iter()
+        .any(|k| env_nonblank(k))
 }
 
 pub(crate) fn find_verified_obscura() -> Result<VerifiedObscuraExe, String> {
@@ -6704,8 +6550,6 @@ async fn launch_owned_obscura_once(
     verified_obscura.reverify_before_spawn()?;
     let mut std_cmd = std::process::Command::new(&verified_obscura.path);
     std_cmd.args(&argv);
-    // K12: the inherited engine env must never silently widen or narrow
-    // the declared posture Ã¢â‚¬â€ argv carries the decision, env is scrubbed.
     std_cmd.env_remove("OBSCURA_ALLOW_PRIVATE_NETWORK");
     std_cmd.env_remove("OBSCURA_ALLOW_FILE_ACCESS");
     std_cmd
@@ -7295,7 +7139,7 @@ fn kill_tree(pid: u32) {
             }
             Ok(None) => {
                 if start.elapsed() >= Duration::from_secs(5) {
-                    err_eprintln!("EKILL", 
+                    err_eprintln!("EKILL",
                         "[gladius] kill_tree: taskkill for pid {pid} timed out after 5s (bounded); giving up"
                     );
                     let _ = child.kill();
@@ -7350,7 +7194,7 @@ async fn kill_tree_bounded(pid: u32) {
             );
         }
         Err(_) => {
-            err_eprintln!("EKILL", 
+            err_eprintln!("EKILL",
                 "[gladius] kill_tree: taskkill for pid {pid} timed out after 5s (bounded); giving up"
             );
             let _ = child.start_kill();
@@ -8908,9 +8752,6 @@ mod tests {
 
     #[test]
     fn obscura_argv_is_serve_port_only() {
-        // K01/K02 (Batch 1): the default posture unlocks both capability
-        // flags for the owned engine; the loopback bind stays invariant
-        // (I01). The re-locked posture restores the exact old argv.
         let unlocked = ObscuraPosture {
             allow_private_network: true,
             allow_file_access: true,
@@ -9006,10 +8847,22 @@ mod tests {
             "GLADIUS_CDP_URL",
             "GLADIUS_OBSCURA_EXE",
             "GLADIUS_OBSCURA_CACHE",
+            "GLADIUS_CHROMIUM",
+            "GLADIUS_CHROMIUM_CACHE",
             "HAND_BROWSER",
+            "LOCALAPPDATA",
+            "USERPROFILE",
+            "HOME",
         ]);
         assert!(!obscura_selected());
-        assert_eq!(backend_name(), "chromium");
+        std::env::set_var("LOCALAPPDATA", r"C:\no-such-gladius-dir-xyz\localappdata");
+        std::env::set_var("USERPROFILE", r"C:\no-such-gladius-dir-xyz\userprofile");
+        std::env::set_var("HOME", r"C:\no-such-gladius-dir-xyz\home");
+        assert_eq!(
+            backend_name(),
+            "obscura",
+            "zero-signal clean machine must default to provisionable obscura"
+        );
         std::env::set_var(
             "GLADIUS_OBSCURA_EXE",
             r"C:\no-such-gladius-dir-xyz\obscura.exe",
@@ -9058,6 +8911,24 @@ mod tests {
             BackendChoice::Obscura,
             "launch arg must beat HAND_BROWSER"
         );
+        std::env::remove_var("HAND_BROWSER");
+        std::env::remove_var("GLADIUS_OBSCURA_EXE");
+        std::env::remove_var("GLADIUS_OBSCURA_CACHE");
+        assert_eq!(
+            resolve_backend(&LaunchOptions::default()).expect("resolve"),
+            BackendChoice::Obscura,
+            "zero-signal fallthrough must pick provisionable obscura"
+        );
+        std::env::set_var(
+            "GLADIUS_CHROMIUM_CACHE",
+            r"C:\no-such-gladius-dir-xyz\chromium-cache",
+        );
+        assert_eq!(
+            resolve_backend(&LaunchOptions::default()).expect("resolve"),
+            BackendChoice::Chromium,
+            "configured chromium cache env must keep chromium"
+        );
+        std::env::remove_var("GLADIUS_CHROMIUM_CACHE");
         std::env::set_var("HAND_BROWSER", "netscape");
         assert!(
             resolve_backend(&LaunchOptions::default()).is_err(),
@@ -9600,7 +9471,6 @@ mod tests {
         assert_eq!(derive_wait_default_ms(10, 500), 500);
         assert_eq!(derive_wait_default_ms(100, 0), 800);
         assert_eq!(derive_wait_default_ms(0, 0), 250);
-        // C13 CDP timeout: 12x RTT banded; unmeasured keeps 30s.
         assert_eq!(derive_cdp_timeout_ms(0), 30_000);
         assert_eq!(derive_cdp_timeout_ms(100), 2_000);
         assert_eq!(derive_cdp_timeout_ms(1_000), 12_000);
@@ -9610,11 +9480,9 @@ mod tests {
         assert_eq!(derive_startup_default_ms(0), 30_000);
         assert_eq!(derive_startup_default_ms(2_000), 6_000);
         assert_eq!(derive_startup_default_ms(200_000), 300_000);
-        // K19 hold timeout: agent wins; derived bands.
         assert_eq!(derive_dialog_hold_timeout_ms(5, 100, Some(42)), 42);
         assert_eq!(derive_dialog_hold_timeout_ms(5, 0, None), 5_000);
         assert_eq!(derive_dialog_hold_timeout_ms(5, 100_000, None), 300_000);
-        // K21 file cap: agent wins; derived stays at/above 1MiB floor.
         assert_eq!(derive_file_cap_bytes(Some(7)), 7);
         assert!(derive_file_cap_bytes(None) >= (1 << 20));
         assert_eq!(rtt_observe(0, 40), 40);

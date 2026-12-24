@@ -117,11 +117,6 @@ const ALL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-11-25", "2026-07-28"];
 const ELEMENT_CAP: usize = 200;
 const UIA_DEPTH_LIMIT: i64 = 8;
 
-/// Single depth source (C79-C81): every walk entry point (elements,
-/// burst resolve, auto-deepen) clamps through `depth_clamp` against
-/// this one bound, matching the published schema maximum. The default
-/// is a *seed*: walks deepen automatically while the match is missing,
-/// so the seed costs latency only on shallow trees.
 pub const MAX_DEPTH: i64 = 32;
 pub const DEFAULT_DEPTH_SEED: i64 = 8;
 
@@ -834,8 +829,6 @@ pub fn tool_err_blocks(blocks: &[String]) -> String {
     format!("{{\"content\":[{}],\"isError\":true}}", blocks.join(","))
 }
 
-/// C125: text buffer sized by the measured text length
-/// (GetWindowTextLengthW + 1), floored at `floor` chars.
 pub(crate) fn measured_text_buf(measured_chars: usize, floor: usize) -> Vec<u16> {
     vec![0u16; (measured_chars + 1).max(floor)]
 }
@@ -854,9 +847,6 @@ pub(crate) unsafe fn win_text(hwnd: HWND) -> String {
 }
 
 pub(crate) unsafe fn win_class(hwnd: HWND) -> String {
-    // C125: no length-only class API exists, so grow from the floor
-    // whenever the fetch exactly fills the buffer (truncation
-    // heuristic), up to an 8k-char safety bound.
     let mut cap = 256usize;
     loop {
         let mut buf = vec![0u16; cap];

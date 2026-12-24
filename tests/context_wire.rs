@@ -1,53 +1,3 @@
-//! Named isolated browser contexts over the REAL MCP endpoint: what a client
-//! discovers, what `tools/call` returns, and what EOF shutdown does.
-//!
-//! Why the wire and not the engine: `tests/browser_contexts.rs` proves the
-//! engine's own `contexts::dispatch`, its typed codes and its CDP mechanics.
-//! This file proves the USER route: the spawned `hand` binary, one stdio
-//! MCP connection, the catalog a client sees, and the envelopes it receives,
-//! against a controlled loopback fixture and the owned pinned
-//! `chrome-headless-shell`.
-//!
-//! What the tests establish:
-//! - discovery publishes `browser_context` exactly once, with the closed
-//!   action set, `required: ["action"]` on the input and the destructive hint
-//!   intact, so the published contract is the one the engine dispatches;
-//!   `outputSchema` and `title` are not published (no runtime consumer);
-//! - two named contexts are separate storage partitions: a cookie set in one
-//!   is absent from the other's jar and from its `document.cookie`, and each
-//!   jar reports only its own cookie;
-//! - `select` changes which context an omitted-name action uses and states
-//!   that legacy `browser_*` tools are unaffected;
-//! - `destroy` proves the context gone, clears a selection of it, and leaves
-//!   the other context working;
-//! - the legacy page stays separate: `browser_tabs` never lists a context
-//!   page, legacy `targets select` refuses one by name, a legacy cookie never
-//!   reaches a context (and a context cookie never reaches the legacy page),
-//!   and legacy `evaluate` keeps acting on the default page through
-//!   create/select/destroy;
-//! - H12: a context page is READ by `browser_snapshot` and `browser_assert`
-//!   only when the call names it (`context:` plus optional `page:`). The reply
-//!   names the context and page target read, an unknown context or page is a
-//!   typed `invalid_target`/`not_found` that never falls back to the legacy
-//!   page, more than one page without `page:` is a typed
-//!   `invalid_args`/`ambiguous_target` listing them, and a call without
-//!   `context:` still reads the legacy page;
-//! - EOF shutdown with a live isolated context exits 0 in bounded time; in the
-//!   attached case it closes only what hand owns: a second hand client's
-//!   context, page and cookie survive, and the external engine keeps running;
-//! - every refusal is a TOOL result (`isError` plus typed `code`/`reason`),
-//!   never a JSON-RPC protocol error.
-//!
-//! Not established here (and not claimed): IndexedDB/HTTP-cache isolation,
-//! process isolation (contexts share one browser process), frame refs,
-//! dialog handling inside a context, or network interception.
-//!
-//! This file is written against the integration contract in
-//! `crates/browser-engine/src/contexts.rs` (`tool_schema`, `dispatch`,
-//! `shutdown`). It fails until the server publishes and routes
-//! `browser_context`; that is what an acceptance test written ahead of the
-//! integration is for.
-
 mod common;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -62,8 +12,6 @@ use serde_json::{json, Value};
 
 const CONTEXT_TOOL: &str = "browser_context";
 
-/// Every fixture page has its own title, so "which page answered?" is never
-/// inferred from a shared value.
 fn page(title: &str, marker: &str) -> String {
     format!(
         "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>{title}</title>\n\
@@ -121,9 +69,6 @@ impl Drop for Fixture {
 }
 
 fn serve(mut stream: TcpStream) -> std::io::Result<()> {
-    // Accepted sockets inherit the listener's nonblocking mode on Windows.
-    // Without this, a read before the request arrives returns WouldBlock and
-    // drops the stream, which Chrome sees as ERR_CONNECTION_ABORTED.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -149,7 +94,6 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
 
 const HTML: &str = "text/html; charset=utf-8";
 
-/// The pinned browser must be provisioned; the engine's own message otherwise.
 fn require_pinned_chromium() -> std::path::PathBuf {
     let chromium = browser_engine::chromium_path()
         .expect("the pinned chrome-headless-shell must be provisioned for this live test");
@@ -161,8 +105,6 @@ fn require_pinned_chromium() -> std::path::PathBuf {
     chromium
 }
 
-/// One `browser_context` call that must arrive as a TOOL result. A protocol
-/// error here would mean the name never reached a dispatcher.
 fn call(s: &mut Session, args: Value) -> Value {
     let resp = s.call(CONTEXT_TOOL, args);
     assert!(
@@ -176,7 +118,6 @@ fn call(s: &mut Session, args: Value) -> Value {
     resp
 }
 
-/// A call that must succeed; returns its `structuredContent`.
 fn ok(s: &mut Session, args: Value) -> Value {
     let resp = call(s, args);
     assert!(
@@ -187,8 +128,6 @@ fn ok(s: &mut Session, args: Value) -> Value {
     structured(&resp).clone()
 }
 
-/// A call that must fail as a typed tool error; returns
-/// `(code, reason, human text)`.
 fn failed(s: &mut Session, args: Value) -> (String, String, String) {
     let resp = call(s, args);
     assert!(
@@ -319,9 +258,6 @@ fn catalog_publishes_browser_context_with_its_closed_action_set() {
         );
     }
 
-    // No runtime consumer reads outputSchema; result bodies are asserted by
-    // the dispatch tests in tests/browser_contexts.rs. Annotations are contract:
-    // an absent destructiveHint makes create/destroy look harmless to a client.
     assert!(
         entry.get("outputSchema").is_none(),
         "outputSchema is not published"
@@ -718,20 +654,6 @@ fn two_contexts_isolate_cookies_and_the_legacy_page_stays_separate() {
     );
 }
 
-/// H12: a page in a named context is reachable by `browser_snapshot` and
-/// `browser_assert` through an EXPLICIT `context` argument, and only that way.
-///
-/// The contract this locks:
-/// - `context: "<name>"` renders that context page's own AX tree / text and
-///   runs assertions in its own realm; the reply names the context and the
-///   page target it read;
-/// - `page: "<targetId>"` picks one page when the context holds several; a
-///   context with more than one page and no `page` is a typed
-///   `invalid_args`/`ambiguous_target`, never a first-page guess;
-/// - an unknown context or page is a typed `invalid_target`/`not_found` that
-///   names what was asked for, and NEVER falls back to the legacy page;
-/// - a call without `context` still reads the legacy default page, so a
-///   context snapshot never moves the legacy selection.
 #[test]
 fn named_context_page_is_addressable_by_snapshot_and_assert() {
     require_pinned_chromium();
@@ -979,18 +901,6 @@ fn named_context_page_is_addressable_by_snapshot_and_assert() {
     );
 }
 
-/// Cold-review FAIL on 9e6ac5e: a PRESENT but wrong-typed `context`/`page`
-/// (a number, null, a boolean) was read with `get().and_then(as_str)`, so it
-/// silently became "absent" and the call answered from another page - the
-/// legacy page for `context`, or the context's only page for `page`. A value
-/// the caller sent must be honoured or refused, never dropped.
-///
-/// This also locks the two scope guards: an offset:>0 page cannot be sliced
-/// from another realm's cached render, and a legacy `@eN` with `context=` is a
-/// typed argument error on the wire (not an untyped cd engine failure). An
-/// empty string names nothing, so it is refused the same way, and the SAME
-/// realm still continues: after a render, `offset` 1 returns that realm's own
-/// document with the same `snapshotId`, not merely "no error".
 #[test]
 fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
     require_pinned_chromium();
@@ -1009,8 +919,6 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         .expect("create reports its page target")
         .to_string();
 
-    // Both realms render first, so a silent fallback later is visible as a
-    // success with the wrong document's title.
     let good_ctx = s.call("browser_snapshot", json!({"context": "alpha"}));
     assert!(
         !is_error(&good_ctx),
@@ -1023,7 +931,6 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
     let legacy_sc = structured(&good_legacy).clone();
     assert_eq!(legacy_sc["title"].as_str(), Some("Legacy Fixture"));
 
-    // 1. A number where a context name belongs is not "no context".
     let numeric = s.call("browser_snapshot", json!({"context": 5}));
     assert!(
         is_error(&numeric),
@@ -1045,7 +952,6 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         text_of(&numeric)
     );
 
-    // 2. An explicit null is present, not absent.
     let nulled = s.call("browser_snapshot", json!({"context": null}));
     assert!(
         is_error(&nulled),
@@ -1062,7 +968,6 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         text_of(&nulled)
     );
 
-    // 3. A wrong-typed page must not fall through to the context's only page.
     let bad_page = s.call("browser_snapshot", json!({"context": "alpha", "page": 5}));
     assert!(
         is_error(&bad_page),
@@ -1084,8 +989,6 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         text_of(&bad_page)
     );
 
-    // 3b. An empty string names nothing, so it is a typed refusal too - on
-    //     snapshot and on assert, for context and for page.
     let empty_ctx = s.call("browser_snapshot", json!({"context": ""}));
     assert!(
         is_error(&empty_ctx),
@@ -1117,8 +1020,6 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         text_of(&empty_page)
     );
 
-    // 4. The same rules on browser_assert, where a wrong page would mint a
-    //    false verdict instead of a wrong snapshot.
     let assert_null = s.call(
         "browser_assert",
         json!({"context": null, "kind": "url", "expected": {"contains": "/a"}}),
@@ -1192,8 +1093,6 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         text_of(&assert_empty_page)
     );
 
-    // 5. A legacy @eN ref cannot be asserted in a context page; that is an
-    //    argument error, typed on the wire like every other refusal.
     let ref_ctx = s.call(
         "browser_assert",
         json!({"context": "alpha", "kind": "dom", "target": "@e1",
@@ -1214,9 +1113,6 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         text_of(&ref_ctx)
     );
 
-    // 6. Same-realm continuation is a REAL continuation, not just "no error":
-    //    after a render, offset 1 returns that realm's own document, keeps the
-    //    same snapshotId, and names the same realm it reads.
     let ctx_render = s.call("browser_snapshot", json!({"context": "alpha"}));
     assert!(
         !is_error(&ctx_render),
@@ -1260,8 +1156,6 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         Some(ctx_total),
         "the continuation keeps the original render's line count: {ctx_next_sc}"
     );
-    // The window is real content, not just metadata: offset 1 starts where
-    // line 1 of that render started (the header line 0 is gone).
     let next_refs: Vec<&str> = ctx_next_sc["nodes"]
         .as_array()
         .expect("next nodes")
@@ -1375,9 +1269,6 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         "a legacy continuation names no context realm: {legacy_next_sc}"
     );
 
-    // 7. Paging is per realm: a cached render from one space cannot be sliced
-    //    by a call aimed at the other, in either direction. The cache now holds
-    //    the legacy render, so the context call is the one that must refuse.
     let ctx_pages_legacy = s.call(
         "browser_snapshot",
         json!({"context": "alpha", "page": alpha_page, "offset": 1,
@@ -1397,9 +1288,6 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         "cross-scope paging is a typed expired render: {}",
         text_of(&ctx_pages_legacy)
     );
-    // Now re-render the context realm so its id IS the cached render, and aim
-    // the legacy call at it: the refusal must come from the scope, not from a
-    // stale id.
     let ctx_again = s.call("browser_snapshot", json!({"context": "alpha"}));
     assert!(!is_error(&ctx_again), "{}", text_of(&ctx_again));
     let ctx_id2 = structured(&ctx_again)["snapshotId"]
@@ -1425,7 +1313,6 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         text_of(&legacy_pages_ctx)
     );
 
-    // 8. Nothing above moved either page.
     let legacy_after = s.call("browser_snapshot", json!({}));
     assert_eq!(
         structured(&legacy_after)["title"].as_str(),
@@ -1442,8 +1329,6 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
     );
 }
 
-/// An engine this test launched but hand does not own: it stands in for
-/// "someone else's browser" that a client attaches to.
 struct ExternalEngine {
     child: std::process::Child,
     profile: std::path::PathBuf,
@@ -1525,9 +1410,6 @@ fn http_get(base: &str, path: &str) -> String {
     out
 }
 
-/// Two independent hand clients, one external engine: this is the wire-level
-/// shape of "shutdown closes owned only". The guest's EOF shutdown must leave
-/// the owner's context, page and cookie working and the engine process running.
 #[test]
 fn shutdown_closes_only_the_contexts_hand_owns() {
     require_pinned_chromium();
@@ -1623,8 +1505,6 @@ fn shutdown_closes_only_the_contexts_hand_owns() {
     );
 }
 
-/// A UI permission prompt is a REJECT-class call: it is refused before any CDP
-/// command is sent, with code invalid_args and reason rejected.
 #[test]
 fn permission_prompt_is_a_rejected_call() {
     let mut s = Session::spawn();

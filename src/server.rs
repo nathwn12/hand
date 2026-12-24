@@ -20,7 +20,6 @@ const LATEST_LEGACY: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
 const SUPPORTED: [&str; 4] = [LEGACY_0, LEGACY_1, LEGACY_2, MODERN];
 
-/// Measured logical cores (system signal for slots/budget priors).
 fn available_cores() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get())
@@ -49,13 +48,6 @@ pub(crate) fn derived_desktop_slots() -> usize {
     slots_from(available_cores(), env_usize("HAND_DESKTOP_CALLS"), 1, 32)
 }
 
-/// C60/C61/K13 budget derivation, measured PER TOOL: the default for
-/// one tool comes from the EMA of that same tool's completed durations
-/// (four times its typical call), never from other tools' latencies —
-/// a fast `eval` must not shrink the `launch` budget into timeouts.
-/// Before a tool's first measurement the prior scales with measured
-/// cores. The env channel overrides the derived default only; an
-/// agent `_budgetMs` is capped at AGENT_BUDGET_MS_CEILING.
 fn derived_budget_default_ms(
     ema_ms: Option<u64>,
     env_override: Option<u64>,
@@ -77,12 +69,9 @@ fn budget_floor_ms(ema_ms: Option<u64>, cores: usize) -> u64 {
     }
 }
 
-// Pinned at 900000: the take_budget unit test requires 900_000 accepted.
 const AGENT_BUDGET_MS_CEILING: u64 = 900_000;
-// Desktop derived band mirrors the serve drain: 8x job EMA, 2s..120s.
 const DESKTOP_BUDGET_MIN_MS: u64 = 2_000;
 const DESKTOP_BUDGET_MAX_MS: u64 = 120_000;
-// spawn_blocking cannot be killed; 30s to finish, then abandon.
 const DESKTOP_CLEANUP_GRACE: Duration = Duration::from_secs(30);
 
 static DESKTOP_JOB_EMA_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -128,7 +117,6 @@ fn teardown_grace(ema_ms: u64, legacy: Duration, lo_ms: u64, hi_ms: u64) -> Dura
     }
 }
 
-/// C63: writer-flush grace from measured flush latency.
 pub fn shutdown_grace() -> Duration {
     teardown_grace(
         WRITER_FLUSH_EMA_MS.load(std::sync::atomic::Ordering::Relaxed),
@@ -138,7 +126,6 @@ pub fn shutdown_grace() -> Duration {
     )
 }
 
-/// C64: engine-cleanup join grace from measured cleanup latency.
 pub fn engine_cleanup_grace() -> Duration {
     teardown_grace(
         CLEANUP_EMA_MS.load(std::sync::atomic::Ordering::Relaxed),
@@ -161,7 +148,6 @@ fn close_ema_slot() -> usize {
     }
 }
 
-/// C68: per-backend browser-close grace from measured close RTT.
 pub fn browser_close_grace() -> Duration {
     let slot = close_ema_slot();
     teardown_grace(
@@ -172,7 +158,6 @@ pub fn browser_close_grace() -> Duration {
     )
 }
 
-/// C65: owned EOF drain grace from measured close latency.
 pub fn eof_drain_owned() -> Duration {
     let slot = close_ema_slot();
     teardown_grace(
@@ -183,9 +168,6 @@ pub fn eof_drain_owned() -> Duration {
     )
 }
 
-/// C66: attached drain grace. Externally owned engines are never
-/// killed on our say-so: the floor stays at the legacy 30s and the
-/// grace only grows with measured close latency.
 pub fn eof_drain_attached() -> Duration {
     let slot = close_ema_slot();
     let ema = CLOSE_EMA_MS[slot].load(std::sync::atomic::Ordering::Relaxed);
@@ -196,7 +178,6 @@ pub fn eof_drain_attached() -> Duration {
     }
 }
 
-/// C67: abort-settle grace from measured abort-confirm latency.
 pub fn abort_settle() -> Duration {
     teardown_grace(
         ABORT_SETTLE_EMA_MS.load(std::sync::atomic::Ordering::Relaxed),
@@ -206,7 +187,6 @@ pub fn abort_settle() -> Duration {
     )
 }
 
-/// C69: context-dispose grace from measured dispose latency.
 pub fn context_close_grace() -> Duration {
     teardown_grace(
         CTX_CLOSE_EMA_MS.load(std::sync::atomic::Ordering::Relaxed),
@@ -2350,7 +2330,6 @@ mod tests {
             8,
             "0 env falls back to derived"
         );
-        // Agent budget: no ceiling (900 s) and typed refusal at 0.
         let mut args = json!({"_budgetMs": 900_000});
         let (d, src) = take_budget(&mut args, None).expect("900s budget must be accepted");
         assert_eq!((d.as_millis(), src), (900_000, "agent"));

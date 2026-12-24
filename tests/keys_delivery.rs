@@ -1,7 +1,3 @@
-//! Seam A: keyboard delivery, key-name errors and verification through the
-//! production MCP entry point. No live desktop flags: every claim here is
-//! proved through a real stdio MCP session, with a hermetic environment.
-
 mod common;
 
 use common::{structured, Session};
@@ -60,9 +56,6 @@ fn payload_of(s: &mut Session, actions: Value, extra: Value) -> Value {
 fn published_schema_declares_delivery_verify_and_required_key_name() {
     let mut s = Session::spawn();
     let tools = s.list_tools();
-    // tools/list carries the compact catalog blurb and a compacted schema;
-    // the full contract lives in the published schema constant. Assert both
-    // routes exist, then check the published contract itself.
     let _do_tool = common::tool(&tools, "desktop_act");
     let published: Value = serde_json::from_str(desktop_engine::schemas::TOOL_DO).unwrap();
     let desc = published["description"].as_str().unwrap_or_default();

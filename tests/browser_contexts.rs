@@ -1,44 +1,4 @@
-//! Live browser-context tests: named isolated contexts with separate cookies
-//! and storage, explicit creation/selection/teardown, over the REAL owned
-//! pinned `chrome-headless-shell`.
-//!
-//! What this file establishes, and what it deliberately does not:
-//! - proven on a live engine: two contexts on the same origin do not see each
-//!   other's cookies, `localStorage` or `sessionStorage`; a context-scoped
-//!   cookie set is verified by identity (name + domain + path) and the
-//!   requested attributes, not by name+value; teardown disposes only the named
-//!   context and is proven gone; the legacy tab/selection space never adopts a
-//!   context page, and `tabs select` plus realm-scoped `evaluate target=` both
-//!   refuse one by name;
-//! - measured teardown mechanics: `destroy` closes the context's pages with
-//!   no teardown handler at all on the pinned chrome-headless-shell 158 (full
-//!   Chrome 158 fires `pagehide` there), while `close` (closeTarget) runs
-//!   `pagehide` + `unload` - the second
-//!   is the control that proves the fixture's sink works;
 //! - safety under failure, each with its own test: a cancelled `create` is
-//!   still committed by its own task (no orphan context), a failed `open`
-//!   closes the page it made, a failed disposal keeps the context tracked and
-//!   its page excluded from legacy tabs, and a dead engine is never relaunched
-//!   and never reported as "disposed by hand";
-//! - the attached-engine case (opt-in, run alone) shows that with two
-//!   independent CDP connections to one external browser, disposing or
-//!   detaching one client's contexts leaves the other client's context, cookie
-//!   and page untouched, and that a clean detach (`Browser::close` sends a
-//!   WebSocket close frame) disposes hand's own contexts. A HARD KILL is not
-//!   tested and not claimed: measured, an abrupt socket drop closed the
-//!   context's pages but could leave the context object answering
-//!   `Storage.getCookies` (see the residual in `contexts.rs`);
-//! - NOT established here: IndexedDB/HTTP-cache isolation, process isolation
-//!   (contexts share one browser process), network interception, per-context
-//!   permissions, or dialog auto-handling inside a context. Those remain
-//!   unimplemented or unverified and are not claimed.
-//!
-//! The tests drive `browser_engine::contexts::dispatch`, the exact hook the
-//! server integrates, so the schema, envelopes and typed errors are the ones a
-//! client will see.
-//!
-//! Environment hooks are process-wide, so every test here takes `serial()`
-//! before touching one, and any hook is removed by `EnvHooks` on drop.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -57,8 +17,6 @@ const INDEX: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>Context Fixture</title></head>
 <body><h1>Context fixture</h1><p id="p">ready</p></body></html>"#;
 
-/// Two routes with distinct document titles, so "which page answered?" can
-/// never be answered by a cached target-info string that happens to match.
 const PAGE_A: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>Titled A</title></head>
 <body><h1>Titled A</h1><p id="p">a</p></body></html>"#;
@@ -67,23 +25,15 @@ const PAGE_B: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>Titled B</title></head>
 <body><h1>Titled B</h1><p id="p">b</p></body></html>"#;
 
-/// Served after a deliberate delay, so the target spends a measurable window as
-/// the initial `about:blank` document (complete, URL `about:blank`) before the
-/// requested page commits. That is the window a created context must not report
-/// as "settled".
 const PAGE_SLOW: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>Slow Fixture</title></head>
 <body><h1>Slow fixture</h1><p id="p">slow</p></body></html>"#;
 
-/// A page that navigates ITSELF to `/b` after a delay: a real document change
-/// that hand does not drive, so a cached title must be replaced.
 const PAGE_AUTO: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>Auto A</title></head>
 <body><h1>Auto A</h1>
 <script>setTimeout(function () { location.href = '/b'; }, 1200);</script></body></html>"#;
 
-/// A page that reports its own teardown handlers through the fixture's sink, so
-/// "did the engine run them?" is observed, not assumed.
 const TEARDOWN: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>Teardown Fixture</title></head>
 <body><h1>Teardown fixture</h1>
@@ -94,15 +44,12 @@ const TEARDOWN: &str = r#"<!doctype html>
   addEventListener('unload', function () { report('unload'); });
 </script></body></html>"#;
 
-/// Environment hooks are process-wide; serialise every test that can touch
-/// them or set `GLADIUS_CDP_URL`.
 static SERIAL: Mutex<()> = Mutex::new(());
 
 fn serial() -> MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Set environment hooks for one test and remove them on drop (also on panic).
 struct EnvHooks(Vec<&'static str>);
 
 impl EnvHooks {
@@ -183,9 +130,6 @@ impl Drop for Fixture {
 }
 
 fn serve(mut stream: TcpStream, seen: &Arc<Mutex<Vec<String>>>) -> std::io::Result<()> {
-    // Accepted sockets inherit the listener's nonblocking mode on Windows.
-    // Without this, a read before the request arrives returns WouldBlock and
-    // drops the stream, which Chrome sees as ERR_CONNECTION_ABORTED.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -231,7 +175,6 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
         .block_on(f)
 }
 
-/// The pinned browser must be provisioned; the engine's own message otherwise.
 fn require_owned_browser() {
     let chromium = browser_engine::chromium_path()
         .expect("the pinned chrome-headless-shell must be provisioned for this live test");
@@ -260,8 +203,6 @@ impl Rig {
             .unwrap_or_else(|| panic!("dispatch must claim the context tool: {args}"))
     }
 
-    /// Pages the engine reports inside one context, straight from CDP (not from
-    /// hand's bookkeeping).
     async fn engine_pages(&self, context_id: &str) -> usize {
         let targets = self
             .browser
@@ -315,7 +256,6 @@ fn text_of(envelope: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// `(code, reason)` of a typed failure.
 fn typed_code(envelope: &Value) -> (String, String) {
     let s = sc(envelope);
     (
@@ -354,7 +294,6 @@ async fn wait_for_phase(rig: &Rig, name: &str, want: &str, cap: Duration) -> Opt
     }
 }
 
-/// The live page URL of a context page, read from its own session.
 async fn page_url(rig: &Rig, name: &str) -> String {
     let r = rig
         .call(json!({"action": "eval", "name": name, "expression": "location.href"}))
@@ -363,15 +302,6 @@ async fn page_url(rig: &Rig, name: &str) -> String {
     sc(&r)["value"].as_str().unwrap_or("").to_string()
 }
 
-/// Wait for the LEGACY active page to be the expected document, returning the
-/// last observation so a failure explains itself.
-///
-/// One postcondition (`document.title`), one deadline. The old version polled
-/// the same thing from a 10 s stopwatch; a loaded machine can outlast that while
-/// the page is still loading (14 CPU burners stretched the wait to 8.2 s of the
-/// 10 s budget, and 22 reproduced the failure), so the budget is a precondition
-/// allowance rather than a measurement: the poll returns as soon as the title
-/// matches, normally in well under a second.
 async fn wait_legacy_page(rig: &Rig, want: &str, cap: Duration) -> Result<(), String> {
     let deadline = Instant::now() + cap;
     let mut last;
@@ -398,12 +328,6 @@ async fn wait_legacy_page(rig: &Rig, want: &str, cap: Duration) -> Result<(), St
     }
 }
 
-/// A freshly launched engine can still be committing its initial about:blank
-/// when the first raw `Page.navigate` lands; the requested page then never
-/// commits and the title stays empty (measured on a cold hosted runner: a
-/// 30 s title poll gave up twice while 21 sibling tests passed). Navigate,
-/// poll the title, re-navigate boundedly: a cold start becomes deterministic
-/// and a genuinely broken page still fails with its own last observation.
 async fn open_legacy_page(rig: &Rig, url: &str, want: &str) {
     let mut last = String::from("no attempt completed");
     for attempt in 1..=3u8 {
@@ -429,8 +353,6 @@ async fn open_legacy_page(rig: &Rig, url: &str, want: &str) {
     }
     panic!("the legacy fixture page never committed across 3 navigations: {last}");
 }
-/// Bounded poll of a context's refreshed page list for a page whose url
-/// contains `needle`.
 async fn wait_for_page(rig: &Rig, name: &str, needle: &str, cap: Duration) -> Option<Value> {
     let deadline = Instant::now() + cap;
     loop {
@@ -881,9 +803,6 @@ fn context_arguments_and_unknown_names_are_typed_refusals() {
     });
 }
 
-/// Decision, published in the tool description: context eval is intentionally
-/// strict. A valueless expression stays a typed js_error/undefined_result; only
-/// browser_evaluate mints void:true. Locked here so it cannot become silent.
 #[test]
 fn context_eval_keeps_valueless_result_strict_and_visible() {
     let _serial = serial();
@@ -917,14 +836,6 @@ fn context_eval_keeps_valueless_result_strict_and_visible() {
     });
 }
 
-/// Measured teardown semantics on the pinned chrome-headless-shell 158:
-/// disposing a context runs no teardown handler on its pages - no
-/// `pagehide`, `beforeunload` or `unload`. Full Chrome 158 fires `pagehide`
-/// on `Target.disposeBrowserContext` (CDP cannot suppress it there); the
-/// shell fires none of the three. This pins the shipped binary's behaviour,
-/// not an engine action. `close` (a plain closeTarget) runs `pagehide` +
-/// `unload`: the control that proves the fixture's sink observes handler
-/// traffic.
 #[test]
 fn destroy_skips_page_teardown_handlers_while_close_runs_them() {
     let _serial = serial();
@@ -1021,10 +932,6 @@ fn destroy_skips_page_teardown_handlers_while_close_runs_them() {
     });
 }
 
-/// Gap: realm-scoped `evaluate target=` used to reach a context page, so the
-/// advertised boundary was only true for `tabs select`. The legacy routes must
-/// refuse a context page by name; `targets list` must mark it; legacy acting on
-/// the default page must keep working.
 #[test]
 fn legacy_realm_routing_refuses_a_context_page() {
     let _serial = serial();
@@ -1086,9 +993,6 @@ fn legacy_realm_routing_refuses_a_context_page() {
             Some("sealed"),
             "targets list says which context owns it: {marked}"
         );
-        // Chrome 158 runs component-extension service workers in
-        // every browser context, so they are legitimately marked with the
-        // context name too. Only pages decide the default-context legacy shape.
         for row in rows
             .iter()
             .filter(|r| r["targetId"].as_str() != Some(target.as_str()))
@@ -1125,9 +1029,6 @@ fn legacy_realm_routing_refuses_a_context_page() {
     });
 }
 
-/// Gap: shutdown/destroy against a dead engine used to RELAUNCH a browser (and
-/// could then report a failure for a context that was already gone). Nothing
-/// may launch, and nothing may be reported as disposed by hand.
 #[test]
 fn dead_engine_never_relaunches_and_never_claims_disposal() {
     let _serial = serial();
@@ -1189,9 +1090,6 @@ fn dead_engine_never_relaunches_and_never_claims_disposal() {
     });
 }
 
-/// Gap: a cancelled `create` (budget/abort) used to leave a context that the
-/// engine had created but the registry had never recorded. The acquisition now
-/// runs in its own task, so the context commits and stays tracked.
 #[test]
 fn cancelled_create_is_committed_by_its_own_task() {
     let _serial = serial();
@@ -1242,8 +1140,6 @@ fn cancelled_create_is_committed_by_its_own_task() {
     });
 }
 
-/// Gap: a failed `open` (attach failure) used to leave the freshly created page
-/// behind, untracked. It must be closed, and the failure must say so.
 #[test]
 fn failed_open_closes_the_page_it_made() {
     let _serial = serial();
@@ -1302,8 +1198,6 @@ fn failed_open_closes_the_page_it_made() {
     });
 }
 
-/// Gap: a failed disposal used to unregister the context's exclusion, so its
-/// page could be adopted by the legacy tab space while hand still tracked it.
 #[test]
 fn failed_disposal_keeps_tracking_and_legacy_exclusion() {
     let _serial = serial();
@@ -1370,10 +1264,6 @@ fn failed_disposal_keeps_tracking_and_legacy_exclusion() {
     });
 }
 
-/// Gap: cookie verification matched name+value only, so a same-name cookie at
-/// another path, a missing attribute or a pre-existing identical cookie were
-/// all reported as a successful set. Verification must use identity and the
-/// requested attributes.
 #[test]
 fn cookie_identity_and_attributes_are_verified() {
     let _serial = serial();
@@ -1466,9 +1356,6 @@ fn cookie_identity_and_attributes_are_verified() {
     });
 }
 
-/// A disposal hand did not perform (the context was already removed, e.g. a
-/// retried request after a lost reply) must report `already-gone`, never
-/// `hand` - and must still verify the goal state.
 #[test]
 fn disposal_of_an_already_gone_context_is_reported_as_such() {
     let _serial = serial();
@@ -1656,9 +1543,6 @@ fn selection_is_registry_scoped_and_teardown_leaves_the_other_context_alone() {
     });
 }
 
-/// A stale acquisition must never write into, or roll back, a later entry that
-/// reused the same name. Reproduced with a slowed first acquisition, a destroy
-/// during its flight, a re-create, then a forced rollback of the stale one.
 #[test]
 fn stale_acquisition_cannot_touch_a_recreated_name() {
     let _serial = serial();
@@ -1743,9 +1627,6 @@ fn stale_acquisition_cannot_touch_a_recreated_name() {
     });
 }
 
-/// `cookies` must reconcile first, keep a live CDP failure's cause (instead of
-/// calling it engine death), and drop a context the engine says no longer
-/// exists - releasing its legacy exclusion.
 #[test]
 fn cookies_reconciles_vanished_contexts_and_keeps_cdp_causes() {
     let _serial = serial();
@@ -1823,8 +1704,6 @@ fn cookies_reconciles_vanished_contexts_and_keeps_cdp_causes() {
     });
 }
 
-/// A cancelled `open` is committed by its own task: the page exists and stays
-/// tracked (never invisible).
 #[test]
 fn cancelled_open_leaves_the_page_tracked() {
     let _serial = serial();
@@ -1878,8 +1757,6 @@ fn cancelled_open_leaves_the_page_tracked() {
     });
 }
 
-/// `close` must fail - not report success - when its context is destroyed while
-/// the page is closing.
 #[test]
 fn close_reports_a_context_that_vanished_mid_close() {
     let _serial = serial();
@@ -1937,9 +1814,6 @@ fn close_reports_a_context_that_vanished_mid_close() {
     });
 }
 
-/// An acquisition that never observed an id is not stuck forever: destroy
-/// removes it (reporting that nothing could be disposed), the name becomes
-/// reusable, and the stale task disposes whatever it created.
 #[test]
 fn an_id_less_acquisition_can_be_destroyed_and_its_name_reused() {
     let _serial = serial();
@@ -1999,8 +1873,6 @@ fn an_id_less_acquisition_can_be_destroyed_and_its_name_reused() {
     });
 }
 
-/// `destroy_all` must not clear the registry selection while the selected
-/// context survives, and its receipt must name each outcome once.
 #[test]
 fn destroy_all_preserves_the_selection_when_it_survives() {
     let _serial = serial();
@@ -2058,10 +1930,6 @@ fn destroy_all_preserves_the_selection_when_it_survives() {
     });
 }
 
-/// A settled created page must report the DOCUMENT's title, not the engine's
-/// cached target-info string (which is empty until the load progresses), and the
-/// record must say which of the two it is. `show` must not relabel a live-read
-/// title as target info while the document is unchanged.
 #[test]
 fn a_settled_page_reports_the_document_title_and_its_source() {
     let _serial = serial();
@@ -2151,10 +2019,6 @@ fn a_settled_page_reports_the_document_title_and_its_source() {
     });
 }
 
-/// While the response is still in flight the target is the initial `about:blank`
-/// document: complete, with no title and no URL of its own. A create that
-/// returned then would report a settled page with no title - the exact shape
-/// this fix is about - so settle must wait for the requested document.
 #[test]
 fn a_created_page_never_settles_on_the_initial_about_blank_document() {
     let _serial = serial();
@@ -2206,9 +2070,6 @@ fn a_created_page_never_settles_on_the_initial_about_blank_document() {
     });
 }
 
-/// A teardown future dropped mid-loop (the server's grace timeout, an aborted
-/// worker) must leave every unproven context tracked: the registry is the
-/// authority, not a `Vec` taken into the dropped future.
 #[test]
 fn a_dropped_shutdown_leaves_the_remaining_contexts_tracked() {
     let _serial = serial();
@@ -2264,9 +2125,6 @@ fn a_dropped_shutdown_leaves_the_remaining_contexts_tracked() {
     });
 }
 
-/// Teardown begins while an acquisition is asleep before its first CDP call:
-/// the acquisition must refuse instead of launching an owned engine or
-/// re-attaching an external one.
 #[test]
 fn an_acquisition_after_teardown_never_launches() {
     let _serial = serial();
@@ -2325,8 +2183,6 @@ fn an_acquisition_after_teardown_never_launches() {
     });
 }
 
-/// A stale "the engine no longer has this context" report retires the
-/// acquisition that observed it, never a successor that reused the name.
 #[test]
 fn a_stale_vanished_report_cannot_retire_a_recreated_name() {
     let _serial = serial();
@@ -2416,9 +2272,6 @@ fn a_stale_vanished_report_cannot_retire_a_recreated_name() {
     });
 }
 
-/// Document identity, not a URL string: a fragment/`pushState` navigation moves
-/// the URL while the document (and its live-read title) stays; a real
-/// navigation is a new document and the cached title is replaced, labelled.
 #[test]
 fn a_same_document_navigation_keeps_the_title_and_a_real_one_replaces_it() {
     let _serial = serial();
@@ -2492,9 +2345,6 @@ fn a_same_document_navigation_keeps_the_title_and_a_real_one_replaces_it() {
                     Some("targetInfo"),
                     "a new document is relabelled from target info: {shown}"
                 );
-                // Chrome 158 can leave the target-info title as the URL for a
-                // new document before the real <title> propagates. Either value
-                // proves the stale "Auto A" was replaced; "Auto A" does not.
                 let title = page["title"].as_str().unwrap_or("");
                 assert!(
                     title == "Titled B" || title.ends_with("/b"),
@@ -2519,8 +2369,6 @@ fn a_same_document_navigation_keeps_the_title_and_a_real_one_replaces_it() {
     });
 }
 
-/// An externally started engine this test owns only because it launched it: it
-/// stands in for "someone else's browser" that hand attaches to.
 struct ExternalEngine {
     child: std::process::Child,
     profile: std::path::PathBuf,
@@ -2599,22 +2447,6 @@ fn http_get(base: &str, path: &str) -> String {
     out
 }
 
-/// Attached-engine semantics with two INDEPENDENT CDP connections to one
-/// external browser. Each `Browser` has its own registry, which is the shape of
-/// "another client's contexts": hand must dispose only contexts it created,
-/// and `disposeOnDetach` must remove only hand's own contexts when it leaves.
-///
-/// This exercises a CLEAN detach (`Browser::close` sends a close frame). It does
-/// not test a hard kill: an abrupt socket drop was measured to close the
-/// context's pages while possibly leaving the context object behind, and hand
-/// makes no cleanup claim for that case (see `contexts.rs`'s residual note).
-///
-/// `#[ignore]` on purpose: it sets `GLADIUS_CDP_URL` for the whole test
-/// process, which would misroute any test running beside it. Run it alone:
-///
-/// ```text
-/// cargo test --test browser_contexts -- --ignored --test-threads=1 attached_engine
-/// ```
 #[test]
 #[ignore = "sets GLADIUS_CDP_URL process-wide; run alone: cargo test --test browser_contexts -- --ignored --test-threads=1 attached_engine"]
 fn attached_engine_keeps_other_clients_contexts_alive() {
@@ -2748,9 +2580,6 @@ fn attached_engine_keeps_other_clients_contexts_alive() {
     );
 }
 
-/// A TCP proxy in front of the external engine, so a test can cut hand's CDP
-/// connection while the browser itself keeps running. That is the shape of a
-/// real attached-engine connection loss.
 struct Proxy {
     port: u16,
     stop: Arc<AtomicBool>,
@@ -2817,8 +2646,6 @@ impl Proxy {
         format!("http://127.0.0.1:{}", self.port)
     }
 
-    /// Drop every proxied connection abruptly (no WebSocket close frame) and
-    /// refuse new ones until `restore`.
     fn cut(&self) {
         self.cut.store(true, Ordering::SeqCst);
         for s in self.conns.lock().unwrap().drain(..) {
@@ -2858,16 +2685,6 @@ fn pump(mut a: TcpStream, mut b: TcpStream) {
     let _ = t2.join();
 }
 
-/// Attached connection loss proves nothing about the external browser: hand must
-/// keep the context tracked and excluded, report UNKNOWN (not "gone"), never
-/// claim a disposal, and reconcile on a later re-attach.
-///
-/// `#[ignore]` for the same reason as the other attached test: `GLADIUS_CDP_URL`
-/// is process-wide. Run alone:
-///
-/// ```text
-/// cargo test --test browser_contexts -- --ignored --test-threads=1 attached_connection_loss
-/// ```
 #[test]
 #[ignore = "sets GLADIUS_CDP_URL process-wide; run alone: cargo test --test browser_contexts -- --ignored --test-threads=1 attached_connection_loss"]
 fn attached_connection_loss_is_unverified_not_gone_and_reconciles() {

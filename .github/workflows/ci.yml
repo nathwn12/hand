@@ -1,35 +1,3 @@
-# nathwn12 house CI - one shape, adapted to hand.
-# The required check is the workflow `ci` (job names `static`, `test`).
-# hand has no branch protection today, but the names are still a contract.
-# Docs-only changes keep the check green: every step is scoped and skipped,
-# never the trigger. The file list comes from the GitHub API, never from a
-# checkout of untrusted PR code, and every checkout is fetch-depth: 1.
-#
-# Toolchain: the manifest declares rust-version 1.95 because the tree uses
-# AtomicU32::try_update (stable since 1.95), so nothing older compiles.
-# No rust-toolchain.toml is added here: CI and publish both follow stable,
-# which is always at or above that floor.
-#
-# Speed pass (ci/speed-pass): the suites that used to run one after another
-# inside `static`, `test`, and `env-suites` now run as parallel matrix legs
-# (`static (clippy)`, `test (desktop-engine)`, ...). The aggregator jobs
-# keep the exact historical check names `static`, `test`, and `env-suites`,
-# so the contract above is unchanged; the legs only add new check names.
-# Wall time becomes the slowest leg instead of the sum of the steps.
-# Cargo caching stays on Swatinem/rust-cache, which is the superset of a
-# hand-rolled actions/cache over ~/.cargo/registry, ~/.cargo/git, and
-# target (it keys on the Cargo.lock hash internally and restores the
-# registry, git db, and build artifacts in one strong cache); replacing it
-# with a manual actions/cache of target/ would re-upload the whole target
-# tree on every run. sccache was tried on the cargo test legs and removed
-# on evidence: with RUSTC_WRAPPER=sccache and the GitHub Actions backend
-# enabled, the desktop-engine leg compile went from 48s to 70s (only 10 of
-# 20 compile requests were cacheable executions; the windows-* proc-macro
-# stack is not sccache-cacheable) and the run slowed from 186s to 202s.
-# A paths: trigger filter
-# is deliberately not added: it would remove the required checks entirely
-# on docs-only PRs, while the in-job scope steps already skip the work and
-# keep the checks present and green.
 name: ci
 
 on:
@@ -104,7 +72,7 @@ jobs:
             code=false
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         if: matrix.rust == 'true' && steps.scope.outputs.code == 'true'
         with:
           components: rustfmt, clippy
@@ -118,8 +86,6 @@ jobs:
         if: matrix.node == 'true' && steps.scope.outputs.code == 'true'
         with:
           node-version: 22
-      # The tracked lint debt is zero: the same workspace-wide, all-targets,
-      # deny-warnings gate as the rust profile runs here (clippy leg above).
       - name: ${{ matrix.name }}
         if: steps.scope.outputs.code == 'true'
         run: ${{ matrix.cmd }}
@@ -216,7 +182,6 @@ jobs:
           full=false
           if [ "$code" = "true" ]; then
             if [ "$EVENT" != "pull_request" ] || [ -z "$files" ]; then
-              # push, dispatch, or an API failure yields no list: run everything.
               full=true
             elif printf '%s\n' "$files" | grep -qE '^(src/|Cargo\.toml$|Cargo\.lock$|build\.rs$|docs-check\.mjs$|\.github/workflows/ci\.yml$)'; then
               full=true
@@ -224,7 +189,7 @@ jobs:
               printf '%s\n' "$files" | grep -qE '^crates/browser-engine/' && browser=true
               printf '%s\n' "$files" | grep -qE '^crates/desktop-engine/' && desktop=true
               if [ "$browser" = "false" ] && [ "$desktop" = "false" ]; then
-                full=true   # tests/, baseline/, scripts/ etc: full-suite backstop
+                full=true
               fi
             fi
           fi
@@ -234,7 +199,7 @@ jobs:
             echo "desktop=$desktop"
             echo "full=$full"
           } >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         if: matrix.rust == 'true' && steps.scope.outputs.code == 'true'
         with:
           components: rustfmt, clippy
@@ -264,11 +229,6 @@ jobs:
             exit 1
           fi
 
-  # Advisory: the failures observed here are net::ERR_ABORTED on loopback
-  # navigation and an empty clipboard on a runner without an interactive
-  # session; neither is reproducible on a developer machine, and both are
-  # tracked for a real fix. This job must still run and report, but it must
-  # not block a pull request.
   env-suites-legs:
     name: env-suites (${{ matrix.name }})
     continue-on-error: true
@@ -326,7 +286,6 @@ jobs:
           full=false
           if [ "$code" = "true" ]; then
             if [ "$EVENT" != "pull_request" ] || [ -z "$files" ]; then
-              # push, dispatch, or an API failure yields no list: run everything.
               full=true
             elif printf '%s\n' "$files" | grep -qE '^(src/|Cargo\.toml$|Cargo\.lock$|build\.rs$|docs-check\.mjs$|\.github/workflows/ci\.yml$)'; then
               full=true
@@ -334,7 +293,7 @@ jobs:
               printf '%s\n' "$files" | grep -qE '^crates/browser-engine/' && browser=true
               printf '%s\n' "$files" | grep -qE '^crates/desktop-engine/' && desktop=true
               if [ "$browser" = "false" ] && [ "$desktop" = "false" ]; then
-                full=true   # tests/, baseline/, scripts/ etc: full-suite backstop
+                full=true
               fi
             fi
           fi
@@ -344,7 +303,7 @@ jobs:
             echo "desktop=$desktop"
             echo "full=$full"
           } >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         if: steps.scope.outputs.code == 'true'
         with:
           components: rustfmt, clippy
@@ -354,12 +313,6 @@ jobs:
           key: ci-test-stable
           shared-key: hand-test
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.primary == 'true' }}
-      # hand pins chrome-headless-shell (chrome-headless-shell-win64/
-      # chrome-headless-shell.exe). The pin and its integrity root
-      # are crates/browser-engine/scripts/chromium-manifest.json; the cache is
-      # keyed on that file's hash and never deleted on failure. The provisioner
-      # re-verifies every file hash on reuse, so a restored tree cannot smuggle
-      # in a wrong browser.
       - name: Restore pinned browser cache
         if: ${{ matrix.browser == 'true' && ((matrix.when == 'full' && steps.scope.outputs.full == 'true') || (matrix.when == 'browser-or-full' && (steps.scope.outputs.browser == 'true' || steps.scope.outputs.full == 'true'))) }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -373,9 +326,6 @@ jobs:
       - name: ${{ matrix.name }}
         id: runleg
         if: ${{ (matrix.when == 'full' && steps.scope.outputs.full == 'true') || (matrix.when == 'browser-or-full' && (steps.scope.outputs.browser == 'true' || steps.scope.outputs.full == 'true')) }}
-        # browser-engine and browser_rows use one test thread: each test
-        # launches a real Chromium, and concurrent launches abort each
-        # other's first navigation with net::ERR_ABORTED.
         run: ${{ matrix.cmd }}
       - name: env-suite summary
         if: always()
@@ -404,19 +354,32 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-2022
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
-      - name: GitHub Release for the tag
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          lookup-only: true
+      - name: Build release exe
+        run: cargo build --locked --release
+      - name: Publish the single fixed GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "release $TAG already exists"
-          else
-            gh release create "$TAG" --title "$TAG" --generate-notes
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          NOTES="Latest build ${TAG} at ${SHA} on ${DATE}. Rebuilt on every version tag; the asset is overwritten, never accumulated."
+          if gh release view release >/dev/null 2>&1; then
+            gh release delete release --yes --cleanup-tag
           fi
+          gh release create release --title release --target "$SHA" --notes "$NOTES" target/release/hand.exe

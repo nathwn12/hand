@@ -1,8 +1,3 @@
-# Why this workflow exists: turn "it passed once" into a number.
-# A fix is judged against this base rate, not against one green run: the same
-# suite failed 4, 3, 5, 2 then 1 test across five CI runs, so any single pass
-# was a coin flip. No test or assertion is changed, and no failure is retried
-# away. Dispatch-only (plus an optional nightly refresh): never push or PR.
 name: flake-rate
 
 on:
@@ -33,17 +28,13 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ci-test-stable
           shared-key: hand-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # hand pins chrome-headless-shell (chrome-headless-shell-win64/
-      # chrome-headless-shell.exe). Same cache key and provision
-      # command as ci.yml: the manifest hash pins the integrity root, and the
-      # provisioner re-verifies every file hash on cache reuse.
       - name: Restore pinned browser cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -55,8 +46,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 22
-      # continue-on-error lives only here: every run executes even when an
-      # earlier one fails, and later analysis/upload steps always run.
       - name: Run browser-engine suite N times
         id: suite
         shell: bash
@@ -65,7 +54,6 @@ jobs:
           RUNS: ${{ inputs.runs }}
         run: |
           set -uo pipefail
-          # schedule events have no dispatch input; use the default there.
           runs="${RUNS:-5}"
           case "$runs" in
             ''|*[!0-9]*) echo "::error::runs must be a positive integer, got '$runs'"; exit 2 ;;
@@ -74,7 +62,6 @@ jobs:
           failed=0
           for ((i = 1; i <= runs; i++)); do
             echo "::group::flake run $i/$runs"
-            # No set -e: a failing run must not skip the remaining runs.
             cargo test --locked -p browser-engine -- --test-threads=1 2>&1 | tee "flake-run-$i.log"
             status=${PIPESTATUS[0]}
             echo "flake run $i/$runs exit=$status"
@@ -91,7 +78,7 @@ jobs:
         shell: bash
         run: node scripts/flake-rate.mjs --dir . --out flake-rate.json
       - name: Upload measurements
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: flake-rate-${{ github.run_id }}-${{ github.run_attempt }}
           path: |

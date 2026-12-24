@@ -1,8 +1,3 @@
-//! The four browser P0 rows from the 0.2.0 addendum, one live browser at a
-//! time. Every assertion reads the page's own observation (a real redirect,
-//! a frame's own DOM, a trusted drag/drop handler, a real form submission),
-//! never the tool's claim. Fixtures are inline; no files under fixtures/.
-
 mod common;
 
 use common::{is_error, navigate_with_retry, structured, text_of, Session};
@@ -14,8 +9,6 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// One browser at a time in this binary: concurrent launches flake on this
-/// machine. The guard is held for each whole test body.
 static ONE_BROWSER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
@@ -26,8 +19,6 @@ const NAV: &str = r#"<!doctype html><html><head><title>Nav Page</title></head>
 <body><h1>nav</h1></body></html>"#;
 const NEXT: &str = r#"<!doctype html><html><head><title>Next Page</title></head>
 <body><h1>next</h1></body></html>"#;
-/// Visible text arrives after 400 ms, so a bounded assertion must poll rather
-/// than read once and give up.
 const DELAYED: &str = r#"<!doctype html><html><head><title>Delayed</title></head>
 <body><p id="out">waiting</p><script>
 setTimeout(function () { document.getElementById('out').textContent = 'ready now'; }, 400);
@@ -64,8 +55,6 @@ const FORM: &str = r#"<!doctype html><html><head><title>Form</title></head><body
 </form></body></html>"#;
 const DL_PAGE: &str = r#"<!doctype html><html><head><title>Download Page</title></head>
 <body><a id="dl" href="/payload.txt" download="hand-task.txt">download fixture</a></body></html>"#;
-/// Mirrors fixtures/tasks/viewport.html: deliberate overflow, low contrast,
-/// a tiny target and a control whose focus rule suppresses the ring.
 const AUDIT: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>Hand Tasks Viewport</title><style>
 body { font: 16px/1.4 system-ui; margin: 0; padding: 8px; background: #fff; color: #111; }
@@ -79,7 +68,6 @@ body { font: 16px/1.4 system-ui; margin: 0; padding: 8px; background: #fff; colo
 <button id="tiny" type="button" aria-label="Tiny target"></button>
 <input id="focusable" type="text" aria-label="No focus ring">
 </body></html>"#;
-/// Exact bytes the loopback fixture delivers, and their SHA-256.
 const TRACE_PAGE: &str = r#"<!doctype html><html><head><title>Trace Page</title></head>
 <body><h1>trace</h1><p>row B6 fixture</p></body></html>"#;
 const DOWNLOAD_BYTES: &[u8] = b"hand row B5 download payload\n";
@@ -221,7 +209,6 @@ fn b11_browser_form_runs_ordered_steps_with_partial_failure() {
     let r = navigate_with_retry(&mut s, &format!("{}/form", fx.base));
     assert!(!is_error(&r), "{}", text_of(&r));
 
-    // A missing field fails its step but the batch continues and submits.
     let r = s.call(
         "browser_form",
         json!({
@@ -270,7 +257,6 @@ fn b11_browser_form_runs_ordered_steps_with_partial_failure() {
         "one submit per batch: {state:?}"
     );
 
-    // An all-good batch yields a pass verdict.
     let r = s.call(
         "browser_form",
         json!({
@@ -368,12 +354,10 @@ fn b9_frame_scoped_layout_assert_layout_visual() {
     assert!(!is_error(&r), "{}", text_of(&r));
     let fid = child_frame(&mut s);
 
-    // The main frame cannot see an element inside the iframe.
     let main = s.call("browser_layout", json!({"selector": "#in-frame"}));
     assert!(!is_error(&main), "{}", text_of(&main));
     assert_eq!(structured(&main)["count"].as_i64(), Some(0));
 
-    // Frame-scoped layout finds it, with a real measured rect.
     let scoped = s.call(
         "browser_layout",
         json!({"selector": "#in-frame", "frame": fid}),
@@ -392,7 +376,6 @@ fn b9_frame_scoped_layout_assert_layout_visual() {
     );
     assert_eq!(el["computed"]["display"].as_str().unwrap_or(""), "block");
 
-    // assert_layout honours the same frame contract.
     let a = s.call(
         "browser_assert_layout",
         json!({
@@ -410,7 +393,6 @@ fn b9_frame_scoped_layout_assert_layout_visual() {
         asc["checks"]
     );
 
-    // visual accepts the same frame id and scopes its capture to it.
     let v = s.call(
         "browser_visual",
         json!({
@@ -469,8 +451,6 @@ fn b12_navigate_reports_observed_status_redirects_timings() {
         );
     }
 
-    // A same-document (fragment) navigation never hits the network: there is
-    // no HTTP status to report, so observed.status is null with a note.
     let r2 = navigate_with_retry(&mut s, &format!("{}/next#frag", fx.base));
     assert!(
         !is_error(&r2),
@@ -556,7 +536,6 @@ fn b5_download_writes_file_with_sha256_mime_and_cleans_up() {
         DOWNLOAD_BYTES
     );
 
-    // Over-maxBytes is a cancel: it fails typed and leaves no partial file.
     let cancel_dir = download_dir("cancel");
     let _ = std::fs::remove_dir_all(&cancel_dir);
     std::fs::create_dir_all(&cancel_dir).expect("create cancel dir");
@@ -597,8 +576,6 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
         "catalog must publish browser_observe (the assert mode)"
     );
 
-    // Arm the CDP ring before the first request so the network assertion
-    // below reads a real observation, not a lazy-enabled empty buffer.
     let armed = s.call("browser_network", json!({"action": "get"}));
     assert!(
         !is_error(&armed),
@@ -624,7 +601,6 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
     assert!(d["evidence"].is_object() && d["evidence"].get("polls").is_some());
     assert!(d["elapsedMs"].as_u64().unwrap_or(u64::MAX) < 5000);
 
-    // An @eN ref from a real snapshot resolves as a dom target too.
     let snap = s.call("browser_snapshot", json!({}));
     assert!(!is_error(&snap), "{}", text_of(&snap));
     let nodes = structured(&snap)["nodes"]
@@ -667,8 +643,6 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
     assert!(!is_error(&url), "url assert failed: {}", text_of(&url));
     assert_eq!(structured(&url)["verdict"].as_bool(), Some(true));
 
-    // A still-false check is a normal verdict, not a timeout error: it carries
-    // the LAST observed value and stops at the poll budget.
     let fail = s.call(
         "browser_assert",
         json!({
@@ -691,10 +665,6 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
         "last observed text: {f:?}"
     );
 
-    // ax reads the same Accessibility tree the snapshot renders: the h1 on
-    // this page is a heading named "next" (the page title is "Next Page").
-    // The verdict is the string the frozen ax fixture expects, and every
-    // check carries its measurement.
     let ax = s.call(
         "browser_assert",
         json!({
@@ -723,7 +693,6 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
         "checks: {ax_checks:?}"
     );
 
-    // A false ax check is a normal verdict, not a typed error.
     let ax_miss = s.call(
         "browser_assert",
         json!({
@@ -741,8 +710,6 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
         "fail"
     );
 
-    // network reads the live CDP ring. A non-matching URL is still a normal
-    // verdict: false with the closest misses as evidence, never a minted true.
     let miss = s.call(
         "browser_assert",
         json!({
@@ -782,7 +749,6 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
         "a populated ring needs no empty-ring note: {m:?}"
     );
 
-    // The navigation we made is on that same ring: its URL is a real request.
     let real_url = format!("{}/next", fx.base);
     let network = s.call(
         "browser_assert",
@@ -947,7 +913,6 @@ fn b7_audit_measures_six_viewports_with_evidence_per_check() {
         );
     }
 
-    // The matrix restores the connection-wide viewport override.
     let after = evaluate(&mut s, "window.innerWidth").as_i64().unwrap_or(0);
     assert_eq!(
         after, default_width,
@@ -974,7 +939,6 @@ fn b6_trace_writes_har_with_counted_redaction_and_cancel_cleans_up() {
     let dir = std::env::temp_dir().join(format!("hand-trace-b6-{}-{nanos}", std::process::id()));
     let dir_str = dir.to_string_lossy().to_string();
 
-    // Both refusals are typed and land before any file is created.
     let relative = s.call(
         "browser_trace",
         json!({"dir": "relative/trace", "har": true}),
@@ -993,8 +957,6 @@ fn b6_trace_writes_har_with_counted_redaction_and_cancel_cleans_up() {
         "a refusal must not create the caller's directory"
     );
 
-    // Arm the existing CDP Network ring, then navigate to a URL that carries
-    // the literal we will redact. The HAR must wrap that real observation.
     let armed = s.call("browser_network", json!({"action": "get"}));
     assert!(
         !is_error(&armed),
@@ -1117,7 +1079,6 @@ fn b6_trace_writes_har_with_counted_redaction_and_cancel_cleans_up() {
         shot.len()
     );
 
-    // Cancel removes only what this tool wrote; a caller's file survives.
     let bystander = dir.join("caller-note.txt");
     std::fs::write(&bystander, b"keep me").expect("bystander");
     let cancel = s.call("browser_trace", json!({"action": "cancel"}));
@@ -1141,9 +1102,6 @@ fn b6_trace_writes_har_with_counted_redaction_and_cancel_cleans_up() {
     assert_eq!(structured(&cancel_again)["ok"].as_bool(), Some(true));
     let _ = std::fs::remove_dir_all(&dir);
 
-    // video is implemented: a bounded CDP screencast lands as a playable
-    // MJPEG AVI, accounted for in both the reply and the manifest. Keep the
-    // page changing so the screencast delivers real frames, not just a name.
     let video_dir = trace_dir("b6-video");
     let video_dir_str = video_dir.to_string_lossy().to_string();
     let _ = evaluate(&mut s, "(function(){var n=0;window.__handAnim=setInterval(function(){n++;document.querySelector('h1').style.marginLeft=(n%12)+'px';},60);return 'armed';})()");
@@ -1241,8 +1199,6 @@ fn b6_trace_writes_har_with_counted_redaction_and_cancel_cleans_up() {
     let _ = std::fs::remove_dir_all(&video_dir);
 }
 
-/// A per-test absolute trace directory, unique so two tests never share the
-/// artifacts they are about to assert on.
 fn trace_dir(tag: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1251,8 +1207,6 @@ fn trace_dir(tag: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("hand-trace-{tag}-{}-{nanos}", std::process::id()))
 }
 
-/// Count the `00dc` JPEG chunks inside the `movi` list of a real MJPEG AVI.
-/// idx1 repeats the FOURCC as an index entry, so only `movi` is walked.
 fn movi_frames(avi: &[u8]) -> usize {
     let pos = avi
         .windows(4)

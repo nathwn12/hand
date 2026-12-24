@@ -305,7 +305,6 @@ fn cancelled(prose: String, code: ToolCode, reason: ToolReason, record: &Value) 
     )
 }
 
-// One hour: past this the caller's own budget owns the wait, not us.
 const DOWNLOAD_TIMEOUT_MS_CEILING: u64 = 3_600_000;
 
 pub async fn handle(browser: &Browser, args: &Value) -> Result<Value, ToolErr> {

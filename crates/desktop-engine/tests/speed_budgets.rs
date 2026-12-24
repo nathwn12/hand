@@ -89,11 +89,6 @@ fn report(op: &str, samples_ms: &[f64]) {
     eprintln!(
         "SPEED desktop {op} samples_ms=[{joined}] median_ms={median:.3} budget_ms={budget:.3}"
     );
-    // Drop the two largest samples: transient host-scheduling spikes
-    // (observed 366ms, and twice in one 5-sample run at 509ms/636ms,
-    // against ~20ms medians at clean HEAD) must not fail a
-    // systematic-speed budget, while every remaining sample still must
-    // fit the unchanged budget.
     let mut sorted = samples_ms.to_vec();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     sorted.truncate(sorted.len().saturating_sub(2));

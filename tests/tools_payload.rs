@@ -1,30 +1,10 @@
-//! The tool-definition payload is injected into every model request. Guard it
-//! through the shipped stdio server, not an in-process catalog copy: this is
-//! the exact body a client receives from tools/list.
-//!
-//! Size alone is not the contract. Each asserted schema fact below once let a
-//! call succeed with different semantics than the tool appeared to promise.
-
 mod common;
 
 use common::Session;
 use serde_json::{json, Value};
 
-/// Measured: 31,499 before rung 2b, 31,784 after its snapshot_id field,
-/// 32,129 after the first historical-token prose, 32,134 after the full pin
-/// contract; 38,096 at 46 tools (desktop_assert_layout body plus sibling
-/// lanes' schema growth); 38,461 after the IU3 do verbs. Limit set from
-/// that measurement, 104 bytes left; 39,422 after the browser catalog
-/// deltas (screenshot purpose/out/max_px, run result_mode/out). Limit set
-/// from that measurement, 104 bytes left.
-/// 29,026 at the 11-tool v2 surface (union schemas, one description per
-/// tool). Limit unchanged.
 const PAYLOAD_LIMIT: usize = 39_526;
 
-/// C59: drift limit recomputed from the captured baseline payload
-/// (+5% headroom) so sanctioned schema growth re-baselines through
-/// the capture/build scripts instead of freezing a magic number;
-/// the legacy constant stands when no baseline is present.
 fn derived_payload_limit() -> usize {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -95,8 +75,6 @@ fn restored_schema_facts_stay_published() {
     let frame = session.request("tools/list", json!({}));
     let tools = frame["result"]["tools"].as_array().expect("tools array");
 
-    // A missing mask coordinate is coerced to zero by the visual engine; without
-    // this required[] the mask is silently dropped and compare still succeeds.
     let visual = tool(tools, "browser_shot");
     contains_all(
         &visual["inputSchema"]["properties"]["maskRects"]["items"]["required"],
@@ -171,12 +149,9 @@ fn restored_schema_facts_stay_published() {
         );
     }
 
-    // Without minProperties, {} runs no condition and returns ok:true.
     let wait = tool(tools, "browser_wait");
     assert_eq!(wait["inputSchema"]["minProperties"], json!(1));
 
-    // A cookie needs a value and an origin; two empty anyOf branches would make
-    // the published origin rule vacuously true.
     let cookies = &tool(tools, "browser_session")["inputSchema"]["properties"]["cookies"]["items"];
     contains_all(&cookies["required"], &["name", "value"]);
     let branches = cookies["anyOf"].as_array().expect("cookie origin anyOf");
@@ -194,7 +169,6 @@ fn restored_schema_facts_stay_published() {
         );
     }
 
-    // Batch items and pointer endpoints must still name their mandatory fields.
     for (name, path, keys) in [
         (
             "browser_act",

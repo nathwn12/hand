@@ -1,13 +1,3 @@
-//! Element targeting over the real MCP stdio route: the additive AX selector
-//! forms (`role=`, `role=[name=]`, `name=`, `text=`, `label=`) resolve on the
-//! accessibility tree the snapshot renders, are uniqueness-mandatory, honour
-//! `frame=`, and report what they resolved; the legacy forms (CSS first match,
-//! exact `@eN`) keep behaving exactly as before.
-//!
-//! Live by design, against a loopback fixture and the owned pinned
-//! `chrome-headless-shell`: a missing browser fails with the engine's own
-//! "provision it" message instead of skipping silently.
-
 mod common;
 
 use std::io::{BufRead, BufReader, Write};
@@ -127,9 +117,6 @@ impl Drop for Fixture {
 }
 
 fn serve(mut stream: TcpStream) -> std::io::Result<()> {
-    // Accepted sockets inherit the listener's nonblocking mode on Windows.
-    // Without this, a read before the request arrives returns WouldBlock and
-    // drops the stream, which Chrome sees as ERR_CONNECTION_ABORTED.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -153,19 +140,12 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
     stream.flush()
 }
 
-/// One browser at a time inside this binary. Every test launches a real
-/// `chrome-headless-shell`; a dozen launching at once on this machine can fail
-/// a navigation with ERR_SOCKET_NOT_CONNECTED before any selector runs (measured:
-/// 9 concurrent launches flaky, 4 never). Serialising the browsers keeps the
-/// assertions about selectors, not about the machine.
 static ONE_BROWSER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     ONE_BROWSER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The pinned engine must be provisioned: fail with its own message, never
-/// skip.
 fn require_engine() {
     let chromium = browser_engine::chromium_path()
         .expect("the pinned chrome-headless-shell must be provisioned for this live test");
@@ -175,7 +155,6 @@ fn require_engine() {
     );
 }
 
-/// A navigated session on the fixture index page.
 fn opened(fixture: &Fixture) -> Session {
     let mut s = Session::spawn();
     let nav = navigate_with_retry(&mut s, &format!("{}/", fixture.base));
@@ -206,8 +185,6 @@ fn eval_in_frame(s: &mut Session, frame: &str, expression: &str) -> Value {
         .clone()
 }
 
-/// The snapshot node a ref names, so a reported @eN can be checked against the
-/// render the caller actually sees.
 fn snapshot_node(s: &mut Session, filter: Value) -> Value {
     let snap = ok(s, "browser_snapshot", json!({}));
     let nodes = snap["nodes"].as_array().cloned().unwrap_or_default();

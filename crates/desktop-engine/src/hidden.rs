@@ -731,7 +731,6 @@ fn owner(
             error: None,
         });
 
-        // 30s floor: a leaked caller must not park this thread forever.
         const HIDDEN_GO_FLOOR: Duration = Duration::from_secs(30);
         let _ = rx_go.recv_timeout(derived_ack_timeout().max(HIDDEN_GO_FLOOR));
 
@@ -803,12 +802,10 @@ unsafe extern "system" fn enum_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
 }
 
 fn window_class(hwnd: HWND) -> String {
-    // C125: measured/grown buffer in the shared lib helper.
     unsafe { crate::win_class(hwnd) }
 }
 
 fn window_title(hwnd: HWND) -> String {
-    // C125: buffer sized by GetWindowTextLength in the lib helper.
     unsafe { crate::win_text(hwnd) }
 }
 
