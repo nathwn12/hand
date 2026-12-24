@@ -1,5 +1,3 @@
-# Version updates for the real dependency surfaces only.
-# npm/package.json declares no dependencies; there is nothing to update there.
 version: 2
 updates:
   - package-ecosystem: "cargo"
@@ -26,9 +24,6 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      # Monthly checks plus a deliberately low PR limit: a red gate must not
-      # spawn an endless queue of PRs nobody reviews. Grouping majors into one
-      # PR lets a single review clear them all.
       interval: "monthly"
       time: "03:30"
       timezone: "Asia/Manila"
@@ -51,7 +46,4 @@ updates:
         update-types:
           - "major"
     ignore:
-      # Upstream ships branch refs that are not real Rust releases (1.120.0).
-      # Dependabot reads them as versions and rustup 404s, so the toolchain pin
-      # is held by hand against the crate MSRV instead.
       - dependency-name: "dtolnay/rust-toolchain"

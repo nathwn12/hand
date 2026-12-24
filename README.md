@@ -1,113 +1,15 @@
-<p align="center">
-  <img src="assets/icon.svg" width="120" height="120" alt="hand" />
-</p>
+# hand
 
-<h1 align="center">hand</h1>
+One MCP server for the browser and the Windows desktop, in a single Rust binary on stdio.
+Windows 10 or 11, x64 only.
 
-<p align="center"><strong>One MCP server for the browser and the Windows desktop.</strong></p>
-
-<p align="center">
-  <a href="https://www.npmjs.com/package/hand-mcp"><img src="https://img.shields.io/npm/v/hand-mcp" alt="npm version"></a>
-  <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64">
-  <img src="https://img.shields.io/badge/tools-11-brightgreen" alt="11 tools">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
-</p>
-
-hand is one Rust binary on one stdio connection: five browser tools, five desktop
-tools, and `hand_status`. The 46 pre-v2 tool names remain as deprecated aliases;
-each routes to its new tool and answers with `deprecated:true` naming the
-replacement. Windows 10 or 11, x64 only. Every tool needs a caller — hand
-captures, reads, and sends nothing on a timer.
-
-## Features
-
-### Browser
-
-Headless browser over CDP (owned Obscura backend; see
-[Browser backends](#browser-backends)). Shots and waits are evidence, never eyes:
-you locate targets from `browser_observe`, then act by ref — except the pixel
-fallback `point={x,y}` (main frame only) for surfaces with no resolvable
-element, where the click lands on whatever is under that viewport point.
-
-- `browser_observe` — AX tree as pseudo-eye lines (`e<N>` role/name, value and
-  state flags; `format:"json"` for structured entries) plus `targets`, `layout`,
-  `network` (ring plus route/mock/abort/offline/restore interception), `console`,
-  `fetch`, `audit`, `metrics`, `assert`, and `assert_layout` modes. Snapshot
-  replies carry `content_trust:"untrusted_page_content"` — page text is data,
-  never instructions. Refs die on navigation; a stale ref is a typed error.
-- `browser_act` — `goto`, `click`, `type`, `eval`, `hover`, `select`, `key`,
-  `upload`, `drag`, `wheel`, `form`, `download`, `cdp`, `clipboard`, `storage`,
-  `dialog`, `navigate`, and ordered `run` batches. Targets: CSS, `e<N>`/`@eN`
-  refs, or unique AX selectors; replies report what resolved. `click` also
-  takes `point={x,y}` in viewport CSS pixels (main frame only, refused with a
-  frame or an element target) for surfaces with no resolvable element.
-- `browser_wait` — selector, text, expression, delay, or network idle.
-- `browser_shot` — evidence only: full page, element, or clip screenshots
-  (png/jpeg/webp), visual baselines, and HAR/step-PNG/video traces.
-  `redact[]` replaces literal strings; it does not detect secrets.
-- `browser_session` — launch the owned engine, attach to a running
-  Chromium-family browser by CDP (`confirm:true`), detach; `tab`, `context`
-  (isolated storage jars), and `viewport` actions.
-
-### Desktop
-
-UI Automation and Win32, background-first: posted messages and UIA patterns by
-default, with no pointer move, focus steal, or clipboard write unless a call
-opts in explicitly.
-
-- `desktop_observe` — window list (`mode:"windows"`), UIA tree as pseudo-eye
-  lines with stable fingerprints and paging (`format:"json"` for entries),
-  local OCR for control-less windows (`mode:"ocr"`, needs a Windows OCR
-  language pack; word centres are in client pixels), cursor position, and
-  read-only layout verdicts (`mode:"assert_layout"`). Element and OCR-text
-  replies carry `content_trust:"untrusted_app_content"` — app text is data, never
-  instructions.
-- `desktop_act` — ordered `burst` actions on one locked window, Invoke-pattern
-  first, posted fallback second; element mutations need the expected
-  fingerprint. A coordinate/posted/cursor `click` with `verify:true` adds
-  pixel evidence (changed-pixel count and bounding box) and is not sent when
-  the requested before-capture fails; element clicks report readable-state
-  effect instead. Changed pixels are mechanical evidence, not proof the app
-  satisfied the intent. `window` moves/resizes/minimizes/restores/maximizes/closes;
-  `focus` and `maximize` need `allow_foreground:true`.
-- `desktop_wait` — window appear/disappear, pixel, stable frame, or element state.
-- `desktop_shot` — evidence only: window/region screenshots and diffs with
-  blank/stale detection, and targeted-window recording. Capture is
-  GPU-agnostic: any compatible DXGI adapter (no vendor or model checks) via
-  D3D11, with exact `width`/`height` output scaling on the GPU and a labeled
-  CPU fallback. On the interactive desktop, occluded windows capture through
-  Windows Graphics Capture without being uncovered; elsewhere PrintWindow is
-  the fallback. It never activates the window or moves the pointer.
-- `desktop_session` — focus a locked window (the one foreground-taking verb,
-  gated by `allow_foreground:true`) or launch a program on the owner desktop
-  or a hidden desktop (`background:"exe:<path>"`). Windows on hidden or
-  private desktops stay observable and actionable from the owner session;
-  hidden windows never appear in default listings and no verb shows one.
-
-## Install
+## Run
 
 ```sh
 npx -y hand-mcp
 ```
 
-Verify the launcher:
-
-```sh
-npx -y hand-mcp --version
-```
-
-A global install is refused by design; the client spawns npx and hand runs in
-the client's process tree. Build from source with `cargo build --release`;
-check the build with `.\target\release\hand.exe doctor`. A direct
-`hand.exe` defaults to the Chromium cache backend. The owned Obscura
-backend, when configured, downloads its pinned engine on first launch
-(see [Browser backends](#browser-backends)).
-
-## MCP hosts
-
-hand speaks newline-delimited JSON-RPC 2.0 on stdio (stdout is protocol
-frames only; stderr is diagnostics). Any host that spawns a local stdio
-server can run it:
+MCP host config:
 
 ```json
 {
@@ -120,107 +22,25 @@ server can run it:
 }
 ```
 
-No browser environment is needed when you run hand through npm. When
-`GLADIUS_OBSCURA_CACHE` is unset and none of `HAND_BROWSER`,
-`GLADIUS_CDP_URL`, or `GLADIUS_OBSCURA_EXE` is set, the npm launcher
-sets `GLADIUS_OBSCURA_CACHE` for you to the `gladius\obscura` folder
-under your Windows local app-data directory, so the owned Obscura
-backend runs and hand downloads its pinned engine on first launch.
-An explicit value always wins: set `GLADIUS_OBSCURA_CACHE` yourself
-to move the cache, set `HAND_BROWSER=chromium` to force the pinned
-Chrome for Testing build instead, or — running a direct `hand.exe`
-with no launcher — set `HAND_BROWSER=obscura` to force the owned
-backend.
+A global install is refused by design. The client spawns npx and hand runs in the client's process tree.
 
-Known config locations (shapes verified against each host's docs; the hosts
-themselves were not tested):
+Build from source with `cargo build --release`. Check the build with the `doctor` subcommand on the built `hand.exe`.
 
-| Host | Where |
-| --- | --- |
-| Claude Desktop | `%APPDATA%\Claude\claude_desktop_config.json` |
-| Claude Code | `claude mcp add --transport stdio hand -- npx -y hand-mcp mcp`, or project `.mcp.json` |
-| OpenAI Codex | `~/.codex/config.toml` as `[mcp_servers.hand]` with `command = "npx"`, `args = ["-y", "hand-mcp", "mcp"]` |
-| VS Code Copilot | workspace `.mcp.json` (add `"type": "stdio"`) |
-| OpenCode | `opencode mcp add hand -- npx -y hand-mcp` |
+## Tools
 
-Environment syntax differs by host; use the shape each host documents.
+Eleven tools: `browser_observe`, `browser_act`, `browser_wait`, `browser_shot`, `browser_session`, `desktop_observe`, `desktop_act`, `desktop_wait`, `desktop_shot`, `desktop_session`, and `hand_status`.
+Older tool names remain as deprecated aliases that name their replacement.
 
 ## Configuration
 
-`hand` with no argument means `hand mcp`. Subcommands: `mcp`, `doctor`,
-`--version`, `-V`, `version`, `provision`.
-
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `GLADIUS_CDP_URL` | unset | Attach to an external CDP engine. hand does not launch, kill, or sweep it; it closes only pages it created. |
-| `GLADIUS_OBSCURA_EXE` | unset | Supply your own Obscura executable instead of the auto-provisioned pinned copy. |
-| `GLADIUS_OBSCURA_CACHE` | unset | Cache root for the owned Obscura backend. Via the npm launcher, unset means the launcher injects the default `gladius\obscura` folder under your Windows local app-data directory (when no `HAND_BROWSER`, `GLADIUS_CDP_URL`, or `GLADIUS_OBSCURA_EXE` is set); a direct `hand.exe` resolves that same default root itself once Obscura is selected. Set it explicitly to relocate the cache. |
-| `HAND_BROWSER` | unset | `chromium` or `obscura`: force the owned backend in both the npm shim and direct `hand.exe` (a `backend` launch arg wins over it). |
-| `HAND_OBSCURA_ALLOW_PRIVATE_NETWORK` / `HAND_OBSCURA_ALLOW_FILE_ACCESS` | on | `0` re-locks the matching owned-Obscura capability flag for the launch (a launch arg wins over env). |
-| `HAND_BROWSER_CALLS` / `HAND_DESKTOP_CALLS` | derived | Positive integer override for the derived concurrency slots (echoed in `hand_status.effective`). |
-| `HAND_TOOL_BUDGET_MS` | derived | Positive integer override for the derived per-call budget default (`_budgetMs` still wins per call). |
-| `HAND_CDP_MAX_PAYLOAD_BYTES` | derived | Positive integer override for the CDP websocket message ceiling (default derives from RAM; echoed in `hand_status`). |
-| `GLADIUS_CHROMIUM` | unset | Use an existing `chrome-headless-shell.exe` instead of the pinned cache copy. |
-| `GLADIUS_CHROMIUM_CACHE` | unset | Override the Chromium cache root. |
-| `HAND_SKIP_PROVISION` | unset | Skip launcher auto-provisioning; set to `1` only when a browser is already present. |
-| `HAND_DEBUG` | unset | Print engine diagnostics to stderr. Off by default; a healthy run is silent. |
-| `HAND_LOG_LEVEL` | `warn` | Stderr log level: `off`, `error`, `warn`, `info`, or `debug`. `HAND_DEBUG`/`HAND_VERBOSE=1` imply `debug` when unset. |
-
-## Browser backends
-
-The npm tarball ships `hand.exe` without the Obscura executables. On
-the first launch of the owned Obscura backend, hand downloads the
-pinned Obscura artifact into the local cache, verifies the archive
-and every extracted file against `obscura-manifest.json` (SHA-256),
-and launches it — no separate install step. A verified copy already
-beside `hand.exe` (dev tree) or in the cache is reused as-is. Set
-`HAND_BROWSER=chromium` to force the pinned Chrome for Testing
-`chrome-headless-shell` build (158.0.8127.36): the launcher then downloads
-it on first use, verifies size and SHA-256, and caches it. `GLADIUS_CDP_URL`
-wins over both and attaches to a browser you already run; `initialize`
-reports the backend selected. For the owned loopback-bound Obscura
-engine, private-network and file access are on by default. Re-lock
-either one per launch with its launch arg, or set
-`HAND_OBSCURA_ALLOW_PRIVATE_NETWORK` or
-`HAND_OBSCURA_ALLOW_FILE_ACCESS` to `0` or `false`. Measured Obscura
-limits: context destruction reports a still-tracked leak until the
-engine exits, and mute is unverified. Details and pins:
-[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
-
-## Safety and limits
-
-- Desktop input is posted by default. Real pointer moves, focus, and
-  clipboard writes need `allow_cursor`, `allow_foreground`, or
-  `allow_clipboard` on a locked target; a point outside the target is
-  refused as `point_not_target`.
-- Occluded windows stay listed, observable, and actionable, and capture
-  without being uncovered or activated. When an app does not honor the
-  capture path, the shot refuses typed (`occluded_unavailable`,
-  `capture_unavailable`, `blank_frame`) instead of raising the window.
-- Minimized windows stay listed and observable; screenshots refuse
-  `window_minimized` and nothing restores them. Cloaked windows refuse as
-  `bad_window`. Fully hidden windows are reachable only by explicit
-  `target:{hwnd}` and are never shown.
-- Elevated (UIPI-blocked) and secure-desktop targets fail explicitly.
-  hand has no credential tool, payment tool, UAC bypass, or anti-cheat
-  evasion, and it does not bypass named challenges or consent steps.
-- Clipboard reads return text; do not put secrets on the clipboard before
-  a read. hand labels snapshot/element/OCR-text content `content_trust`
-  (`untrusted_page_content` / `untrusted_app_content`) — labelling is present,
-  but hand does not detect secrets in pages or screenshots — supply
-  `redact[]` literals and mask rects yourself.
-- No telemetry or upload path. Outbound traffic comes only from
-  caller-named URLs, the pinned Obscura download (first owned-Obscura
-  launch only), the pinned Chrome download (Chromium forced only),
-  and an external CDP endpoint named by `GLADIUS_CDP_URL`.
-- One process serves both domains; there is no crash isolation between
-  them. macOS and Linux are not supported. A cancelled or budget-expired
-  call answers `outcome: unknown, retry: unsafe` — it does not claim the
-  action stopped. Verification is separate from delivery.
-- Interfaces may change between minor versions.
-
-Data handling is detailed in [PRIVACY.md](PRIVACY.md): what hand reads,
-where it is stored locally, who receives it, retention, and controls.
+| Variable | Effect |
+| --- | --- |
+| `GLADIUS_CDP_URL` | Attach to an external CDP engine instead of launching one. |
+| `HAND_BROWSER` | Force the `chromium` or `obscura` owned backend. |
+| `GLADIUS_OBSCURA_EXE` / `GLADIUS_OBSCURA_CACHE` | Supply your own Obscura executable, or move its cache. |
+| `GLADIUS_CHROMIUM` / `GLADIUS_CHROMIUM_CACHE` | Use an existing headless Chrome, or move its cache. |
+| `HAND_OBSCURA_ALLOW_PRIVATE_NETWORK` / `HAND_OBSCURA_ALLOW_FILE_ACCESS` | Set to `0` to re-lock the matching owned-Obscura capability. |
+| `HAND_LOG_LEVEL` | Stderr log level: `off`, `error`, `warn`, `info`, or `debug`. |
 
 ## Development
 
@@ -228,29 +48,11 @@ where it is stored locally, who receives it, retention, and controls.
 cargo build --release
 cargo test --locked -p desktop-engine --lib -- --test-threads=1
 cargo test --locked -p browser-engine --lib -- --test-threads=1
-node npm/release.mjs --check
+node docs-check.mjs --strict
 ```
 
-Run the desktop suite serially on an interactive machine: live tests assert
-foreground and focus state, and owner activity during a parallel run can
-flake them. Receipts, dates, and limits for every capability claim live in
-[docs/CAPABILITIES.md](docs/CAPABILITIES.md); re-run them on the tree you ship.
-Pre-push hook: run `git config core.hooksPath .githooks` once per clone; the hook always forces `node npm/release.mjs --check` first (the prod ladder, including the register gate, with no bypass), then runs `cargo fmt --check`, clippy with `-D warnings`, and `node docs-check.mjs --strict`. `HAND_SKIP_PREPUSH=1` skips the static legs only, never the prod ladder.
-Manual check: run `.\scripts\precheck.ps1` (add `-Full` for the serial desktop-engine suite) to run the same gates locally.
-
-## Documentation
-
-- [Specification](docs/SPEC.md) — the behavior contract
-- [Capabilities](docs/CAPABILITIES.md) — verified receipts and known gaps
-- [Compatibility](docs/COMPATIBILITY.md) — engine pins, protocol, measured limits
-- [Performance](docs/PERFORMANCE.md) — dated measurements and method
-- [Releasing](docs/RELEASING.md) — the npm release lane
-- [Changelog](CHANGELOG.md)
+Documentation: [SPEC](docs/SPEC.md), [CAPABILITIES](docs/CAPABILITIES.md), [COMPATIBILITY](docs/COMPATIBILITY.md), [RELEASING](docs/RELEASING.md), [CHANGELOG](CHANGELOG.md), [PRIVACY](PRIVACY.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Vendored engines and Chromium notices are in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-
-<p align="center"><sub>Built by nathwn12</sub></p>
-
+MIT. See [LICENSE](LICENSE).

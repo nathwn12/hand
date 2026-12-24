@@ -1,34 +1,3 @@
-//! Acceptance scenario: the first desktop ACT/VERIFY loop (spec § Acceptance
-//! scenario 3, positive half, and scenario 11's private-desktop half).
-//!
-//! One controlled fixture program runs on a PRIVATE Windows desktop that the
-//! desktop engine created for this call. The engine posts a keyboard act and a
-//! pointer act into it; the fixture's own window procedure records what
-//! arrived in its own journal; the engine reads its controls back. The owner's
-//! foreground window and physical pointer are watched throughout.
-//!
-//! The two claims this test separates, because a delivered message is not an
-//! effect:
-//!
-//! * **delivered** — the tool posted the messages (`posted`, `delivered`,
-//!   `effect:"unverified"` for the raw click);
-//! * **the application acted** — the fixture app's journal shows its EDIT
-//!   holding the typed text, its own hit test finding the posted point inside
-//!   its button rect (so the screen/client mapping is exact and the intended
-//!   control was aimed at), and the BUTTON control's own `BN_CLICKED`
-//!   notification flipping the fixture's state; the engine's readback of the
-//!   same controls reports the same post-state.
-//!
-//! Not claimed here: that every application accepts posted input (it does not;
-//! the fixture is a cooperating app), that UIA patterns work on a private
-//! desktop, or anything about a joined visible-browser/desktop scenario. An
-//! ambiguous element selector is refused by the engine's own element resolver
-//! and is not re-proven here; the stale-target half is.
-//!
-//! Prerequisites: an interactive Windows session (the engine refuses to launch
-//! where a private desktop cannot be established) and a `rustc` to compile the
-//! fixture. Both are asserted, never silently skipped.
-
 mod common;
 
 #[path = "desktop_fixture/layout.rs"]
@@ -46,10 +15,6 @@ use std::time::Duration;
 use common::{is_error, structured, text_of, Session};
 use serde_json::{json, Value};
 
-/// One live desktop at a time inside this binary. The engine never steals the
-/// owner's foreground or cursor, but another test in this binary can create or
-/// destroy windows and move the pointer while a no-steal assertion is sampling
-/// before/after state. Serialising keeps those assertions about the engine.
 static ONE_DESKTOP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
@@ -75,8 +40,6 @@ struct LastInputInfo {
     tick: u32,
 }
 
-/// Last session-input tick: a pointer delta with a moving tick is the owner's
-/// input, not hand's. Same rule as `no_steal.rs`.
 fn input_tick() -> Option<u32> {
     let mut info = LastInputInfo {
         cb_size: std::mem::size_of::<LastInputInfo>() as u32,
@@ -128,9 +91,6 @@ unsafe extern "system" fn class_scan_cb(hwnd: *mut c_void, l: isize) -> i32 {
     1
 }
 
-/// Every window on THIS thread's desktop (the owner's) carrying `class` — the
-/// fixture's class is unique to the fixture, so a non-empty answer means a
-/// private-desktop window leaked onto the user's desktop.
 fn owner_desktop_windows_of_class(class: &str) -> Vec<i64> {
     let mut scan = ClassScan {
         class: class.to_string(),
@@ -142,9 +102,6 @@ fn owner_desktop_windows_of_class(class: &str) -> Vec<i64> {
     scan.hits
 }
 
-/// Samples the OWNER's desktop while the act runs, from this process, so
-/// "nothing of ours ever appeared on the user's desktop" is measured
-/// independently of what the server reports about itself.
 struct OwnerDeskWatch {
     stop: Arc<AtomicBool>,
     samples: Arc<AtomicUsize>,
@@ -154,9 +111,6 @@ struct OwnerDeskWatch {
 }
 
 impl OwnerDeskWatch {
-    /// `attributable` is the set of pids this scenario answers for (this test,
-    /// the server under test, the launched fixture). A foreground window owned
-    /// by one of those is a steal; anybody else is the owner using the machine.
     fn start(attributable: Vec<u32>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let samples = Arc::new(AtomicUsize::new(0));
@@ -188,7 +142,6 @@ impl OwnerDeskWatch {
         }
     }
 
-    /// `(samples, owner-desktop hits, attributable foreground samples)`.
     fn finish(mut self) -> (usize, usize, usize) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(h) = self.handle.take() {
@@ -202,9 +155,6 @@ impl OwnerDeskWatch {
     }
 }
 
-/// The controlled fixture program, compiled from
-/// `tests/desktop_fixture/fixture_app.rs` with `rustc` (no cargo, no crates)
-/// into a disposable directory, plus the journal file it writes.
 struct FixtureApp {
     dir: PathBuf,
     exe: PathBuf,
@@ -278,7 +228,6 @@ impl FixtureApp {
         self.journal.to_string_lossy().into_owned()
     }
 
-    /// The journal the app itself wrote, one event per line, in order.
     fn journal_lines(&self) -> Vec<String> {
         let text = std::fs::read_to_string(&self.journal).unwrap_or_default();
         text.lines()
@@ -294,9 +243,6 @@ impl Drop for FixtureApp {
     }
 }
 
-/// PE optional-header `Subsystem`: 2 = Windows GUI, 3 = console. Read from the
-/// built fixture so the test states the property it depends on instead of
-/// hoping window discovery agrees.
 fn pe_subsystem(exe: &Path) -> Option<u16> {
     let bytes = std::fs::read(exe).ok()?;
     let lfanew = u32::from_le_bytes(bytes.get(0x3c..0x40)?.try_into().ok()?) as usize;
@@ -306,9 +252,6 @@ fn pe_subsystem(exe: &Path) -> Option<u16> {
     ))
 }
 
-/// `rustc` from the environment, the PATH, or the rustup home. The fixture is
-/// a build product of this test, so a missing compiler is a failed
-/// prerequisite, not a skipped proof.
 fn rustc_path() -> PathBuf {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(r) = std::env::var("RUSTC") {
@@ -343,25 +286,18 @@ fn rustc_path() -> PathBuf {
     );
 }
 
-/// Locate a line by prefix (`key=...` / `key ...`) and return the index.
 fn find_line(lines: &[String], prefix: &str) -> Option<usize> {
     lines.iter().position(|l| {
         l.starts_with(prefix) && !l[prefix.len()..].starts_with(|c: char| c.is_ascii_alphanumeric())
     })
 }
 
-/// `key=value` from a journal line (`ready pid=1 hwnd=2`).
 fn field_i64(line: &str, key: &str) -> Option<i64> {
     line.split_whitespace()
         .find_map(|kv| kv.strip_prefix(&format!("{key}=")))
         .and_then(|v| v.parse::<i64>().ok())
 }
 
-/// The fixture is launched BY the product under test, so it must not contain
-/// the APIs the product's no-steal invariant bans: a test helper that steals
-/// would make the scenario's own evidence worthless. Source-level, like
-/// `tests/no_steal.rs`, and deliberately strict about activation: the only
-/// show call may be the non-activating one.
 #[test]
 fn the_fixture_app_holds_no_pointer_foreground_or_activation_api() {
     let src = std::fs::read_to_string(
@@ -674,10 +610,6 @@ fn desktop_act_verify_on_a_private_desktop_leaves_the_owner_alone() {
     );
 }
 
-/// D4 + D3 LIVE: UIA text entry is legal on the PRIVATE hidden desktop - there
-/// is no owner to steal focus from - and every act reports a readback `effect`.
-/// The owner's desktop keeps the exact refusal (burst.rs unit tests). The
-/// fixture's own journal is the independent oracle that both writes landed.
 #[test]
 fn hidden_desktop_uia_text_entry_reports_verified_effect() {
     let _serial = serial();
@@ -716,11 +648,6 @@ fn hidden_desktop_uia_text_entry_reports_verified_effect() {
         Value::from(0),
         "a hidden-desktop burst never injects: {sc}"
     );
-    // Both no-steal fields are raw before/after samples, not verdicts: the
-    // owner can click or move the mouse during the 4-second hidden-desktop
-    // launch. Attribute any delta with GetLastInputInfo, the same rule
-    // no_steal.rs uses. A delta with a fresh input tick is the owner's; a
-    // delta with no input is a no-steal defect.
     assert!(
         sc["foregroundUnchanged"].as_bool() == Some(true)
             || matches!((input_before, input_after), (Some(a), Some(b)) if a != b),
@@ -776,8 +703,6 @@ fn hidden_desktop_uia_text_entry_reports_verified_effect() {
     );
 }
 
-// ---- D8: hosted-frame target lock and appId provenance ----
-
 #[repr(C)]
 struct D8Class {
     style: u32,
@@ -823,10 +748,6 @@ fn d8_call(name: &str, args: Value) -> Value {
         .unwrap_or_else(|| panic!("{name} answered"))
 }
 
-/// D8 live proof. A real window that carries an AppUserModelID resolves by
-/// that id and the result NAMES it as provenance. A built host/child pair
-/// named like ApplicationFrameHost's pair resolves to the CHILD window, not
-/// the frame; identity revalidation covers both.
 #[test]
 fn uwp_target_lock_reports_appid_provenance() {
     let _serial = serial();
@@ -835,9 +756,6 @@ fn uwp_target_lock_reports_appid_provenance() {
         .as_array()
         .expect("windows array")
         .clone();
-    // A live sample must be unambiguous: count each appId across the visible
-    // top-level windows and use one that names exactly one of them. A shared
-    // appId on two windows would make the lock ambiguous and prove nothing.
     let top = windows.iter().filter(|w| {
         w.get("hostHwnd").is_none() && (w.get("visible").is_none() || w["visible"] == json!(true))
     });
@@ -871,9 +789,6 @@ fn uwp_target_lock_reports_appid_provenance() {
         "the result must name the appId used to resolve the target: {sc}"
     );
 
-    // Built hosted pair, named exactly like an ApplicationFrameHost frame and
-    // its UWP core window. The selector names the frame; the lock must bind the
-    // child app window and keep the frame as its host identity.
     let host_class = "ApplicationFrameWindow\0"
         .encode_utf16()
         .collect::<Vec<_>>();
@@ -883,10 +798,10 @@ fn uwp_target_lock_reports_appid_provenance() {
     for name in [&host_class, &child_class] {
         let mut wc: D8Class = unsafe { std::mem::zeroed() };
         wc.wnd_proc = Some(d8_proc);
-        wc.background = 6usize as *mut c_void; // COLOR_WINDOW + 1
+        wc.background = 6usize as *mut c_void;
         wc.class_name = name.as_ptr();
         unsafe {
-            RegisterClassW(&wc); // already registered is fine on a repeat
+            RegisterClassW(&wc);
         }
     }
     unsafe {
@@ -894,7 +809,7 @@ fn uwp_target_lock_reports_appid_provenance() {
             0,
             host_class.as_ptr(),
             std::ptr::null(),
-            0x8000_0000 | 0x1000_0000, // WS_POPUP | WS_VISIBLE
+            0x8000_0000 | 0x1000_0000,
             1200,
             120,
             360,
@@ -909,7 +824,7 @@ fn uwp_target_lock_reports_appid_provenance() {
             0,
             child_class.as_ptr(),
             std::ptr::null(),
-            0x4000_0000 | 0x1000_0000, // WS_CHILD | WS_VISIBLE
+            0x4000_0000 | 0x1000_0000,
             10,
             10,
             160,
@@ -920,10 +835,7 @@ fn uwp_target_lock_reports_appid_provenance() {
             std::ptr::null(),
         );
         assert!(!child.is_null(), "hosted app child fixture created");
-        ShowWindow(host, 4); // SW_SHOWNOACTIVATE
-                             // pid narrows this to the fixture's own frame: the live Settings app
-                             // also exposes an ApplicationFrameWindow and made the selector
-                             // ambiguous on this host.
+        ShowWindow(host, 4);
         let bound = d8_call(
             "elements",
             json!({"target": {"className": "ApplicationFrameWindow", "pid": std::process::id()}}),
@@ -942,9 +854,6 @@ fn uwp_target_lock_reports_appid_provenance() {
         DestroyWindow(host);
     }
 
-    // Second live lock on the same unambiguous id. The hosted pair above
-    // already proved frame -> child resolution on this host; the early return
-    // means there is no live id to test when none is unique.
     let bound = d8_call("elements", json!({"target": {"appId": app_id}}));
     assert_eq!(
         bound["result"]["isError"],
@@ -960,8 +869,6 @@ fn uwp_target_lock_reports_appid_provenance() {
     eprintln!("UWP_LIVE_OK appId={app_id}");
 }
 
-/// The listing carries the extra per-window fields where the OS supplies
-/// them. Absent fields are omitted, never guessed.
 #[test]
 fn desktop_list_windows_reports_monitor_scale_and_visibility() {
     let _serial = serial();

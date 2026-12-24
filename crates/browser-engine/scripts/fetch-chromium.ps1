@@ -28,7 +28,6 @@
   newest Stable (or an explicit -Version override), recomputes the entire
   manifest from the real downloaded files when it differs from the pin, and
   is a no-op (no download, no rewrite) when it equals the pin.
-#>
 param(
   [string]$SourcePath = '',
   [switch]$Force,
@@ -40,7 +39,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# Pin (keep in lockstep with scripts/chromium-manifest.json).
 $PinnedVersion = '158.0.8127.36'
 $Platform = 'win64'
 $AssetName = 'chrome-headless-shell-win64.zip'
@@ -138,10 +136,6 @@ function Get-RelFiles([string]$Dir) {
 }
 
 function Test-ChromeSandboxAce([string]$Exe) {
-  # Get-Acl renders this capability ACE as an NTAccount named
-  # 'APPLICATION PACKAGE AUTHORITY\ALL APPLICATION PACKAGES', and SDDL renders
-  # it as either the 'AC' alias or the literal SID S-1-15-2-1. Translate()
-  # throws on that NTAccount, so compare the SDDL account field instead.
   $sddl = (Get-Acl -LiteralPath $Exe).Sddl
   $idx = $sddl.IndexOf('D:')
   if ($idx -lt 0) { return $false }
@@ -334,12 +328,6 @@ if ($Update) {
     [System.IO.File]::WriteAllText($selfPath, $selfText, [System.Text.UTF8Encoding]::new($false))
     Write-Host 'updated pin constants in scripts/fetch-chromium.ps1'
 
-    # Same-pass runtime pin: src/browser.rs searches the versioned cache dir
-    # `<version>-<zip-sha8>`, so a manifest-only bump would provision the new
-    # browser while the executable still searches the OLD directory. Rewrite
-    # the runtime constants here and VALIDATE in this same pass (fail closed
-    # on any mismatch); the `pinned_runtime_matches_manifest` unit test
-    # re-validates on every suite run so drift can never ship silently.
     $newShort8 = $newZipHash.Substring(0, 8)
     $oldShort8 = $ExpectedZipSha256.Substring(0, 8)
     $browserRs = Join-Path $PSScriptRoot '../src/browser.rs'
@@ -429,8 +417,6 @@ if ($Update) {
 
 $present = Test-PinnedBrowserPresent
 if ($present) {
-  # Re-applied on every reuse: a cache RESTORE can bring back an ACL that
-  # denies the AppContainer SID even though bytes and hashes are intact.
   Grant-ChromeSandboxRead $CacheDir $ExePath
   Write-Host ('already present, verified: {0} matches the pin; sandbox read confirmed; nothing changed.' -f $ExePath)
   exit 0
@@ -478,7 +464,6 @@ if ($zipLen -ne $ExpectedZipSize) {
   exit 1
 }
 
-# Stage beside the target (same volume) so the final move is an atomic rename.
 if (-not (Test-Path -LiteralPath $CacheRoot)) {
   New-Item -ItemType Directory -Path $CacheRoot | Out-Null
 }
@@ -502,7 +487,6 @@ try {
   $want = @{}
   foreach ($e in $Browser.files) { $want[$e.name] = $e }
   $actual = Get-RelFiles $stage
-  # Manifest names are zip-relative (include the top dir); actuals are stage-relative: identical sets.
   if ($actual.Count -ne $want.Count) {
     Write-Host ('staged file set mismatch: found={0} expected={1}; wrote nothing.' -f $actual.Count, $want.Count)
     exit 1

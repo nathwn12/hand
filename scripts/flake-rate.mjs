@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// scripts/flake-rate.mjs
-// Turn repeated browser-engine runs into a base rate, not a pass/fail gate.
-// Usage: node scripts/flake-rate.mjs [--dir DIR] [--out FILE] [--log FILE ...]
-// Reads flake-run-<n>.log by default, prints a markdown summary, appends it to
-// $GITHUB_STEP_SUMMARY when set, and writes flake-rate.json. Exit is always 0.
 
 import fs from 'node:fs';
 import path from 'node:path';

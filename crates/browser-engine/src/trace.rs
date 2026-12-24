@@ -51,7 +51,6 @@ pub fn note_screencast_fps(fps: u32) {
     }
 }
 
-/// Byte-histogram entropy (bits/byte) of a JPEG frame payload.
 pub fn byte_entropy(bytes: &[u8]) -> f64 {
     if bytes.is_empty() {
         return 0.0;
@@ -75,8 +74,6 @@ pub fn note_frame_entropy(ent: f64) {
     ema_note_t(&FRAME_ENTROPY_X100, (ent * 100.0) as u64);
 }
 
-/// C51: default video duration = 3s at the measured fps EMA scaled
-/// to ~180 frames, banded to the trace range; 3000ms until measured.
 pub fn derived_video_default_ms() -> u64 {
     let fps_x10 = FPS_EMA_X10.load(std::sync::atomic::Ordering::Relaxed);
     if fps_x10 == 0 {
@@ -88,7 +85,6 @@ pub fn derived_video_default_ms() -> u64 {
     .clamp(MIN_VIDEO_MS, MAX_VIDEO_MS)
 }
 
-/// C53: screencast jpeg quality from measured frame entropy.
 pub fn derived_screencast_quality() -> u64 {
     let ent100 = FRAME_ENTROPY_X100.load(std::sync::atomic::Ordering::Relaxed);
     if ent100 == 0 {
@@ -100,7 +96,6 @@ pub fn derived_screencast_quality() -> u64 {
     }
 }
 
-/// C53: everyNthFrame from measured fps (dense streams thin out).
 pub fn derived_every_nth() -> u64 {
     let fps_x10 = FPS_EMA_X10.load(std::sync::atomic::Ordering::Relaxed);
     if fps_x10 > 300 {
@@ -110,8 +105,6 @@ pub fn derived_every_nth() -> u64 {
     }
 }
 
-/// C50: redaction literal cap follows the HAR entry count
-/// (one literal per entry of scan work, banded 16..1024).
 pub fn derived_max_redactions(har_entries: usize) -> usize {
     (har_entries.max(16)).clamp(16, 1024)
 }

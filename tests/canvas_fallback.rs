@@ -1,7 +1,3 @@
-//! Canvas fallback: typed empty reason, perception reply shape and honest
-//! refusal, driven through the desktop tool entry point (production wrapper).
-//! No live foreground input, no focus change, no network.
-
 use desktop_engine::vision::{self, Word};
 use serde_json::{json, Value};
 
@@ -315,9 +311,6 @@ fn perception_targets_bench() {
     println!("BENCH_FALSE_POSITIVES={false_positives}");
 }
 
-/// #4 machinery proof without OCR: a posted point click on the locked
-/// canvas window is recorded by the window itself at the exact client
-/// point, and verify:true reports mechanical pixel fields (#5).
 #[test]
 fn canvas_click_recording_roundtrip() {
     let Some(win) = open_window() else { return };
@@ -357,9 +350,6 @@ fn canvas_click_recording_roundtrip() {
     );
 }
 
-/// #4 end to end: OCR word -> centre (client px) -> posted click ->
-/// the canvas window records the landing point, and verify reports
-/// pixel fields. Skips honestly when no OCR pack is installed.
 #[test]
 fn ocr_grounded_click_on_save_word_lands_at_centre() {
     let Some(win) = open_window() else { return };
@@ -430,8 +420,6 @@ fn ocr_grounded_click_on_save_word_lands_at_centre() {
     println!("OCR_CLICK_OK centre=({cx},{cy}) landed=({lx},{ly})");
 }
 
-/// K35: an out-of-band per-action timeout_ms typed-refuses before
-/// anything is resolved or sent.
 #[test]
 fn burst_invalid_timeout_ms_refuses_typed_before_any_send() {
     let Some(win) = open_window() else { return };
@@ -453,7 +441,6 @@ fn burst_invalid_timeout_ms_refuses_typed_before_any_send() {
     );
 }
 
-/// K35: an out-of-band elements timeout_ms typed-refuses.
 #[test]
 fn elements_invalid_timeout_ms_refuses_typed() {
     let Some(win) = open_window() else { return };

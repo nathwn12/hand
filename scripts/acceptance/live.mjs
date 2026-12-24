@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Live acceptance harness: prove the shipped hand.exe over real MCP stdio.
-// Node 22+, no npm deps. Usage: node scripts/acceptance/live.mjs [--exe <path>] [--keep]
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -15,7 +13,6 @@ const argv = process.argv.slice(2);
 const keep = argv.includes("--keep");
 const valueOf = (flag) => { const i = argv.indexOf(flag); return i < 0 ? undefined : argv[i + 1]; };
 
-// Fixed order so a broken binary still prints a complete table.
 const CHECKS = [
   "binary",
   "initialize",
@@ -61,7 +58,6 @@ async function run(name, fn) {
 function need(v, what) { if (v === undefined || v === null) throw new Error("prerequisite failed: " + what); return v; }
 function requireThat(cond, msg) { if (!cond) throw new Error(msg); }
 
-// hand speaks newline-delimited JSON-RPC 2.0 over stdio; one id per call.
 class McpClient {
   constructor(exe) {
     this.child = spawn(exe, ["mcp"], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
@@ -182,8 +178,6 @@ async function tool(client, name, args) {
   return { body, sc: structured(body), ms };
 }
 
-// Negative checks need the reply's own code/reason/arg. tool() above throws on
-// isError and hides that shape, so these checks inspect the raw MCP frame.
 async function callRaw(client, name, args) {
   const t0 = performance.now();
   const msg = await client.call("tools/call", { name, arguments: args || {} });
@@ -229,8 +223,6 @@ function windowLabel(w) {
   return "hwnd " + w.hwnd + " " + JSON.stringify(tidy(String(w.title)).slice(0, 80)) +
     " " + width + "x" + height;
 }
-// The first listed window can be a 1x1 cloaked helper, so capability checks
-// work from one bounded list, smallest qualifying window first.
 async function capturableCandidates() {
   const t = await tool(client, "desktop_list_windows", {});
   const windows = Array.isArray(t.sc.windows) ? t.sc.windows : [];
@@ -251,8 +243,6 @@ function codeOf(e, sc) {
   return m ? m[1] : "unknown";
 }
 
-// Shared fixture for the two contrast checks. data: is an explicitly allowed
-// navigation target; the title makes the load observable without a network.
 async function auditContrast(client, color) {
   const html = '<!doctype html><html><head><meta charset="utf-8"><title>audit probe</title></head>' +
     '<body style="background:#ffffff"><p id="probe" style="color:' + color +
@@ -401,7 +391,6 @@ try {
     let a = await tool(client, "browser_assert", { kind: "network", expected: { url: "/submit", status: 200 } });
     let form = "exact /submit";
     if (a.sc.verdict !== true) {
-      // The CDP ring stores absolute URLs; a bare path is not an exact match.
       a = await tool(client, "browser_assert", { kind: "network", expected: { url: { contains: "/submit" }, status: 200 } });
       form = "contains /submit";
     }
@@ -433,7 +422,6 @@ try {
     return "trace.avi " + bytes.length + " bytes (manifest " + declared + "), " + frames + " frames, RIFF ok, " + t.ms + " ms";
   });
 
-  // New capability: real tab lifecycle over the same engine instance.
   await run("browser_tabs_roundtrip", async () => {
     need(fixtureUrl, "fixture server"); need(client, "MCP child process");
     const list = async () => {
@@ -473,16 +461,12 @@ try {
         " -> select index 0 title=" + JSON.stringify(firstTitle) + " -> close (index " + newIndex +
         ") -> list=" + n2 + " in " + (first.ms + afterNew.ms + sel.ms + close.ms + afterClose.ms) + " ms";
     } finally {
-      // A failed assertion must not leave a scratch tab behind.
       if (newIndex >= 0 && !closed && client && !client.exited) {
         try { await tool(client, "browser_tabs", { action: "close", index: newIndex }); } catch {}
       }
     }
   });
 
-  // PAGE clipboard via navigator.clipboard IS the Windows clipboard in
-  // Chromium. The write is destructive and opted in here; no desktop tool
-  // reads, writes or restores the OS clipboard in this check.
   await run("browser_clipboard_roundtrip", async () => {
     need(client, "MCP child process");
     const marker = "hand-clip-" + randomBytes(6).toString("hex");
@@ -500,8 +484,6 @@ try {
       " ms; page clipboard via navigator.clipboard = Windows clipboard; write opted in";
   });
 
-  // The destructive page-side write needs its explicit opt-in. Without it the
-  // tool must refuse before touching the page or the clipboard.
   await run("browser_clipboard_write_requires_opt_in", async () => {
     need(client, "MCP child process");
     const r = await callRaw(client, "browser_clipboard", {
@@ -519,7 +501,6 @@ try {
       r.ms + " ms";
   });
 
-  // Adversarial pass: absent text must yield an honest strict-false verdict.
   await run("browser_assert_false_verdict", async () => {
     need(client, "MCP child process");
     const t = await tool(client, "browser_assert", {
@@ -527,16 +508,12 @@ try {
     });
     requireThat(t.sc.verdict !== true, "assertion passed on absent text: verdict:true");
     requireThat(t.sc.verdict === false, "verdict not strictly false: " + JSON.stringify(t.sc.verdict));
-    // The engine omits isError on a clean reply; false and absent both mean
-    // "not a tool error". A true (or any other value) is a FAIL.
     requireThat(t.body.isError === false || t.body.isError === undefined,
       "browser_assert isError was " + JSON.stringify(t.body.isError) + " (expected false)");
     return "verdict:false (strict boolean), isError not true (" + JSON.stringify(t.body.isError) +
       ") for absent needle in " + t.ms + " ms";
   });
 
-  // An unsupported expectation key must be typed, never downgraded into an
-  // empty needle that would match every page.
   await run("browser_assert_rejects_unknown_expectation", async () => {
     need(client, "MCP child process");
     const r = await callRaw(client, "browser_assert", { kind: "text", expected: { text: "x" } });
@@ -544,8 +521,6 @@ try {
     return "typed invalid_args naming expected.text, verdict not true, isError:true in " + r.ms + " ms";
   });
 
-  // A false verdict inside browser_run is still a failed step: the batch
-  // cannot report ok:true/failed:0 when its assertion did not hold.
   await run("browser_run_assert_failure", async () => {
     need(client, "MCP child process");
     const t = await tool(client, "browser_run", {
@@ -564,8 +539,6 @@ try {
       " (assert verdict=" + JSON.stringify(evidence.verdict) + ") in " + t.ms + " ms";
   });
 
-  // browser_trace's runtime contract requires dir; a schema change that
-  // silently defaults it must be visible here.
   await run("browser_trace_dir_required", async () => {
     need(client, "MCP child process");
     const r = await callRaw(client, "browser_trace", {});
@@ -573,8 +546,6 @@ try {
     return "typed invalid_args naming dir, verdict not true, isError:true in " + r.ms + " ms";
   });
 
-  // The top-level verdict must follow the requested check result, not merely
-  // report that a measurement happened. measured stays a separate signal.
   await run("browser_audit_contrast_fails", async () => {
     need(client, "MCP child process");
     const a = await auditContrast(client, "#eeeeee");
@@ -588,7 +559,6 @@ try {
     return "verdict:fail, measured:pass, contrast.pass:false (ratio=" + JSON.stringify(a.ratio) + ") in " + a.ms + " ms";
   });
 
-  // Positive control: an audit that always fails must not satisfy the check above.
   await run("browser_audit_contrast_passes", async () => {
     need(client, "MCP child process");
     const a = await auditContrast(client, "#111111");
@@ -634,17 +604,9 @@ try {
     return windowLabel(w) + " foregroundUnchanged:true in " + t.ms + " ms";
   });
 
-  // Self-sufficient clipboard proof. An owner clipboard with no text is a
-  // valid starting state ("original: none"), not a failure: the marker is
-  // written and read inside one allow_clipboard/restore_clipboard burst and
-  // the ledger plus a post-burst read prove the restore.
   await run("desktop_clipboard_roundtrip", async () => {
     need(client, "MCP child process");
     const readText = async () => {
-      // Bounded contention handling for a transient OpenClipboard lock only.
-      // The engine already retries inside one call; this small fixed retry
-      // absorbs another owner briefly holding the global clipboard lock.
-      // GlobalLock/GetClipboardData and a stage that never lands still FAIL.
       const MAX_OPEN_RETRIES = 3;
       const BACKOFF_MS = 10;
       let lastWhy = "";
@@ -656,7 +618,6 @@ try {
         const why = String(a.error || a.code || r.text || "");
         const openStage = /stage=OpenClipboard\b/i.test(why);
         const otherHardStage = /stage=(GlobalLock|GetClipboardData|GlobalSize|clip_read_u16)/i.test(why);
-        // All three engines' "no text" signals are a valid starting state.
         const noText = !openStage && !otherHardStage &&
           /no CF_UNICODETEXT|no_text_format|non.?text|stage=IsClipboardFormatAvailable/i.test(why);
         if (noText) return null;
@@ -667,7 +628,6 @@ try {
       }
       throw new Error("clipboard_get failed after bounded retries: " + tidy(lastWhy));
     };
-    // Evidence never carries clipboard content: only lengths and verdicts.
     const shape = (v) => v === null ? "none" : "len=" + String(v).length;
     const same = (a, b) => a !== null && b !== null && a === b;
     let original = null, originalWasText = false, wrote = false, inBurst = null, after = null;
@@ -691,7 +651,6 @@ try {
         ", wrote len=" + String(marker).length);
       requireThat(ledger.writes === 1 && ledger.restores === 1,
         "clipboard ledger writes=" + ledger.writes + " restores=" + ledger.restores);
-      // restore_clipboard restores at the END of the burst, so read after it returns.
       after = await readText();
       const restoreMatched = originalWasText ? same(after, original) : after === null;
       requireThat(restoreMatched, "post-burst clipboard " + shape(after) + " differs from original " +
@@ -701,22 +660,17 @@ try {
     } catch (e) {
       throw new Error(message(e) + " | observed " + observed());
     } finally {
-      // Only a text original can be put back exactly. An empty or non-text
-      // clipboard is restored by the burst's restore_clipboard; guessing at
-      // it here would leave the owner's clipboard changed.
       if (wrote && originalWasText && client && !client.exited) {
         try {
           const now = await readText();
           if (now !== original) {
             await tool(client, "desktop_do", { allow_clipboard: true, actions: [{ type: "clipboard_set", text: original }] });
           }
-        } catch { /* best effort; the burst itself already restores on failure */ }
+        } catch {   }
       }
     }
   });
 
-  // Resize a real window by -40/-40, trying candidates until one actually
-  // changes size. Every changed window is restored in a finally; never moved.
   await run("desktop_window_resize", async () => {
     need(client, "MCP child process");
     const rectOk = (r) => Array.isArray(r) && r.length === 4 && r.every(Number.isFinite);
@@ -777,8 +731,6 @@ try {
       " (" + lastLabel + ")");
   });
 
-  // Record the first candidate that really yields frames. Every .avi this
-  // check creates is deleted in finally, including partial failed attempts.
   await run("desktop_record", async () => {
     need(client, "MCP child process");
     const candidates = await capturableCandidates();
@@ -816,8 +768,6 @@ try {
     }
   });
 
-  // Empty actions must be a typed invalid_args; ok:true would present a
-  // no-op as a delivered burst.
   await run("desktop_do_empty_actions", async () => {
     need(client, "MCP child process");
     const r = await callRaw(client, "desktop_do", { actions: [] });
@@ -825,9 +775,6 @@ try {
     return "typed invalid_args, ok not true, isError:true in " + r.ms + " ms";
   });
 
-  // A no-op move to the window's own rect with allow_foreground:true must be
-  // accepted without taking focus or moving the window. Nothing here selects,
-  // focuses, minimizes, screenshots or moves the pointer.
   await run("desktop_window_noop_move_with_allow_foreground", async () => {
     need(client, "MCP child process");
     const rectOk = (v) => Array.isArray(v) && v.length === 4 && v.every(Number.isFinite);
@@ -856,10 +803,6 @@ try {
       moved + " px), no_foreground_policy absent in " + r.ms + " ms";
   });
 
-  // Owner-desktop pattern write, gated: only with --owner-set-value does this
-  // run compile and spawn the repo's own test fixture (a Win32 window with a
-  // real EDIT, shown without activation). No third-party application is ever
-  // launched. The default run opens no window for this check.
   if (argv.includes("--owner-set-value")) {
     await run("desktop_set_value_owner_fixture", async () => {
       need(client, "MCP child process");
@@ -924,7 +867,6 @@ try {
       }
     });
   }
-  // The three file verbs over the real MCP route, verified on disk.
   await run("desktop_file_verbs", async () => {
     need(client, "MCP child process");
     need(tempRoot, "temp root");

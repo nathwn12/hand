@@ -36,7 +36,6 @@ impl OcrUnavailable {
     }
 }
 
-// One WinRT op on one frame is sub-second measured; 30s is the hard ceiling.
 const BLOCK_READY_DEADLINE: Duration = Duration::from_secs(30);
 
 fn block_ready<F: std::future::Future>(future: F) -> Result<F::Output, OcrUnavailable> {
@@ -143,9 +142,6 @@ fn lum(img: &crate::cap::Img, x: i32, y: i32) -> u8 {
     ((rv * 299 + g * 587 + b * 114) / 1000) as u8
 }
 
-/// C124: ink threshold derived from the image luminance
-/// distribution (sampled mean + 0.5*sigma, banded), so dark-mode
-/// and light-mode canvases split ink at their own midpoint.
 pub fn derived_ink_threshold(img: &crate::cap::Img) -> u8 {
     let n = img.w as usize * img.h as usize;
     if n == 0 || img.px.len() < n * 3 {
@@ -1222,12 +1218,10 @@ impl CanvasWindow {
         }
     }
 
-    /// Last posted LBUTTONDOWN client point recorded for this window (#4).
     pub fn last_click(&self) -> Option<(i32, i32)> {
         canvas_last_click_for(self.hwnd)
     }
 
-    /// Posted LBUTTONDOWN count recorded for this window (#4).
     pub fn click_count(&self) -> u64 {
         canvas_click_count_for(self.hwnd)
     }

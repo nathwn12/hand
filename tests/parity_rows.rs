@@ -1,14 +1,3 @@
-//! Playwright-parity rows (docs/PLAYWRIGHT-PARITY.md items 1-8) driven
-//! through the public v2 MCP tools: `browser_find` (including repeat
-//! finds), wait `textGone`/`time`, click `modifiers`, type `slowly`,
-//! `emulate_media`, screenshot `omitBackground`/`fullPage`, console
-//! `level=`, network `regex=`/indexes/detail, and dialog hold/resolve.
-//!
-//! These run on the default test backend (pinned Chromium headless
-//! shell); the same sequence on the Obscura backend is proven by the
-//! parity probe script (Batch 1: owned Obscura accepts loopback
-//! navigation and file upload by default behind its loopback bind).
-
 mod common;
 
 use std::io::{BufRead, BufReader, Write};
@@ -22,10 +11,6 @@ use std::time::Duration;
 use common::{is_error, structured, text_of, Session};
 use serde_json::{json, Value};
 
-/// Loopback HTTP fixture for the network row. Batch 1 unlocked
-/// loopback navigation on owned Obscura; the row runs on both backends
-/// so the detail-headers and service-worker outcomes are proven there,
-/// not skipped (see docs/PLAYWRIGHT-PARITY.md network rows).
 struct NetFixture {
     base: String,
     stop: Arc<AtomicBool>,
@@ -136,7 +121,6 @@ fn parity_rows_over_the_public_tools() {
     let mut s = Session::spawn();
     launch(&mut s);
 
-    // --- find + modifiers + slowly share one page -------------------------
     goto(
         &mut s,
         "<title>Parity</title>\
@@ -155,7 +139,6 @@ fn parity_rows_over_the_public_tools() {
         found_text.contains("Submit Order"),
         "find text:\n{found_text}"
     );
-    // The page URL itself contains the word Cancel; the node must not survive.
     assert!(
         !found_text.contains("\"Cancel\""),
         "find must filter:\n{found_text}"
@@ -188,8 +171,6 @@ fn parity_rows_over_the_public_tools() {
     );
     assert!(is_error(&both), "text+regex must refuse: {both}");
 
-    // Repeat finds on the same generation must keep matching (the engine's
-    // unchanged shortcut returns empty nodes; find forces a full render).
     for probe in [
         json!({"mode": "find", "text": "Submit"}),
         json!({"mode": "find", "regex": "/SUB.*IT/i"}),
@@ -243,7 +224,6 @@ fn parity_rows_over_the_public_tools() {
         json!({"action": "type", "element": "#t", "text": "abc", "slowly": true}),
     );
     assert!(!is_error(&typed), "slow type failed: {}", text_of(&typed));
-    // Obscura returns JS numbers as f64 (3.0), Chromium as i64 (3).
     assert_eq!(
         eval(&mut s, "window.__n").as_f64(),
         Some(3.0),
@@ -254,7 +234,6 @@ fn parity_rows_over_the_public_tools() {
         json!("abc")
     );
 
-    // --- console level filter ----------------------------------------------
     eval(
         &mut s,
         "(()=>{console.error('parity-err');console.warn('parity-warn');\
@@ -307,11 +286,6 @@ fn parity_rows_over_the_public_tools() {
     );
     assert_eq!(structured(&cons_bad)["arg"], "level", "{cons_bad}");
 
-    // --- dialog hold/resolve -------------------------------------------------
-    // Obscura never delivers Page.javascriptDialogOpening to the reader
-    // (observed: dialog record stays null and confirm() reads false under
-    // both policies), so hold/resolve is proven on the Chromium backend
-    // and skipped when the test backend is Obscura.
     let status_dlg = s.call("hand_status", json!({}));
     if !text_of(&status_dlg).contains("backend=obscura") {
         let pol = s.call(
@@ -324,9 +298,6 @@ fn parity_rows_over_the_public_tools() {
             &mut s,
             "<title>Dialog</title><button id=d>Ask</button><script>window.__r=null;</script>",
         );
-        // Trigger asynchronously: a click whose handler calls confirm() blocks
-        // the CDP mouse dispatch itself (the reply waits for the handler), so
-        // the held-dialog flow is driven by a scheduled dialog instead.
         eval(
             &mut s,
             "setTimeout(function(){window.__r=confirm('parity?');},10);1",
@@ -382,7 +353,6 @@ fn parity_rows_over_the_public_tools() {
         );
     }
 
-    // --- emulate_media -----------------------------------------------------
     let emu = s.call(
         "browser_act",
         json!({"action": "emulate_media", "colorScheme": "dark", "reducedMotion": "reduce"}),
@@ -401,7 +371,6 @@ fn parity_rows_over_the_public_tools() {
         json!(true)
     );
 
-    // Omitted keys keep their emulated value; null clears one key.
     let emu2 = s.call(
         "browser_act",
         json!({"action": "emulate_media", "colorScheme": null}),
@@ -429,7 +398,6 @@ fn parity_rows_over_the_public_tools() {
     assert!(is_error(&emu_bad), "bad colorScheme must refuse: {emu_bad}");
     assert_eq!(structured(&emu_bad)["arg"], "colorScheme", "{emu_bad}");
 
-    // --- wait textGone / time ---------------------------------------------
     goto(
         &mut s,
         "<div id=x>Vanish</div>\
@@ -457,9 +425,6 @@ fn parity_rows_over_the_public_tools() {
     assert!(is_error(&never), "textGone timeout must be typed: {never}");
     assert_eq!(structured(&never)["code"], "timeout", "{never}");
 
-    // --- network regex + indexes + detail (loopback; runs on both
-    // backends post-Batch-1 loopback unlock so the Obscura detail-header
-    // outcome is proven, not skipped) -------------------------------------
     let on_obscura = text_of(&s.call("hand_status", json!({}))).contains("backend=obscura");
     let fixture = NetFixture::start();
     let nav = s.call(
@@ -526,10 +491,6 @@ fn parity_rows_over_the_public_tools() {
     let d = structured(&detail).clone();
     assert_eq!(d["index"], json!(idx0), "{d}");
     if on_obscura {
-        // Executed Obscura proof (loopback fetch): response headers
-        // and body arrive, but requestHeaders is {} — the engine's
-        // requestWillBeSent carries no headers to capture. Pin the
-        // empty capture; do not fabricate headers Hand never saw.
         assert_eq!(
             d["requestHeaders"],
             json!({}),
@@ -589,8 +550,6 @@ fn parity_rows_over_the_public_tools() {
         "out-of-range index must refuse: {missing}"
     );
 
-    // static switch: the fixture page loads /app.js (a Script entry);
-    // static=false must exclude it, omitted static must keep it.
     let all_net = s.call("browser_observe", json!({"mode": "network"}));
     assert!(
         !is_error(&all_net),
@@ -641,12 +600,6 @@ fn parity_rows_over_the_public_tools() {
     );
     assert_eq!(structured(&bad_static)["arg"], "static", "{bad_static}");
 
-    // Service-worker capture: the worker logs and fetches on a page
-    // message; both must land in the page-session console/network
-    // rings (worker sessions are enabled at attachedToTarget).
-    // Register, await the active worker, and post in one evaluation: a
-    // registration handle stored on window does not reliably survive
-    // between evaluations on every backend.
     let reg = eval(
         &mut s,
         "navigator.serviceWorker.register('/sw.js')\
@@ -656,10 +609,6 @@ fn parity_rows_over_the_public_tools() {
              .catch(function(e){return 'reg-err:'+e.message;})",
     );
     if on_obscura {
-        // Executed Obscura proof: serviceWorker.register() resolves
-        // undefined (engine stub), so no worker target ever exists for
-        // the reader to join. Pin the stub outcome; the console/network
-        // SW assertions below are Chromium-proven only.
         let reg_text = reg.as_str().unwrap_or("");
         assert!(
             reg_text.starts_with("reg-err:"),
@@ -709,7 +658,6 @@ fn parity_rows_over_the_public_tools() {
         );
     }
 
-    // --- fill_form radio/slider/combobox ----------------------------------
     goto(
         &mut s,
         "<input id=t2><input type=checkbox id=cb>\
@@ -760,8 +708,6 @@ fn parity_rows_over_the_public_tools() {
             .is_some_and(|n| n >= 1.0),
         "slider must dispatch an input event"
     );
-    // Batch failure is reported, not hidden: radio uncheck + slider
-    // out-of-range both record error steps and verdict fail.
     let form_bad = s.call(
         "browser_act",
         json!({"action": "form", "fields": [
@@ -780,7 +726,6 @@ fn parity_rows_over_the_public_tools() {
         assert_eq!(step["status"], json!("error"), "{step}");
     }
 
-    // --- drop: MIME data + file onto one element ---------------------------
     let drop_file: PathBuf = std::env::temp_dir().join("hand-parity-drop.txt");
     std::fs::write(&drop_file, "dropfilecontent").expect("write drop fixture");
     goto(
@@ -800,9 +745,6 @@ fn parity_rows_over_the_public_tools() {
                "data": {"text/plain": "hello-drop"},
                "paths": [drop_file.to_string_lossy()]}),
     );
-    // Obscura has no CDP drag interception (probed: -32601 Unknown Input
-    // method: setInterceptDrags), so the drop outcome is Chromium-proven
-    // only; on Obscura the exact engine refusal is the contract.
     let status_drop = s.call("hand_status", json!({}));
     if text_of(&status_drop).contains("backend=obscura") {
         assert!(is_error(&dropped), "drop must refuse on Obscura: {dropped}");
@@ -856,17 +798,6 @@ fn parity_rows_over_the_public_tools() {
     );
     let _ = std::fs::remove_file(&drop_file);
 
-    // --- upload chooser flow ---------------------------------------------
-    // The answer path is implemented (reader tracks Page.fileChooserOpened,
-    // upload with no element answers it), but neither engine available
-    // here emits that event: probed on the pinned chrome-headless-shell
-    // via a trusted button click, a trusted click on the input itself,
-    // and a fresh session with explicit Page.enable — the handler ran
-    // every time and no chooser ever became pending. What is provable
-    // everywhere: upload with no element and nothing pending refuses
-    // typed (never hangs), and the named-input path lands files on
-    // every owned backend (Batch 1: Obscura passes --allow-file-access
-    // by default behind the loopback bind).
     {
         let up_file: PathBuf = std::env::temp_dir().join("hand-parity-upload.txt");
         std::fs::write(&up_file, "chosen-content").expect("write upload fixture");
@@ -909,16 +840,11 @@ fn parity_rows_over_the_public_tools() {
             "browser_act",
             json!({"action": "upload", "element": "#f", "paths": [up_file.to_string_lossy()]}),
         );
-        // Batch 1 (knob zero): owned Obscura launches pass
-        // --allow-file-access by default, so the named path lands the
-        // file on Obscura too (re-lock restores the engine refusal,
-        // proven by the Batch-1 live probe, not this row).
         assert!(
             !is_error(&named),
             "named upload failed: {}",
             text_of(&named)
         );
-        // Obscura returns JS numbers as f64 (1.0), Chromium as i64 (1).
         assert_eq!(
             eval(&mut s, "document.getElementById('f').files.length").as_f64(),
             Some(1.0),
@@ -931,9 +857,6 @@ fn parity_rows_over_the_public_tools() {
         let _ = std::fs::remove_file(&up_file);
     }
 
-    // --- screenshot omitBackground + fullPage -----------------------------
-    // No page background: omitBackground must leave unpainted pixels
-    // transparent (a painted body background stays opaque either way).
     goto(&mut s, "<div style=\"height:3000px\">tall</div>");
     let shot_path: PathBuf = std::env::temp_dir().join("hand-parity-omit.png");
     let shot = s.call(
@@ -949,11 +872,6 @@ fn parity_rows_over_the_public_tools() {
     assert!(bytes.len() > 100, "png bytes: {}", bytes.len());
     assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "png signature");
     let color_type = bytes[25];
-    // Observed: Obscura answers CDP omitBackground with RGBA (color type
-    // 6); the pinned chrome-headless-shell ignores the flag and returns
-    // RGB (2). Assert alpha only where the engine is Obscura; elsewhere
-    // the shot succeeding with the parameter threaded is the contract a
-    // Chromium-only run can prove (the Obscura probe proves alpha).
     let status = s.call("hand_status", json!({}));
     if text_of(&status).contains("backend=obscura") {
         assert!(

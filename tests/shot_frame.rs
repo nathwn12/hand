@@ -1,9 +1,3 @@
-//! Frame identity, precision and background capture for desktop_screenshot.
-//!
-//! Every claim here is measured through a tool entry point and printed: the
-//! frame label, the sampled rect, DPI, z index, timing and a pixel diff against
-//! an uncovered capture. Nothing is asserted from a hand-written state fixture.
-
 use desktop_engine::private_desk::{OwnerDeskGuard, PrivateDesk, PrivateWindow, WindowKind};
 use serde_json::{json, Value};
 use std::ffi::c_void;
@@ -33,8 +27,6 @@ extern "system" {
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// One desktop at a time in this binary: z order and pointer invariants are
-/// process-wide, so parallel fixture windows would make them unverifiable.
 static ONE_DESKTOP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
@@ -79,7 +71,6 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// The MCP tool entry point, through the engine's production job wrapper.
 fn call(name: &str, args: Value) -> Value {
     desktop_engine::call_tool(json!(1), "1", json!({"name": name, "arguments": args}))
         .expect("tool answered")
@@ -318,9 +309,6 @@ fn occluded_window_matches_uncovered_pixels() {
         (b.w, b.h),
         "covered and uncovered frame sizes match"
     );
-    // Tolerance: drop a 2px border (DWM antialiases the window edges) and
-    // count a pixel only when a channel differs by more than 8. The 1% gate
-    // applies to the interior, where a PrintWindow render is exact.
     let inset = 2i32;
     let crop = |img: &desktop_engine::cap::Img| -> desktop_engine::cap::Img {
         let w = img.w - 2 * inset;
@@ -359,10 +347,6 @@ fn warm_900x900_capture_is_measured() {
     thread::sleep(Duration::from_millis(150));
     let mut pure = Vec::new();
     for i in 0..5 {
-        // Vary the title so the frame signature differs and the mandatory
-        // stale-frame retry does not fire; this measures the capture path
-        // itself. The consecutive static-frame cost (with the retry) is
-        // measured separately below and printed beside it.
         let title = wide(&format!("hand-shot-timing-{i}"));
         unsafe {
             SetWindowTextW(f.hwnd as *mut c_void, title.as_ptr());
@@ -488,8 +472,6 @@ fn listing_z_index_matches_capture_z_index() {
     let (guard, desk) = desk_start();
     let lower = fixture(&desk, 320, 320, 300, 220);
     let upper = fixture(&desk, 320, 320, 300, 220);
-    // Test-harness mutation only: make the upper fixture the frontmost
-    // top-level window so "frontmost is 0" is checkable on a busy desktop.
     unsafe {
         SetWindowPos(
             upper.hwnd as *mut c_void,
@@ -502,8 +484,6 @@ fn listing_z_index_matches_capture_z_index() {
         );
     }
     thread::sleep(Duration::from_millis(200));
-    // Re-assert topmost immediately before the reads: another always-on-top
-    // window can enter the band between fixture creation and measurement.
     unsafe {
         SetWindowPos(
             upper.hwnd as *mut c_void,
@@ -562,10 +542,6 @@ fn listing_z_index_matches_capture_z_index() {
     for (i, z) in zs.iter().enumerate() {
         assert_eq!(*z, i as i64, "z_index must ascend back from 0");
     }
-    // The absolute 0 is occupied by an always-on-top shell helper window on
-    // this desktop (printed above); it is not ours to hide. The proof that is
-    // ours: the front fixture ranks first among the two fixtures, and both
-    // ranks agree with the capture path.
     assert_eq!(
         upper_z.min(lower_z),
         upper_z,
@@ -636,7 +612,6 @@ fn unchanged_capture_uses_the_cheap_probe_and_matches_pixels() {
         "reused frame must be pixel-identical to the first"
     );
 
-    // Expire the memo: the exact same pixels must now pay the full retry.
     thread::sleep(Duration::from_millis(2200));
     let c_path = temp_png("reuse-expired");
     let c = shot(&c_path);
@@ -963,18 +938,15 @@ fn occluded_and_minimized_stay_listed_hidden_does_not() {
     let upper = fixture(&desk, 200, 200, 400, 300);
     thread::sleep(Duration::from_millis(200));
 
-    // Occluded: stays listed, flagged occluded, not minimized.
     let row = listed_row(lower.hwnd);
     assert_eq!(row["occluded"], json!(true), "covered row: {row}");
     assert_eq!(row["minimized"], json!(false), "covered row: {row}");
 
-    // Uncovered again: the flag flips back without any activation.
     desk.hide(upper.hwnd).expect("hide upper");
     thread::sleep(Duration::from_millis(150));
     let row = listed_row(lower.hwnd);
     assert_eq!(row["occluded"], json!(false), "uncovered row: {row}");
 
-    // Minimized: stays listed, flagged minimized.
     unsafe {
         ShowWindow(lower.hwnd as *mut c_void, SW_MINIMIZE);
     }
@@ -983,8 +955,6 @@ fn occluded_and_minimized_stay_listed_hidden_does_not() {
     assert_eq!(row["minimized"], json!(true), "minimized row: {row}");
     assert_eq!(row["visible"], json!(true), "minimized row: {row}");
 
-    // Fully hidden: absent from the default listing, and listing it must
-    // not show it.
     desk.hide(lower.hwnd).expect("hide lower");
     thread::sleep(Duration::from_millis(150));
     assert_eq!(

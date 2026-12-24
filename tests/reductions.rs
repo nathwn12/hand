@@ -1,7 +1,3 @@
-//! Flake reductions for 0.2.0: actionability verdict+delta, capture
-//! stability and failure evidence. One headless browser at a time; every
-//! assertion reads a real page observation and the tool's typed result.
-
 mod common;
 
 use common::{is_error, navigate_with_retry, structured, text_of, Session};
@@ -19,9 +15,6 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
     ONE_BROWSER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A target that is hidden and disabled at load, becomes visible and enabled
-/// 200 ms later, then moves for 500 ms before it settles. The old action
-/// fires (or refuses) at call time; the fix waits for a stable, enabled box.
 const LATE: &str = r#"<!doctype html><html><head><title>Late</title></head><body>
 <button id="late" disabled style="display:none;position:absolute;top:10px;left:0"
   onclick="window.clicked=(window.clicked||0)+1">Late</button>
@@ -41,8 +34,6 @@ setTimeout(function () {
 }, 200);
 </script></body></html>"#;
 
-/// An animated canvas: every frame changes both position and colour, so two
-/// captures taken a few milliseconds apart are genuinely different pixels.
 const CANVAS: &str = r#"<!doctype html><html><head><title>Canvas</title></head><body style="margin:0">
 <canvas id="c" width="200" height="100"></canvas><script>
 var ctx = document.getElementById('c').getContext('2d');
@@ -60,9 +51,6 @@ requestAnimationFrame(draw);
 const STILL: &str =
     r#"<!doctype html><html><head><title>Still</title></head><body><h1>still</h1></body></html>"#;
 
-/// A form whose controls are hidden and disabled at load and become visible
-/// and enabled 150 ms later. One control stays hidden the whole time, so a
-/// typed timeout can be proved against the same page as a successful wait.
 const LATE_INPUT: &str = r#"<!doctype html><html><head><title>LateInput</title></head><body>
 <input id="field" disabled style="display:none">
 <select id="choice" disabled style="display:none"><option value="a">A</option><option value="b">B</option></select>

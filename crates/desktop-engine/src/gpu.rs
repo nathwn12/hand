@@ -18,19 +18,10 @@ fn gpu_err<T>(what: &str, e: impl std::fmt::Display) -> Result<T, String> {
     Err(format!("error: gpu_unavailable: {what}: {e}"))
 }
 
-/// Upper bound on DXGI adapters inspected per call. Enumeration normally
-/// ends far sooner (`EnumAdapters` fails past the last adapter); the
-/// bound only guards against a factory that never ends enumeration.
-/// C122: enumeration safety bound only; the reported count is the
-/// actually-enumerated adapter count (EnumAdapters ends the walk).
 const MAX_ADAPTERS: u32 = 4096;
 
 const ADAPTER_FLAG_SOFTWARE: u32 = DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32;
 
-/// Adapter facts read from one DXGI description. `vendor_id` is carried
-/// for failure diagnostics only; classification and ordering never use
-/// it (nor device, subsystem, or model), so every brand is an ordinary
-/// hardware candidate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct AdapterInfo {
     flags: u32,
@@ -56,16 +47,6 @@ fn should_try_adapter(candidate: AdapterCandidate) -> bool {
     !matches!(candidate, AdapterCandidate::Software)
 }
 
-/// Enumerate DXGI adapters in system (detected/current) order and
-/// return a BGRA-capable D3D11 11_0+ device from the first candidate
-/// that creates one. Software adapters are skipped; a failed device
-/// creation moves on to the next candidate instead of failing the
-/// whole lookup. No vendor, device, or model comparison is made
-/// anywhere: D3D11 capability discovery (BGRA support at feature
-/// level 11_0 or better, as VideoProcessor/GraphicsCapture require)
-/// is the only test, so incompatible devices are skipped until every
-/// candidate has failed. Errors are typed `gpu_unavailable` so
-/// callers can fall back to CPU paths.
 pub(crate) fn hardware_device() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }
         .map_err(|e| format!("error: gpu_unavailable: factory: {e}"))?;
@@ -76,7 +57,7 @@ pub(crate) fn hardware_device() -> Result<(ID3D11Device, ID3D11DeviceContext), S
     for i in 0..MAX_ADAPTERS {
         let adapter = match unsafe { factory.EnumAdapters(i) } {
             Ok(a) => a,
-            Err(_) => break, // enumeration ended: no more adapters
+            Err(_) => break,
         };
         enumerated = i + 1;
         let info = adapter
@@ -88,7 +69,7 @@ pub(crate) fn hardware_device() -> Result<(ID3D11Device, ID3D11DeviceContext), S
                 vendor_id: d.VendorId,
             });
         if !should_try_adapter(classify_adapter(info)) {
-            continue; // software adapter: not a detected hardware GPU
+            continue;
         }
         tried += 1;
         let mut dev: Option<ID3D11Device> = None;
@@ -189,8 +170,6 @@ fn readback_rgba(
     })
 }
 
-/// Scale an RGB24 image to exact pixels on the GPU (ID3D11VideoProcessor),
-/// any direction. Same-size returns a clone untouched.
 pub fn gpu_scale(img: &Img, tw: i32, th: i32) -> Result<Img, String> {
     if tw <= 0 || th <= 0 {
         return Err("error: bad_region: exact size must be positive".to_string());
@@ -335,7 +314,6 @@ struct UnkVtbl {
     _release: usize,
 }
 
-/// QueryInterface by raw IID; returns an owned reference (caller releases).
 fn qi_to(raw: *mut c_void, iid: &GUID) -> Result<*mut c_void, String> {
     let query = unsafe { (*(*(raw as *const *const UnkVtbl))).query_interface };
     let mut out: *mut c_void = std::ptr::null_mut();
@@ -427,9 +405,6 @@ fn texture_of_surface(
     Ok(unsafe { ID3D11Texture2D::from_raw(tex) })
 }
 
-/// DWM-composed window capture via WinRT GraphicsCapture on the GPU:
-/// true pixels for GPU-rendered (swapchain) windows, occluded or not,
-/// at the item's native size. Caller checks dims against its frame.
 pub fn capture_window_graphics(hwnd: i64, timeout_ms: u64) -> Result<Img, String> {
     use windows::Graphics::Capture::Direct3D11CaptureFramePool;
     use windows::Graphics::DirectX::DirectXPixelFormat;
@@ -585,8 +560,6 @@ mod tests {
 
     #[test]
     fn unknown_description_is_still_tried() {
-        // No IDXGIAdapter1/GetDesc1: device creation is the test, so the
-        // candidate must not be skipped on missing information alone.
         let candidate = classify_adapter(None);
         assert_eq!(candidate, AdapterCandidate::Unknown);
         assert!(should_try_adapter(candidate));

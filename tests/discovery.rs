@@ -1,13 +1,3 @@
-//! One MCP server, both engine catalogs, honest availability.
-//!
-//! These tests use the real executable over stdio and compare every published
-//! floor tool body against the committed baseline (`baseline/hand-catalog.json`).
-//! The only allowed differences are the domain prefix, the properties listed
-//! under `inputSchema`/`outputSchema` in `baseline/declared-additions.json`, and
-//! the descriptions listed under `metadata.description` there, and the
-//! property-level rewrites listed under `metadata.rewrites` there. A changed
-//! schema, annotation, title or undeclared description fails here.
-
 mod common;
 
 use std::collections::HashMap;
@@ -88,9 +78,6 @@ fn initialize_identifies_version_platform_and_both_engines() {
     }
 }
 
-/// `initialize.instructions` is a runtime parameter index, not a stale copy of
-/// the tool names: every published tool gets one compact line and every
-/// required key is named on that line.
 #[test]
 fn instructions_index_every_catalog_tool_and_its_required_keys() {
     let mut s = Session::spawn();
@@ -122,10 +109,6 @@ fn instructions_index_every_catalog_tool_and_its_required_keys() {
     }
 }
 
-/// The locator additions are a published contract, not a raw `tools/call`
-/// implementation detail. `tools/list` declares query/role and documents key
-/// and the 200-entry page; `initialize.instructions` derives its parameter
-/// line for desktop_elements from that same published schema.
 #[test]
 fn elements_contract_is_published_in_tools_list_and_instructions() {
     let mut s = Session::spawn();
@@ -138,7 +121,6 @@ fn elements_contract_is_published_in_tools_list_and_instructions() {
         let p = props
             .get(name)
             .unwrap_or_else(|| panic!("desktop_observe must publish {name}: {t:?}"));
-        // compact_schema folds a two-variant anyOf[type] into one type[] array.
         let types: Vec<&str> = if let Some(variants) = p["anyOf"].as_array() {
             variants.iter().filter_map(|v| v["type"].as_str()).collect()
         } else {
@@ -481,8 +463,6 @@ fn unknown_tool_is_a_typed_protocol_error_and_the_session_survives() {
         "tools/call",
         json!({"name": "navigate", "arguments": {"url": "about:blank"}}),
     );
-    // MCP 2025-11-25/2026-07-28: unknown tool is a protocol error; the
-    // typed reason rides in error.data for self-correction.
     assert_eq!(
         resp["error"]["code"],
         json!(-32602),
@@ -536,13 +516,6 @@ fn modern_peer_gets_result_type_and_a_bad_version_is_refused_before_dispatch() {
     );
 }
 
-/// OpenCode 2.4.1 validates 2026-07-28 `tools/list` and `server/discover`
-/// results against a schema that requires `ttlMs` (a non-negative integer) and
-/// `cacheScope` (`public` or `private`) beside `resultType`. hand sent only
-/// `resultType`, which OpenCode rejected. Private scope is the conservative
-/// value: the body is never shared across authorization contexts. The static
-/// catalog carries a one-hour TTL; `server/discover` keeps zero TTL.
-/// A peer without the modern marker keeps the original result, byte for byte.
 #[test]
 fn modern_tools_list_and_discover_carry_cache_hints_and_legacy_does_not() {
     let mut s = Session::spawn();
@@ -588,9 +561,6 @@ fn modern_tools_list_and_discover_carry_cache_hints_and_legacy_does_not() {
     );
 }
 
-/// A 2024-11-05 peer gets its own version echoed (not the latest legacy),
-/// the tolerant eleven-tool list with no modern markers, and its old tool
-/// names still route through the deprecated aliases.
 #[test]
 fn legacy_2024_peer_is_echoed_and_keeps_tolerant_shapes_and_aliases() {
     let mut s = Session::spawn();
@@ -631,8 +601,6 @@ fn legacy_2024_peer_is_echoed_and_keeps_tolerant_shapes_and_aliases() {
     );
 }
 
-/// A 2026-07-28 peer gets strict per-discriminator required branches in its
-/// tools/list; the same session's legacy list (no modern marker) does not.
 #[test]
 fn modern_tools_list_carries_strict_discriminators_legacy_list_does_not() {
     let mut s = Session::spawn();

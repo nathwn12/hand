@@ -422,10 +422,6 @@ fn retained_desktop(name: &str) -> Option<windows_sys::Win32::System::StationsAn
     Some(hd)
 }
 
-/// Close and forget a retained desktop handle. Retention is deliberate for
-/// live desktops (later cross-desktop reads need it), but teardown proofs
-/// must be able to release it: a destroyed desktop held only by our cache
-/// would otherwise stay alive and fail every open-after-close probe.
 pub(crate) fn release_retained_desktop(name: &str) {
     use windows_sys::Win32::System::StationsAndDesktops::CloseDesktop;
     let removed = {
@@ -444,17 +440,6 @@ pub(crate) fn release_retained_desktop(name: &str) {
     }
 }
 
-/// Visible top-level rows that live on OTHER desktops of this process's
-/// window station (hidden/private desktops included), excluding every hwnd
-/// already in `owner_hwnds`.
-///
-/// Enumeration only: `EnumDesktopWindows` takes the desktop handle, so the
-/// calling thread never switches desktops (no `SetThreadDesktop`, hence no
-/// ERROR_BUSY risk and no desktop state to restore). Cross-desktop reads
-/// (`GetWindowTextW`, `GetWindowRect`, PrintWindow, UIA) work from the owner
-/// thread for GDI windows; this was proven live against a Notepad launched
-/// on a hidden desktop (capture + element walk from the owner desktop).
-/// Desktops that refuse `OpenDesktopW` (Winlogon) are skipped silently.
 pub fn rows_foreign(owner_hwnds: &std::collections::HashSet<i64>) -> Vec<Row> {
     use windows_sys::Win32::System::StationsAndDesktops::{
         EnumDesktopWindows, EnumDesktopsW, GetProcessWindowStation,
@@ -563,9 +548,6 @@ pub struct TargetLock {
 impl TargetLock {
     pub fn revalidate(&self) -> Result<(), TargetError> {
         let h = self.hwnd as HWND;
-        // pid_of is desktop-agnostic; IsWindow is not (foreign-desktop
-        // windows read false). Recycle safety comes from the pid /
-        // creation-time / exe / class rechecks below.
         if self.hwnd == 0 || crate::pid_of(h) == 0 {
             return Err(TargetError::new(
                 GONE,

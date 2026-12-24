@@ -518,9 +518,6 @@ fn listed_row(list: &serde_json::Value, hwnd: i64) -> Option<serde_json::Value> 
         .cloned()
 }
 
-/// Leave the private desktop without letting a teardown refusal mask the
-/// invariant asserts. Returns true when the thread is back on the owner
-/// desktop (only then is a direct foreground comparison meaningful).
 fn try_leave(desk: &private_desk::PrivateDesk, what: &str) -> bool {
     match desk.leave() {
         Ok(()) => true,

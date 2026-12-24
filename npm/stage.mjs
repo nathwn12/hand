@@ -17,9 +17,6 @@ const noticesSource = join(here, "..", "THIRD-PARTY-NOTICES.md");
 const noticesDest = join(here, "THIRD-PARTY-NOTICES.md");
 const obscuraManifestSource = join(repo, "crates", "browser-engine", "scripts", "obscura-manifest.json");
 const obscuraManifestDest = join(here, "obscura-manifest.json");
-// Explicit opt-in only. The default (FixA') path never bundles the Obscura
-// executables — Rust provisions them first-run — but always stages the
-// pinned runtime DLLs and manifest below.
 const bundleObscura = (process.env.HAND_BUNDLE_OBSCURA || "").trim() === "1";
 
 for (const [source, label] of [
@@ -104,8 +101,6 @@ async function stageObscura() {
     console.error(`stage: ${obscuraManifestSource} does not pin both runtime DLLs (${dllNames.join(", ")}); refusing to stage unverified DLLs`);
     process.exit(1);
   }
-  // Verification scope is exactly what this path stages: the full pinned set
-  // for an explicit bundle, only the runtime DLLs on the FixA' default path.
   const needed = bundleObscura ? files : dllPins;
   const versioned = `${manifest.browser.version}-${String(asset.sha256).slice(0, 8)}`;
   const stagingDir = join(repo, ".build", "obscura-staging", versioned);
@@ -179,9 +174,6 @@ async function stageObscura() {
       copyFileSync(join(source, file.name), join(here, file.name));
     }
   } else {
-    // FixA' default: never stage the executables (Rust provisions them
-    // first-run), and remove any stale copies left by an earlier bundle so
-    // a dirty tree cannot smuggle them into the pack.
     for (const name of exeNames) {
       const stale = join(here, name);
       if (existsSync(stale)) {

@@ -1,8 +1,3 @@
-//! Context-scoped determinism over the real MCP endpoint. Every claim is a
-//! page read-back, never the tool repeating its request: the page's own
-//! `Date.now()`, `Intl.DateTimeFormat().resolvedOptions()`,
-//! `navigator.permissions.query()` and emptied storage are the evidence.
-
 mod common;
 
 use std::io::{Read, Write};
@@ -20,8 +15,6 @@ const PAGE: &str = r#"<!doctype html><html><head><title>Determinism</title></hea
 <script>document.getElementById('clock').textContent = 'clock: ' + Date.now();</script>
 </body></html>"#;
 
-/// Concurrent browser launches flake on this machine (a navigate can answer
-/// net::ERR_ABORTED), so this binary runs one browser at a time.
 static ONE_BROWSER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
@@ -95,7 +88,6 @@ fn value(resp: &Value, what: &str) -> Value {
     structured(resp)["value"].clone()
 }
 
-/// Evaluate in a named context and return the page's own value.
 fn ctx_eval(s: &mut Session, name: &str, expression: &str) -> Value {
     let r = s.call(
         "browser_context",
@@ -462,8 +454,6 @@ fn clock_override_refuses_a_non_rfc3339_instant() {
         json!({"action": "clock", "iso": "yesterday"}),
     );
     assert!(is_error(&resp), "a non-instant must refuse typed");
-    // `new Date('yesterday').getTime()` is NaN, so the engine refuses the
-    // non-value as a typed js_error before it can install a broken clock.
     assert_eq!(
         structured(&resp)["code"],
         "js_error",

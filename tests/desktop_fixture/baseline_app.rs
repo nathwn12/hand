@@ -1,7 +1,3 @@
-//! Native Win32 fixture for the baseline locator harness. Compiled with plain
-//! rustc into a disposable temp directory. Two variants: the default has 20
-//! distinct controls; argv "ambiguous" adds a duplicate OK pair (21 controls).
-//! Never activates itself or touches the pointer, clipboard or foreground.
 
 #![windows_subsystem = "windows"]
 
@@ -81,9 +77,6 @@ const IDC_ARROW: usize = 32512;
 const COLOR_WINDOW: usize = 5;
 const WM_CLOSE: u32 = 0x0010;
 const WM_KEYDOWN: u32 = 0x0100;
-/// Child id 15 is a STATIC control with a readable UIA name. A posted
-/// WM_KEYDOWN from desktop_do or from a test renames it: a same-process do
-/// retires the pinned id, while an external post leaves the pin stale.
 const MUTATION_CONTROL_ID: i32 = 15;
 const MUTATED_TEXT: &str = "Static-15-MUTATED";
 

@@ -3,7 +3,6 @@
 Status: shipped behavior. The owned Obscura browser is the default since
 0.8.0; Chromium stays available as the forced fallback; external CDP
 attach is explicit. Decision: [ADR-0007](../adr/0007-non-chromium-backend.yaml).
-Implementation sequence is complete; see [BACKEND-PLAN.md](BACKEND-PLAN.md).
 Measured evidence lives in [COMPATIBILITY.md](COMPATIBILITY.md) ("External
 CDP engines") and is not duplicated here.
 
@@ -192,10 +191,8 @@ never degrade silently.
 - Contract and targets: [SPEC.md](SPEC.md), [PERFORMANCE.md](PERFORMANCE.md)
 - 30-task fixture sequence: [BROWSER-TASKS.md](BROWSER-TASKS.md)
 - No-steal contract: [ADR-0006](../adr/0006-no-steal-contract.yaml)
-- Decision: [ADR-0007](../adr/0007-non-chromium-backend.yaml) ·
-  Completed plan: [BACKEND-PLAN.md](BACKEND-PLAN.md)
+- Decision: [ADR-0007](../adr/0007-non-chromium-backend.yaml)
 
-The ADR owns the decision; this specification owns the behavior. The
-completed plan owns neither.
+The ADR owns the decision; this specification owns the behavior.
 
 

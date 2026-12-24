@@ -1,9 +1,3 @@
-//! Rung 1 baseline: time one tools/call decision and read process counters as
-//! deltas. Internal tool names go straight to desktop_engine::call_tool; the
-//! published desktop_* names are a server-side prefix strip and do not work
-//! here. No OCR threshold and no language pack: ocr_ms = 0 is a recording
-//! convention. One mutex serialises every fixture and every emission.
-
 #![allow(dead_code)]
 
 #[allow(dead_code)]
@@ -332,9 +326,6 @@ struct KeyCheck {
     valid: HashSet<String>,
 }
 
-/// Keys are `fp#ordinal`, where the ordinal counts earlier entries with the
-/// same fp in walk order. A valid key therefore binds the entry's own fp to
-/// the next integer for that fp, with no leading zero, sign, or skipped step.
 fn validate_keys(entries: &[&Value]) -> KeyCheck {
     let mut check = KeyCheck::default();
     let mut next_ordinal: HashMap<&str, usize> = HashMap::new();
@@ -420,7 +411,6 @@ mod validate_keys_tests {
         assert_counters(&c, 0, 0, 0, 0);
     }
 
-    /// The third ordinal of one fp is `fp#2`, not a skipped step.
     #[test]
     fn validate_keys_accepts_three_sequential_ordinals_including_fp2() {
         let c = check(&[
@@ -542,8 +532,6 @@ fn acceptance(main: &Fixture) -> Acceptance {
     assert!(p["empty"].is_boolean(), "empty field missing");
 
     let intended = intended_entries(&p);
-    // Validate every intended entry: the id loop below skips duplicate-id
-    // entries, but their keys are still emitted and must satisfy the invariant.
     let key_check = validate_keys(&intended);
     let mut correct = 0usize;
     let mut duplicate_id_count = 0usize;
@@ -711,13 +699,8 @@ fn measure(main: &Fixture, amb: &Fixture, args_do: &Value, dpi: u32, round: usiz
     let mut cursor_changes = 0usize;
     let mut foreground_changes = 0usize;
     let mut flows = Vec::new();
-    // A plain read can legitimately refuse before any snapshot is built
-    // (target lock or revalidation). Count both paths so the id contract is
-    // proved on successes and the refusal cause is stated on the other path.
     let mut plain_success_ids = 0usize;
     let mut plain_refusals: Vec<String> = Vec::new();
-    // Decisions run rep-major: the pinned id is used by the very next calls,
-    // before a `do` retires it and before the four-entry memo can evict it.
     let mut pinned: Option<u64> = None;
     for rep in 0..WARMUPS + REPS {
         let mut case_walks = Vec::new();
@@ -759,8 +742,6 @@ fn measure(main: &Fixture, amb: &Fixture, args_do: &Value, dpi: u32, round: usiz
                         plain_success_ids += 1;
                     }
                     None => {
-                        // Early refusals return an error body with no walk and
-                        // no id. Only the two documented pre-read causes count.
                         let code = p.get("code").and_then(Value::as_str);
                         let error = p.get("error").and_then(Value::as_str);
                         assert_eq!(
@@ -928,10 +909,6 @@ fn min_count(samples: &[&Sample], key: fn(&Sample) -> u64) -> u64 {
     samples.iter().map(|s| key(s)).min().unwrap_or(0)
 }
 
-/// p95 of one flow metric over >=100 reps x 2 rounds. This uses floor(n*0.95);
-/// the latency `percentile` helper uses ceil(n*0.95)-1, which selects a
-/// different rank at n=200. The difference is deliberate: flow counts are
-/// integer, and the reported min/max bound the value.
 fn p95_u64(values: &[u64]) -> u64 {
     let mut sorted = values.to_vec();
     sorted.sort_unstable();
@@ -965,8 +942,6 @@ fn baseline_locator_emits_deltas_and_timing() {
 
     let elements: Vec<&Sample> = samples.iter().filter(|s| s.command == "elements").collect();
     assert!(!elements.is_empty(), "no elements samples");
-    // Pinned query/role reads legitimately show zero walks. The 95% gate
-    // applies to the snapshot-creating call only.
     let snapshot_creators: Vec<&Sample> = elements
         .iter()
         .copied()
@@ -1142,8 +1117,6 @@ fn baseline_locator_emits_deltas_and_timing() {
         "cross_run": cross.iter().map(CrossRun::row).collect::<Vec<Value>>()
     });
     emit(&row);
-    // PASS and INCONCLUSIVE are both expected here: INCONCLUSIVE reports
-    // owner input or timing jitter, not a gate failure. FAIL always fails.
     assert!(
         verdict == "PASS" || verdict == "INCONCLUSIVE",
         "baseline acceptance failed: {reasons:?}"

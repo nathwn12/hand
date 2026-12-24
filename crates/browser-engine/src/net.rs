@@ -524,7 +524,6 @@ pub(crate) async fn on_context_gone(browser: &Browser, context_id: &str) -> usiz
     removed
 }
 
-// Matches the 1h isolated-context TTL arm window; a leaked arm reaps here.
 const CONSUME_PAUSED_LIFETIME_CAP: Duration = Duration::from_secs(3600);
 
 async fn consume_paused(sender: CdpSender, state: std::sync::Arc<AsyncMutex<NetState>>) {

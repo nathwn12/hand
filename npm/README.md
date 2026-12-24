@@ -1,31 +1,15 @@
-<h1 align="center">hand-mcp</h1>
-<p align="center"><strong>One MCP server for the browser and the Windows desktop.</strong></p>
+# hand
 
-<p align="center">
-  <a href="https://www.npmjs.com/package/hand-mcp"><img src="https://img.shields.io/npm/v/hand-mcp" alt="npm version" /></a>
-  <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/tools-11-brightgreen" alt="11 tools" />
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license" />
-</p>
+One MCP server for the browser and the Windows desktop, in a single Rust binary on stdio.
+Windows 10 or 11, x64 only.
 
-**Windows only.** Windows 10 or 11, x64. macOS and Linux are not supported.
+## Run
 
-## Run it
-
-```powershell
+```sh
 npx -y hand-mcp
-npx -y hand-mcp --version
 ```
 
-A global install is refused by design (`preinstall` enforces it); the server
-belongs in the client's process tree. Pin an exact version when you need a
-repeatable build, e.g. `npx -y hand-mcp@0.10.3`. A healthy run prints nothing
-during MCP work.
-
-## Wire it to a client
-
-hand speaks newline-delimited JSON-RPC 2.0 on stdio; stdout carries protocol
-frames only. Any host that spawns a local stdio server can run it:
+MCP host config:
 
 ```json
 {
@@ -38,98 +22,37 @@ frames only. Any host that spawns a local stdio server can run it:
 }
 ```
 
-No browser environment is needed. When `GLADIUS_OBSCURA_CACHE` is
-unset and none of `HAND_BROWSER`, `GLADIUS_CDP_URL`, or
-`GLADIUS_OBSCURA_EXE` is set, the npm launcher sets it for you to
-`%LOCALAPPDATA%\gladius\obscura`, so the owned Obscura backend runs
-and hand downloads its pinned engine on first launch. An explicit
-value always wins: set `GLADIUS_OBSCURA_CACHE` yourself to move the
-cache, or set `HAND_BROWSER=chromium` for the pinned Chrome for
-Testing build instead. Running the executable directly (no
-launcher) defaults to Chromium instead; set `HAND_BROWSER=obscura`
-there to force the owned backend.
+A global install is refused by design. The client spawns npx and hand runs in the client's process tree.
 
-Known config locations (shapes verified against host docs; hosts themselves
-not tested): Claude Desktop `%APPDATA%\Claude\claude_desktop_config.json`;
-Claude Code `claude mcp add --transport stdio hand -- npx -y hand-mcp mcp` or
-project `.mcp.json`; OpenAI Codex `~/.codex/config.toml` (`[mcp_servers.hand]`,
-TOML form); VS Code Copilot workspace `.mcp.json` (add `"type": "stdio"`);
-OpenCode `opencode mcp add hand -- npx -y hand-mcp`.
+Build from source with `cargo build --release`. Check the build with the `doctor` subcommand on the built `hand.exe`.
 
 ## Tools
 
-One connection, 11 tools. The 46 pre-v2 names remain as deprecated aliases;
-each routes to its new tool and answers with `deprecated:true`.
+Eleven tools: `browser_observe`, `browser_act`, `browser_wait`, `browser_shot`, `browser_session`, `desktop_observe`, `desktop_act`, `desktop_wait`, `desktop_shot`, `desktop_session`, and `hand_status`.
+Older tool names remain as deprecated aliases that name their replacement.
 
-| Tool | What it does |
+## Configuration
+
+| Variable | Effect |
 | --- | --- |
-| `browser_observe` | AX tree as `e<N>` pseudo-eye lines (`format:"json"` for entries); targets, layout, network, console, fetch, audit, metrics, assert modes |
-| `browser_act` | goto, click, type, eval, hover, select, key, upload, drag, wheel, form, download, cdp, clipboard, storage, dialog, navigate, ordered `run` batches |
-| `browser_wait` | selector, text, expression, delay, or network idle |
-| `browser_shot` | screenshots, visual baselines, traces (HAR, step PNGs, optional video). Evidence only, never to locate a click |
-| `browser_session` | launch owned engine, CDP attach (`confirm:true`), detach; tabs, isolated contexts, viewport |
-| `desktop_observe` | window list, UIA tree with stable fingerprints, local OCR, cursor position, layout verdicts |
-| `desktop_act` | ordered burst on one locked window (Invoke first, posted fallback); real pointer/focus/clipboard writes need explicit opt-ins |
-| `desktop_wait` | window, pixel, stable-frame, or element-state waits |
-| `desktop_shot` | window/region screenshot and diff, targeted recording. GPU-agnostic capture (any DXGI adapter) with exact-size scaling; never activates the window or moves the pointer |
-| `desktop_session` | locked-window focus (gated by `allow_foreground:true`) or program launch, including on a hidden desktop |
-| `hand_status` | backend, provisioning, environment presence, and tool counts — launches nothing |
+| `GLADIUS_CDP_URL` | Attach to an external CDP engine instead of launching one. |
+| `HAND_BROWSER` | Force the `chromium` or `obscura` owned backend. |
+| `GLADIUS_OBSCURA_EXE` / `GLADIUS_OBSCURA_CACHE` | Supply your own Obscura executable, or move its cache. |
+| `GLADIUS_CHROMIUM` / `GLADIUS_CHROMIUM_CACHE` | Use an existing headless Chrome, or move its cache. |
+| `HAND_OBSCURA_ALLOW_PRIVATE_NETWORK` / `HAND_OBSCURA_ALLOW_FILE_ACCESS` | Set to `0` to re-lock the matching owned-Obscura capability. |
+| `HAND_LOG_LEVEL` | Stderr log level: `off`, `error`, `warn`, `info`, or `debug`. |
 
-## Browser backends
+## Development
 
-The tarball ships `hand.exe` without the Obscura executables. On the
-first launch of the owned Obscura backend, hand downloads the pinned
-Obscura 0.2.7 artifact into the local cache, verifies the archive and
-every extracted file against `obscura-manifest.json` (SHA-256), and
-launches it — no separate install step. Set `HAND_BROWSER=chromium`
-to force the pinned Chrome for Testing `chrome-headless-shell`
-(158.0.8127.36): first start then downloads it (~128 MB), verifies
-size and SHA-256, and caches it locally.
-Skip flags: `GLADIUS_CHROMIUM` (existing exe), `HAND_SKIP_PROVISION=1`,
-`GLADIUS_CHROMIUM_CACHE` (cache root) — see the
-[repository README](https://github.com/nathwn12/hand#configuration). `GLADIUS_CDP_URL` attaches to a browser you
-already run and wins over both; `initialize` reports the backend selected.
-For the owned loopback-bound Obscura engine, private-network and file
-access are on by default. Re-lock either one per launch with its launch
-arg, or set `HAND_OBSCURA_ALLOW_PRIVATE_NETWORK` or
-`HAND_OBSCURA_ALLOW_FILE_ACCESS` to `0` or `false`. Measured Obscura
-limits: context destruction reports a still-tracked leak until the
-engine exits, mute unverified.
+```powershell
+cargo build --release
+cargo test --locked -p desktop-engine --lib -- --test-threads=1
+cargo test --locked -p browser-engine --lib -- --test-threads=1
+node docs-check.mjs --strict
+```
 
-## Defaults and limits
+Documentation: [SPEC](docs/SPEC.md), [CAPABILITIES](docs/CAPABILITIES.md), [COMPATIBILITY](docs/COMPATIBILITY.md), [RELEASING](docs/RELEASING.md), [CHANGELOG](CHANGELOG.md), [PRIVACY](PRIVACY.md).
 
-- Desktop input is posted by default: no pointer move, focus steal, or
-  clipboard write without `allow_cursor`, `allow_foreground`, or
-  `allow_clipboard` on a locked target. Points outside the target refuse as
-  `point_not_target`.
-- Occluded windows capture without being uncovered; minimized windows refuse
-  screenshots (`window_minimized`) and are never restored; hidden windows
-  stay out of listings and are never shown.
-- No credential or payment tool, no UAC bypass, no challenge bypass.
-  Elevated windows are reported UIPI-blocked. Do not put secrets on the
-  clipboard before a read, or pass credentials in tool arguments.
-- No telemetry or upload. Outbound traffic is caller-driven only:
-  caller-named URLs, the pinned Obscura download (first owned-Obscura
-  launch only), the pinned Chrome download (Chromium forced only), and
-  an external CDP endpoint you name.
+## License
 
-Read the [privacy notice](https://github.com/nathwn12/hand/blob/main/PRIVACY.md)
-before using hand on a machine with private data: what it reads, where it is
-stored locally, who receives it, retention, and controls.
-
-## Package contents
-
-`bin/hand-mcp.js`, `hand.exe`, both vcruntime DLLs,
-`obscura-manifest.json`,
-`chromium-manifest.json`, `LICENSE`, `README.md`, `PRIVACY.md`, and
-`THIRD-PARTY-NOTICES.md`. Requires Node >= 22.14.0. No compiler and no
-install-time downloads are needed to run the package.
-
-## Links
-
-- [Repository](https://github.com/nathwn12/hand)
-- [Privacy notice](https://github.com/nathwn12/hand/blob/main/PRIVACY.md)
-- [Changelog](https://github.com/nathwn12/hand/blob/main/CHANGELOG.md)
-- [Issues](https://github.com/nathwn12/hand/issues)
-- [MIT license](https://github.com/nathwn12/hand/blob/main/LICENSE)
-- [Third-party notices](https://github.com/nathwn12/hand/blob/main/THIRD-PARTY-NOTICES.md)
+MIT. See [LICENSE](LICENSE).

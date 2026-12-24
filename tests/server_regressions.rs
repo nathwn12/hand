@@ -1,11 +1,3 @@
-//! Regressions for the stdio server's own layer: budget expiry, cancellation,
-//! capacity refusal, request-id reuse and EOF shutdown.
-//!
-//! Each test drives the shipped executable over one stdio connection, the same
-//! route a client uses. Where a defect depends on engine state (a capture's
-//! restore), the test observes the page itself and proves the restore, not just
-//! that a frame was written.
-
 mod common;
 
 use std::time::{Duration, Instant};
@@ -17,19 +9,12 @@ use desktop_engine::no_steal::{
 };
 use serde_json::{json, Value};
 
-/// Mirrors the documented shutdown bounds in `src/server.rs` and `src/main.rs`:
-/// owned EOF drain 5 s, one shared abort settle 1 s, browser close bound 30 s,
-/// and runtime teardown 2 s. A test about the drain must not be failed by a slow
-/// close, so it measures the drain from the log timestamp instead; a test about
-/// the whole shutdown asserts against this documented sum.
 const DOCUMENTED_SHUTDOWN_BOUND: Duration = Duration::from_secs(38);
 const OWNED_DRAIN: Duration = Duration::from_secs(5);
 const DRAIN_SLACK: Duration = Duration::from_millis(750);
 #[cfg(debug_assertions)]
 const RUNTIME_EXIT_BOUND: Duration = Duration::from_secs(2);
 
-/// These tests launch real engines and assert timing-sensitive behavior, so
-/// they run one at a time even when the harness defaults to parallel threads.
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     SERIAL
@@ -37,12 +22,6 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Evaluate `expression` until it equals `want`, bounded. Replaces fixed sleeps
-/// with a condition and a realistic deadline.
-///
-/// Each probe carries its own request id and is read with [`recv_for`], never
-/// with `Session::call`'s "next frame": an early failure frame for a pending
-/// capture must not be mistaken for page data.
 fn poll_page(s: &mut Session, expression: &str, want: &Value, timeout: Duration) -> Value {
     use std::sync::atomic::{AtomicI64, Ordering};
     static NEXT_ID: AtomicI64 = AtomicI64::new(900_000);
@@ -70,8 +49,6 @@ fn poll_page(s: &mut Session, expression: &str, want: &Value, timeout: Duration)
     }
 }
 
-/// Read frames until `id` arrives. Any other frame is a defect in the test's
-/// own bookkeeping, not something to skip silently.
 fn recv_for(s: &mut Session, id: i64, timeout: Duration) -> Value {
     let frame = s
         .recv_timeout(timeout)
@@ -82,13 +59,6 @@ fn recv_for(s: &mut Session, id: i64, timeout: Duration) -> Value {
     panic!("unexpected frame while waiting for id {id}: {frame}");
 }
 
-/// A TCP listener that accepts connections and never answers. A page image
-/// pointing at it stays incomplete, which is what holds a deterministic
-/// capture in its image-settle race.
-/// The shared harness pipes stderr to null; the shutdown-log assertions need
-/// it, so this minimal session keeps both pipes. Stderr lines carry the instant
-/// they were read, so a test can measure the drain separately from the browser
-/// close and the runtime tail.
 struct RawSession {
     child: std::process::Child,
     stdin: Option<std::process::ChildStdin>,
@@ -214,8 +184,6 @@ impl RawSession {
         lines
     }
 
-    /// Read stderr until `needle` appears, returning the instant it arrived and
-    /// everything read so far (the caller appends the post-exit remainder).
     fn wait_stderr_timed(&self, needle: &str, timeout: Duration) -> (Instant, Vec<String>) {
         let deadline = Instant::now() + timeout;
         let mut lines = Vec::new();
@@ -242,8 +210,6 @@ impl RawSession {
         }
     }
 
-    /// Read stderr until `needle` appears; return everything read so far so the
-    /// caller can append the post-exit remainder to the same log.
     #[cfg(debug_assertions)]
     fn wait_stderr_contains(&self, needle: &str, timeout: Duration) -> Vec<String> {
         self.wait_stderr_timed(needle, timeout).1
@@ -257,9 +223,6 @@ impl Drop for RawSession {
     }
 }
 
-/// A budget expiry settles the ANSWER, never the engine future. A dropped
-/// deterministic capture never runs its restore, leaving the page frozen with
-/// its viewport/media emulation pinned - the reproduced defect.
 #[test]
 fn budget_timeout_does_not_drop_a_capture_restore() {
     let _serial = serial();
@@ -279,14 +242,6 @@ fn budget_timeout_does_not_drop_a_capture_restore() {
         "probe shape: {before}"
     );
 
-    // The budget's floor is engine-validated at 2000 ms, so the capture must
-    // DETERMINISTICALLY outlast it. The settle's fonts race is engine-capped at
-    // 3000 ms and only resolves when every loading face settles - so a page
-    // whose document.fonts reports one face, forever loading, holds the race
-    // to its cap: a timer, not machine speed and not the network. (A fresh
-    // hosted runner finished the old network-blocked variant inside the fixed
-    // 2000 ms budget; measured on the publish pipeline's first hosted runs.)
-    // The freeze walk and the restore never read document.fonts, so both run.
     let hijacked = s.call(
         "browser_evaluate",
         json!({"expression": "(() => { const f = {[Symbol.iterator]: function* () { yield {status: 'loading', loaded: new Promise(() => {})}; }}; Object.defineProperty(document, 'fonts', {get: () => f, configurable: true}); return true; })()"}),
@@ -352,9 +307,6 @@ fn budget_timeout_does_not_drop_a_capture_restore() {
     assert_eq!(structured(&healthy)["value"], json!(5));
 }
 
-// D12: the three process-global resources a read-only capture must not touch.
-// Read directly from user32 so a timeout or cancel is checked against the OS,
-// not only against the engine's own claim.
 #[repr(C)]
 struct CursorPt {
     x: i32,
@@ -408,10 +360,6 @@ fn globals_now() -> Globals {
     }
 }
 
-/// The clipboard must be bit-for-bit unchanged. A pointer or foreground delta
-/// is only a defect when it is hand's. A delta with a session tick is the
-/// owner's input and a delta without one is an external mover; both skip with
-/// a named reason instead of failing the restore proof.
 fn assert_no_steal(before: Globals, after: Globals, server_pid: u32) {
     assert_eq!(after.clip, before.clip, "the clipboard changed");
     if after.fg != before.fg {
@@ -475,9 +423,6 @@ fn pair_of(value: &Value) -> Option<(i64, i64)> {
     Some((a.first()?.as_i64()?, a.get(1)?.as_i64()?))
 }
 
-/// Decide from the published pointer block through the ONE assembler.
-/// Returns false when the test must skip; a defect panics so a skip path can
-/// never swallow our own move.
 fn check_pointer_decision(sc: &Value, scope: &str) -> bool {
     let mark = delivery_mark();
     let pointer = &sc["noSteal"]["pointer"];
@@ -552,7 +497,6 @@ fn assert_restore_proof(sc: &Value, scope: &str) {
         sc["noSteal"].is_object(),
         "{scope} must carry the noSteal evidence: {sc}"
     );
-    // The gate is unconditional: a pointer skip never waives this assertion.
     check_pointer_decision(sc, scope);
     assert_eq!(
         sc["cursorUnchanged"],
@@ -561,8 +505,6 @@ fn assert_restore_proof(sc: &Value, scope: &str) {
     );
 }
 
-/// A game warping the cursor with no session input is a foreign move. The
-/// restore proof must report it and skip, not call it a hand defect.
 #[test]
 fn external_mover_is_reported_not_failed_as_a_restore_defect() {
     let sc = json!({
@@ -599,9 +541,6 @@ fn external_mover_is_reported_not_failed_as_a_restore_defect() {
     assert_no_steal(before, after, 4242);
 }
 
-/// A timed-out desktop capture must settle with the restore proof attached,
-/// not drop it with the answer. The stall is the engine's own one-shot hook;
-/// the deadline is clamped to its 50 ms floor so the test stays short.
 #[test]
 fn desktop_capture_timeout_keeps_globals_and_reports_restore() {
     let _serial = serial();
@@ -631,8 +570,6 @@ fn desktop_capture_timeout_keeps_globals_and_reports_restore() {
     assert_no_steal(before, globals_now(), s.child.id());
 }
 
-/// Every scope's error path is a finally-shaped restore: window, monitor,
-/// virtual desktop, region and mask. None may answer without the proof.
 #[test]
 fn desktop_capture_error_carries_restore_proof_for_every_scope() {
     let _serial = serial();
@@ -662,7 +599,6 @@ fn desktop_capture_error_carries_restore_proof_for_every_scope() {
     assert_no_steal(before, globals_now(), s.child.id());
 }
 
-/// A cancelled capture stays silent and leaves all three globals as they were.
 #[test]
 fn desktop_capture_cancel_leaves_globals_unchanged() {
     let _serial = serial();
@@ -686,9 +622,6 @@ fn desktop_capture_cancel_leaves_globals_unchanged() {
     assert_no_steal(before, globals_now(), s.child.id());
 }
 
-/// A cancel answers the request immediately, with the modern marker,
-/// and states the truth - the result is discarded while the engine call keeps
-/// its slot to finish its own cleanup.
 #[test]
 fn modern_cancel_is_typed_and_never_claims_the_work_stopped() {
     let _serial = serial();
@@ -758,10 +691,6 @@ fn modern_cancel_is_typed_and_never_claims_the_work_stopped() {
     assert_eq!(structured(&after)["value"], json!(5));
 }
 
-/// The reviewer's residual: the answer must not reduce a timeout to "cleanup
-/// continues". An action already sent can still land AFTER the answer, so the
-/// outcome is unknown and a retry is unsafe. The page is the proof: the effect
-/// is absent when the timeout is written and present afterwards.
 #[test]
 fn a_timed_out_call_can_still_deliver_its_side_effect() {
     let _serial = serial();
@@ -797,8 +726,6 @@ fn a_timed_out_call_can_still_deliver_its_side_effect() {
     );
 }
 
-/// The same residual for cancellation: acknowledging a cancel does not stop an
-/// action already in flight, and its effect can land after the acknowledgement.
 #[test]
 fn a_cancelled_call_can_still_deliver_its_side_effect() {
     let _serial = serial();
@@ -831,13 +758,9 @@ fn a_cancelled_call_can_still_deliver_its_side_effect() {
     );
 }
 
-/// A capacity refusal is a typed tool result, not a protocol error, so a
-/// client can tell "retry later" from a broken request.
 #[test]
 fn a_full_browser_pool_answers_a_typed_busy_tool_result() {
     let _serial = serial();
-    // K14: slots derive from cores by default; pin the fixture size
-    // through the override channel so exactly 4 in flight fills the pool.
     let mut s = Session::spawn_with_env(&[("HAND_BROWSER_CALLS", "4")]);
     let warm = s.call("browser_evaluate", json!({"expression": "1 + 1"}));
     assert_eq!(structured(&warm)["value"], json!(2));
@@ -892,9 +815,6 @@ fn a_full_browser_pool_answers_a_typed_busy_tool_result() {
     }
 }
 
-/// An id already in flight is refused. Without this, the second call
-/// silently rides the first call's cancellation token and its answer is
-/// swallowed (Puppet's silence contract applies to cancellation only).
 #[test]
 fn a_desktop_id_in_flight_is_refused_instead_of_riding_a_cancelled_token() {
     let _serial = serial();
@@ -934,8 +854,6 @@ fn a_desktop_id_in_flight_is_refused_instead_of_riding_a_cancelled_token() {
     assert!(fresh.get("result").is_some(), "new id answers: {fresh}");
 }
 
-/// EOF accepts no new work, lets an in-flight call finish before closing
-/// the engine, and still exits cleanly instead of deadlocking on the drain.
 #[test]
 fn eof_with_a_running_call_exits_cleanly_and_bounded() {
     let _serial = serial();
@@ -961,13 +879,9 @@ fn eof_with_a_running_call_exits_cleanly_and_bounded() {
     );
 }
 
-/// The reviewer's residual: the drain must be bounded for the WHOLE shutdown
-/// (grace plus one shared abort settle), not per stuck worker, and the log must
-/// name the engine's ownership and say that abandoned cleanup is unverified.
 #[test]
 fn eof_drain_is_globally_bounded_and_reports_abandoned_work() {
     let _serial = serial();
-    // K14: pin 4 slots via the override channel (see busy-pool test).
     let mut s = RawSession::spawn_with_env(&[("HAND_BROWSER_CALLS", "4")]);
     s.initialize();
     s.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -1026,12 +940,6 @@ fn eof_drain_is_globally_bounded_and_reports_abandoned_work() {
     );
 }
 
-/// The reviewer's shutdown gap: a started `spawn_blocking` desktop job cannot
-/// be aborted, and Tokio's `Runtime::drop` waits for it for ever. The test-only
-/// hook (debug builds, double-keyed) runs a controlled blocking job that touches
-/// no window; the process must still exit within the advertised bound, and the
-/// log must say the job was not stopped (outcome unknown), not that its cleanup
-/// was bounded.
 #[cfg(debug_assertions)]
 #[test]
 fn eof_is_bounded_when_a_blocking_desktop_job_cannot_stop() {
@@ -1096,8 +1004,6 @@ fn eof_is_bounded_when_a_blocking_desktop_job_cannot_stop() {
     );
 }
 
-/// Double-key proof: a stray `HAND_TEST_STUCK_DESKTOP_MS` alone must not divert
-/// a desktop tool in a debug binary. Only `HAND_TEST_HOOKS=1` arms the hook.
 #[cfg(debug_assertions)]
 #[test]
 fn a_stray_stuck_desktop_ms_without_the_hooks_key_is_ignored() {
@@ -1116,10 +1022,6 @@ fn a_stray_stuck_desktop_ms_without_the_hooks_key_is_ignored() {
     assert!(status.success(), "clean exit, got: {status}");
 }
 
-/// A desktop worker that dies before emitting a frame must still be answered
-/// as a tool result: a valid call failed at runtime, so the client needs the
-/// typed unknown/unsafe verdict, not a protocol error that looks like a bad
-/// request.
 #[cfg(debug_assertions)]
 #[test]
 fn a_panicking_desktop_worker_is_a_typed_tool_result() {
@@ -1155,8 +1057,6 @@ fn a_panicking_desktop_worker_is_a_typed_tool_result() {
     assert!(status.success(), "clean exit, got: {status}");
 }
 
-/// A cancelled desktop id stays silent over the wire, whatever the job's
-/// outcome; the next id is unaffected.
 #[test]
 fn a_cancelled_desktop_call_stays_silent_over_the_wire() {
     let _serial = serial();
@@ -1178,18 +1078,6 @@ fn a_cancelled_desktop_call_stays_silent_over_the_wire() {
     assert!(fresh.get("result").is_some(), "new id answers: {fresh}");
 }
 
-/// A CDP reply larger than one WebSocket frame is a big page, not a dead
-/// engine.
-///
-/// `Accessibility.getFullAXTree` answers a large page in ONE frame (measured
-/// on chrome-headless-shell 155: 1 683 bytes of AX JSON per list item). The
-/// transport's default 16 MiB frame ceiling rejected that frame,
-/// tokio-tungstenite fuses the stream on any error, and the reader's exit was
-/// read as engine death - so the recovery path reaped a healthy browser and
-/// the page was lost. The 5 000-item page always survived because its frame
-/// fit and the render was refused by the 8 000-char page cap instead. This
-/// pins the larger page to that same shape: a typed refusal, no transport
-/// death, and the page the engine already had still answering.
 #[test]
 fn a_snapshot_reply_larger_than_one_transport_frame_keeps_the_engine() {
     let _serial = serial();
@@ -1242,15 +1130,6 @@ fn a_snapshot_reply_larger_than_one_transport_frame_keeps_the_engine() {
     );
 }
 
-/// An out-of-range tab index is refused when it is asked, not when a CDP
-/// deadline expires.
-///
-/// `select` waited up to 10 s for the index to appear, which is the right
-/// tolerance for a tab a click just opened (measured: listed ~120 ms after
-/// `click_settle`) and the wrong answer for an index no tab can occupy - the
-/// caller paid the whole deadline for the same typed error. An index at the
-/// end of the list keeps the bounded settle; a wider gap is refused on the
-/// spot.
 #[test]
 fn an_out_of_range_tab_select_is_refused_without_waiting_on_the_deadline() {
     let _serial = serial();

@@ -93,8 +93,6 @@ pub fn pump_budget() -> Duration {
     }
 }
 
-/// C120: pump/teardown poll sleeps derive from the command EMA
-/// (legacy value stands until measured).
 pub fn derived_pump_poll_ms(legacy: u64) -> u64 {
     let ema = priv_ema(0);
     if ema == 0 {

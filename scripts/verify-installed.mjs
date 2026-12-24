@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// Read-only proof that the installed hand-mcp package matches the registry.
-// Usage: node scripts/verify-installed.mjs [--path <installed-dir>] [--registry <url>]
-//   --path      package root or the hand-mcp-<version> directory that contains it
-//               (default: the single hand-mcp-<version> install under ~/.local/share;
-//               more than one install requires an explicit --path)
-//   --registry  registry base URL (default: https://registry.npmjs.org)
-// No npm install, no publish, no writes to the installed tree. Node 22+, no deps.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -58,7 +51,6 @@ function compareVersions(a, b) {
   return 0;
 }
 
-// Accept either the package directory itself or a hand-mcp-<version> parent.
 function packageRoot(candidate) {
   if (!existsSync(candidate)) die("no installed package at " + candidate);
   if (existsSync(join(candidate, "package.json"))) return candidate;
@@ -67,8 +59,6 @@ function packageRoot(candidate) {
   die(candidate + " has no package.json and no node_modules/" + NAME + "/package.json");
 }
 
-// A directory name is not evidence of what is in use: never guess between
-// several installs. The caller pins the one that matters with --path.
 export function defaultInstalled(share = join(homedir(), ".local", "share")) {
   if (!existsSync(share)) die("no " + share + ": pass --path to the installed package");
   const dirs = readdirSync(share)
@@ -86,7 +76,6 @@ function installedVersion(packageDir) {
   if (pkg.name !== NAME || typeof pkg.version !== "string") {
     die(packageDir + " is not " + NAME + ": name=" + JSON.stringify(pkg.name) + ", version=" + JSON.stringify(pkg.version));
   }
-  // The versioned directory name is the pin; a mismatch is itself a finding.
   const parent = basename(dirname(packageDir));
   const pinned = parent.startsWith(NAME + "-") ? parent.slice(NAME.length + 1) : null;
   if (pinned && pinned !== pkg.version) {
@@ -110,9 +99,6 @@ async function getJson(url) {
   catch (error) { die("unreadable registry JSON at " + url + ": " + error.message); }
 }
 
-// A digest is a precondition, not an optional extra: without one the byte
-// comparison would prove nothing about the registry artefact. Normal npm
-// records carry sha512 integrity; a well-formed shasum is the only fallback.
 function registryDigest(record, version) {
   const dist = record.dist ?? {};
   if (dist.integrity !== undefined) {
@@ -169,8 +155,6 @@ function paxPath(body) {
   return null;
 }
 
-// Comparison keys are not filesystem paths, but a hostile record can still
-// smuggle a traversal, an absolute path or a second meaning for one key.
 function archiveKey(name, raw) {
   const parts = name.split("/");
   if (!name || name.startsWith("/") || name.includes("\\") || /[\x00-\x1f\x7f]/.test(name)
@@ -180,7 +164,6 @@ function archiveKey(name, raw) {
   return name;
 }
 
-// Minimal ustar/GNU/PAX reader: npm tarballs are gzip + tar with regular files.
 export function readTarball(bytes) {
   const tar = gunzipSync(bytes);
   const files = new Map();
@@ -229,8 +212,6 @@ function firstDifference(left, right) {
   return left.length === right.length ? -1 : common;
 }
 
-// Normalisation is a text convention, not a byte equivalence. Only known text
-// files are compared modulo CRLF; native executables are compared raw.
 const TEXT_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".json", ".md", ".txt", ".ts", ".tsx", ".jsx", ".yml", ".yaml", ".css", ".html", ".xml", ".sh", ".ps1", ".map"]);
 const TEXT_NAMES = new Set(["LICENSE", "LICENCE", "README", "NOTICE", "COPYING", "CHANGELOG", "AUTHORS"]);
 function isTextFile(path) {

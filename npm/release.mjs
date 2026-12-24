@@ -1,26 +1,4 @@
 #!/usr/bin/env node
-// Usage:
-//   node npm/release.mjs              # all three, in order: initial, publish, trust
-//   node npm/release.mjs --initial    # npm login only (visible window; passkey)
-//   node npm/release.mjs --publish    # gate, build, pack, handshake, publish, registry read-back
-//                                     # --publish runs npm login itself when the session is absent
-//   node npm/release.mjs --trust      # bind GitHub Actions as npm trusted publisher
-//   node npm/release.mjs --release    # one-command pipeline: web login if needed, web trust bind if needed,
-//                                     # tag vX.Y.Z if needed, watch the CI publish, verify the registry receipt
-//   node npm/release.mjs --release --dry-run  # read-only plan: print what would run, change nothing
-//   node npm/release.mjs --check      # read-only artifact proof (preflight, build, pack, version, handshake, data: navigation, loopback navigation [BLOCKING prod-ladder rung], desktop_do file verbs + list_windows, protocol rules)
-//                                     # --bin <path> checks an installed launcher or executable instead of the packed tarball
-//   node npm/release.mjs --status     # read-only npm user, registry, tag and trust state
-//   node npm/release.mjs --decide      # CI: emit workflow outputs from registry and tag identity
-//   node npm/release.mjs <mode> --visible  # visible passkey window; parent waits for its exit marker
-// The release decision is a human-owned vX.Y.Z tag. A merge to main publishes
-// nothing. Before any build, --decide and --publish require that tag to match
-// npm/package.json and Cargo.toml and to name a commit ancestral to main. A
-// version already on the registry is a skip only when its gitHead is that tagged
-// commit; a version held by another commit is refused. workflow_dispatch reruns
-// the decision only at the tagged commit, so it can never publish other bytes.
-// --check is
-// read-only, so it proves a candidate commit in any worktree, not only main.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -32,31 +10,20 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, '..');
 const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'));
-// Windows: prefer System32 bsdtar. Git's GNU tar reads `C:\...` archive
-// paths as remote hosts ("Cannot connect to C") when usr/bin precedes
-// System32 on PATH, which is how the pre-push hook shell resolves tar.
 const TAR = process.platform === 'win32'
   ? (() => { const p = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'); return existsSync(p) ? p : 'tar'; })()
   : 'tar';
 const WORKFLOW = 'release.yml';
-// Today's value is the fallback; a copied lane reads owner/repo from its own
-// package.json.repository, so porting this script needs no edit here.
 const GITHUB_REPO = (() => {
   const url = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url;
   const match = /(?:github\.com\/|github:)([^/]+)\/([^/#]+)/i.exec(url ?? '');
   return match ? `${match[1]}/${match[2].replace(/\.git$/i, '')}` : 'nathwn12/hand';
 })();
 
-// npm's own registry client uses `?write=true` for read-after-write: the public
-// registry revalidates its cache before replying. `npm view --prefer-online`
-// reads a cached packument and can miss a just-published version for minutes.
 const REGISTRY = 'https://registry.npmjs.org';
 const READ_ATTEMPTS = 72;
 const READ_DELAY_MS = 5000;
 
-// Closed history, not a rule. hand-mcp@0.3.0 was published from 2065697...
-// while the immutable v0.3.0 tag already dereferenced 8ae5914... . Both stay
-// where they are. No other version or commit pair matches this exception.
 export const HISTORICAL_RELEASE_IDENTITY = Object.freeze({
   '0.3.0': Object.freeze({
     tagCommit: '8ae5914f249d500f498255d070b704dfffab7daa',
@@ -65,9 +32,6 @@ export const HISTORICAL_RELEASE_IDENTITY = Object.freeze({
 });
 
 const argv = process.argv.slice(2);
-// --bin points --check at an already-installed artifact: a JS launcher (run
-// with node) or a native executable. It is check-only; publish always proves
-// the exact artifact it is about to upload.
 let binOverride = null;
 const binIndex = argv.indexOf('--bin');
 if (binIndex >= 0) {
@@ -148,8 +112,6 @@ function interpretVersionDocument(text, name, version) {
   return { status: 'present', gitHead, version: record.version };
 }
 
-// Three states, never two: "npm is down" must not become "version is free".
-// `view` is injected so offline fixtures can drive the parse without a network.
 export function registryVersion(view, name, version) {
   let text;
   try {
@@ -168,10 +130,6 @@ export function versionReadUrl(name, version, registry = REGISTRY) {
   return `${registry.replace(/\/+$/, '')}/${encodeURIComponent(name)}/${encodeURIComponent(version)}?write=true`;
 }
 
-// Authoritative read of one version. `?write=true` is the registry's
-// read-after-write control; `cache-control: no-cache` stops a local or edge
-// cache serving a stale copy. `fetchImpl` is injected so the read-back can be
-// tested without a publish or a network.
 export async function authoritativeVersion(fetchImpl, name, version, registry = REGISTRY) {
   let response;
   try {
@@ -192,9 +150,6 @@ export async function authoritativeVersion(fetchImpl, name, version, registry = 
 
 const short = (sha) => (typeof sha === 'string' ? sha.slice(0, 8) : '(missing)');
 
-// After publish there are three outcomes, not two. `verified` alone may tag;
-// `conflict` is a real identity failure and `pending` (not visible or unreadable)
-// is a resumable state: never republish, never tag an unverified SHA.
 export function classifyPublishedVersion({ observed, expected }) {
   if (observed?.status === 'present') {
     return observed.gitHead === expected
@@ -205,8 +160,6 @@ export function classifyPublishedVersion({ observed, expected }) {
   return { kind: 'pending', status: observed?.status ?? 'unavailable', reason: observed?.reason ?? 'no read-back' };
 }
 
-// Bounded eventual consistency. Terminal verdicts stop the loop; only `pending`
-// waits, and the caller controls both delay and clock so fixtures stay instant.
 export async function waitForPublishedVersion({
   read, expected, attempts = READ_ATTEMPTS, delayMs = READ_DELAY_MS,
   sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)),
@@ -224,8 +177,6 @@ export async function waitForPublishedVersion({
   };
 }
 
-// An annotated tag needs its ^{} dereference, not the tag object id. An exact
-// ls-remote pattern hides the ^{} line, so ask for the ref family and filter.
 export function remoteTagCommit(lsRemote, tag) {
   let text;
   try {
@@ -252,9 +203,6 @@ function cargoLockVersion() {
   return m ? m[1] : null;
 }
 
-// Fail-closed gate for the tag-only lane: every fact is injected so the rule
-// is testable without git or a registry. Anything absent or mismatched fails,
-// and a failure is emitted before a build or a publish is allowed.
 export function tagReleaseDecision({ tag, version, cargoVersion, lockVersion, tagCommit, onMain, head, registry }) {
   const fail = (reason) => ({ action: 'fail', version, sourceCommit: '', reason });
   if (typeof tag !== 'string' || !/^v\d+\.\d+\.\d+$/.test(tag)) return fail(`release tag ${JSON.stringify(tag)} is not vX.Y.Z`);
@@ -278,7 +226,6 @@ export function tagReleaseDecision({ tag, version, cargoVersion, lockVersion, ta
   return { action: 'publish', version, sourceCommit: commit, reason: `v${version} is absent from the registry` };
 }
 
-// A tag push names the ref; a dispatch re-run uses the current package version.
 export function releaseTagFromRef(ref, version) {
   const tag = typeof ref === 'string' && ref.startsWith('refs/tags/')
     ? ref.slice('refs/tags/'.length)
@@ -287,7 +234,6 @@ export function releaseTagFromRef(ref, version) {
   return tag;
 }
 
-// Collect the injected facts for tagReleaseDecision.
 function tagContext(headOverride) {
   const ref = process.env.GITHUB_REF ?? '';
   const tag = releaseTagFromRef(ref, pkg.version);
@@ -314,9 +260,6 @@ function emitOutputs(fields) {
   }
 }
 
-// The old helper hard-coded a directory that does not exist and hid the
-// child's output. --visible runs this file in a real window, tees every stream
-// to a log so the npm URL stays on screen, and waits for an exit marker.
 function psQuote(value) {
   return `'${String(value).replace(/'/g, "''")}'`;
 }
@@ -376,8 +319,6 @@ async function initial() {
 
 function preflight({ allowDirty = false, readOnly = false } = {}) {
   const head = step('preflight', () => run('git', ['rev-parse', 'HEAD'])).toLowerCase();
-  // A read-only proof never publishes, so it may run in any worktree; a real
-  // publish still requires a clean, pushed main unless CI already proved it.
   if (!ci && !readOnly) {
     const branch = step('preflight', () => run('git', ['rev-parse', '--abbrev-ref', 'HEAD']));
     if (branch !== 'main') fail('preflight', `branch is ${branch}, not main. Check out main first: git checkout main`);
@@ -397,10 +338,6 @@ function preflight({ allowDirty = false, readOnly = false } = {}) {
   return head;
 }
 
-// Provider-enforced rules the old artifact proof never exercised. Every
-// failure is one printable line; collect them all so one run names every
-// defect. Nested schema keywords are legal -- only the root is rejected by
-// Gemini/OpenAI, which refuse the entire tool request before validation.
 function protocolRuleFailures(handshake) {
   const failures = [];
   const forbiddenRoot = ['oneOf', 'anyOf', 'allOf', 'enum', 'const', 'not'];
@@ -433,7 +370,6 @@ function protocolRuleFailures(handshake) {
           failures.push(`${label}: not an object`);
           return;
         }
-        // The spec puts the name in frontmatter, never at the entry root.
         if (typeof skill.uri !== 'string' || !skill.uri) failures.push(`${label} uri: missing`);
         const name = skill.frontmatter?.name;
         if (typeof name !== 'string' || !name) failures.push(`${label} frontmatter.name: missing or empty`);
@@ -469,9 +405,6 @@ function protocolRuleFailures(handshake) {
   return failures;
 }
 
-// A Windows npm shim is a cmd.exe wrapper; spawning it inserts a shell layer
-// that cannot carry the JSON-RPC stdio handshake. Name the two launchers that
-// can, so the refusal says what to pass instead.
 export function binTargetDecision(target) {
   if (/\.(cmd|bat)$/i.test(target)) {
     return {
@@ -503,11 +436,6 @@ export function obscuraPinFileProblems(entries, pins) {
   return problems;
 }
 
-// Parity register: GAP-TO-IMPLEMENT rows are always unresolved. An
-// ACCEPTED-REDUCTION row counts as resolved only when the same row carries
-// all four fields: Acceptance: "I accept ...", Impact:, Workaround:, and
-// Audit: tests/<file>.rs <test_name> (line <n>). A half-converted accepted
-// row fails closed exactly like a GAP row.
 export function parityRegisterProblems(text) {
   const problems = [];
   let accepted = 0;
@@ -530,18 +458,7 @@ export function parityRegisterProblems(text) {
   return { problems, accepted, unresolved: problems.length };
 }
 
-// One pack-and-prove path shared by --publish and --check. Nothing here
-// logs in, publishes, tags or writes to the registry.
 async function packAndVerify(head, noBuild = false, binLauncher = null) {
-  // Prod ladder rung 0 (forced, fail-closed, no sign-off bypass): the
-  // capability registers must carry zero unresolved items before anything
-  // reaches GitHub. KNOB-AUDIT section 5 U-rows count unless marked
-  // RESOLVED/verified-placed; PLAYWRIGHT-PARITY GAP-TO-IMPLEMENT rows and
-  // half-converted ACCEPTED-REDUCTION rows count. A fully-formed
-  // ACCEPTED-REDUCTION row (acceptance sentence, Impact, Workaround, Audit
-  // pointer in-row) counts as resolved. A missing register fails closed.
-  // Agents audit; no nod substitutes (harness mandate: no broken ships,
-  // no unaudited downgrades).
   const registerPath = join(repo, 'docs', 'KNOB-AUDIT.md');
   if (!existsSync(registerPath)) fail('prod-ladder-register', 'docs/KNOB-AUDIT.md missing; release blocked until the knob register exists and is clear');
   const knobAudit = readFileSync(registerPath, 'utf8');
@@ -554,12 +471,8 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
   console.log(`prod-ladder-register: knob-unresolved=${openU} parity-gap-rows=${gapRows} parity-accepted-rows=${parity.accepted}`);
   if (openU || gapRows) fail('prod-ladder-register', `unresolved register items block release (knob U-rows=${openU}, parity GAP rows=${gapRows}: ${parity.problems.join('; ')}); clear them with live proof or do not ship`);
   let work, tarballName, tarball, launcher, version, bytes, sha256, files;
-  // Explicit opt-in only, matching stage.mjs: the FixA' default path never
-  // bundles the Obscura executables (Rust provisions them first-run).
   const bundleObscura = (process.env.HAND_BUNDLE_OBSCURA || '').trim() === '1';
   if (binLauncher) {
-    // The installed artifact is the subject: its own version identity is the
-    // fixture, so build, pack, extract and the HEAD-vs-version proof are skipped.
     work = dirname(binLauncher);
     console.log(`check: --bin ${binLauncher} (installed artifact; build and pack skipped)`);
   } else {
@@ -569,8 +482,6 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
     }
     work = mkdtempSync(join(tmpdir(), 'hand-release-'));
     tarballName = step('pack', () => {
-      // Thread only the derived opt-in into the prepack stage: '1' reaches
-      // stage.mjs solely when HAND_BUNDLE_OBSCURA=1 was set explicitly.
       const out = npmOut(['pack', '--pack-destination', work], { cwd: here, env: { ...process.env, HAND_BUNDLE_OBSCURA: bundleObscura ? '1' : '0' } });
       return out.split(/\r?\n/).filter(Boolean).pop();
     });
@@ -584,12 +495,6 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
     if (!version.includes(head.slice(0, 8))) fail('version', `artifact identity does not match HEAD: ${version}`);
   }
 
-  // Prove the packed launcher can navigate, not only answer initialize/tools-list.
-  // PROD LADDER (forced): loopback navigation on the DEFAULT backend is a
-  // blocking rung. GitHub is prod; a data:-only pass shipped broken
-  // localhost support in 0.9.1 while this fixture was advisory. No VM or
-  // host-policy excuse: the release host proves loopback or nothing ships.
-  // The data: navigation is also blocking. Both run inside the packed launcher.
   const fixtureBody = '<!doctype html><html><head><title>launcher http check</title></head><body><p id="probe">packaged launcher HTTP ok</p></body></html>';
   const fixture = createServer((req, res) => {
     res.writeHead(200, {
@@ -601,8 +506,6 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
   });
   await new Promise((ok, bad) => { fixture.once('error', bad); fixture.listen(0, '127.0.0.1', ok); });
   const fixtureUrl = 'http://127.0.0.1:' + fixture.address().port + '/probe';
-  // Plain ASCII survives percent-encoding, so the returned URL can be checked
-  // without depending on Chrome's canonicalisation of the rest of the payload.
   const desktopDir = mkdtempSync(join(tmpdir(), 'hand-release-desktop-'));
   const desktopSrc = join(desktopDir, 'src.txt');
   const desktopCopied = join(desktopDir, 'copied.txt');
@@ -628,18 +531,12 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
   };
 
   const handshake = await new Promise((resolvePromise, rejectPromise) => {
-    // The packed launcher is a JS file; an installed --bin target may be a
-    // native executable. Everything after this line is identical for both.
     const target = binLauncher ?? launcher;
     const isScript = /\.m?js$/i.test(target);
     const child = spawn(isScript ? process.execPath : target, isScript ? [target] : ['mcp'],
       { cwd: binLauncher ? dirname(binLauncher) : work, stdio: ['pipe', 'pipe', 'pipe'] });
     let buf = '';
     const seen = [];
-    // One request in flight at a time: every step after initialize is sent
-    // only when the previous reply arrives. A navigate issued while an
-    // earlier one is still in flight makes Chromium cancel it (ERR_ABORTED),
-    // which run 46146051272 misreported as a data: URL failure.
     const steps = [
       { id: 1, label: 'initialize' },
       { id: 2, label: 'tools/list' },
@@ -671,8 +568,6 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
       outstanding = step;
       child.stdin.write(JSON.stringify(request(step.id)) + '\n');
     };
-    // Chrome's first launch on a fresh runner takes longer than the old 15s
-    // MCP-only bound; the timer covers a real navigation, not just a reply.
     const timer = setTimeout(() => { child.kill(); rejectPromise(new Error('handshake timed out waiting for reply to ' + outstanding.label)); }, 120000);
     child.stdout.on('data', (d) => {
       buf += d.toString('utf8');
@@ -681,7 +576,7 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
         if (!line) continue;
         let msg;
-        try { msg = JSON.parse(line); } catch { continue; /* non-JSON banner */ }
+        try { msg = JSON.parse(line); } catch { continue;   }
         seen.push(msg);
         if (msg.id !== outstanding?.id) continue;
         const index = steps.findIndex((s) => s.id === msg.id);
@@ -689,7 +584,6 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
           child.stdin.end();
         } else {
           const next = steps[index + 1];
-          // notifications/initialized is a JSON-RPC notification: no reply.
           if (next.id === 2) child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
           send(next);
         }
@@ -759,17 +653,12 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
     fail('data', 'packaged launcher did not navigate the data: URL: isError=' + handshake.dataError
       + ' url=' + JSON.stringify(handshake.dataUrl) + ' detail=' + JSON.stringify(handshake.dataText));
   }
-  // Prod ladder rung (forced, fail-closed): loopback navigation on the
-  // default backend must pass or the release is blocked. See harness
-  // mandate "no broken ships, no unaudited downgrades".
   const loopbackOk = !handshake.loopbackError && handshake.loopbackUrl === fixtureUrl;
   const loopbackDetail = loopbackOk ? null
     : (handshake.loopbackText || (handshake.loopbackError ? 'isError=true' : 'url mismatch'));
   console.log(`loopback: url=${JSON.stringify(handshake.loopbackUrl)} error=${JSON.stringify(loopbackDetail)}`);
   if (!loopbackOk) fail('loopback', 'packaged launcher did not navigate the loopback fixture on the default backend: url=' + JSON.stringify(handshake.loopbackUrl) + ' detail=' + JSON.stringify(loopbackDetail) + '; prod ladder blocks release');
 
-  // The rules clients and model providers enforce, missing from the old gate.
-  // Print every failure before exiting so one run names the whole regression.
   const ruleFailures = protocolRuleFailures(handshake);
   for (const line of ruleFailures) console.error(line);
   if (ruleFailures.length) process.exit(1);
@@ -834,9 +723,6 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
       if (missing.length) fail('pack', `bundled obscura missing from tarball: ${missing.join(', ')}; packing runs the prepack stage with the full bundle only under explicit HAND_BUNDLE_OBSCURA=1`);
       console.log(`pack: bundled obscura verified (${pins.length} pinned files)`);
     } else {
-      // FixA' default acceptance: the Obscura executables are absent by
-      // design (Rust provisions them first-run) and must stay absent; the
-      // runtime DLLs and manifest are required and pin-verified.
       const present = new Set(files.map((name) => String(name).replace(/^package\//, '')));
       const forbidden = ['obscura.exe', 'obscura-worker.exe'].filter((name) => present.has(name));
       if (forbidden.length) fail('pack', `obscura executables must not be in the FixA' tarball (Rust provisions Obscura first-run): ${forbidden.join(', ')}`);
@@ -886,8 +772,6 @@ async function checkMode() {
   console.log('check: all proofs passed; no login, no publish, no tag, no registry write');
 }
 
-// `npm trust list` may ask for a passkey. That is a finding, never a status
-// failure: --status stays read-only even when nobody is at the keyboard.
 function npmTrustList() {
   let text;
   try {
@@ -906,7 +790,6 @@ function npmTrustList() {
   return { status: 'bound', text };
 }
 
-// The closed historical identity is a disagreement by design, not a conflict.
 export function statusConflicts({ version, registry, tag, pinned }) {
   const conflicts = [];
   const historical = pinned && registry.status === 'present' && registry.gitHead === pinned.sourceCommit
@@ -943,8 +826,6 @@ async function statusMode() {
   console.log('status: no contradictions');
 }
 
-// Read-only gate for the workflow's decide job. It emits only should_publish;
-// the tag already exists and the workflow never creates or moves one.
 async function decideMode() {
   const ctx = tagContext();
   const registry = await authoritativeVersion(fetch, pkg.name, pkg.version);
@@ -1000,9 +881,6 @@ async function publishMode() {
   if (ci) publishArgs.push('--provenance');
   step('publish', () => npmExec(publishArgs, { cwd: here, stdio: ['inherit', 'inherit', 'inherit'] }));
 
-  // Publish accepting is not the registry showing it. Read through `?write=true`
-  // so a cached packument cannot report a false miss, then classify: only a
-  // verified gitHead may tag; a conflict fails and pending stays resumable.
   const verdict = await waitForPublishedVersion({
     read: () => authoritativeVersion(fetch, pkg.name, pkg.version),
     expected: head,
@@ -1042,9 +920,6 @@ async function trustMode() {
   console.log(`trust: ${GITHUB_REPO} ${WORKFLOW} may publish ${pkg.name}`);
 }
 
-// Local mirror of the workflow gate: release.yml refuses to publish a
-// commit without successful static and test check-runs. Tagging locally
-// checks the same fact first, so a red main never reaches the tag push.
 function ciGateForSha(sha) {
   const query = '[.check_runs[] | select(.name == "static" or .name == "test") | .name + "=" + (.conclusion // "pending")] | unique | join(",")';
   let text = '';
@@ -1064,16 +939,12 @@ async function findReleaseRun(head) {
       const runs = JSON.parse(run('gh', ['run', 'list', '--workflow', WORKFLOW, '--limit', '5', '--json', 'databaseId,headSha', '--repo', GITHUB_REPO]));
       const hit = runs.find((entry) => String(entry.headSha ?? '').toLowerCase() === head);
       if (hit) return hit.databaseId;
-    } catch { /* run list not visible yet; keep polling */ }
+    } catch {   }
     await sleep(2000);
   }
   return null;
 }
 
-// One-command release pipeline. Idempotent at every step: a logged-in user,
-// a bound trust, an existing tag, and an in-flight CI run are all reused,
-// never redone. The only human moments are the browser passkeys npm itself
-// demands (web login, web trust bind); everything else is this script.
 async function releaseMode() {
   const head = preflight(dryRun ? { readOnly: true } : {});
   const version = pkg.version;
@@ -1139,8 +1010,6 @@ async function releaseMode() {
   console.log(`released: ${pkg.name}@${version} from ${verdict.gitHead.slice(0, 8)} (CI run ${runId}, authoritative read-back, ${verdict.reads} reads)`);
 }
 
-// A test imports this module namespace to drive the pure identity helpers.
-// Only a direct invocation may run a publish or login ceremony.
 const invokedDirectly = process.argv[1]
   && resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
 if (invokedDirectly) {

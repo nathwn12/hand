@@ -1,5 +1,3 @@
-//! Build-time provenance stamp plus embedded skill files.
-
 use std::process::Command;
 
 fn main() {
@@ -34,8 +32,6 @@ fn watch_git_paths() {
     if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
         emit_if_exists(&common_dir.join(reference));
     }
-    // .git/index is deliberately not watched: git status and git add rewrite
-    // it without a source change, which would rerun this script on every build.
 }
 
 fn absolute(base: &std::path::Path, path: &str) -> std::path::PathBuf {

@@ -1,11 +1,3 @@
-//! D11 red-first proof: `privacyMasks` is an accepted screenshot/diff input,
-//! drawn before encode, named in the result, and a mask that matches nothing is
-//! a typed error rather than a silent skip.
-//!
-//! These tests drive the public `tools/call` route, so they fail at runtime on
-//! the pre-fix binary (the argument is rejected as an unknown extra field)
-//! instead of failing to compile.
-
 use serde_json::{json, Value};
 
 fn call(name: &str, args: Value) -> Value {

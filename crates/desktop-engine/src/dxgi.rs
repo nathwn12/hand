@@ -35,9 +35,6 @@ enum Slot {
 
 const DEAD_COOLDOWN: Duration = Duration::from_secs(5);
 
-/// C121: exponential backoff from the consecutive-death count:
-/// 5s, 10s, 20s, ... capped at 120s. The remaining cooldown and
-/// the death count are echoed in the refusal text.
 pub fn dead_cooldown(failures: u32) -> Duration {
     let shift = failures.saturating_sub(1).min(5);
     let secs = DEAD_COOLDOWN.as_secs().saturating_mul(1 << shift).min(120);
@@ -210,7 +207,6 @@ pub struct DxgiOutput {
     pub device: String,
 }
 
-// Real hosts enumerate a handful; past these the driver is lying.
 const DXGI_MAX_ADAPTERS: u32 = 64;
 const DXGI_MAX_OUTPUTS: usize = 256;
 

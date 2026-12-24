@@ -366,18 +366,10 @@ fn grab_bits(
     }
 }
 
-/// PrintWindow flag asking the window to render its full content,
-/// including parts outside the visible region. This is what makes
-/// occluded and background capture possible without activating
-/// the window: the app paints into our memory DC, never the screen.
 pub const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
 
-/// PrintWindow with no flags; the fallback attempt when an app
-/// refuses [`PW_RENDERFULLCONTENT`].
 pub const PW_DEFAULT: u32 = 0;
 
-/// Flag attempt order for background capture: full-content first,
-/// default second. No attempt ever activates or restores the window.
 pub const PW_ATTEMPT_ORDER: [u32; 2] = [PW_RENDERFULLCONTENT, PW_DEFAULT];
 
 /// # Safety
@@ -486,15 +478,11 @@ pub struct Verdict {
 
 pub const BLANK_THRESHOLD: u8 = 8;
 
-/// C91: blank threshold derived from the frame histogram:
-/// mean + 2*sigma banded 2..32 (a noisy dark frame raises the bar,
-/// a clean frame lowers it). BLANK_THRESHOLD stays the fallback.
 pub fn derived_blank_threshold(mean: f64, var: f64) -> u8 {
     let thr = mean + 2.0 * var.sqrt();
     (thr.round() as i64).clamp(2, 32) as u8
 }
 
-/// C92: grayscale entropy (bits/pixel, 0..8) of an image histogram.
 pub fn frame_entropy(img: &Img) -> f64 {
     let n = img.w as usize * img.h as usize;
     if n == 0 || img.px.len() < n * 3 {
@@ -515,18 +503,11 @@ pub fn frame_entropy(img: &Img) -> f64 {
     ent
 }
 
-/// C92: default jpeg quality from content entropy (flat frames need
-/// less; photographic frames get more), banded 60..92.
 pub fn derived_quality_default(img: &Img) -> i64 {
     let ent = frame_entropy(img);
     (60.0 + ent * 4.0).round().clamp(60.0, 92.0) as i64
 }
 
-/// C89/C90: effective max grab edge = min(protocol ceiling 8192,
-/// virtual-screen union long edge, RAM-derived edge sqrt(ram/24)
-/// for a w*h*3 buffer within 1/8 of RAM). Governs the exact-size
-/// validation (an allocation); max_px requests validate against
-/// the 8192 protocol ceiling in `finalize` instead.
 pub fn effective_max_edge() -> i64 {
     let mut edge: i64 = 8192;
     let rects = crate::display_monitors();
@@ -1586,12 +1567,6 @@ pub fn finalize(
             if m <= 0 {
                 return Err("error: bad_region: max_px must be a positive int or null".to_string());
             }
-            // max_px only ever downscales (it never allocates beyond
-            // the native frame), so "absurd" is the 8192 protocol
-            // ceiling the schema declares. The derived display/RAM
-            // edge governs exact-size allocation below, not this
-            // request cap: a runner with a 1024px display must not
-            // refuse a sane 1280 request.
             if m > 8192 {
                 return Err(format!("error: too_large: max_px absurd (>8192): {m}"));
             }

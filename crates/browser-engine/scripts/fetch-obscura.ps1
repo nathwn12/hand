@@ -3,7 +3,6 @@
   VerifyOnly verifier for the pinned Obscura v0.2.7 archive (this slice).
   Verifies the quarantined zip and every entry against obscura-manifest.json.
   Downloads nothing, extracts nothing, executes nothing.
-#>
 param(
   [string]$ArchivePath = '',
   [switch]$VerifyOnly

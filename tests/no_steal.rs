@@ -1,31 +1,3 @@
-//! hand / desktop engine: the no-steal invariants, source-adapted from
-//! Puppet 8.0.0 `tests/no_steal.rs` (pinned `0f790be`) and extended to cover
-//! the browser engine tree as well, because one executable now carries both.
-//!
-//! Contract, updated for the explicit opt-ins:
-//!
-//! 1. STATIC: the always-forbidden APIs (`BringWindowToTop`, `mouse_event`,
-//!    `keybd_event`, `SetPhysicalCursorPos`, ...) have ZERO call sites
-//!    anywhere. `SendInput` and `SetCursorPos` live ONLY in the desktop
-//!    engine's pointer seam (`burst.rs`); `SetForegroundWindow` lives only in
-//!    that burst seam and in the `desktop_window` focus seam (`winop.rs`),
-//!    behind the `allow_foreground` decision. No opt-in writer is in `gate.rs`.
-//! 2. WIRE: `tools/list` declares `target` on every acting/capturing tool and
-//!    keeps `allow_foreground`/`allow_cursor` (real opt-ins, default off),
-//!    `cursor_restore` (default ON), `allow_clipboard` and
-//!    `restore_clipboard`, so old callers get a typed refusal instead of an
-//!    "unexpected keyword" error.
-//! 3. SERVER: a typed target failure comes back as an MCP tool error with a
-//!    machine-readable `code` (`target_gone` / `bad_target`), never a
-//!    foreground fallback; an unflagged burst refuses with
-//!    `no_foreground_policy` / `no_cursor_policy` / `no_clipboard_policy`
-//!    and reports zero events and zero `sendinput_calls`. Flagged real input
-//!    still needs a locked target and a passing point guard
-//!    (`point_not_target`).
-//!
-//! The live read-only check (an existing real window captured without
-//! changing the foreground) is gated by `HAND_LIVE_DESKTOP=1`.
-
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -36,7 +8,6 @@ use serde_json::Value;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Writers with no legitimate path at all: a call site is a defect.
 const FORBIDDEN: &[&str] = &[
     "BringWindowToTop",
     "mouse_event",
@@ -48,16 +19,12 @@ const FORBIDDEN: &[&str] = &[
     "SetFocus",
 ];
 
-/// The only three real-input writers, legal only behind a top-level opt-in.
 const OPT_IN: &[&str] = &["SendInput", "SetCursorPos", "SetForegroundWindow"];
 
 fn src_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("crates/desktop-engine/src")
 }
 
-/// Every source tree that ships in the hand executable. A forbidden API in
-/// the browser engine is exactly as disqualifying as one in the desktop
-/// engine, so the static check covers all three.
 fn all_src_dirs() -> Vec<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     vec![
@@ -81,10 +48,6 @@ fn rs_files(dir: &PathBuf, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// A call site is `NAME(` ÔÇö prose mentions in comments/doc strings are not
-/// call sites. The scan is line-based and ignores comment lines so the
-/// module documentation above `gate.rs` (which names the APIs) cannot mask a
-/// real call.
 fn call_sites(text: &str, symbol: &str) -> Vec<String> {
     let needle = format!("{symbol}(");
     text.lines()
@@ -97,10 +60,6 @@ fn call_sites(text: &str, symbol: &str) -> Vec<String> {
         .collect()
 }
 
-/// Pin the pure `allow_foreground` decision that gates the two foreground
-/// verbs. It lives in a lib crate this binary package does not link, so the
-/// available seam is the source itself; the lib's own unit tests assert the
-/// same matrix. Both the focus test and the opt-in seam test call this.
 fn assert_foreground_decision_pinned() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let winop = std::fs::read_to_string(root.join("crates/desktop-engine/src/winop.rs"))
@@ -146,17 +105,6 @@ fn forbidden_apis_live_nowhere() {
     println!("NO_STEAL_STATIC_OK symbols={FORBIDDEN:?} banished from src/");
 }
 
-/// The opt-in writers live in TWO named seams, never in the pure gate:
-///
-/// * `pointer_io.rs`: the single `SendInput` and `SetCursorPos` wrappers.
-/// * `burst.rs`: the `focus_window` `SetForegroundWindow` call.
-/// * `winop.rs`: the `desktop_window` `focus` `SetForegroundWindow` call,
-///   downstream of `foreground_decision` (plus the ignored live test's
-///   foreground restore in its `#[cfg(test)]` half).
-///
-/// `FORBIDDEN` above is untouched: every always-forbidden name still has ZERO
-/// call sites everywhere. This test only narrows where the three opt-ins may
-/// be called, and pins that the window seam's focus call is behind the flag.
 #[test]
 fn opt_in_input_apis_live_only_in_the_pointer_seam() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -167,7 +115,6 @@ fn opt_in_input_apis_live_only_in_the_pointer_seam() {
     let pointer_io = std::fs::read_to_string(root.join("crates/desktop-engine/src/pointer_io.rs"))
         .expect("pointer_io.rs readable");
 
-    // Each named seam still owns a real call site.
     for sym in ["SendInput", "SetCursorPos"] {
         assert!(
             !call_sites(&pointer_io, sym).is_empty(),
@@ -203,7 +150,6 @@ fn opt_in_input_apis_live_only_in_the_pointer_seam() {
             );
         }
     }
-    // The burst and window seams own no direct pointer writers; pointer_io does.
     for sym in ["SendInput", "SetCursorPos"] {
         for (name, text) in [("burst.rs", &burst), ("winop.rs", &winop)] {
             assert!(
@@ -219,10 +165,6 @@ fn opt_in_input_apis_live_only_in_the_pointer_seam() {
         );
     }
 
-    // Pin the dispatch order in the PRODUCTION half: the refusal arm returns
-    // before the focus branch that calls SetForegroundWindow. The ignored
-    // live-test foreground restore lives in the #[cfg(test)] half and is not
-    // production-reachable.
     let prod = winop.split("#[cfg(test)]").next().unwrap_or("");
     let guard =
         "if foreground_decision(&act, a.allow_foreground) == VerbDecision::RefuseForeground {";
@@ -240,8 +182,6 @@ fn opt_in_input_apis_live_only_in_the_pointer_seam() {
         "SetForegroundWindow must be downstream of the allow_foreground decision: guard={gi} focus={fi} call={ci}"
     );
 
-    // Both foreground verbs refuse with the flag off, and the flag turns the
-    // decision to Proceed (same helper the focus wire test uses).
     assert_foreground_decision_pinned();
     println!(
         "NO_STEAL_OPT_IN_OK cursor=pointer_io.rs focus=burst.rs+winop.rs(gated) banned=zero-everywhere"
@@ -406,8 +346,6 @@ fn every_acting_tool_declares_target_and_the_gate_flags() {
         props.contains_key("allow_clipboard"),
         "do must declare allow_clipboard (clipboard_set is deny-by-default)"
     );
-    // Defaults and per-property prose are compacted out of tools/list; the
-    // tool description carries the opt-in contract and the typed refusals.
     for flag in [
         "allow_clipboard",
         "allow_foreground",
@@ -449,7 +387,6 @@ fn every_acting_tool_declares_target_and_the_gate_flags() {
     println!("NO_STEAL_SCHEMA_OK");
 }
 
-/// The typed error text is inside the MCP tool error block.
 fn error_text(resp: &Value) -> String {
     resp.get("result")
         .and_then(|r| r.get("content"))
@@ -541,9 +478,6 @@ fn gated_burst_refuses_with_typed_codes_and_zero_events() {
     println!("NO_STEAL_GATE_OK codes={codes:?} events=0");
 }
 
-/// Writer-gate over the wire: `clipboard_set` without `allow_clipboard:true`
-/// is a typed per-action refusal that never reaches the clipboard, and the
-/// rest of the burst still runs. Safe ungated: no clipboard API is reached.
 #[test]
 fn clipboard_write_is_refused_over_the_wire() {
     let mut s = Session::spawn();
@@ -597,14 +531,6 @@ fn window_focus_is_the_only_explicit_focus_and_reports_telemetry() {
     println!("NO_STEAL_WINDOW_OK {text}");
 }
 
-/// `desktop_window focus` is the one verb that takes the foreground, so the
-/// owner must opt in. Both halves are proved without stealing focus here:
-///
-/// * WIRE: with `allow_foreground` false the reply is `no_foreground_policy`
-///   and the foreground window does not move.
-/// * DECISION: with the flag true the decision is `Proceed`. That arm is
-///   source-pinned (and unit-tested in desktop-engine) instead of called over
-///   the wire, because calling it here would activate a real window.
 #[test]
 fn focus_is_refused_without_the_flag_and_allowed_only_with_it() {
     let mut s = Session::spawn();
@@ -687,18 +613,6 @@ fn live() -> bool {
     }
 }
 
-/// Live read-only: `elements` and a window `screenshot` succeed on an
-/// EXISTING real window (never ours, never created here) without the tool
-/// taking the foreground. No activation, no restore, no input.
-///
-/// The foreground is asserted through `assert_foreground_held`: a window the
-/// TOOL answers for (its own process, the candidate target, that target's
-/// children) fails; a third party taking focus is logged and re-baselined, so
-/// the owner using the machine can no longer turn this check red.
-/// PrintWindow is refused by some windows (GPU-composited/XAML surfaces) and
-/// that is a valid typed `capture_unavailable`; the check walks a few
-/// candidates and requires at least one real success, reporting the refusal
-/// reasons instead of pretending when none is capturable.
 #[test]
 fn live_read_only_target_capture_keeps_foreground() {
     if !live() {
@@ -828,8 +742,6 @@ extern "system" {
 
 const CF_UNICODETEXT: u32 = 13;
 
-/// Read-only clipboard snapshot (text only, compared by equality, never
-/// printed). `None` means no readable unicode text was present.
 fn clipboard_text() -> Option<String> {
     for _ in 0..5 {
         if unsafe { OpenClipboard(core::ptr::null_mut()) } != 0 {
@@ -903,34 +815,17 @@ fn window_text(hwnd: i64) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
-/// The decision core below restates the rule the burst gate already applies
-/// (`src/fixture.rs`: `FgOutcome` / `fg_outcome` / `FG_SAMPLES` /
-/// `assert_foreground_held_owned`, added in 7e90ded). It cannot be imported:
-/// this package is a binary (`src/main.rs`, no `lib` target), so an
-/// integration test has no `crate::fixture` to link against. The restatement
-/// is deliberately the MINIMUM the live check needs ÔÇö the 5-line outcome
-/// matrix, the sample bound, and the observation loop. `src/fixture.rs` owns
-/// the canonical copy and its full matrix test; a change to the rule must land
-/// in both, and the matrix test below pins this copy.
 const FG_SAMPLES: usize = 5;
 const FG_SAMPLE_GAP: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FgOutcome {
-    /// No foreground session before the op, or it vanished: nothing to
-    /// protect, so the gate skips (headless runner).
     NoSession,
-    /// The window the op found: the tool held the field.
     Held,
-    /// A window the tool answers for: it took the foreground. Fail.
     HarnessSteal,
-    /// Somebody else's window: a third party took focus, so re-baseline
-    /// instead of blaming the tool.
     External,
 }
 
-/// Classify one sample. `attributable` is the ownership oracle: attribution
-/// is what separates a tool defect from an environment event.
 fn fg_outcome(before: i64, after: i64, attributable: bool) -> FgOutcome {
     if before == 0 || after == 0 {
         FgOutcome::NoSession
@@ -943,20 +838,6 @@ fn fg_outcome(before: i64, after: i64, attributable: bool) -> FgOutcome {
     }
 }
 
-/// The windows this live check must hold the tool answerable for.
-///
-/// The tool runs in its OWN process (`Session::spawn`), so unlike the burst
-/// fixtures a window it activates is not owned by this test's PID ÔÇö the burst
-/// PID rule alone would call that a third party and let a real steal through.
-/// Attribution here is therefore the union of:
-///
-/// * windows of the server process under test (anything it created),
-/// * the candidate target the call was pointed at, and that target's
-///   descendants (a capture that raises its target lands exactly there),
-/// * windows of this test process (a sibling live test's window).
-///
-/// Everything else ÔÇö the owner's apps, shell churn, another test binary ÔÇö is a
-/// third party and is never blamed on the tool.
 struct ToolWindows {
     own_pid: u32,
     server_pid: u32,
@@ -978,9 +859,6 @@ impl ToolWindows {
             .any(|t| *t != 0 && (*t == hwnd || unsafe { IsChild(*t as _, hwnd as _) } != 0))
     }
 
-    /// One-line identity for the log: handle, pid, class, title, and whose it
-    /// is. Every mismatch logs both ends so the next flake is diagnosable from
-    /// the test output alone.
     fn describe(&self, hwnd: i64) -> String {
         if hwnd == 0 {
             return "hwnd=0 (no foreground window)".to_string();
@@ -999,23 +877,10 @@ impl ToolWindows {
     }
 }
 
-/// Assert the tool did not take the foreground across a live call: a window
-/// the tool answers for fails at once, a third-party focus change is logged
-/// and re-baselined.
-///
-/// Bound: [`FG_SAMPLES`] = 5 read-only samples 20 ms apart (the burst gate's
-/// bound), plus one final confirmation sample; the tool call is never re-run.
-/// Returns the settled baseline so the candidate loop carries one baseline
-/// instead of re-reporting an already-logged third-party change.
 fn assert_foreground_held(before: i64, tw: &ToolWindows, what: &str) -> i64 {
     assert_foreground_held_with(before, tw, what, foregound_now)
 }
 
-/// The gate above with the sample source injected: `foregound_now` live, a
-/// scripted sequence in the test below. The seam exists so the decision loop
-/// (immediate fail on an attributable window, re-baseline on third-party
-/// churn, the sample bound) is provable WITHOUT activating anything ÔÇö the
-/// same shape as `fixture::assert_foreground_held_with` in the burst tests.
 fn assert_foreground_held_with(
     before: i64,
     tw: &ToolWindows,
@@ -1112,14 +977,6 @@ fn panic_text(e: Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
-/// The classification the live check depends on, proven WITHOUT a desktop:
-/// scripted foreground samples drive the real decision loop, so no window is
-/// created, activated or touched.
-///
-/// This is the regression the old single-sample `assert_eq!` could not see:
-/// a third party taking focus must be logged and re-baselined, while a window
-/// the tool answers for ÔÇö its process, the candidate target, a target child ÔÇö
-/// must still fail the test, including after churn has moved the baseline.
 #[test]
 fn foreground_gate_classifies_by_tool_ownership_not_by_change() {
     let tw = ToolWindows {
@@ -1173,11 +1030,6 @@ fn foreground_gate_classifies_by_tool_ownership_not_by_change() {
     );
 }
 
-/// The restated gate is only safe while it matches the canonical one in
-/// `src/fixture.rs`. Pin the two numbers that decide how many chances an
-/// attributable activation gets, and the outcome matrix's arm order, so a
-/// drift in the canonical copy turns this test red instead of silently
-/// changing what the live check proves.
 #[test]
 fn foreground_gate_matches_the_canonical_burst_gate() {
     let src = std::fs::read_to_string(src_dir().join("fixture.rs"))
@@ -1205,12 +1057,6 @@ fn foreground_gate_matches_the_canonical_burst_gate() {
     );
 }
 
-/// The pointer is TELEMETRY ONLY. The tool cannot move it: no
-/// `SetCursorPos`/`SendInput`/`mouse_event` exists anywhere in `src/`
-/// (pinned by `forbidden_apis_live_nowhere`), and this path passes no
-/// cursor flag. The owner using the machine moves the pointer constantly, so
-/// a positional assertion would be a flaky gate dressed up as evidence.
-/// Report the delta and continue.
 fn report_pointer(before: (i32, i32), what: &str) {
     let after = cursor_now();
     if after == before {

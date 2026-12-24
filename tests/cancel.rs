@@ -1,10 +1,3 @@
-//! Cancellation semantics, per domain.
-//!
-//! Browser: a cancelled call answers immediately with the typed `cancelled`
-//! result; its late result is discarded, and the session stays healthy.
-//! Desktop: Puppet's contract is silence, proven through the production job
-//! wrapper with the token published before the worker starts.
-
 mod common;
 
 use std::time::Duration;

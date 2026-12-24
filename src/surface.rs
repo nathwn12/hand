@@ -29,9 +29,6 @@ pub enum Pseudo {
     DesktopTree,
 }
 
-/// `browser_observe mode=find` parameters, carried beside the engine call
-/// (the engine snapshot itself never sees them): exactly one of
-/// `text`/`regex` was given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FindParams {
     pub text: Option<String>,
@@ -737,9 +734,6 @@ fn route_browser_observe(obj: &mut Map<String, Value>) -> Result<Routed, String>
             }),
         );
         if mode == "find" {
-            // Find filters the rendered nodes itself, so it must never
-            // receive the engine's unchanged shortcut (empty nodes on a
-            // repeat call): force a full render every time.
             obj.insert("force".to_string(), Value::Bool(true));
         }
     }
@@ -1665,12 +1659,6 @@ fn conditional_required(key: &str, value: &str, required: &[&str]) -> Value {
     }])
 }
 
-/// Strict-correct schemas for a 2026-07-28 peer. Each added branch mirrors a
-/// dispatch-time requirement the route functions below already enforce with a
-/// typed error: `browser_act` without action or steps, `desktop_act` without
-/// action or actions, a wait without any trigger field, `mode=fetch` without
-/// a url, and `action=attach` without confirm. Legacy peers never see these,
-/// so their tolerant shapes and alias calls are unchanged.
 pub fn published_list_modern() -> Value {
     let mut list = published_list();
     let Some(tools) = list.get_mut("tools").and_then(Value::as_array_mut) else {
@@ -1940,9 +1928,6 @@ fn ax_node_line(node: &Value) -> Option<String> {
     Some(line)
 }
 
-/// `browser_observe mode=find` reply shape: the snapshot header (with
-/// `shown=` rewritten to the match count) plus only the matching AX
-/// lines, and `structuredContent.nodes` filtered to the same nodes.
 pub fn apply_browser_find(body: &mut Value, params: &FindParams) {
     let Some(sc) = body.get("structuredContent").cloned() else {
         return;
@@ -1994,8 +1979,6 @@ pub fn apply_browser_find(body: &mut Value, params: &FindParams) {
             obj.insert("nodes".to_string(), Value::Array(kept));
         }
     }
-    // The engine reply also carries its snapshot JSON as a later text
-    // block; find must not leak the whole tree through it either.
     if let Some(blocks) = body.get_mut("content").and_then(Value::as_array_mut) {
         for block in blocks.iter_mut().skip(1) {
             let Some(text) = block
@@ -2232,7 +2215,7 @@ impl FindParser {
             'n' => FindNode::Char('\n'),
             't' => FindNode::Char('\t'),
             'r' => FindNode::Char('\r'),
-            '0'..='9' => return None, // backreferences are outside the subset
+            '0'..='9' => return None,
             other => FindNode::Char(other),
         };
         if in_class {

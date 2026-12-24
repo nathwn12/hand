@@ -47,7 +47,6 @@ fn note_entropy(ent: f64) {
     ema_note(&ENTROPY_EMA_X100, (ent * 100.0) as u64);
 }
 
-/// C97: default fps from sustainable capture+encode rate EMA.
 pub fn derived_fps_default() -> i64 {
     let ema = FRAME_EMA_MS.load(std::sync::atomic::Ordering::Relaxed);
     if ema == 0 {
@@ -57,8 +56,6 @@ pub fn derived_fps_default() -> i64 {
     }
 }
 
-/// C98: default max_px from the display union long edge (halved,
-/// banded to the record range); 960 until measurable.
 pub fn derived_record_max_px_default() -> i64 {
     let rects = crate::display_monitors();
     if rects.is_empty() {
@@ -76,7 +73,6 @@ pub fn derived_record_max_px_default() -> i64 {
     }
 }
 
-/// C99/C92 family: default quality from measured content entropy.
 pub fn derived_record_quality_default() -> i64 {
     let ent100 = ENTROPY_EMA_X100.load(std::sync::atomic::Ordering::Relaxed);
     if ent100 == 0 {
@@ -88,8 +84,6 @@ pub fn derived_record_quality_default() -> i64 {
     }
 }
 
-/// C96: default duration = 24 frames at the derived fps, banded to
-/// the record range; 3000ms until a frame rate is measured.
 pub fn derived_duration_default_ms() -> i64 {
     let ema = FRAME_EMA_MS.load(std::sync::atomic::Ordering::Relaxed);
     if ema == 0 {
@@ -100,7 +94,6 @@ pub fn derived_duration_default_ms() -> i64 {
     }
 }
 
-/// C100: late tolerance from measured frame-period jitter EMA.
 pub fn late_tolerance() -> Duration {
     let j = JITTER_EMA_MS.load(std::sync::atomic::Ordering::Relaxed);
     if j == 0 {

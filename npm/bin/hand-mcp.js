@@ -33,9 +33,6 @@ export function bundledObscuraExe(env = process.env, ready = bundledObscuraReady
   return join(bundledObscuraDir, 'obscura.exe');
 }
 
-// Zero-env npm default (Pine C): when the caller chose nothing, point Rust at
-// its default Obscura cache root so Rust provisions Obscura itself. The wrapper
-// downloads nothing here; any explicit signal (checked post bundled injection) wins.
 export function defaultObscuraCacheEnv(env = process.env) {
   if ((env.GLADIUS_OBSCURA_CACHE || '').trim()) return null;
   if ((env.HAND_BROWSER || '').trim()) return null;
@@ -129,7 +126,6 @@ export async function verifyCache(versionedDir, browser) {
   }
   for (const rel of actual.files.keys()) {
     if (expected.has(rel)) continue;
-    // Chromium writes runtime logs (e.g. debug.log) beside the exe; inert, never executed.
     if (/\.log$/i.test(rel)) continue;
     errors.push(`extra file ${rel} in ${versionedDir} is not in the pinned manifest`);
   }
@@ -334,10 +330,6 @@ export function releaseLock(lockPath, token, options = {}) {
   }
 }
 
-// C127/K36: provision-lock timeout derivation. Precedence: explicit
-// caller timeout (acquireLock options) > HAND_PROVISION_LOCK_TIMEOUT_MS
-// env > asset-size derivation at a 100 KiB/s floor throughput, banded
-// 60s..3600s. No size signal keeps the legacy 1800000ms.
 export function deriveLockTimeoutMs(expectedBytes) {
   const envRaw = process.env.HAND_PROVISION_LOCK_TIMEOUT_MS;
   if (envRaw !== undefined) {
@@ -370,8 +362,6 @@ export async function acquireLock(lockPath, options = {}) {
     if (remaining <= 0) {
       throw new Error(`timed out after ${timeoutMs}ms waiting for provisioning lock ${lockPath} held by another process; refusing to touch its staging, zip, lock, or cache`);
     }
-    // C127: poll from remaining — sparse while the budget is large,
-    // tightening to the caller's pollMs floor near the deadline.
     const derivedPollMs = Math.min(5000, Math.max(pollMs, Math.floor(remaining / 100)));
     await sleep(Math.min(derivedPollMs, remaining));
   }
@@ -461,9 +451,6 @@ function isValidBrowserRoot(root) {
   return root.split(/[\\/]+/).every(isValidPathSegment);
 }
 
-// The zip holds chrome-headless-shell-win64/ at its root, so it must be extracted INTO the
-// versioned directory: that is the path find_chromium() checks. All output
-// below is stderr — stdout belongs to the MCP protocol.
 export async function provision(options = {}) {
   const log = options.log || defaultLog;
   let manifest = options.manifest;
@@ -602,10 +589,6 @@ export function shouldProvision(env = process.env, bundledObscuraPath = null) {
   if (env.HAND_SKIP_PROVISION === '1') return false;
   if ((env.GLADIUS_CHROMIUM || '').trim()) return false;
   if ((env.HAND_BROWSER || '').trim().toLowerCase() === 'chromium') return true;
-  // Rust is the single Obscura provisioner (Fix A prime): an absent Obscura
-  // signal must not silently download Chromium in mcp mode. The Rust launch
-  // path provisions Obscura or fails typed; Chromium here is opt-in only.
-  // bundledObscuraPath is retained for caller compatibility, no longer consulted.
   return false;
 }
 

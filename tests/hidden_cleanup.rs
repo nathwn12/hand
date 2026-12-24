@@ -1,28 +1,3 @@
-//! Hidden-desktop launch lifecycle: the owned target must never outlive the
-//! server that launched it, not even through a hard kill that skips every Rust
-//! destructor.
-//!
-//! Evidence route: a controlled fixture (compiled from source with `rustc`, no
-//! crates) is launched on the private desktop and journals its own pid - plus,
-//! in the hard-kill arm, the pid of a child it creates - then sits in a message
-//! loop while the `desktop_do` call is still in flight. The oracle is therefore
-//! the fixture's own record, not anything the server says about the same call.
-//!
-//! The first test kills the server with `TerminateProcess` mid-call and waits
-//! on SYNCHRONIZE handles for both pids: with a kill-on-close cover the OS
-//! reaps the whole owned tree; without one both survive as orphans on a
-//! desktop nobody can see.
-//!
-//! The second test is the same launch allowed to finish: it proves the cover is
-//! armed and reported, and that teardown leaves nothing running. The third
-//! pins a refused launch: setup prose (no invented code, no fabricated capture
-//! timeout) and `isError:true` even when every action was target-free. The
-//! fourth is a source-order pin for the handle lifetime the hard kill cannot
-//! observe: the owner transfers the job handle last and never reuses it. The
-//! fifth proves the cleanup guard adopts a process only by verified identity
-//! (image + creation time) and terminates through the handle it holds, so a
-//! recycled pid in an old journal can never be killed.
-
 mod common;
 
 use common::{is_error, structured, text_of, Session};
@@ -30,10 +5,6 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The fixture, kept as source so the test owns both sides of its contract.
-/// It never takes the foreground, never moves the pointer and never touches
-/// the clipboard: `WS_POPUP` shown with `SW_SHOWNOACTIVATE`, and it dies on the
-/// engine's `WM_CLOSE`.
 const FIXTURE_SRC: &str = r##"
 #![windows_subsystem = "windows"]
 
@@ -364,13 +335,6 @@ const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const WAIT_OBJECT_0: u32 = 0;
 const WAIT_TIMEOUT: u32 = 258;
 
-/// One process, held by HANDLE and adopted only after its image path proves it
-/// is the fixture this test built.
-///
-/// A pid is not an identity: Windows recycles pids, so a value read from an old
-/// journal can name an unrelated process later. Keeping the handle pins the
-/// process object (a pid cannot be reused while a handle is open) and proves
-/// WHAT was opened, which is why termination never happens by pid.
 struct Proc {
     h: *mut core::ffi::c_void,
     pid: u32,
@@ -379,15 +343,6 @@ struct Proc {
 }
 
 impl Proc {
-    /// Open `pid` only when it really is `expected_exe`, and — when a creation
-    /// time is known — only when it is that exact process instance. Identity is
-    /// checked before the handle is kept, so a recycled pid belonging to
-    /// anything else is refused rather than adopted (and later terminated).
-    ///
-    /// `expected_created: None` is reserved for a pid that a live handle owned
-    /// by this test already pins (`std::process::Child`), where the pid cannot
-    /// be recycled while that handle is open; every journal-derived open must
-    /// pass `Some`.
     fn open(pid: u32, expected_exe: &Path, expected_created: Option<u64>) -> Option<Proc> {
         if pid == 0 {
             return None;
@@ -434,9 +389,6 @@ impl Proc {
         }
     }
 
-    /// Creation time of a live pid whose image matches `expected_exe`. The
-    /// caller must be pinning the pid (a held handle), which is why the open
-    /// here may omit the expected time.
     fn creation_of(pid: u32, expected_exe: &Path) -> Option<u64> {
         Proc::open(pid, expected_exe, None).map(|p| p.created)
     }
@@ -449,9 +401,6 @@ impl Proc {
         unsafe { WaitForSingleObject(self.h, ms) == WAIT_OBJECT_0 }
     }
 
-    /// Terminate THIS handle's process. The handle is the identity: it stays
-    /// valid for the process it was opened on, so no unrelated process can be
-    /// hit even if the pid has been recycled meanwhile.
     fn terminate(&self) -> bool {
         if !self.alive() {
             return false;
@@ -472,8 +421,6 @@ impl Drop for Proc {
     }
 }
 
-/// Case-insensitive path compare that tolerates a `\\?\` prefix, so the image
-/// path the kernel reports matches the path this test built.
 fn same_path(actual: &str, expected: &Path) -> bool {
     let norm = |s: &str| {
         s.trim_start_matches(r"\\?\")

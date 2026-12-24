@@ -1,13 +1,3 @@
-//! The interaction slice: pointer completeness (right/middle/double click,
-//! wheel, drag), element/clip screenshot with format passthrough, and
-//! out-of-process frame scoping for snapshot and click.
-//!
-//! Every test drives the real executable over stdio against a two-origin
-//! loopback fixture (`fixtures/interaction/*.html`, served from 127.0.0.1 and
-//! `localhost`), so a page is never a data: URL and an iframe is genuinely
-//! cross-site. Each behaviour is asserted from the PAGE's own observation of
-//! the event (`isTrusted`, `scrollY`, DOM order), never from the tool's claim.
-
 mod common;
 
 use common::{is_error, navigate_with_retry, structured, text_of, Session};
@@ -23,20 +13,12 @@ const POINTER: &str = include_str!("../fixtures/interaction/pointer.html");
 const PARENT: &str = include_str!("../fixtures/interaction/oopif-parent.html");
 const CHILD: &str = include_str!("../fixtures/interaction/oopif-child.html");
 
-/// One browser at a time inside this binary. Every test launches a real
-/// `chrome-headless-shell`; a dozen launching at once on this machine can fail
-/// a navigation with ERR_SOCKET_NOT_CONNECTED before any selector runs (measured:
-/// 9 concurrent launches flaky, 4 never). Serialising the browsers keeps the
-/// assertions about interaction, not about the machine.
 static ONE_BROWSER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     ONE_BROWSER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Two loopback listeners on different hosts: `127.0.0.1` and `localhost` are
-/// different sites, so the iframe below is a real cross-site frame and the
-/// engine gives it its own renderer.
 struct Fixture {
     a: String,
     b: String,
@@ -94,9 +76,6 @@ impl Drop for Fixture {
 }
 
 fn serve(mut stream: TcpStream, other_origin: &str) -> std::io::Result<()> {
-    // The listener is nonblocking, and accepted sockets inherit that mode on
-    // Windows. Reading before Chrome's request arrives would return WouldBlock
-    // and drop the stream, which Chrome sees as ERR_CONNECTION_ABORTED.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut buf = [0u8; 4096];
@@ -150,8 +129,6 @@ fn oopif_frame(s: &mut Session) -> String {
         .unwrap_or_else(|| panic!("no OOPIF frame in the fixture page: {}", text_of(&targets)))
 }
 
-/// Right click reaches the page as a trusted contextmenu, and the menu the page
-/// opens is what `snapshot` then reports as `menu`/`menuitem` nodes.
 #[test]
 fn right_click_opens_the_pages_menu_and_snapshot_reports_it() {
     let _serial = serial();
@@ -187,8 +164,6 @@ fn right_click_opens_the_pages_menu_and_snapshot_reports_it() {
     );
 }
 
-/// A left click with clickCount 2 is a real double click: the engine's own
-/// `dblclick` fires, which no single click can produce.
 #[test]
 fn click_count_two_raises_dblclick() {
     let _serial = serial();
@@ -221,11 +196,6 @@ fn click_count_two_raises_dblclick() {
     );
 }
 
-/// Pixel fallback grounding (#3): with no element target, a click at
-/// viewport CSS coordinates (as a screenshot-grounded caller supplies)
-/// lands on the element under that point. The page's own listener proves
-/// the event was trusted input, and the reply echoes the point it used.
-/// Ambiguous or invalid point forms refuse typed instead of guessing.
 #[test]
 fn point_click_lands_by_viewport_coordinates() {
     let _serial = serial();
@@ -273,7 +243,6 @@ fn point_click_lands_by_viewport_coordinates() {
         "a point click is trusted engine input, not a synthetic event"
     );
 
-    // Both a point and an element target is ambiguous: refuse, never guess.
     let both = s.call(
         "browser_act",
         json!({"action": "click", "point": {"x": x, "y": y}, "element": "#dbl"}),
@@ -289,7 +258,6 @@ fn point_click_lands_by_viewport_coordinates() {
         text_of(&both)
     );
 
-    // Negative and out-of-viewport points refuse before any input is sent.
     let neg = s.call(
         "browser_act",
         json!({"action": "click", "point": {"x": -1, "y": y}}),
@@ -314,8 +282,6 @@ fn point_click_lands_by_viewport_coordinates() {
         text_of(&far)
     );
 
-    // Iteration-2: point+frame is frame-relative now. An unknown frame id
-    // refuses as a typed frame lookup, never as a main-frame click.
     let framed = s.call(
         "browser_act",
         json!({"action": "click", "point": {"x": x, "y": y}, "frame": "no-such-frame"}),
@@ -338,8 +304,6 @@ fn point_click_lands_by_viewport_coordinates() {
     );
 }
 
-/// The wheel scrolls the document through the engine's own input pipeline, and
-/// the reply's read-back matches the page's own `scrollY`.
 #[test]
 fn wheel_scrolls_the_document_and_reports_it() {
     let _serial = serial();
@@ -366,9 +330,6 @@ fn wheel_scrolls_the_document_and_reports_it() {
     assert_eq!(structured(&still)["moved"], json!(false));
 }
 
-/// The drag is a trusted pointer sequence (the page's own listener records
-/// `isTrusted: true`), and it reorders the DOM by real hit-testing, not by a
-/// synthetic DragEvent or a `.value`/array write.
 #[test]
 fn drag_reorders_with_trusted_pointer_events() {
     let _serial = serial();
@@ -429,9 +390,6 @@ fn drag_reorders_with_trusted_pointer_events() {
     );
 }
 
-/// An element capture is the element's own box (its IHDR width equals the box
-/// `browser_layout` reports), two deterministic captures are byte-identical,
-/// and a ref that was never minted is a typed refusal.
 #[test]
 fn element_screenshot_is_the_box_and_is_deterministic() {
     let _serial = serial();
@@ -490,8 +448,6 @@ fn element_screenshot_is_the_box_and_is_deterministic() {
     assert_eq!(structured(&wrong)["code"], json!("stale_ref"));
 }
 
-/// A JS error thrown inside an OOPIF's own realm is a JS failure, not a frame
-/// lookup failure. Only a same-process frame eval carries invalid_target.
 #[test]
 fn oopif_eval_js_error_is_not_a_frame_lookup_error() {
     let _serial = serial();
@@ -523,9 +479,6 @@ fn oopif_eval_js_error_is_not_a_frame_lookup_error() {
     );
 }
 
-/// A cross-origin frame with its own renderer is addressable: `snapshot` with
-/// its frame id returns ITS nodes, a click lands inside it, and a frame id no
-/// session owns stays a typed error instead of a main-frame action.
 #[test]
 fn oopif_frame_snapshot_and_click_with_typed_unmapped_frame() {
     let _serial = serial();
@@ -604,12 +557,6 @@ fn oopif_frame_snapshot_and_click_with_typed_unmapped_frame() {
     }
 }
 
-/// Iteration-2: a point click with frame=<OOPIF> is frame-relative CSS px:
-/// the engine bounds-checks inside the frame, maps through the frame-owner
-/// offset, and the trusted click lands inside the cross-origin frame. The
-/// reply echoes the frame-local framePoint. Hover by bare point (with
-/// frame=) moves the pointer without pressing, proven by the child's own
-/// mouseover listener.
 #[test]
 fn frame_point_click_and_hover_land_inside_oopif() {
     let _serial = serial();
@@ -678,7 +625,6 @@ fn frame_point_click_and_hover_land_inside_oopif() {
         "the frame-relative point click must land inside the OOPIF"
     );
 
-    // Outside the frame's own viewport refuses before any input is sent.
     let far = s.call(
         "browser_act",
         json!({"action": "click", "point": {"x": centre["w"].as_f64().unwrap_or(0.0) + 5000.0, "y": y}, "frame": fid}),
@@ -695,10 +641,6 @@ fn frame_point_click_and_hover_land_inside_oopif() {
     );
 }
 
-/// Iteration-2: mode=hit answers "what sits at this point" without sending
-/// input: elementFromPoint plus the click-receivable stack, in the main
-/// frame and frame-relative inside an OOPIF. Outside and missing coords
-/// refuse typed.
 #[test]
 fn hit_probe_names_what_sits_at_main_and_frame_points() {
     let _serial = serial();

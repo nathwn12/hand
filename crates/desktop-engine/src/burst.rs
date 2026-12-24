@@ -72,8 +72,6 @@ pub fn measured_action_ms() -> u64 {
     ACTION_EMA_MS.load(Ordering::Relaxed)
 }
 
-/// C104: derived burst budget = 2 x EMA x 256 actions, banded
-/// 30s..300s; the env test override still wins when set.
 pub fn derived_burst_budget() -> std::time::Duration {
     if let Some(ms) = std::env::var(BUDGET_TEST_VAR)
         .ok()
@@ -88,8 +86,6 @@ pub fn derived_burst_budget() -> std::time::Duration {
     std::time::Duration::from_millis((ema * 512).clamp(30_000, 300_000))
 }
 
-/// C101: effective action cap = budget / measured per-action ms,
-/// banded 1..256; 256 until measured.
 pub fn effective_max_actions(budget: std::time::Duration) -> usize {
     let ema = measured_action_ms();
     if ema == 0 {
@@ -99,7 +95,6 @@ pub fn effective_max_actions(budget: std::time::Duration) -> usize {
     by_budget.clamp(1, BURST_MAX_ACTIONS)
 }
 
-/// C102: click-count cap from the OS double-click time.
 pub fn effective_max_click_count() -> i64 {
     extern "system" {
         fn GetDoubleClickTime() -> u32;
@@ -111,7 +106,6 @@ pub fn effective_max_click_count() -> i64 {
     (6000 / dbl.max(50)).clamp(2, MAX_CLICK_COUNT)
 }
 
-/// C108: wait_for defaults from measured condition latency.
 pub fn derived_wait_timeout_ms() -> i64 {
     let ema = COND_EMA_MS.load(Ordering::Relaxed);
     if ema == 0 {
@@ -134,7 +128,6 @@ fn note_condition_ms(ms: u64) {
     ema_obs(&COND_EMA_MS, ms);
 }
 
-/// C107: postcondition timeout/poll from measured UIA RTT.
 pub fn derived_postcondition_ms() -> i64 {
     let rtt = crate::deadline::measured_rtt_ms(crate::deadline::Family::Uia);
     if rtt == 0 {
@@ -153,7 +146,6 @@ pub fn derived_postcondition_poll_ms() -> i64 {
     }
 }
 
-/// C114: clipboard-change wait budget/sleep from UIA RTT.
 pub fn derived_state_change_timeout_ms() -> u64 {
     let rtt = crate::deadline::measured_rtt_ms(crate::deadline::Family::Uia);
     if rtt == 0 {
@@ -172,7 +164,6 @@ pub fn derived_state_poll_ms() -> u64 {
     }
 }
 
-/// C110: key hold default from measured action cadence.
 pub fn derived_key_hold_ms() -> i64 {
     let ema = measured_action_ms();
     if ema == 0 {
@@ -182,7 +173,6 @@ pub fn derived_key_hold_ms() -> i64 {
     }
 }
 
-/// C111: pixel tolerance default from measured frame noise.
 pub fn derived_pixel_tolerance() -> i64 {
     let noise = PIXEL_NOISE_EMA.load(Ordering::Relaxed);
     if noise == 0 {
@@ -547,7 +537,6 @@ fn echo_point(m: &mut Map<String, Value>, point: (i64, i64)) {
     m.insert("coordSpace".to_string(), Value::from("client"));
 }
 
-/// F3: verify settle cap from the derived wait poll (bounded band).
 fn derived_verify_settle_cap_ms() -> u64 {
     (derived_wait_poll_ms() * 8).clamp(200, 1500) as u64
 }
@@ -749,8 +738,6 @@ pub(crate) const MAX_CLIP_CHARS: usize = 1_048_576;
 pub(crate) const MAX_CLIP_IMAGE_BYTES: usize = 33_554_432;
 pub(crate) const MAX_CLIP_IMAGE_PIXELS: i64 = 8_388_608;
 
-/// C106: effective clipboard caps from RAM fraction, floored at the
-/// legacy constants; refusal text echoes the effective cap.
 pub fn max_clip_chars() -> usize {
     match crate::shot::total_ram_bytes() {
         Some(ram) => ((ram / 2048) as usize).clamp(MAX_CLIP_CHARS, 16_777_216),
@@ -870,9 +857,6 @@ const CLIP_OPEN_WAIT_CAP: Duration = Duration::from_millis(60);
 
 fn clipboard_open() -> Result<u32, ClipboardError> {
     let start = Instant::now();
-    // C105: retry until a budget derived from measured
-    // OpenClipboard latency (8x EMA, banded 60ms..2s); the legacy
-    // attempt count remains only as an absolute safety ceiling.
     let ema = CLIP_OPEN_EMA_MS.load(Ordering::Relaxed);
     let wait_cap = if ema == 0 {
         CLIP_OPEN_WAIT_CAP
@@ -1412,7 +1396,6 @@ fn parse_clip_image_file(bytes: &[u8]) -> Result<ClipImageFile, String> {
             Some((w, h)) => check_clip_image_dims(w, h)?,
             None => {
                 if bytes.len() >= 24 && &bytes[12..16] == b"IHDR" {
-                    // Zero-dimension header: keep the prior refusal text.
                     let be = |i: usize| {
                         u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]])
                             as i64
@@ -1730,11 +1713,6 @@ impl ClipboardLedger {
 
     fn before_write(&mut self) -> Result<(), ClipboardWriteError> {
         if self.previous.is_none() {
-            // Capture must bracket the sequence read: a foreign copy
-            // landing mid-capture would otherwise become the baseline
-            // (content captured, seq read after) and later be
-            // overwritten and restored over. Read seq, capture, re-read;
-            // retry while unstable, fail closed if it never settles.
             let mut captured = None;
             for _ in 0..3 {
                 let seq_before = unsafe { GetClipboardSequenceNumber() };
@@ -2123,10 +2101,6 @@ fn sm_get_text_timeout(hwnd: HWND, cap_chars: usize) -> Option<String> {
 enum EmPaste {
     Landed,
     Declined,
-    /// The send happened but the outcome cannot be proven (send
-    /// timeout, after-read failure, changed-but-unverifiable text,
-    /// equal-size replacement). The text may already be inserted,
-    /// so callers must NOT fall back to a second insert.
     Unknown,
 }
 
@@ -2815,7 +2789,6 @@ fn wf_nap(t0: &Instant, timeout_s: f64, poll_s: f64) -> bool {
     crate::cancel::cancelled()
 }
 
-// 1ms polls spin the grab loop at ~1kHz for up to 5 minutes.
 const WAIT_FOR_POLL_FLOOR_MS: i64 = 5;
 
 fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
@@ -4368,9 +4341,6 @@ fn real_pointer_step(
     } else {
         false
     };
-    // Dry runs never capture; requested-verify capture failure returns
-    // before any point is queued, so a failed capture cannot poison a
-    // later flush with stale guarded points.
     let before = if dry_run {
         None
     } else {
@@ -5150,8 +5120,6 @@ pub fn do_burst(args: &DoArgs) -> String {
             Err(e) => (None, Some(e)),
             Ok(p) => {
                 if dry_run {
-                    // A dry run validates; it must never launch a real
-                    // process, hidden desktop or not.
                     (
                         None,
                         Some(

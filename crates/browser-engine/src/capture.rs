@@ -3,8 +3,6 @@ use serde_json::{json, Value};
 
 use crate::browser::Browser;
 
-/// C08/C09 derived settle budgets: the asset race scales with the
-/// measured pending count, the RAF race with the eval RTT.
 pub(crate) fn derive_settle_budgets(pending: u64, rtt_ms: u64) -> (std::time::Duration, u64, u64) {
     let asset_ms = (pending * 250 + rtt_ms * 8).clamp(250, 10_000);
     let raf_ms = (rtt_ms * 2 + 16).clamp(50, 1_000);
@@ -12,7 +10,6 @@ pub(crate) fn derive_settle_budgets(pending: u64, rtt_ms: u64) -> (std::time::Du
     (std::time::Duration::from_millis(cap_ms), asset_ms, raf_ms)
 }
 
-/// C11 derived restore-confirm cap/step from the RTT EMA.
 pub(crate) fn derive_restore_confirm(rtt_ms: u64) -> (std::time::Duration, std::time::Duration) {
     let cap_ms = (rtt_ms * 12).clamp(250, 10_000);
     let step_ms = crate::browser::derive_poll_ms(rtt_ms, cap_ms);
@@ -543,7 +540,6 @@ fn restore_probe_js() -> String {
 async fn confirm_restored(browser: &Browser, expect: (i64, i64, f64, bool)) -> bool {
     let (ew, eh, edpr, e_reduce) = expect;
     let expr = restore_probe_js();
-    // C11: cap/step derived from the RTT EMA (was fixed 2s/10ms).
     let (cap, step) = derive_restore_confirm(browser.measured_rtt_ms().await);
     let deadline = std::time::Instant::now() + cap;
     loop {

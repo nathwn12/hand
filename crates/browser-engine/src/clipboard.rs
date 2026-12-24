@@ -13,9 +13,6 @@ const CLIPBOARD_CAP_LEGACY: usize = 1024 * 1024;
 
 const CLIPBOARD_IMAGE_CAP_LEGACY: usize = 8 * 1024 * 1024;
 
-/// C131: effective browser-clipboard caps from RAM headroom
-/// (C12/C106 family), floored at the legacy constants; refusals
-/// echo the effective cap.
 pub(crate) fn clipboard_cap_bytes() -> usize {
     match crate::browser::system_ram_bytes() {
         Some(ram) => ((ram / 4096) as usize).clamp(CLIPBOARD_CAP_LEGACY, 64 * 1024 * 1024),
@@ -783,7 +780,6 @@ mod tests {
         assert!(clipboard_cap_bytes() <= 64 * 1024 * 1024);
         assert!(clipboard_image_cap_bytes() >= CLIPBOARD_IMAGE_CAP_LEGACY);
         assert!(clipboard_image_cap_bytes() <= 256 * 1024 * 1024);
-        // cap_text honours the derived cap, not the legacy literal.
         let cap = clipboard_cap_bytes();
         let text = "a".repeat(cap + 1);
         let (cut, truncated) = cap_text(&text);

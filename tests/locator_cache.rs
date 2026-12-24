@@ -1,9 +1,3 @@
-//! Rung 2b: the read-path snapshot memo. Every test drives the real fixture
-//! through `desktop_engine::call_tool` and reads process counters as deltas.
-//! No mocks, no foreground or cursor changes. A pinned id is a historical
-//! read token, not a freshness proof: the tests state which property each
-//! one proves.
-
 #![allow(dead_code)]
 
 mod baseline_layout {
@@ -177,8 +171,6 @@ fn keys(entries: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Mutate the fixture's STATIC child with no `desktop_do` at all. The window
-/// procedure handles WM_KEYDOWN and renames control id 15.
 fn mutate_static_externally(hwnd: i64) {
     assert_ne!(
         unsafe { PostMessageW(hwnd as *mut c_void, WM_KEYDOWN, 0, 0) },
@@ -231,8 +223,6 @@ fn pinned_read_serves_without_a_walk_and_echoes_the_id() {
         "the pinned read must return the identical element set"
     );
 
-    // query/role/offset are view parameters, not memo key fields: they hit
-    // the same tree, and fp#ordinal matches a fresh walk of the same view.
     let mut view_args = json!({
         "hwnd": fx.hwnd,
         "max_depth": 1,
@@ -279,8 +269,6 @@ fn a_do_retires_the_pinned_id() {
         .as_u64()
         .expect("fresh read must return snapshot_id");
     assert!(names(&first["elements"]).contains(&"Static-15".to_string()));
-    // Prove the memo first: this id must replay with zero walks. Without
-    // that proof the post-do fresh walk also happens with the memo removed.
     let before_hit = snap();
     let hit = payload(&call(
         "elements",
@@ -337,8 +325,6 @@ fn external_edit_is_undetected_and_a_stale_pin_replays_the_old_tree() {
     let snapshot_id = first["snapshot_id"].as_u64().expect("snapshot id");
     assert!(names(&first["elements"]).contains(&"Static-15".to_string()));
 
-    // No do runs here, so the process generation must stay put. This test
-    // locks the documented limitation: an external change is NOT detected.
     let generation_before =
         desktop_engine::shot::MUTATION_GENERATION.load(std::sync::atomic::Ordering::Relaxed);
     mutate_static_externally(fx.hwnd);
@@ -349,8 +335,6 @@ fn external_edit_is_undetected_and_a_stale_pin_replays_the_old_tree() {
         "the external mutation must not bump the process generation"
     );
 
-    // Confirm the live window really changed using a different depth, so
-    // this probe cannot hit the pinned depth-1 snapshot.
     let live = payload(&call(
         "elements",
         json!({ "hwnd": fx.hwnd, "max_depth": 2 }),
@@ -428,10 +412,6 @@ fn detail_true_bypasses_the_pin_and_returns_live_names() {
         edit.get("win").is_some(),
         "detail=true must keep the fresh walk's raw win identifier"
     );
-    // TextPattern is out of scope: this fixture is a Win32-only window and
-    // hand adds no UIA event wiring, so `detail:true` adds no `text` field.
-    // The no-mixing property is proven by the fresh structure and live UIA
-    // name; covering live text needs a separate UIA TextPattern fixture.
     assert_ne!(
         detail["snapshot_id"].as_u64(),
         Some(snapshot_id),
@@ -442,9 +422,6 @@ fn detail_true_bypasses_the_pin_and_returns_live_names() {
 #[test]
 fn failed_model_build_stores_no_snapshot_and_the_next_read_walks() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    // An unusable hwnd makes the model build fail. read_model must issue no
-    // reusable id; the OS-level win32-fallback-failure branch is covered by
-    // the shot.rs unit test on the store decision itself.
     let (failed, failed_id, _lease) = desktop_engine::shot::read_model(
         std::ptr::without_provenance_mut(1),
         1,
@@ -473,8 +450,6 @@ fn failed_model_build_stores_no_snapshot_and_the_next_read_walks() {
         next_id > 0,
         "that successful walk stores a reusable snapshot"
     );
-    // The id must actually hit. Without this, the test passes when the memo
-    // is removed and every read walks fresh.
     let before_hit = snap();
     let replay = payload(&call(
         "elements",
@@ -501,8 +476,6 @@ fn path_resolution_increments_the_path_walk_counter() {
         .as_str()
         .expect("entry path")
         .to_string();
-    // Prove the memo on this fixture too: a pinned read must not walk, so
-    // the test fails if the memo is removed.
     let first_id = first["snapshot_id"].as_u64().expect("snapshot id");
     let before_hit = snap();
     let _ = payload(&call(

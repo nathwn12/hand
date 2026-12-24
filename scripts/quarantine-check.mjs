@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Quarantine guard. An ignored test is reported and tracked, never silently skipped.
-// Run: node scripts/quarantine-check.mjs
-// Exit 0: clean (stale entries are warnings). Exit 1: any violation.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,11 +8,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LEDGER = path.join(ROOT, '.gates', 'quarantine.yaml');
 const FIELDS = ['test', 'issue', 'added', 'owner', 'rearm_after_passes'];
 
-// Scoped source: the browser engine unit tests, the hand crate's test dir,
-// and the root tests/ dir. Root ignores carry ledger entries (2026-12-20).
 const SOURCE_DIRS = ['crates/browser-engine/src', 'crates/hand/tests', 'tests'];
 
-// --- tiny YAML reader for this one fixed schema -----------------------------
 
 function unquote(value) {
   const v = String(value).trim();
@@ -73,7 +67,6 @@ function parseLedger(raw) {
   return { entries, errors };
 }
 
-// --- validators and entry access -------------------------------------------
 
 function isIsoDate(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -128,7 +121,6 @@ function validateEntries(entries) {
   return errors;
 }
 
-// --- source cross-check -----------------------------------------------------
 
 const IGNORE_ATTR = /^\s*#\[ignore(?:\s*(?:=|\]))/;
 const FN_DECL = /^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)/;
@@ -181,7 +173,6 @@ function matches(test, ignore) {
   return test === ignore.id || (ignore.name !== null && test.endsWith(`::${ignore.name}`));
 }
 
-// --- reporting --------------------------------------------------------------
 
 function ageInDays(added) {
   const then = Date.parse(`${added}T00:00:00Z`);
@@ -216,7 +207,6 @@ function finish(violations, warnings) {
   }
 }
 
-// --- main -------------------------------------------------------------------
 
 function main() {
   let raw;
