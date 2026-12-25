@@ -1422,7 +1422,7 @@ fn parse_clip_image_file(bytes: &[u8]) -> Result<ClipImageFile, String> {
                 return Err(bad("png missing IHDR".to_string()));
             }
         }
-        let img = crate::cap::decode_png_rgba(bytes).map_err(&bad)?;
+        let img = crate::cap::decode_png_rgba(bytes).map_err(bad)?;
         let dib = rgba_to_dib(&img)?;
         return Ok(done(dib, img.w as i64, img.h as i64, "png"));
     }

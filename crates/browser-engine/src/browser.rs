@@ -5840,8 +5840,8 @@ pub(crate) fn verify_obscura_pin(
             path.display()
         )
     };
-    let mut f = std::fs::File::open(path).map_err(&refuse_read)?;
-    let len = f.metadata().map_err(&refuse_read)?.len();
+    let mut f = std::fs::File::open(path).map_err(refuse_read)?;
+    let len = f.metadata().map_err(refuse_read)?.len();
     if len != expected_size {
         return Err(format!(
             "obscura integrity refused: {} size {len} != pinned size {expected_size} \
@@ -5852,7 +5852,7 @@ pub(crate) fn verify_obscura_pin(
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 65536];
     loop {
-        let n = f.read(&mut buf).map_err(&refuse_read)?;
+        let n = f.read(&mut buf).map_err(refuse_read)?;
         if n == 0 {
             break;
         }
@@ -5942,12 +5942,12 @@ fn obscura_identity_from(
             path.display()
         )
     };
-    file.seek(SeekFrom::Start(0)).map_err(&refuse)?;
-    let md = file.metadata().map_err(&refuse)?;
+    file.seek(SeekFrom::Start(0)).map_err(refuse)?;
+    let md = file.metadata().map_err(refuse)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 65536];
     loop {
-        let n = file.read(&mut buf).map_err(&refuse)?;
+        let n = file.read(&mut buf).map_err(refuse)?;
         if n == 0 {
             break;
         }

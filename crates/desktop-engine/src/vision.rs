@@ -43,7 +43,7 @@ fn block_ready<F: std::future::Future>(future: F) -> Result<F::Output, OcrUnavai
     use std::task::{Context, Poll, Waker};
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
-    let mut fut = Box::pin(future);
+    let mut fut = std::pin::pin!(future);
     let deadline = Instant::now() + BLOCK_READY_DEADLINE;
     loop {
         match fut.as_mut().poll(&mut cx) {

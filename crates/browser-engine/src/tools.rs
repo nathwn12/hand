@@ -11676,8 +11676,7 @@ async fn tool_emulate_media(browser: &Browser, args: &Value) -> Result<Value, To
             .chain(want_false.iter())
             .position(|(f, v)| f == feature && v == value)
     };
-    let holds =
-        |(feature, value): &(String, String)| query_index(feature, value).is_some_and(&read);
+    let holds = |(feature, value): &(String, String)| query_index(feature, value).is_some_and(read);
     let matched = want_true.iter().all(holds) && want_false.iter().all(|w| !holds(w));
     let mut readback = serde_json::Map::new();
     for (feature, value) in want_true.iter().chain(want_false.iter()) {
