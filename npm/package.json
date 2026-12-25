@@ -1,7 +1,7 @@
 {
   "name": "hand-mcp",
-  "version": "0.10.3",
-  "description": "11-tool MCP server for headless Chrome (CDP) and background Windows desktop automation.",
+  "version": "0.10.4",
+  "description": "11-tool MCP server for headless browser automation (Obscura backend by default, Chromium optional) and background Windows desktop automation.",
   "keywords": [
     "mcp",
     "mcp-server",
@@ -38,6 +38,7 @@
   },
   "files": [
     "bin/",
+    "skills/",
     "hand.exe",
     "vcruntime140.dll",
     "vcruntime140_1.dll",

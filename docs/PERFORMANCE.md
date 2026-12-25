@@ -7,9 +7,9 @@ Reproduce with "node benchmarks/perf/run.mjs" (optionally --exe <path> --reps N 
 
 ## Last measured release: 0.9.0 (2026-12-15)
 
-RC3 [Unreleased] figures (Pine-measured; not re-timed by the docs pass —
-see CHANGELOG [Unreleased]): release exe 13,067,776 bytes (−13.0%),
-cold build −69% (Pine's warm own-build reference was 94.5 s), and an
+0.10.3 figures (release-build measurement; not re-timed by the docs pass —
+see CHANGELOG [0.10.3]): release exe 13,067,776 bytes (−13.0%),
+cold build −69% (warm own-build reference was 94.5 s), and an
 `opt-z` screenshot-encode tradeoff of +19% PNG / +23% JPEG runtime.
 The dated tables below remain the historical record; their exe sizes
 (0.4.0, 0.6.x) are not overwritten.

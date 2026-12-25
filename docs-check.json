@@ -1,5 +1,10 @@
 {
-  "versions": [],
+  "versions": [
+    {
+      "name": "hand",
+      "sources": ["Cargo.toml", "npm/package.json#/version"]
+    }
+  ],
   "generated": [],
   "forbidden": [
     {

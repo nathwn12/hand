@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -609,12 +609,220 @@ export function shouldProvision(env = process.env, bundledObscuraPath = null) {
   return false;
 }
 
+export const SKILL_TARGET_ALIASES = Object.freeze({
+  agents: 'agents',
+  opencode: 'opencode',
+  claude: 'claude',
+  codex: 'agents',
+  cursor: 'agents',
+  gemini: 'agents',
+});
+export const SKILL_TARGET_NAMES = Object.freeze(['agents', 'opencode', 'claude', 'codex', 'cursor', 'gemini', 'all']);
+
+// HOME first (temp-HOME tests and POSIX shells), then USERPROFILE on Windows.
+export function resolveHome(env = process.env) {
+  const home = (env.HOME || '').trim() || (env.USERPROFILE || '').trim();
+  return home || homedir();
+}
+
+// Installed/npx packages carry their own skills/ next to bin/. A dev checkout
+// has not staged npm/skills yet (prepack does), so fall back to the repo's
+// skills/ only when packageRoot is the npm/ dir of a hand checkout.
+export function skillsSourceDir(packageRoot = join(here, '..')) {
+  const packaged = join(packageRoot, 'skills');
+  if (existsSync(packaged)) return packaged;
+  const repoRoot = resolve(packageRoot, '..');
+  const checkout = join(repoRoot, 'skills');
+  if (existsSync(join(repoRoot, 'Cargo.toml')) && existsSync(checkout)) return checkout;
+  return packaged;
+}
+
+function packagedSkills(dir) {
+  if (!existsSync(dir)) return null;
+  const out = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(entry.name)) continue;
+    const file = join(dir, entry.name, 'SKILL.md');
+    if (existsSync(file)) out.push({ id: entry.name, file });
+  }
+  return out.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+// ~/.agents/skills is the shared user dir read by codex, cursor, gemini and
+// opencode; each alias resolves to that same directory so "all" dedupes it.
+export function skillsTargetDirs(name, options = {}) {
+  const project = Boolean(options.project);
+  const base = resolve(project ? (options.cwd || process.cwd()) : resolveHome(options.env || process.env));
+  const dirs = {
+    agents: join(base, '.agents', 'skills'),
+    opencode: project ? join(base, '.opencode', 'skills') : join(base, '.config', 'opencode', 'skills'),
+    claude: join(base, '.claude', 'skills'),
+  };
+  if (name === 'all') {
+    return [
+      { key: 'agents', dir: dirs.agents },
+      { key: 'opencode', dir: dirs.opencode },
+      { key: 'claude', dir: dirs.claude },
+    ];
+  }
+  const canonical = SKILL_TARGET_ALIASES[name];
+  if (!canonical) return null;
+  return [{ key: canonical, dir: dirs[canonical] }];
+}
+
+function isWithin(child, parent) {
+  const fold = (value) => (process.platform === 'win32' ? resolve(value).toLowerCase() : resolve(value));
+  const rel = relative(fold(parent), fold(child));
+  if (rel === '') return true;
+  if (isAbsolute(rel)) return false;
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../');
+}
+
+export function forbiddenSkillRoots(packageRoot = join(here, '..')) {
+  const roots = [resolve(packageRoot)];
+  const repoRoot = resolve(packageRoot, '..');
+  if (existsSync(join(repoRoot, 'Cargo.toml')) && existsSync(join(repoRoot, 'skills'))) roots.push(repoRoot);
+  return roots;
+}
+
+export function runSkillsInstall(options = {}) {
+  const log = options.log || (() => {});
+  const packageRoot = options.packageRoot || join(here, '..');
+  const sourceDir = skillsSourceDir(packageRoot);
+  const skills = packagedSkills(sourceDir);
+  if (!skills) throw new Error(`no packaged skills directory at ${sourceDir}; reinstall hand-mcp`);
+  if (!skills.length) throw new Error(`no skills/<id>/SKILL.md under ${sourceDir}; reinstall hand-mcp`);
+  const target = options.target || 'all';
+  const env = options.env || process.env;
+  const cwd = options.cwd || process.cwd();
+  const project = Boolean(options.project);
+  const dryRun = Boolean(options.dryRun);
+  const write = Boolean(options.force) && !dryRun;
+  const selected = skillsTargetDirs(target, { project, cwd, env });
+  if (!selected) throw new Error(`unknown skills target ${JSON.stringify(target)}; valid targets: ${SKILL_TARGET_NAMES.join(', ')}`);
+
+  log(`skills: source ${sourceDir} (${skills.length} skill${skills.length === 1 ? '' : 's'}: ${skills.map((s) => s.id).join(', ')})`);
+  for (const name of SKILL_TARGET_NAMES) {
+    const dirs = skillsTargetDirs(name, { project, cwd, env }).map((t) => t.dir);
+    const alias = SKILL_TARGET_ALIASES[name] && SKILL_TARGET_ALIASES[name] !== name ? ` (alias of ${SKILL_TARGET_ALIASES[name]})` : '';
+    log(`matrix: ${name} -> ${dirs.join(', ')}${alias}`);
+  }
+  log(`mode: ${dryRun ? 'dry-run (no writes)' : write ? 'install (--force)' : 'plan (no writes; pass --force to install)'}`);
+  log(`target: ${target} -> ${selected.map((t) => t.dir).join(', ')}`);
+
+  const forbidden = forbiddenSkillRoots(packageRoot);
+  const entries = [];
+  for (const { dir } of selected) {
+    for (const skill of skills) {
+      const dest = join(dir, skill.id, 'SKILL.md');
+      for (const root of forbidden) {
+        if (isWithin(dest, root)) throw new Error(`refusing to write into the package/repo directory: ${dest}`);
+      }
+      const bytes = readFileSync(skill.file);
+      const state = !existsSync(dest) ? 'create' : Buffer.compare(readFileSync(dest), bytes) === 0 ? 'unchanged' : 'overwrite';
+      entries.push({ dest, bytes, state });
+    }
+  }
+  const counts = {};
+  for (const entry of entries) {
+    let action;
+    if (entry.state === 'unchanged') action = 'unchanged';
+    else if (entry.state === 'overwrite') {
+      if (write) {
+        writeFileSync(entry.dest, entry.bytes);
+        action = 'updated';
+      } else action = 'would-overwrite';
+    } else if (write) {
+      mkdirSync(dirname(entry.dest), { recursive: true });
+      writeFileSync(entry.dest, entry.bytes);
+      action = 'installed';
+    } else action = 'would-install';
+    counts[action] = (counts[action] || 0) + 1;
+    log(`${action}: ${entry.dest}`);
+  }
+  const summary = Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join(' ');
+  log(`summary: ${summary}`);
+  return { sourceDir, skills: skills.map((s) => s.id), selected, counts };
+}
+
+export function parseSkillsArgs(args) {
+  const options = { target: 'all', project: false, dryRun: false, force: false, help: false };
+  let sub = null;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--project') options.project = true;
+    else if (arg === '--dry-run') options.dryRun = true;
+    else if (arg === '--force') options.force = true;
+    else if (arg === '--help' || arg === '-h') options.help = true;
+    else if (arg === '--target') {
+      const value = args[++i];
+      if (!value || value.startsWith('--')) throw new Error(`--target needs a value: ${SKILL_TARGET_NAMES.join(', ')}`);
+      options.target = value;
+    } else if (arg.startsWith('--target=')) {
+      options.target = arg.slice('--target='.length);
+    } else if (arg.startsWith('-')) throw new Error(`unknown option for skills install: ${arg}`);
+    else if (sub === null) sub = arg;
+    else throw new Error(`unexpected argument: ${arg}`);
+  }
+  return { sub, options };
+}
+
+const SKILLS_USAGE = 'usage: hand-mcp skills install [--target agents|opencode|claude|codex|cursor|gemini|all] [--project] [--dry-run] [--force]';
+
+export function runSkillsCli(args, options = {}) {
+  const log = options.log || ((line) => console.log(line));
+  const error = options.error || ((line) => console.error(line));
+  let parsed;
+  try {
+    parsed = parseSkillsArgs(args);
+  } catch (e) {
+    error(`hand-mcp: ${e.message}`);
+    error(`hand-mcp: ${SKILLS_USAGE}`);
+    return 2;
+  }
+  if (parsed.options.help) {
+    log(SKILLS_USAGE);
+    return 0;
+  }
+  if (parsed.sub !== 'install') {
+    error(`hand-mcp: unknown skills subcommand: ${parsed.sub ?? '(none)'}`);
+    error(`hand-mcp: ${SKILLS_USAGE}`);
+    return 2;
+  }
+  try {
+    runSkillsInstall({
+      ...parsed.options,
+      log,
+      env: options.env || process.env,
+      cwd: options.cwd || process.cwd(),
+      packageRoot: options.packageRoot,
+    });
+    return 0;
+  } catch (e) {
+    error(`hand-mcp: ${e.message}`);
+    return 1;
+  }
+}
+
+// Subcommands that run in-process or pass straight through to hand.exe.
+const EXE_SUBCOMMANDS = new Set(['mcp', 'provision', 'doctor', 'version', '--version', '-V', '--help', '-h']);
+
 async function main() {
+  const args = process.argv.slice(2);
+  // skills is Node-only: it reads the packaged skills/ dir and never needs hand.exe.
+  if (args[0] === 'skills') {
+    process.exit(runSkillsCli(args.slice(1)));
+  }
+  if (args.length && !EXE_SUBCOMMANDS.has(args[0])) {
+    console.error(`hand-mcp: unknown subcommand: ${args[0]}`);
+    console.error('hand-mcp: subcommands: mcp (default), provision, skills, doctor, version');
+    process.exit(2);
+  }
   if (!existsSync(exe)) {
     console.error(`hand-mcp: bundled binary missing at ${exe} — reinstall the package`);
     process.exit(1);
   }
-  const args = process.argv.slice(2);
   if (args[0] === 'provision') {
     try {
       await provision();

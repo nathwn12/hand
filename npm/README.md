@@ -19,7 +19,7 @@ npx -y hand-mcp --version
 
 A global install is refused by design (`preinstall` enforces it); the server
 belongs in the client's process tree. Pin an exact version when you need a
-repeatable build, e.g. `npx -y hand-mcp@0.10.3`. A healthy run prints nothing
+repeatable build, e.g. `npx -y hand-mcp@0.10.4`. A healthy run prints nothing
 during MCP work.
 
 ## Wire it to a client
@@ -55,6 +55,47 @@ Claude Code `claude mcp add --transport stdio hand -- npx -y hand-mcp mcp` or
 project `.mcp.json`; OpenAI Codex `~/.codex/config.toml` (`[mcp_servers.hand]`,
 TOML form); VS Code Copilot workspace `.mcp.json` (add `"type": "stdio"`);
 OpenCode `opencode mcp add hand -- npx -y hand-mcp`.
+
+## Skills and MCP clients
+
+hand serves its two bundled skills (`hand-driving` and `routing`) over the
+`io.modelcontextprotocol/skills` extension on both `initialize` and
+`server/discover`, and also exposes them as `prompts/*` and `resources/*`.
+Host support differs; these are the hosts' documented surfaces, not a test
+receipt:
+
+- **MCP skills** (`io.modelcontextprotocol/skills`): opencode lists them as
+  `<server>:<skill>`; Claude Code supports skills from MCP servers; Claude
+  apps made them generally available on 2026-12-18. Other hosts do not
+  document MCP skills support.
+- **Prompts**: Claude Code, opencode, and Zed document MCP prompts. Zed
+  documents no MCP resources support.
+- **Resources**: opencode and Claude Code document MCP resources.
+- **Server instructions**: opencode and Claude Code document using them;
+  the MCP spec makes `instructions` optional for clients.
+
+For hosts that read local skill folders, install the same two skills:
+
+```sh
+npx -y hand-mcp skills install --target agents|opencode|claude|codex|cursor|gemini|all [--project] [--dry-run] [--force]
+```
+
+By default (and with `--dry-run`) the command prints the install plan and
+writes nothing; `--force` writes the files. Repeated runs are idempotent.
+`--project` selects the project-local skill directory where the host
+documents one. The helper never writes into the hand source tree.
+
+Local skill directories read by each host (documented paths):
+
+| Host | Local skill directory |
+| --- | --- |
+| Codex, Cursor, Gemini CLI, opencode (shared) | `~/.agents/skills/<id>/SKILL.md` |
+| Claude Code | `~/.claude/skills/<id>/SKILL.md` |
+| opencode | `~/.config/opencode/skills/<id>/SKILL.md` (also reads `~/.agents/skills` and `~/.claude/skills`) |
+| Gemini CLI | `~/.gemini/skills/<id>/SKILL.md` (or `~/.agents/skills`) |
+| Cursor | `~/.agents/skills` or `~/.cursor/skills` |
+| Zed | Skills Manager and skill folders; exact directories not verified here |
+| VS Code Copilot, Windsurf, Claude Desktop | local skill locations not verified here |
 
 ## Tools
 

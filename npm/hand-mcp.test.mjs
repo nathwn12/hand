@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { acquireLock, bundledObscuraExe, cleanupProvision, defaultObscuraCacheEnv, deriveLockTimeoutMs, provision, provisionLockPath, recoverStaleLock, releaseLock, shouldProvision, tryAcquireLock, verifyCache } from './bin/hand-mcp.js';
@@ -627,4 +627,204 @@ test('defaultObscuraCacheEnv trims whitespace signals and falls back to homedir 
   assert.equal(defaultObscuraCacheEnv({ LOCALAPPDATA: local, GLADIUS_OBSCURA_CACHE: '  ', HAND_BROWSER: ' ', GLADIUS_CDP_URL: '', GLADIUS_OBSCURA_EXE: '  ' }), join(local, 'gladius', 'obscura'), 'whitespace-only signals count as unset');
   assert.equal(defaultObscuraCacheEnv({}), join(homedir(), 'AppData', 'Local', 'gladius', 'obscura'), 'missing LOCALAPPDATA falls back to homedir shape');
   assert.equal(defaultObscuraCacheEnv({ LOCALAPPDATA: '  ' }), join(homedir(), 'AppData', 'Local', 'gladius', 'obscura'), 'blank LOCALAPPDATA falls back to homedir shape');
+});
+
+const SKILLS_CLI = join(HERE, 'bin', 'hand-mcp.js');
+const PKG_SKILLS = join(HERE, '..', 'skills');
+const REPO_ROOT = join(HERE, '..');
+
+function packageSkillIds() {
+  return readdirSync(PKG_SKILLS, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && existsSync(join(PKG_SKILLS, entry.name, 'SKILL.md')))
+    .map((entry) => entry.name)
+    .sort();
+}
+
+function runSkillsCli(home, args, options = {}) {
+  const env = { ...process.env, HOME: home, USERPROFILE: home, ...(options.env || {}) };
+  const res = spawnSync(process.execPath, [options.cli || SKILLS_CLI, ...args], {
+    cwd: options.cwd || HERE,
+    env,
+    encoding: 'utf8',
+  });
+  if (typeof res.stdout === 'string') res.stdout = res.stdout.replaceAll('\r\n', '\n');
+  if (typeof res.stderr === 'string') res.stderr = res.stderr.replaceAll('\r\n', '\n');
+  return res;
+}
+
+function hostSkillFiles(root) {
+  const out = [];
+  for (const name of ['.agents', '.opencode', '.claude']) {
+    const dir = join(root, name);
+    if (!existsSync(dir)) continue;
+    for (const rel of Object.keys(snapshotTree(dir))) out.push(`${name}/${rel}`);
+  }
+  return out.sort();
+}
+
+function skillsTemp(t, prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('skills install --dry-run prints the full target matrix and writes nothing', (t) => {
+  const home = skillsTemp(t, 'hand-skills-home-');
+  const res = runSkillsCli(home, ['skills', 'install', '--dry-run']);
+  assert.equal(res.status, 0, res.stderr);
+  const ids = packageSkillIds();
+  assert.ok(ids.includes('hand-driving') && ids.includes('routing'), `packaged skills: ${ids.join(', ')}`);
+  for (const name of ['agents', 'opencode', 'claude', 'codex', 'cursor', 'gemini', 'all']) {
+    assert.match(res.stdout, new RegExp(`^matrix: ${name} -> `, 'm'), `matrix missing ${name}:\n${res.stdout}`);
+  }
+  assert.ok(res.stdout.includes(join(home, '.agents', 'skills')), 'agents dir in matrix');
+  assert.ok(res.stdout.includes(join(home, '.config', 'opencode', 'skills')), 'opencode dir in matrix');
+  assert.ok(res.stdout.includes(join(home, '.claude', 'skills')), 'claude dir in matrix');
+  assert.match(res.stdout, /^mode: dry-run \(no writes\)$/m);
+  for (const id of ids) {
+    assert.ok(res.stdout.split('\n').some((line) => line.startsWith('would-install: ') && line.endsWith(join(id, 'SKILL.md'))), `no would-install line for ${id}\n${res.stdout}`);
+  }
+  assert.deepEqual(readdirSync(home), [], 'dry-run wrote into HOME');
+
+  const forcedDry = runSkillsCli(home, ['skills', 'install', '--dry-run', '--force']);
+  assert.equal(forcedDry.status, 0, forcedDry.stderr);
+  assert.match(forcedDry.stdout, /^mode: dry-run \(no writes\)$/m);
+  assert.deepEqual(readdirSync(home), [], '--dry-run --force wrote into HOME');
+});
+
+test('skills install without --force prints the plan and writes nothing', (t) => {
+  const home = skillsTemp(t, 'hand-skills-home-');
+  const res = runSkillsCli(home, ['skills', 'install']);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /^mode: plan \(no writes; pass --force to install\)$/m);
+  assert.match(res.stdout, /^would-install: /m);
+  assert.ok(res.stdout.includes(join(home, '.config', 'opencode', 'skills')));
+  assert.deepEqual(readdirSync(home), [], 'plan mode wrote into HOME');
+});
+
+test('skills install --target agents --force writes only ~/.agents/skills byte-identical and is idempotent', (t) => {
+  const home = skillsTemp(t, 'hand-skills-home-');
+  const ids = packageSkillIds();
+  const first = runSkillsCli(home, ['skills', 'install', '--target', 'agents', '--force']);
+  assert.equal(first.status, 0, first.stderr);
+  assert.deepEqual(readdirSync(home), ['.agents']);
+  assert.deepEqual(readdirSync(join(home, '.agents', 'skills')).sort(), ids);
+  for (const id of ids) {
+    const dest = join(home, '.agents', 'skills', id, 'SKILL.md');
+    assert.deepEqual(readFileSync(dest), readFileSync(join(PKG_SKILLS, id, 'SKILL.md')), `${id} bytes differ`);
+    assert.ok(first.stdout.includes(`installed: ${dest}`), `missing installed line for ${id}\n${first.stdout}`);
+  }
+  assert.equal(existsSync(join(home, '.config')), false);
+  assert.equal(existsSync(join(home, '.claude')), false);
+
+  const second = runSkillsCli(home, ['skills', 'install', '--target', 'agents', '--force']);
+  assert.equal(second.status, 0, second.stderr);
+  assert.doesNotMatch(second.stdout, /^(installed|updated):/m);
+  for (const id of ids) {
+    const dest = join(home, '.agents', 'skills', id, 'SKILL.md');
+    assert.ok(second.stdout.includes(`unchanged: ${dest}`), `missing unchanged line for ${id}\n${second.stdout}`);
+    assert.deepEqual(readFileSync(dest), readFileSync(join(PKG_SKILLS, id, 'SKILL.md')));
+  }
+  assert.match(second.stdout, new RegExp(`^summary: unchanged=${ids.length}$`, 'm'));
+});
+
+test('skills install --target opencode writes ~/.config/opencode/skills and falls back to USERPROFILE', (t) => {
+  const home = skillsTemp(t, 'hand-skills-home-');
+  const ids = packageSkillIds();
+  const res = runSkillsCli(home, ['skills', 'install', '--target', 'opencode', '--force'], { env: { HOME: '' } });
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual(readdirSync(home), ['.config']);
+  for (const id of ids) {
+    assert.deepEqual(readFileSync(join(home, '.config', 'opencode', 'skills', id, 'SKILL.md')), readFileSync(join(PKG_SKILLS, id, 'SKILL.md')));
+  }
+  assert.equal(existsSync(join(home, '.agents')), false);
+  assert.equal(existsSync(join(home, '.claude')), false);
+});
+
+test('skills install --force overwrites tampered files; plan mode leaves them alone', (t) => {
+  const home = skillsTemp(t, 'hand-skills-home-');
+  const id = packageSkillIds()[0];
+  const dest = join(home, '.agents', 'skills', id, 'SKILL.md');
+  const original = readFileSync(join(PKG_SKILLS, id, 'SKILL.md'));
+  assert.equal(runSkillsCli(home, ['skills', 'install', '--target', 'agents', '--force']).status, 0);
+  writeFileSync(dest, 'tampered\n');
+
+  const plan = runSkillsCli(home, ['skills', 'install', '--target', 'agents']);
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.ok(plan.stdout.includes(`would-overwrite: ${dest}`), `missing would-overwrite line\n${plan.stdout}`);
+  assert.equal(readFileSync(dest, 'utf8'), 'tampered\n');
+
+  const forced = runSkillsCli(home, ['skills', 'install', '--target', 'agents', '--force']);
+  assert.equal(forced.status, 0, forced.stderr);
+  assert.ok(forced.stdout.includes(`updated: ${dest}`), `missing updated line\n${forced.stdout}`);
+  assert.deepEqual(readFileSync(dest), original);
+});
+
+test('skills install --project writes under cwd and refuses the package/repo directory', (t) => {
+  const home = skillsTemp(t, 'hand-skills-home-');
+  const project = skillsTemp(t, 'hand-skills-project-');
+  const ids = packageSkillIds();
+  const res = runSkillsCli(home, ['skills', 'install', '--project', '--force'], { cwd: project });
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual(readdirSync(home), [], 'project mode wrote into HOME');
+  for (const id of ids) {
+    for (const rel of [['.agents', 'skills'], ['.opencode', 'skills'], ['.claude', 'skills']]) {
+      assert.deepEqual(readFileSync(join(project, ...rel, id, 'SKILL.md')), readFileSync(join(PKG_SKILLS, id, 'SKILL.md')));
+    }
+  }
+  assert.match(res.stdout, /^matrix: opencode -> .*opencode[\\/]skills$/m);
+  assert.match(res.stdout, /^summary: installed=\d+$/m);
+
+  const skillsBefore = snapshotTree(PKG_SKILLS);
+  const hostBefore = { npm: hostSkillFiles(HERE), repo: hostSkillFiles(REPO_ROOT) };
+  for (const [label, cwd] of [['npm package dir', HERE], ['repo root', REPO_ROOT]]) {
+    const refused = runSkillsCli(home, ['skills', 'install', '--project', '--force', '--target', 'agents'], { cwd });
+    assert.equal(refused.status, 1, `${label}: expected refusal, stdout=${refused.stdout} stderr=${refused.stderr}`);
+    assert.match(refused.stderr, /refusing to write into the package\/repo directory/);
+  }
+  assert.deepEqual(hostSkillFiles(HERE), hostBefore.npm, 'npm package dir gained host skill files');
+  assert.deepEqual(hostSkillFiles(REPO_ROOT), hostBefore.repo, 'repo root gained host skill files');
+  assert.deepEqual(snapshotTree(PKG_SKILLS), skillsBefore, 'package skills changed');
+  assert.deepEqual(readdirSync(home), [], 'refusals wrote into HOME');
+});
+
+test('skills command is Node-only and works from an installed package layout without hand.exe', (t) => {
+  const base = skillsTemp(t, 'hand-skills-pkg-');
+  const home = join(base, 'home');
+  const pkg = join(base, 'package');
+  mkdirSync(join(pkg, 'bin'), { recursive: true });
+  cpSync(SKILLS_CLI, join(pkg, 'bin', 'hand-mcp.js'));
+  cpSync(PKG_SKILLS, join(pkg, 'skills'), { recursive: true });
+  mkdirSync(home, { recursive: true });
+  const ids = packageSkillIds();
+  const res = runSkillsCli(home, ['skills', 'install', '--target', 'claude', '--force'], { cli: join(pkg, 'bin', 'hand-mcp.js'), cwd: base });
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(existsSync(join(pkg, 'hand.exe')), false);
+  assert.deepEqual(readdirSync(home), ['.claude']);
+  for (const id of ids) {
+    assert.deepEqual(readFileSync(join(home, '.claude', 'skills', id, 'SKILL.md')), readFileSync(join(PKG_SKILLS, id, 'SKILL.md')));
+  }
+  assert.equal(existsSync(join(pkg, '.claude')), false, 'wrote into the installed package dir');
+});
+
+test('unknown subcommands list skills; unknown skills targets are refused', (t) => {
+  const home = skillsTemp(t, 'hand-skills-home-');
+  const unknown = runSkillsCli(home, ['bogus']);
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.stderr, /unknown subcommand: bogus/);
+  assert.match(unknown.stderr, /subcommands: mcp \(default\), provision, skills, doctor, version/);
+  assert.deepEqual(readdirSync(home), []);
+
+  const noSub = runSkillsCli(home, ['skills']);
+  assert.equal(noSub.status, 2);
+  assert.match(noSub.stderr, /usage: hand-mcp skills install/);
+
+  const badTarget = runSkillsCli(home, ['skills', 'install', '--target', 'bogus', '--force']);
+  assert.equal(badTarget.status, 1);
+  assert.match(badTarget.stderr, /unknown skills target "bogus"; valid targets: agents, opencode, claude, codex, cursor, gemini, all/);
+  assert.deepEqual(readdirSync(home), []);
+
+  const badFlag = runSkillsCli(home, ['skills', 'install', '--nope']);
+  assert.equal(badFlag.status, 2);
+  assert.match(badFlag.stderr, /unknown option for skills install: --nope/);
 });

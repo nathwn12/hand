@@ -144,6 +144,51 @@ themselves were not tested):
 | OpenCode | `opencode mcp add hand -- npx -y hand-mcp` |
 
 Environment syntax differs by host; use the shape each host documents.
+Documented MCP surface support per host is in
+[Skills and MCP clients](#skills-and-mcp-clients).
+
+## Skills and MCP clients
+
+hand serves its two bundled skills (`hand-driving` and `routing`) over the
+`io.modelcontextprotocol/skills` extension on both `initialize` and
+`server/discover`, and also exposes them as `prompts/*` and `resources/*`.
+Host support differs, so treat the following as what each host's docs
+state, not as a test receipt:
+
+- **MCP skills** (`io.modelcontextprotocol/skills`): opencode lists them as
+  `<server>:<skill>` and loads them like local skills. Claude Code supports
+  skills from MCP servers. Claude apps made skills from MCP servers
+  generally available on 2026-12-18. Other hosts do not document MCP skills
+  support.
+- **Prompts**: Claude Code, opencode, and Zed document MCP prompts. Zed
+  documents no MCP resources support.
+- **Resources**: opencode and Claude Code document MCP resources.
+- **Server instructions**: opencode and Claude Code document using them;
+  the MCP spec makes `instructions` optional for clients.
+
+Where a host reads local skill folders instead, install the same two skills
+from the launcher:
+
+```sh
+npx -y hand-mcp skills install --target agents|opencode|claude|codex|cursor|gemini|all [--project] [--dry-run] [--force]
+```
+
+By default (and with `--dry-run`) the command prints the install plan and
+writes nothing; `--force` writes the files. Repeated runs are idempotent.
+`--project` selects the project-local skill directory where the host
+documents one. The helper never writes into the hand source tree.
+
+Local skill directories read by each host (documented paths):
+
+| Host | Local skill directory |
+| --- | --- |
+| Codex, Cursor, Gemini CLI, opencode (shared) | `~/.agents/skills/<id>/SKILL.md` |
+| Claude Code | `~/.claude/skills/<id>/SKILL.md` |
+| opencode | `~/.config/opencode/skills/<id>/SKILL.md` (also reads `~/.agents/skills` and `~/.claude/skills`) |
+| Gemini CLI | `~/.gemini/skills/<id>/SKILL.md` (or `~/.agents/skills`) |
+| Cursor | `~/.agents/skills` or `~/.cursor/skills` |
+| Zed | Skills Manager and skill folders; exact directories not verified here |
+| VS Code Copilot, Windsurf, Claude Desktop | local skill locations not verified here |
 
 ## Configuration
 

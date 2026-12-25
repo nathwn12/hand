@@ -83,10 +83,29 @@ fn prompts_list_and_get_expose_the_skill_markdown() {
     assert_eq!(messages[0]["content"]["type"], json!("text"));
     let manifest = env!("CARGO_MANIFEST_DIR");
     let bytes = fs::read(format!("{manifest}/skills/routing/SKILL.md")).expect("read skill");
+    let raw = std::str::from_utf8(&bytes).expect("utf8 SKILL.md");
+    let close = raw
+        .find("\n---\n")
+        .map(|at| at + "\n---\n".len())
+        .expect("routing SKILL.md closes its frontmatter");
+    let body = raw[close..].trim_start_matches(['\r', '\n']);
+    let text = messages[0]["content"]["text"].as_str().unwrap();
+    assert!(
+        !text.starts_with("---"),
+        "prompt text drops the opening frontmatter fence: {text:?}"
+    );
+    assert!(
+        !text.starts_with('\n') && !text.starts_with("\r\n"),
+        "prompt text has no leading blank lines: {text:?}"
+    );
+    assert!(
+        text.starts_with("# "),
+        "prompt text starts at the first Markdown heading: {text:?}"
+    );
     assert_eq!(
-        messages[0]["content"]["text"].as_str().unwrap().as_bytes(),
-        bytes.as_slice(),
-        "the message text is the embedded SKILL.md, including frontmatter"
+        text.as_bytes(),
+        body.as_bytes(),
+        "the message text is the embedded SKILL.md body without frontmatter, byte-exact"
     );
 }
 
@@ -258,12 +277,39 @@ fn resources_list_answers_with_embedded_skill_resources() {
             );
         }
     }
+    let manifest = env!("CARGO_MANIFEST_DIR");
     let skill_md = resources
         .iter()
         .find(|r| r["uri"] == "skill://routing/SKILL.md")
         .expect("SKILL.md resource");
-    assert_eq!(skill_md["name"], "SKILL.md");
+    assert_eq!(skill_md["name"], "routing");
     assert_eq!(skill_md["mimeType"], "text/markdown");
+    let routing_raw =
+        fs::read_to_string(format!("{manifest}/skills/routing/SKILL.md")).expect("read skill");
+    let routing_fields =
+        validate_frontmatter(&routing_raw).expect("routing frontmatter is strict YAML");
+    let routing_description = routing_fields
+        .iter()
+        .find(|(k, _)| k == "description")
+        .map(|(_, v)| v.clone())
+        .expect("routing description");
+    assert_eq!(skill_md["description"], routing_description.as_str());
+
+    let hand_driving = resources
+        .iter()
+        .find(|r| r["uri"] == "skill://hand-driving/SKILL.md")
+        .expect("hand-driving SKILL.md resource");
+    assert_eq!(hand_driving["name"], "hand-driving");
+    assert_eq!(hand_driving["mimeType"], "text/markdown");
+    let hd_raw =
+        fs::read_to_string(format!("{manifest}/skills/hand-driving/SKILL.md")).expect("read skill");
+    let hd_fields = validate_frontmatter(&hd_raw).expect("hand-driving frontmatter is strict YAML");
+    let hd_description = hd_fields
+        .iter()
+        .find(|(k, _)| k == "description")
+        .map(|(_, v)| v.clone())
+        .expect("hand-driving description");
+    assert_eq!(hand_driving["description"], hd_description.as_str());
 
     let unknown = s.request(
         "resources/list",
@@ -344,4 +390,349 @@ fn assert_layout_without_ref_or_selector_is_rejected_by_the_handler() {
     let structured = &resp["result"]["structuredContent"];
     assert_eq!(structured["code"], "invalid_args");
     assert_eq!(structured["reason"], "missing_arg");
+}
+
+// --- strict SKILL.md frontmatter validation -------------------------------
+//
+// No YAML crate is a dependency of this crate, so the regression guard carries
+// a small strict validator for the flat mapping frontmatter that skills use.
+// It accepts a quoted scalar containing ": ", and rejects the unquoted form
+// that strict YAML consumers (opencode) refuse.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+const YAML_INDICATORS: &str = "-?:,[]{}#&*!|>'\"%@`";
+
+/// Validate a flat YAML frontmatter block and return its string fields.
+fn validate_frontmatter(text: &str) -> Result<Vec<(String, String)>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line));
+    let first = lines.next().ok_or_else(|| "empty file".to_string())?;
+    if first != "---" {
+        return Err("frontmatter must open with a '---' line".to_string());
+    }
+    let mut fields: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut closed = false;
+    for (index, line) in lines.enumerate() {
+        let lineno = index + 2;
+        if line == "---" {
+            closed = true;
+            break;
+        }
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        let indent_len = line.len() - trimmed.len();
+        if line[..indent_len].contains('\t') {
+            return Err(format!("line {lineno}: tab in indentation"));
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        if indent_len > 0 {
+            return Err(format!(
+                "line {lineno}: indented frontmatter is not a flat mapping"
+            ));
+        }
+        let (raw_key, raw_value) = line
+            .split_once(':')
+            .ok_or_else(|| format!("line {lineno}: expected 'key: value' mapping"))?;
+        if raw_value.is_empty() || !(raw_value.starts_with(' ') || raw_value.starts_with('\t')) {
+            return Err(format!(
+                "line {lineno}: mapping ':' must be followed by a space"
+            ));
+        }
+        let key = raw_key.trim();
+        if key.is_empty()
+            || key
+                .chars()
+                .any(|c| c.is_whitespace() || c == ':' || YAML_INDICATORS.contains(c))
+        {
+            return Err(format!("line {lineno}: invalid mapping key {key:?}"));
+        }
+        if !seen.insert(key.to_string()) {
+            return Err(format!("line {lineno}: duplicate key {key:?}"));
+        }
+        let value = raw_value.trim();
+        if value.is_empty() {
+            return Err(format!(
+                "line {lineno}: key {key:?} needs a non-empty scalar"
+            ));
+        }
+        let parsed = parse_scalar(value).map_err(|e| format!("line {lineno}: key {key:?}: {e}"))?;
+        fields.push((key.to_string(), parsed));
+    }
+    if !closed {
+        return Err("frontmatter must close with a '---' line".to_string());
+    }
+    if fields.is_empty() {
+        return Err("frontmatter has no mapping keys".to_string());
+    }
+    Ok(fields)
+}
+
+fn parse_scalar(value: &str) -> Result<String, String> {
+    let first = value
+        .chars()
+        .next()
+        .ok_or_else(|| "empty scalar".to_string())?;
+    if first == '"' {
+        return parse_double_quoted(value);
+    }
+    if first == '\'' {
+        return parse_single_quoted(value);
+    }
+    if YAML_INDICATORS.contains(first) {
+        return Err(format!(
+            "plain scalar starts with YAML indicator {first:?}; quote it"
+        ));
+    }
+    if value.contains(": ") {
+        return Err("plain scalar contains ': '; quote it or remove the colon".to_string());
+    }
+    if value.contains(" #") {
+        return Err(
+            "plain scalar contains ' #'; quote it or remove the comment hazard".to_string(),
+        );
+    }
+    if value.ends_with(':') {
+        return Err("plain scalar ends with ':'; quote it".to_string());
+    }
+    if value.contains('\t') {
+        return Err("plain scalar contains a tab".to_string());
+    }
+    Ok(value.to_string())
+}
+
+fn parse_double_quoted(value: &str) -> Result<String, String> {
+    let mut out = String::new();
+    let mut it = value[1..].char_indices().peekable();
+    let mut closed_at = None;
+    while let Some((off, c)) = it.next() {
+        let pos = 1 + off;
+        if c == '\\' {
+            let Some((_, esc)) = it.next() else {
+                return Err("double-quoted scalar ends with a dangling backslash".to_string());
+            };
+            match esc {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                '0' => out.push('\0'),
+                'a' => out.push('\u{07}'),
+                'b' => out.push('\u{08}'),
+                't' => out.push('\t'),
+                'n' => out.push('\n'),
+                'v' => out.push('\u{0b}'),
+                'f' => out.push('\u{0c}'),
+                'r' => out.push('\r'),
+                'e' => out.push('\u{1b}'),
+                ' ' => out.push(' '),
+                'N' => out.push('\u{85}'),
+                '_' => out.push('\u{a0}'),
+                'L' => out.push('\u{2028}'),
+                'P' => out.push('\u{2029}'),
+                'x' | 'u' | 'U' => {
+                    let need = match esc {
+                        'x' => 2,
+                        'u' => 4,
+                        _ => 8,
+                    };
+                    let mut hex = String::new();
+                    for _ in 0..need {
+                        match it.next() {
+                            Some((_, h)) if h.is_ascii_hexdigit() => hex.push(h),
+                            _ => {
+                                return Err(format!(
+                                    "invalid \\{esc} escape in double-quoted scalar"
+                                ))
+                            }
+                        }
+                    }
+                    let code = u32::from_str_radix(&hex, 16)
+                        .map_err(|_| "invalid hex escape".to_string())?;
+                    let ch = char::from_u32(code)
+                        .ok_or_else(|| "escape is not a Unicode scalar".to_string())?;
+                    out.push(ch);
+                }
+                other => return Err(format!("invalid escape \\{other} in double-quoted scalar")),
+            }
+            continue;
+        }
+        if c == '"' {
+            closed_at = Some(pos + 1);
+            break;
+        }
+        out.push(c);
+    }
+    let end = closed_at.ok_or_else(|| "unterminated double-quoted scalar".to_string())?;
+    let rest = &value[end..];
+    if !rest.trim().is_empty() {
+        return Err(format!("trailing content after closing quote: {rest:?}"));
+    }
+    Ok(out)
+}
+
+fn parse_single_quoted(value: &str) -> Result<String, String> {
+    let mut out = String::new();
+    let mut it = value[1..].char_indices().peekable();
+    let mut closed_at = None;
+    while let Some((off, c)) = it.next() {
+        let pos = 1 + off;
+        if c == '\'' {
+            if matches!(it.peek(), Some((_, '\''))) {
+                it.next();
+                out.push('\'');
+                continue;
+            }
+            closed_at = Some(pos + 1);
+            break;
+        }
+        out.push(c);
+    }
+    let end = closed_at.ok_or_else(|| "unterminated single-quoted scalar".to_string())?;
+    let rest = &value[end..];
+    if !rest.trim().is_empty() {
+        return Err(format!("trailing content after closing quote: {rest:?}"));
+    }
+    Ok(out)
+}
+
+fn skill_dirs_with_skill_md(skills_root: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(skills_root)
+        .unwrap_or_else(|e| panic!("read skills dir {}: {e}", skills_root.display()))
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path().join("SKILL.md"))
+        .filter(|path| path.is_file())
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn every_skill_frontmatter_is_strict_yaml() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let skills_root = manifest.join("skills");
+    let files = skill_dirs_with_skill_md(&skills_root);
+    assert!(
+        !files.is_empty(),
+        "no skills/*/SKILL.md found under {}",
+        skills_root.display()
+    );
+    let mut names: Vec<String> = Vec::new();
+    for path in &files {
+        let dir_name = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .expect("skill directory name")
+            .to_string();
+        let bytes = fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let text = std::str::from_utf8(&bytes)
+            .unwrap_or_else(|e| panic!("{} is not UTF-8: {e}", path.display()));
+        let fields = validate_frontmatter(text)
+            .unwrap_or_else(|e| panic!("{}: invalid frontmatter: {e}", path.display()));
+        let name = fields
+            .iter()
+            .find(|(k, _)| k == "name")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_else(|| panic!("{}: frontmatter missing name", path.display()));
+        assert_eq!(
+            name,
+            dir_name,
+            "{}: frontmatter name must match its directory",
+            path.display()
+        );
+        let description = fields
+            .iter()
+            .find(|(k, _)| k == "description")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_else(|| panic!("{}: frontmatter missing description", path.display()));
+        assert!(
+            !description.is_empty() && description.len() <= 1024,
+            "{}: description must be 1..=1024 bytes",
+            path.display()
+        );
+        names.push(dir_name);
+    }
+    assert!(
+        names.iter().any(|n| n == "hand-driving"),
+        "hand-driving skill missing: {names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n == "routing"),
+        "routing skill missing: {names:?}"
+    );
+}
+
+#[test]
+fn strict_frontmatter_validator_rejects_the_old_unquoted_colon_description() {
+    let old = "---\nname: hand-driving\ndescription: Drive hand desktop and browser tools without guessing grammar: rect conventions, target forms, observe-act-verify loops, launch semantics, and failure recovery.\n---\n";
+    let err = validate_frontmatter(old)
+        .expect_err("the old unquoted description with ': ' must be rejected");
+    assert!(
+        err.contains("': '"),
+        "error should name the colon-space hazard: {err}"
+    );
+
+    let quoted = "---\nname: hand-driving\ndescription: \"Drive hand desktop and browser tools without guessing grammar: rect conventions, target forms, observe-act-verify loops, launch semantics, and failure recovery.\"\n---\n";
+    let fields = validate_frontmatter(quoted).expect("quoted description must pass");
+    assert_eq!(
+        fields
+            .iter()
+            .find(|(k, _)| k == "description")
+            .map(|(_, v)| v.as_str()),
+        Some("Drive hand desktop and browser tools without guessing grammar: rect conventions, target forms, observe-act-verify loops, launch semantics, and failure recovery.")
+    );
+}
+
+#[test]
+fn strict_frontmatter_validator_rejects_malformed_shapes() {
+    let cases: [(&str, &str); 10] = [
+        ("missing opening fence", "name: x\ndescription: y\n---\n"),
+        ("missing closing fence", "---\nname: x\ndescription: y\n"),
+        ("tab indentation", "---\n\tname: x\ndescription: y\n---\n"),
+        (
+            "duplicate key",
+            "---\nname: x\nname: y\ndescription: z\n---\n",
+        ),
+        (
+            "unterminated double quote",
+            "---\nname: x\ndescription: \"open\n---\n",
+        ),
+        (
+            "unterminated single quote",
+            "---\nname: x\ndescription: 'open\n---\n",
+        ),
+        (
+            "trailing junk after quote",
+            "---\nname: x\ndescription: \"ok\" junk\n---\n",
+        ),
+        (
+            "plain scalar comment hazard",
+            "---\nname: x\ndescription: ok #comment\n---\n",
+        ),
+        (
+            "plain scalar indicator start",
+            "---\nname: x\ndescription: - item\n---\n",
+        ),
+        (
+            "invalid escape",
+            "---\nname: x\ndescription: \"bad \\q\"\n---\n",
+        ),
+    ];
+    for (label, text) in cases {
+        let err = validate_frontmatter(text).expect_err(&format!("{label} must be rejected"));
+        assert!(!err.is_empty(), "{label}: error must explain itself");
+    }
+    let ok = validate_frontmatter("---\nname: demo\ndescription: 'It''s quoted: fine'\n---\n")
+        .expect("single-quoted scalar with doubled quote and ': ' must pass");
+    assert_eq!(
+        ok.iter()
+            .find(|(k, _)| k == "description")
+            .map(|(_, v)| v.as_str()),
+        Some("It's quoted: fine")
+    );
 }

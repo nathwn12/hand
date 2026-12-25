@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.10.4] - 2026-12-26
+
+### Added
+
+- `hand-driving` skill quickstart with schema-verified call shapes for the
+  browser and desktop tools, valid enum values, and the common wrong shapes.
+- Strict-YAML regression test over every `skills/*/SKILL.md` frontmatter.
+- `hand-mcp skills install [--target agents|opencode|claude|codex|cursor|gemini|all]
+  [--project] [--dry-run] [--force]`: installs the bundled skills into local
+  skill folders (shared `~/.agents/skills` by default); dry-run by default,
+  idempotent, never writes into the source tree. `skills/` now ships in the
+  npm tarball.
+- Self-correcting typed errors: `invalid_args` payloads carry `expected` and
+  `example`, and `unknown_tool` carries `did_you_mean` (alias-aware).
+- Tool descriptions and the published `browser_session` `subAction` enum now
+  state the agent-facing grammar: `desktop_act` actions are objects
+  `{type:"type",text:"..."}`, tabs open with `action:"tab", subAction:"new"`,
+  and `browser_observe` takes no `url` (navigate via `browser_act` goto).
+- `resources/list` skill entries carry the skill `name` and `description`;
+  `prompts/get` returns the skill body without frontmatter (`skills/get` and
+  `resources/read` stay byte-exact).
+
+### Changed
+
+- Skills frontmatter parser accepts CRLF, quoted scalars, and multi-line/block
+  or list values, keeps every frontmatter field in `skills/list`/`skills/get`,
+  and reports skipped skills instead of dropping them silently.
+- Docs: `docs/COMPATIBILITY.md` protocol surface lists every dispatched method
+  and the 4096-byte instructions budget; README and npm README add a
+  "Skills and MCP clients" section with host support and local skill folders;
+  PRIVACY, THIRD-PARTY-NOTICES, PERFORMANCE, CAPABILITIES, docs structure and
+  docs-check version checks updated for 0.10.4.
+
+### Fixed
+
+- `skills/hand-driving/SKILL.md` frontmatter had an unquoted `description`
+  containing `: `, which made strict YAML loaders reject the skill
+  (`skill://hand-driving/SKILL.md` failed to load in opencode). The
+  description is quoted and the new test prevents regressions.
+
 
 ## [0.10.3] - 2026-12-22
 

@@ -509,6 +509,197 @@ fn desktop_no_response_envelope(tool: &str) -> Value {
     )
 }
 
+fn launch_arg_hint(arg: &str) -> (String, String) {
+    match arg {
+        "backend" => (
+            "backend: obscura|chromium|attach".to_string(),
+            "{\"action\":\"launch\",\"backend\":\"chromium\"}".to_string(),
+        ),
+        "caps" => (
+            "caps: \"render\" | \"dom-only\"".to_string(),
+            "{\"action\":\"launch\",\"caps\":\"render\"}".to_string(),
+        ),
+        "allowPrivateNetwork" | "allowFileAccess" | "headed" | "gpu" | "mute"
+        | "sitePerProcess" | "obscuraStealth" | "obscuraObeyRobots" | "obscuraVerbose" => (
+            format!("{arg}: boolean true | false"),
+            format!("{{\"action\":\"launch\",\"{arg}\":true}}"),
+        ),
+        "startupTimeoutMs" | "retries" | "obscuraWorkers" | "obscuraMaxConnections" => (
+            format!("{arg}: non-negative integer"),
+            format!("{{\"action\":\"launch\",\"{arg}\":1}}"),
+        ),
+        "obscuraUserAgent" | "obscuraProxy" | "obscuraStorageDir" => (
+            format!("{arg}: string"),
+            format!("{{\"action\":\"launch\",\"{arg}\":\"value\"}}"),
+        ),
+        "obscuraFontDirs" => (
+            "obscuraFontDirs: array of strings".to_string(),
+            "{\"action\":\"launch\",\"obscuraFontDirs\":[\"C:/Windows/Fonts\"]}".to_string(),
+        ),
+        "viewport" => (
+            "viewport: {\"width\":positive integer,\"height\":positive integer,\"deviceScaleFactor\"?:positive number,\"mobile\"?:boolean}".to_string(),
+            "{\"action\":\"launch\",\"viewport\":{\"width\":1280,\"height\":720}}".to_string(),
+        ),
+        _ => (
+            "browser_session launch argument must match its input schema".to_string(),
+            "{\"action\":\"launch\"}".to_string(),
+        ),
+    }
+}
+
+fn resolve_bad_value_hint(called: &str, prose: &str) -> (String, String) {
+    if prose.contains("arguments must be an object") {
+        return (
+            "arguments must be a JSON object".to_string(),
+            "{}".to_string(),
+        );
+    }
+    let tool = surface::alias_for(called)
+        .map(|info| info.new_name)
+        .unwrap_or(called);
+    match tool {
+        "browser_session" => (
+            "action: launch|attach|detach|close|tab|context|viewport; action \"tab\" takes subAction: list|new|select|close".to_string(),
+            if prose.contains("unknown action") {
+                "{\"action\":\"tab\",\"subAction\":\"new\"}".to_string()
+            } else {
+                "{\"action\":\"launch\"}".to_string()
+            },
+        ),
+        "browser_act" => (
+            "action: goto|click|type|eval|hover|select|key|upload|drag|drop|wheel|form|download|cdp|clipboard|storage|dialog|navigate|emulate_media|run (or steps[] for a batch)".to_string(),
+            "{\"action\":\"goto\",\"url\":\"https://example.com\"}".to_string(),
+        ),
+        "browser_observe" => (
+            "mode: ax|legacy|text|find|targets|layout|network|console|fetch|audit|metrics|assert|assert_layout|hit (mode=find needs exactly one of text or regex)".to_string(),
+            "{\"mode\":\"find\",\"text\":\"Sign in\"}".to_string(),
+        ),
+        "browser_shot" => (
+            "mode: screenshot|baseline|trace".to_string(),
+            "{\"mode\":\"screenshot\"}".to_string(),
+        ),
+        "desktop_observe" => (
+            "mode: tree|windows|cursor|ocr|assert_layout".to_string(),
+            "{\"mode\":\"windows\"}".to_string(),
+        ),
+        "desktop_act" => (
+            "action: burst (with actions[] items like {\"type\":\"type\",\"text\":\"hello\"}) | window (with subAction: move|resize|minimize|maximize|restore|close|topmost|focus)".to_string(),
+            "{\"actions\":[{\"type\":\"type\",\"text\":\"hello\"}]}".to_string(),
+        ),
+        "desktop_shot" => (
+            "mode: screenshot|diff|record".to_string(),
+            "{\"mode\":\"screenshot\"}".to_string(),
+        ),
+        "desktop_session" => (
+            "action: focus|launch".to_string(),
+            "{\"action\":\"focus\"}".to_string(),
+        ),
+        _ => (
+            "arguments must match the tool's input schema".to_string(),
+            "{}".to_string(),
+        ),
+    }
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+fn nearest_tool_hint(name: &str) -> Option<String> {
+    let list = surface::published_list();
+    let mut candidates: Vec<(String, bool)> = list
+        .get("tools")
+        .and_then(Value::as_array)
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|t| t.get("name").and_then(Value::as_str))
+                .map(|n| (n.to_string(), false))
+                .collect()
+        })
+        .unwrap_or_default();
+    if candidates.is_empty() {
+        candidates = surface::NEW_TOOLS
+            .iter()
+            .map(|n| (n.to_string(), false))
+            .collect();
+    }
+    candidates.extend(
+        surface::ALIASES
+            .iter()
+            .map(|(alias, _)| (alias.to_string(), true)),
+    );
+    let (nearest, is_alias) = candidates
+        .into_iter()
+        .min_by_key(|(cand, is_alias)| (edit_distance(name, cand), *is_alias, cand.clone()))?;
+    let target = if is_alias {
+        surface::alias_for(&nearest).map(|info| info.new_name.to_string())
+    } else {
+        None
+    }
+    .or_else(|| {
+        surface::resolve(&nearest, json!({}))
+            .ok()
+            .map(|routed| routed.new_name.to_string())
+    })
+    .unwrap_or_else(|| nearest.clone());
+    Some(format!("use tool {target}"))
+}
+
+fn desktop_act_bad_actions_item(args: &Value) -> Option<Value> {
+    let items = args.get("actions")?.as_array()?;
+    let bad = items
+        .iter()
+        .find(|item| !item.as_object().is_some_and(|m| m.contains_key("type")))?;
+    let got = match bad {
+        Value::String(s) => format!("\"{s}\""),
+        other => other.to_string(),
+    };
+    Some(browser_engine::typed_error(
+        &format!(
+            "desktop_act: each actions[] item must be an object with a \"type\" field like {{\"type\":\"type\",\"text\":\"hello\"}}, not a bare string or value without type; got {got}"
+        ),
+        json!({"code": "invalid_args", "reason": "bad_value", "tool": "desktop_act", "arg": "actions",
+               "expected": "actions[] items are objects {\"type\":\"<action>\",\"text\":\"...\"} (e.g. {\"type\":\"type\",\"text\":\"hello\"}), not bare strings",
+               "example": "{\"actions\":[{\"type\":\"type\",\"text\":\"hello\"}]}"}),
+    ))
+}
+
+fn enrich_browser_observe_url_error(body: &mut Value) {
+    let Some(sc) = body
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    if sc.get("code").and_then(Value::as_str) != Some("invalid_args")
+        || sc.get("reason").and_then(Value::as_str) != Some("unknown_arg")
+        || sc.get("arg").and_then(Value::as_str) != Some("url")
+    {
+        return;
+    }
+    sc.insert(
+        "expected".to_string(),
+        json!("url is not a parameter of browser_observe (only mode=fetch accepts url); navigate with browser_act action:\"goto\""),
+    );
+    sc.insert(
+        "example".to_string(),
+        json!("{\"action\":\"goto\",\"url\":\"https://example.com\"}"),
+    );
+}
+
 fn take_budget(args: &mut Value, ema_ms: Option<u64>) -> Result<(Duration, &'static str), Value> {
     let cores = available_cores();
     if let Some(v) = args.as_object_mut().and_then(|o| o.remove("_budgetMs")) {
@@ -523,7 +714,9 @@ fn take_budget(args: &mut Value, ema_ms: Option<u64>) -> Result<(Duration, &'sta
                 ),
                 json!({"code": "invalid_args", "reason": "budget_mismatch", "arg": "_budgetMs",
                        "budgetCeilingMs": AGENT_BUDGET_MS_CEILING,
-                       "derivedFloorMs": budget_floor_ms(ema_ms, cores)}),
+                       "derivedFloorMs": budget_floor_ms(ema_ms, cores),
+                       "expected": format!("_budgetMs: positive integer milliseconds <= {} (ceiling); omit it for the derived default", AGENT_BUDGET_MS_CEILING),
+                       "example": "{\"_budgetMs\":60000}"}),
             )),
         };
     }
@@ -538,9 +731,11 @@ fn take_budget(args: &mut Value, ema_ms: Option<u64>) -> Result<(Duration, &'sta
 
 fn launch_options_from_args(args: &Value) -> Result<browser_engine::LaunchOptions, Value> {
     let bad = |arg: &str, msg: String| {
+        let (expected, example) = launch_arg_hint(arg);
         browser_engine::typed_error(
             &msg,
-            json!({"code": "invalid_args", "reason": "bad_value", "tool": "browser_session", "arg": arg}),
+            json!({"code": "invalid_args", "reason": "bad_value", "tool": "browser_session", "arg": arg,
+                   "expected": expected, "example": example}),
         )
     };
     let mut opts = browser_engine::LaunchOptions::default();
@@ -1529,20 +1724,32 @@ async fn dispatch_call(
         return;
     }
     if !surface::is_known(&name) {
+        let mut data = json!({
+            "code": "invalid_args",
+            "reason": "unknown_tool",
+            "name": name,
+            "expected": "tool name: browser_observe|browser_act|browser_wait|browser_shot|browser_session|desktop_observe|desktop_act|desktop_wait|desktop_shot|desktop_session|hand_status (legacy aliases accepted)",
+            "example": "{\"name\":\"browser_observe\",\"arguments\":{}}"
+        });
+        if let Some(hint) = nearest_tool_hint(&name) {
+            data["did_you_mean"] = json!(hint);
+        }
         let _ = tx.send(error_frame_data(
             &id,
             -32602,
             &format!("Unknown tool: {name}; tools are namespaced browser_<name> or desktop_<name>"),
-            json!({"code": "invalid_args", "reason": "unknown_tool", "name": name}),
+            data,
         ));
         return;
     }
     let routed = match surface::resolve(&name, args) {
         Ok(routed) => routed,
         Err(prose) => {
+            let (expected, example) = resolve_bad_value_hint(&name, &prose);
             let envelope = browser_engine::typed_error(
                 &prose,
-                json!({"code": "invalid_args", "reason": "bad_value", "tool": name}),
+                json!({"code": "invalid_args", "reason": "bad_value", "tool": name,
+                       "expected": expected, "example": example}),
             );
             let _ = tx.send(tool_result_frame(&id, envelope, modern));
             return;
@@ -1580,7 +1787,9 @@ async fn dispatch_call(
                         &id,
                         browser_engine::typed_error(
                             "browser_session attach: confirm:true is required (a debugging port is full browser control)",
-                            json!({"code": "invalid_args", "reason": "confirm_required", "tool": "browser_session", "arg": "confirm"}),
+                            json!({"code": "invalid_args", "reason": "confirm_required", "tool": "browser_session", "arg": "confirm",
+                                   "expected": "confirm: true (boolean) is required for browser_session action=attach",
+                                   "example": "{\"action\":\"attach\",\"endpoint\":\"http://127.0.0.1:9222\",\"confirm\":true}"}),
                         ),
                         modern,
                     ));
@@ -1603,7 +1812,9 @@ async fn dispatch_call(
                             &id,
                             browser_engine::typed_error(
                                 "browser_session attach: no CDP endpoint (pass endpoint http(s):// or ws(s)://, or set GLADIUS_CDP_URL); stock Chromium refuses remote debugging on the default profile dir, so the external browser needs its own --user-data-dir",
-                                json!({"code": "invalid_args", "reason": "missing_arg", "tool": "browser_session", "arg": "endpoint"}),
+                                json!({"code": "invalid_args", "reason": "missing_arg", "tool": "browser_session", "arg": "endpoint",
+                                       "expected": "endpoint: http(s):// or ws(s):// CDP URL (or GLADIUS_CDP_URL in the environment) with confirm:true",
+                                       "example": "{\"action\":\"attach\",\"endpoint\":\"http://127.0.0.1:9222\",\"confirm\":true}"}),
                             ),
                             modern,
                         ));
@@ -1768,6 +1979,9 @@ async fn dispatch_call(
                         if let Some(alias_name) = &alias {
                             surface::annotate_browser(&mut body, alias_name, new_name);
                         }
+                        if new_name == "browser_observe" {
+                            enrich_browser_observe_url_error(&mut body);
+                        }
                         let _ = tx.send(tool_result_frame(&id, body, modern));
                     }
                 }
@@ -1817,6 +2031,12 @@ async fn dispatch_call(
             } else {
                 raw_budget
             };
+            if new_name == "desktop_act" {
+                if let Some(envelope) = desktop_act_bad_actions_item(&engine_args) {
+                    let _ = tx.send(tool_result_frame(&id, envelope, modern));
+                    return;
+                }
+            }
             let key = id_key(&id);
             let entry = Arc::new(DesktopCall {
                 cancelled: AtomicBool::new(false),
@@ -2041,16 +2261,62 @@ fn prompts_get_result(name: &str) -> Result<Value, ()> {
         .find(|f| f.skill == name && f.rel == "SKILL.md")
         .ok_or(())?;
     let text = std::str::from_utf8(file.bytes).map_err(|_| ())?;
+    let body = skill_body(text);
     let mut result = json!({
         "name": name,
         "description": description,
         "messages": [{
             "role": "user",
-            "content": {"type": "text", "text": text}
+            "content": {"type": "text", "text": body}
         }]
     });
     static_content_meta(&mut result, 0);
     Ok(result)
+}
+
+/// The SKILL.md body without its frontmatter block: the opening fence line
+/// through the closing fence line and any blank lines right after it are
+/// dropped, so the body starts at the first non-empty content line and the
+/// rest stays byte-exact. Text without a closed frontmatter block is returned
+/// unchanged.
+fn skill_body(text: &str) -> &str {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.split_inclusive('\n');
+    let Some(first) = lines.next() else {
+        return text;
+    };
+    if !is_frontmatter_fence(first) {
+        return text;
+    }
+    let mut offset = first.len();
+    let mut closed = false;
+    for line in lines {
+        offset += line.len();
+        if is_frontmatter_fence(line) {
+            closed = true;
+            break;
+        }
+    }
+    if !closed {
+        return text;
+    }
+    let mut body = &text[offset..];
+    while let Some(line_end) = body.find('\n') {
+        if body[..line_end].trim().is_empty() {
+            body = &body[line_end + 1..];
+        } else {
+            break;
+        }
+    }
+    if body.trim().is_empty() {
+        ""
+    } else {
+        body
+    }
+}
+
+fn is_frontmatter_fence(line: &str) -> bool {
+    line.trim_end_matches(['\r', '\n']).trim_end() == "---"
 }
 
 fn resources_list_result(params: &Value) -> Value {
@@ -2058,6 +2324,10 @@ fn resources_list_result(params: &Value) -> Value {
     let mut resources: Vec<Value> = Vec::new();
     for name in skill_names() {
         if let Some(skill) = build_skill(&name) {
+            let description = skill["frontmatter"]["description"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
             for entry in skill["resources"].as_array().into_iter().flatten() {
                 let Some(uri) = entry["uri"].as_str() else {
                     continue;
@@ -2065,13 +2335,22 @@ fn resources_list_result(params: &Value) -> Value {
                 if filter.is_some_and(|want| !uri.starts_with(want)) {
                     continue;
                 }
-                let name = uri.rsplit('/').next().unwrap_or(uri).to_string();
+                let file_name = uri.rsplit('/').next().unwrap_or(uri).to_string();
                 let mime = if uri.ends_with(".md") {
                     "text/markdown"
                 } else {
                     "application/octet-stream"
                 };
-                resources.push(json!({ "uri": uri, "name": name, "mimeType": mime }));
+                // A skill's SKILL.md resource is named after the skill and
+                // carries the frontmatter description; other files keep their
+                // last path segment as the name.
+                let is_skill_md = uri.ends_with("/SKILL.md");
+                let resource_name = if is_skill_md { name.clone() } else { file_name };
+                let mut resource = json!({ "uri": uri, "name": resource_name, "mimeType": mime });
+                if is_skill_md && !description.is_empty() {
+                    resource["description"] = json!(description);
+                }
+                resources.push(resource);
             }
         }
     }
@@ -2138,28 +2417,42 @@ fn files_for_skill(skill: &str) -> Vec<&'static SkillFile> {
     SKILL_FILES.iter().filter(|f| f.skill == skill).collect()
 }
 
+/// Every top-level frontmatter key, unchanged (SEP-2640: all YAML frontmatter
+/// fields, unchanged).
+type Frontmatter = serde_json::Map<String, Value>;
+
+fn skip_skill(skill_name: &str, reason: &str) -> Option<Value> {
+    hand_log::warn(
+        "hand::skills",
+        format_args!("skipping skill '{skill_name}': {reason}"),
+    );
+    None
+}
+
 fn build_skill(skill_name: &str) -> Option<Value> {
-    let files = files_for_skill(skill_name);
+    build_skill_from(skill_name, &files_for_skill(skill_name))
+}
+
+fn build_skill_from(skill_name: &str, files: &[&'static SkillFile]) -> Option<Value> {
     if files.is_empty() {
         return None;
     }
-    let skill_md = files.iter().find(|f| f.rel == "SKILL.md")?;
-    let (name, description) = parse_frontmatter(skill_md.bytes)?;
-    if name != skill_name {
-        return None;
-    }
-    if !valid_skill_name(&name) {
-        return None;
-    }
-    if description.is_empty() || description.len() > 1024 {
-        return None;
+    let Some(skill_md) = files.iter().find(|f| f.rel == "SKILL.md") else {
+        return skip_skill(skill_name, "no SKILL.md file");
+    };
+    let frontmatter = match parse_frontmatter(skill_md.bytes) {
+        Ok(frontmatter) => frontmatter,
+        Err(reason) => return skip_skill(skill_name, &reason),
+    };
+    if let Err(reason) = skill_frontmatter_fields(&frontmatter, skill_name) {
+        return skip_skill(skill_name, &reason);
     }
     if files.len() > 512 {
-        return None;
+        return skip_skill(skill_name, &format!("{} files (limit 512)", files.len()));
     }
     let total: usize = files.iter().map(|f| f.size).sum();
     if total > 16 * 1024 * 1024 {
-        return None;
+        return skip_skill(skill_name, &format!("{total} bytes (limit 16 MiB)"));
     }
     let mut resources: Vec<Value> = files
         .iter()
@@ -2178,46 +2471,338 @@ fn build_skill(skill_name: &str) -> Option<Value> {
     });
     Some(json!({
         "uri": format!("skill://{}/SKILL.md", skill_name),
-        "frontmatter": {
-            "name": name,
-            "description": description
-        },
+        "frontmatter": Value::Object(frontmatter),
         "resources": resources
     }))
 }
 
-fn parse_frontmatter(bytes: &[u8]) -> Option<(String, String)> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let text = text.strip_prefix("---\n")?;
-    let close = text.find("\n---")?;
-    let yaml = &text[..close];
-    let mut name = None;
-    let mut description = None;
-    for line in yaml.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let (k, v) = line.split_once(':')?;
-        let key = k.trim();
-        let val = unquote(v.trim());
-        match key {
-            "name" => name = Some(val),
-            "description" => description = Some(val),
-            _ => {}
-        }
+/// Agent Skills limits enforced before a skill is published: name <= 64 bytes
+/// and a valid lowercase slug, description 1..=1024 bytes.
+fn skill_frontmatter_fields(
+    frontmatter: &Frontmatter,
+    skill_name: &str,
+) -> Result<(String, String), String> {
+    let name = match frontmatter.get("name") {
+        Some(Value::String(name)) => name.clone(),
+        _ => return Err("frontmatter has no scalar name".to_string()),
+    };
+    let description = match frontmatter.get("description") {
+        Some(Value::String(description)) => description.clone(),
+        _ => return Err("frontmatter has no scalar description".to_string()),
+    };
+    if name != skill_name {
+        return Err(format!(
+            "frontmatter name '{name}' does not match its directory '{skill_name}'"
+        ));
     }
-    Some((name?, description?))
+    if name.len() > 64 {
+        return Err(format!("name is {} bytes (limit 64)", name.len()));
+    }
+    if !valid_skill_name(&name) {
+        return Err(format!(
+            "name '{name}' is not lowercase letters, digits and single hyphens"
+        ));
+    }
+    if description.is_empty() {
+        return Err("description is empty".to_string());
+    }
+    if description.len() > 1024 {
+        return Err(format!(
+            "description is {} bytes (limit 1024)",
+            description.len()
+        ));
+    }
+    Ok((name, description))
 }
 
-fn unquote(s: &str) -> String {
-    if s.len() >= 2
-        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
-    {
-        s[1..s.len() - 1].to_string()
-    } else {
-        s.to_string()
+/// Parse a SKILL.md frontmatter block into its full key map. Tolerates a BOM,
+/// CRLF line endings, quoted scalars, literal/folded block scalars, folded
+/// plain continuations and "- item" lists. Lines that are not key: value
+/// mappings are skipped without dropping the skill; an unquoted plain scalar
+/// carrying ": " (or " #", or a trailing ":") is refused with a reason because
+/// strict YAML consumers reject it.
+fn parse_frontmatter(bytes: &[u8]) -> Result<Frontmatter, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "SKILL.md is not UTF-8".to_string())?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line));
+    let first = lines
+        .next()
+        .ok_or_else(|| "SKILL.md is empty".to_string())?;
+    if first.trim_end() != "---" {
+        return Err("SKILL.md must open with a '---' frontmatter line".to_string());
     }
+    let mut body: Vec<&str> = Vec::new();
+    let mut closed = false;
+    for line in lines {
+        if line.trim_end() == "---" {
+            closed = true;
+            break;
+        }
+        body.push(line);
+    }
+    if !closed {
+        return Err("frontmatter has no closing '---' line".to_string());
+    }
+    let mut map = Frontmatter::new();
+    let mut index = 0;
+    while index < body.len() {
+        let line = body[index];
+        index += 1;
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if line.starts_with(' ') || line.starts_with('\t') {
+            // An indented line with no owning key is not a mapping entry.
+            continue;
+        }
+        let Some((raw_key, raw_value)) = line.split_once(':') else {
+            // Not a mapping line: skip it instead of dropping the skill.
+            continue;
+        };
+        let key = raw_key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let inline = raw_value.trim();
+        let block = collect_indented(&body, &mut index);
+        let value = parse_frontmatter_value(key, inline, &block)?;
+        map.insert(key.to_string(), value);
+    }
+    Ok(map)
+}
+
+/// Collect the indented (and blank) lines that continue the current key.
+fn collect_indented<'a>(body: &[&'a str], index: &mut usize) -> Vec<&'a str> {
+    let mut block: Vec<&'a str> = Vec::new();
+    let mut cursor = *index;
+    while cursor < body.len() {
+        let line = body[cursor];
+        if line.trim().is_empty() || line.starts_with(' ') || line.starts_with('\t') {
+            block.push(line);
+            cursor += 1;
+        } else {
+            break;
+        }
+    }
+    while block.last().is_some_and(|line| line.trim().is_empty()) {
+        block.pop();
+    }
+    *index = cursor;
+    block
+}
+
+fn parse_frontmatter_value(key: &str, inline: &str, block: &[&str]) -> Result<Value, String> {
+    if inline.is_empty() {
+        let trimmed: Vec<String> = block.iter().map(|line| line.trim().to_string()).collect();
+        if trimmed.iter().all(|line| line.is_empty()) {
+            return Ok(Value::String(String::new()));
+        }
+        if trimmed
+            .iter()
+            .filter(|line| !line.is_empty())
+            .all(|line| line == "-" || line.starts_with("- "))
+        {
+            let mut items: Vec<Value> = Vec::new();
+            for line in trimmed.iter().filter(|line| !line.is_empty()) {
+                let item = line.strip_prefix("- ").unwrap_or("").trim();
+                items.push(Value::String(parse_scalar_item(key, item)?));
+            }
+            return Ok(Value::Array(items));
+        }
+        return Ok(Value::String(fold_lines(&trimmed)));
+    }
+    let header = inline.split_whitespace().next().unwrap_or("");
+    if header.starts_with('|') || header.starts_with('>') {
+        let literal = header.starts_with('|');
+        let chomp = if header.contains('-') {
+            '-'
+        } else if header.contains('+') {
+            '+'
+        } else {
+            ' '
+        };
+        let rest = inline[header.len()..].trim();
+        if !rest.is_empty() && !rest.starts_with('#') {
+            return Err(format!(
+                "key '{key}': unexpected text after block scalar header: {rest:?}"
+            ));
+        }
+        let content = block_scalar(block, literal);
+        let content = if content.is_empty() {
+            String::new()
+        } else if chomp == '-' {
+            content
+        } else {
+            format!("{content}\n")
+        };
+        return Ok(Value::String(content));
+    }
+    if inline.starts_with('"') || inline.starts_with('\'') {
+        return Ok(Value::String(parse_quoted_scalar(key, inline)?));
+    }
+    let mut lines: Vec<String> = vec![check_plain_scalar(key, inline)?];
+    for line in block {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            lines.push(String::new());
+        } else {
+            lines.push(check_plain_scalar(key, trimmed)?);
+        }
+    }
+    Ok(Value::String(fold_lines(&lines)))
+}
+
+fn parse_scalar_item(key: &str, item: &str) -> Result<String, String> {
+    if item.starts_with('"') || item.starts_with('\'') {
+        parse_quoted_scalar(key, item)
+    } else {
+        check_plain_scalar(key, item)
+    }
+}
+
+fn block_scalar(block: &[&str], literal: bool) -> String {
+    let indent = block
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.chars().take_while(|c| *c == ' ' || *c == '\t').count())
+        .min()
+        .unwrap_or(0);
+    let stripped: Vec<String> = block
+        .iter()
+        .map(|line| {
+            if line.trim().is_empty() {
+                String::new()
+            } else {
+                line.chars().skip(indent).collect::<String>()
+            }
+        })
+        .collect();
+    if literal {
+        stripped.join("\n")
+    } else {
+        fold_lines(&stripped)
+    }
+}
+
+fn fold_lines(lines: &[String]) -> String {
+    let mut out = String::new();
+    let mut pending_blank = false;
+    for line in lines {
+        if line.trim().is_empty() {
+            pending_blank = true;
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(if pending_blank { '\n' } else { ' ' });
+        }
+        pending_blank = false;
+        out.push_str(line.trim_end());
+    }
+    out
+}
+
+fn check_plain_scalar(key: &str, value: &str) -> Result<String, String> {
+    if value.contains(": ") {
+        return Err(format!(
+            "key '{key}': unquoted value contains ': '; quote the value"
+        ));
+    }
+    if value.contains(" #") {
+        return Err(format!(
+            "key '{key}': unquoted value contains ' #'; quote the value"
+        ));
+    }
+    if value.ends_with(':') {
+        return Err(format!(
+            "key '{key}': unquoted value ends with ':'; quote the value"
+        ));
+    }
+    Ok(value.to_string())
+}
+
+fn parse_quoted_scalar(key: &str, raw: &str) -> Result<String, String> {
+    let mut chars = raw.chars();
+    let quote = chars.next().expect("quoted scalar starts with a quote");
+    let mut it = chars.peekable();
+    let mut out = String::new();
+    let mut closed = false;
+    while let Some(c) = it.next() {
+        if quote == '\'' {
+            if c == '\'' {
+                if it.peek() == Some(&'\'') {
+                    it.next();
+                    out.push('\'');
+                    continue;
+                }
+                closed = true;
+                break;
+            }
+            out.push(c);
+            continue;
+        }
+        if c == '\\' {
+            let Some(esc) = it.next() else {
+                return Err(format!(
+                    "key '{key}': quoted value ends with a dangling backslash"
+                ));
+            };
+            match esc {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                '0' => out.push('\0'),
+                'b' => out.push('\u{08}'),
+                'f' => out.push('\u{0c}'),
+                'u' => {
+                    let mut hex = String::new();
+                    for _ in 0..4 {
+                        match it.next() {
+                            Some(h) if h.is_ascii_hexdigit() => hex.push(h),
+                            _ => {
+                                return Err(format!(
+                                    "key '{key}': invalid \\u escape in quoted value"
+                                ))
+                            }
+                        }
+                    }
+                    let code = u32::from_str_radix(&hex, 16)
+                        .map_err(|_| format!("key '{key}': invalid \\u escape in quoted value"))?;
+                    let ch = char::from_u32(code).ok_or_else(|| {
+                        format!("key '{key}': invalid \\u escape in quoted value")
+                    })?;
+                    out.push(ch);
+                }
+                other => {
+                    return Err(format!(
+                        "key '{key}': unsupported escape \\{other} in quoted value"
+                    ))
+                }
+            }
+            continue;
+        }
+        if c == '"' {
+            closed = true;
+            break;
+        }
+        out.push(c);
+    }
+    if !closed {
+        return Err(format!("key '{key}': unterminated quoted value"));
+    }
+    let trailing: String = it.collect();
+    let trailing = trailing.trim();
+    if !trailing.is_empty() && !trailing.starts_with('#') {
+        return Err(format!(
+            "key '{key}': trailing text after closing quote: {trailing:?}"
+        ));
+    }
+    Ok(out)
 }
 
 fn valid_skill_name(name: &str) -> bool {
@@ -2564,5 +3149,533 @@ mod batch3_grace_tests {
             Duration::from_secs(120)
         );
         assert_eq!(eof_drain_attached(), EOF_DRAIN_ATTACHED);
+    }
+}
+
+#[cfg(test)]
+mod skills_frontmatter_tests {
+    use super::*;
+
+    fn frontmatter(bytes: &[u8]) -> Frontmatter {
+        parse_frontmatter(bytes).expect("frontmatter parses")
+    }
+
+    #[test]
+    fn crlf_frontmatter_parses_with_a_quoted_scalar_and_extra_keys() {
+        let map = frontmatter(
+            b"---\r\nname: demo\r\ndescription: \"Demo: quoted colon space\"\r\nlicense: MIT\r\n---\r\n# demo\r\n",
+        );
+        assert_eq!(map["name"], json!("demo"));
+        assert_eq!(map["description"], json!("Demo: quoted colon space"));
+        assert_eq!(map["license"], json!("MIT"));
+        assert_eq!(map.len(), 3, "every frontmatter key is returned: {map:?}");
+    }
+
+    #[test]
+    fn quoted_scalars_parse_double_and_single_quotes() {
+        let map = frontmatter(
+            b"---\nname: demo\ndescription: \"Say \\\"hi\\\": ok\"\nnote: 'It''s fine: really'\n---\n",
+        );
+        assert_eq!(map["description"], json!("Say \"hi\": ok"));
+        assert_eq!(map["note"], json!("It's fine: really"));
+    }
+
+    #[test]
+    fn unquoted_colon_space_is_refused_with_a_reason() {
+        let err = parse_frontmatter(
+            b"---\nname: demo\ndescription: Drive tools without guessing grammar: rect conventions.\n---\n",
+        )
+        .expect_err("an unquoted ': ' value must be refused");
+        assert!(
+            err.contains("': '"),
+            "reason names the colon-space hazard: {err}"
+        );
+        assert!(err.contains("description"), "reason names the key: {err}");
+    }
+
+    #[test]
+    fn a_skill_with_an_unquoted_colon_description_is_skipped_not_published() {
+        static SKILL: SkillFile = SkillFile {
+            skill: "demo",
+            rel: "SKILL.md",
+            bytes: b"---\nname: demo\ndescription: bad: colon\n---\n# demo\n",
+            digest: "sha256:00",
+            size: 1,
+        };
+        assert!(
+            build_skill_from("demo", &[&SKILL]).is_none(),
+            "the skill is skipped, not served with a broken description"
+        );
+    }
+
+    #[test]
+    fn unknown_lines_block_values_and_multiline_values_keep_the_skill() {
+        static SKILL: SkillFile = SkillFile {
+            skill: "demo",
+            rel: "SKILL.md",
+            bytes: b"---\nname: demo\ndescription: >-\n  Folded description\n  across two lines\nlicense: MIT\ntags:\n  - one\n  - two\nnot a mapping line\n---\n# demo\n",
+            digest: "sha256:00",
+            size: 1,
+        };
+        let skill = build_skill_from("demo", &[&SKILL]).expect("skill survives");
+        let fm = &skill["frontmatter"];
+        assert_eq!(fm["name"], json!("demo"));
+        assert_eq!(
+            fm["description"],
+            json!("Folded description across two lines")
+        );
+        assert_eq!(fm["license"], json!("MIT"), "extra key is published: {fm}");
+        assert_eq!(fm["tags"], json!(["one", "two"]), "list value parses: {fm}");
+        assert!(fm.get("uri").is_none(), "no phantom key: {fm}");
+        assert_eq!(skill["uri"], json!("skill://demo/SKILL.md"));
+        assert_eq!(skill["resources"][0]["uri"], json!("skill://demo/SKILL.md"));
+    }
+
+    #[test]
+    fn literal_block_scalar_keeps_its_newlines() {
+        let map = frontmatter(b"---\nname: demo\ndescription: |\n  first\n  second\n---\n");
+        assert_eq!(map["description"], json!("first\nsecond\n"));
+    }
+
+    #[test]
+    fn name_and_description_caps_refuse_with_a_reason() {
+        let long_name = "a".repeat(65);
+        let mut map = Frontmatter::new();
+        map.insert("name".to_string(), json!(long_name));
+        map.insert("description".to_string(), json!("ok"));
+        let err = skill_frontmatter_fields(&map, &long_name).expect_err("65-byte name refused");
+        assert!(err.contains("limit 64"), "reason names the limit: {err}");
+
+        let long_description = "d".repeat(1025);
+        let mut map = Frontmatter::new();
+        map.insert("name".to_string(), json!("demo"));
+        map.insert("description".to_string(), json!(long_description));
+        let err =
+            skill_frontmatter_fields(&map, "demo").expect_err("1025-byte description refused");
+        assert!(err.contains("limit 1024"), "reason names the limit: {err}");
+
+        let mut map = Frontmatter::new();
+        map.insert("name".to_string(), json!("demo"));
+        map.insert("description".to_string(), json!("d".repeat(1024)));
+        assert!(
+            skill_frontmatter_fields(&map, "demo").is_ok(),
+            "1024-byte description is accepted"
+        );
+    }
+
+    #[test]
+    fn embedded_skills_publish_their_parsed_frontmatter_and_resource_description() {
+        let listed = resources_list_result(&json!({}));
+        for name in ["routing", "hand-driving"] {
+            let skill = build_skill(name).unwrap_or_else(|| panic!("{name} builds"));
+            assert_eq!(skill["frontmatter"]["name"], json!(name));
+            let description = skill["frontmatter"]["description"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name} description"));
+            assert!(!description.is_empty());
+
+            // resources/list: SKILL.md is named after the skill and carries
+            // the frontmatter description.
+            let uri = format!("skill://{name}/SKILL.md");
+            let entry = listed["resources"]
+                .as_array()
+                .expect("resources")
+                .iter()
+                .find(|r| r["uri"] == uri.as_str())
+                .unwrap_or_else(|| panic!("{name} SKILL.md resource"));
+            assert_eq!(entry["name"], json!(name));
+            assert_eq!(entry["description"], json!(description));
+            assert_eq!(entry["mimeType"], json!("text/markdown"));
+
+            let raw = SKILL_FILES
+                .iter()
+                .find(|f| f.skill == name && f.rel == "SKILL.md")
+                .expect("embedded SKILL.md")
+                .bytes;
+            let raw_text = std::str::from_utf8(raw).expect("utf8 SKILL.md");
+
+            // prompts/get: body only, no frontmatter, starts at the heading.
+            let prompt = prompts_get_result(name).expect("prompt");
+            let text = prompt["messages"][0]["content"]["text"]
+                .as_str()
+                .expect("prompt text");
+            assert!(
+                !text.starts_with("---"),
+                "{name} prompt keeps fence: {text:?}"
+            );
+            assert!(
+                !text.starts_with('\n') && !text.starts_with("\r\n"),
+                "{name} prompt has leading blank lines: {text:?}"
+            );
+            assert!(
+                text.starts_with("# "),
+                "{name} prompt starts at heading: {text:?}"
+            );
+            let close = raw_text
+                .find("\n---\n")
+                .map(|at| at + "\n---\n".len())
+                .expect("frontmatter close");
+            let expected_body = raw_text[close..].trim_start_matches(['\r', '\n']);
+            assert_eq!(
+                text.as_bytes(),
+                expected_body.as_bytes(),
+                "{name} prompt body is SKILL.md after the frontmatter, byte-exact"
+            );
+
+            // skills/get keeps the parsed frontmatter and raw digest/size.
+            let got = skills_get_result(&uri).expect("skills/get");
+            assert_eq!(got["skill"]["frontmatter"]["name"], json!(name));
+            assert_eq!(
+                got["skill"]["frontmatter"]["description"],
+                json!(description)
+            );
+            let resource = got["skill"]["resources"]
+                .as_array()
+                .expect("resources")
+                .iter()
+                .find(|r| r["uri"] == uri.as_str())
+                .expect("SKILL.md resource entry");
+            assert_eq!(resource["size"], json!(raw.len() as u64));
+            assert!(resource["digest"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("sha256:")));
+
+            // resources/read stays byte-exact, frontmatter included.
+            let read = resources_read_result(&uri).expect("resources/read");
+            assert_eq!(read["contents"][0]["text"], json!(raw_text));
+            assert_eq!(
+                read["contents"][0]["text"].as_str().unwrap().as_bytes(),
+                raw
+            );
+        }
+    }
+
+    #[test]
+    fn prompt_body_strips_only_the_frontmatter_block() {
+        assert_eq!(
+            skill_body("---\r\nname: demo\r\ndescription: x\r\n---\r\n\r\n# demo\r\nbody\r\n"),
+            "# demo\r\nbody\r\n"
+        );
+        assert_eq!(
+            skill_body("\u{feff}---\nname: demo\n---\n\n\n# demo\n"),
+            "# demo\n"
+        );
+        assert_eq!(skill_body("# no frontmatter\n"), "# no frontmatter\n");
+        assert_eq!(skill_body("---\nname: demo\n"), "---\nname: demo\n");
+        assert_eq!(skill_body("---\nname: demo\n---\n"), "");
+    }
+}
+
+#[cfg(test)]
+mod invalid_args_hint_tests {
+    use super::*;
+
+    async fn call_frame(name: &str, args: Value) -> Value {
+        let state = Arc::new(State::new());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        dispatch_call(json!(1), name.to_string(), args, false, &state, &tx).await;
+        tokio::time::timeout(Duration::from_secs(20), rx.recv())
+            .await
+            .expect("a reply frame within 20 s")
+            .expect("the channel yields a frame")
+    }
+
+    fn sc_of(envelope: &Value) -> &Value {
+        &envelope["structuredContent"]
+    }
+
+    #[test]
+    fn budget_mismatch_carries_expected_and_example() {
+        let mut args = json!({"_budgetMs": 0});
+        let envelope = take_budget(&mut args, Some(5_000)).expect_err("zero budget refused");
+        assert_eq!(envelope["isError"], json!(true));
+        let sc = sc_of(&envelope);
+        assert_eq!(sc["code"], json!("invalid_args"));
+        assert_eq!(sc["reason"], json!("budget_mismatch"));
+        assert_eq!(sc["arg"], json!("_budgetMs"));
+        assert_eq!(sc["budgetCeilingMs"], json!(AGENT_BUDGET_MS_CEILING));
+        assert_eq!(
+            sc["derivedFloorMs"],
+            json!(budget_floor_ms(Some(5_000), available_cores()))
+        );
+        let expected = sc["expected"].as_str().expect("expected is a string");
+        assert!(expected.contains("positive integer"), "{expected}");
+        assert!(
+            expected.contains(&AGENT_BUDGET_MS_CEILING.to_string()),
+            "{expected}"
+        );
+        assert_eq!(sc["example"], json!("{\"_budgetMs\":60000}"));
+
+        let mut over = json!({"_budgetMs": AGENT_BUDGET_MS_CEILING + 1});
+        let envelope = take_budget(&mut over, None).expect_err("over-ceiling budget refused");
+        let sc = sc_of(&envelope);
+        assert_eq!(sc["reason"], json!("budget_mismatch"));
+        assert!(sc["expected"].as_str().is_some(), "{sc}");
+        assert_eq!(sc["example"], json!("{\"_budgetMs\":60000}"));
+    }
+
+    #[test]
+    fn launch_bad_value_hints_name_the_accepted_shape() {
+        let envelope = launch_options_from_args(&json!({"backend": "bogus"}))
+            .expect_err("bad backend is refused");
+        let sc = sc_of(&envelope);
+        assert_eq!(sc["code"], json!("invalid_args"));
+        assert_eq!(sc["reason"], json!("bad_value"));
+        assert_eq!(sc["tool"], json!("browser_session"));
+        assert_eq!(sc["arg"], json!("backend"));
+        assert!(
+            sc["expected"]
+                .as_str()
+                .is_some_and(|s| s.contains("obscura|chromium|attach")),
+            "{sc}"
+        );
+        assert!(
+            sc["example"]
+                .as_str()
+                .is_some_and(|s| s.contains("\"backend\":\"chromium\"")),
+            "{sc}"
+        );
+
+        let envelope = launch_options_from_args(&json!({"viewport": {"width": 0, "height": 720}}))
+            .expect_err("bad viewport is refused");
+        let sc = sc_of(&envelope);
+        assert_eq!(sc["arg"], json!("viewport"));
+        assert!(
+            sc["expected"]
+                .as_str()
+                .is_some_and(|s| s.contains("width") && s.contains("height")),
+            "{sc}"
+        );
+        assert!(
+            sc["example"]
+                .as_str()
+                .is_some_and(|s| s.contains("\"viewport\"")),
+            "{sc}"
+        );
+
+        let envelope = launch_options_from_args(&json!({"headed": "yes"}))
+            .expect_err("non-boolean headed is refused");
+        let sc = sc_of(&envelope);
+        assert_eq!(sc["arg"], json!("headed"));
+        assert!(
+            sc["expected"]
+                .as_str()
+                .is_some_and(|s| s.contains("boolean")),
+            "{sc}"
+        );
+    }
+
+    #[tokio::test]
+    async fn browser_session_new_tab_is_typed_invalid_args_with_expected_and_example() {
+        let frame = call_frame("browser_session", json!({"action": "new_tab"})).await;
+        assert!(
+            frame.get("error").is_none(),
+            "invalid_args stays a tool result, not a JSON-RPC error: {frame}"
+        );
+        let result = &frame["result"];
+        assert_eq!(result["isError"], json!(true), "{result}");
+        let sc = sc_of(result);
+        assert_eq!(sc["code"], json!("invalid_args"));
+        assert_eq!(sc["reason"], json!("bad_value"));
+        assert_eq!(sc["tool"], json!("browser_session"));
+        let expected = sc["expected"].as_str().expect("expected is a string");
+        for needle in [
+            "launch",
+            "attach",
+            "detach",
+            "close",
+            "tab",
+            "context",
+            "viewport",
+            "list|new|select|close",
+        ] {
+            assert!(
+                expected.contains(needle),
+                "expected omits {needle}: {expected}"
+            );
+        }
+        assert_eq!(
+            sc["example"],
+            json!("{\"action\":\"tab\",\"subAction\":\"new\"}")
+        );
+    }
+
+    #[tokio::test]
+    async fn attach_without_confirm_carries_expected_and_example() {
+        let frame = call_frame(
+            "browser_session",
+            json!({"action": "attach", "endpoint": "http://127.0.0.1:9222"}),
+        )
+        .await;
+        let result = &frame["result"];
+        assert_eq!(result["isError"], json!(true), "{result}");
+        let sc = sc_of(result);
+        assert_eq!(sc["code"], json!("invalid_args"));
+        assert_eq!(sc["reason"], json!("confirm_required"));
+        assert_eq!(sc["tool"], json!("browser_session"));
+        assert_eq!(sc["arg"], json!("confirm"));
+        let expected = sc["expected"].as_str().expect("expected is a string");
+        assert!(
+            expected.contains("confirm") && expected.contains("true"),
+            "{expected}"
+        );
+        assert_eq!(
+            sc["example"],
+            json!(
+                "{\"action\":\"attach\",\"endpoint\":\"http://127.0.0.1:9222\",\"confirm\":true}"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn attach_without_endpoint_carries_expected_and_example() {
+        let saved = std::env::var("GLADIUS_CDP_URL").ok();
+        std::env::remove_var("GLADIUS_CDP_URL");
+        let frame = call_frame(
+            "browser_session",
+            json!({"action": "attach", "confirm": true}),
+        )
+        .await;
+        if let Some(v) = saved {
+            std::env::set_var("GLADIUS_CDP_URL", v);
+        }
+        let result = &frame["result"];
+        assert_eq!(result["isError"], json!(true), "{result}");
+        let sc = sc_of(result);
+        assert_eq!(sc["code"], json!("invalid_args"));
+        assert_eq!(sc["reason"], json!("missing_arg"));
+        assert_eq!(sc["tool"], json!("browser_session"));
+        assert_eq!(sc["arg"], json!("endpoint"));
+        let expected = sc["expected"].as_str().expect("expected is a string");
+        assert!(expected.contains("endpoint"), "{expected}");
+        assert_eq!(
+            sc["example"],
+            json!(
+                "{\"action\":\"attach\",\"endpoint\":\"http://127.0.0.1:9222\",\"confirm\":true}"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_hints_nearest_name_and_alias_target() {
+        let frame = call_frame("browser_observe2", json!({})).await;
+        assert_eq!(
+            frame["error"]["code"],
+            json!(-32602),
+            "framing stays JSON-RPC -32602: {frame}"
+        );
+        assert!(frame.get("result").is_none(), "{frame}");
+        let data = &frame["error"]["data"];
+        assert_eq!(data["code"], json!("invalid_args"));
+        assert_eq!(data["reason"], json!("unknown_tool"));
+        assert_eq!(data["name"], json!("browser_observe2"));
+        assert_eq!(data["did_you_mean"], json!("use tool browser_observe"));
+        let expected = data["expected"].as_str().expect("expected is a string");
+        for needle in ["browser_observe", "desktop_act", "hand_status"] {
+            assert!(
+                expected.contains(needle),
+                "expected omits {needle}: {expected}"
+            );
+        }
+        assert!(
+            data["example"]
+                .as_str()
+                .is_some_and(|s| s.contains("browser_observe")),
+            "{data}"
+        );
+
+        let frame = call_frame("desktop_actt", json!({})).await;
+        assert_eq!(frame["error"]["code"], json!(-32602), "{frame}");
+        assert_eq!(
+            frame["error"]["data"]["did_you_mean"],
+            json!("use tool desktop_act")
+        );
+
+        let frame = call_frame("browser_navigat", json!({})).await;
+        assert_eq!(frame["error"]["code"], json!(-32602), "{frame}");
+        assert_eq!(
+            frame["error"]["data"]["did_you_mean"],
+            json!("use tool browser_act"),
+            "a near alias resolves to its published tool name: {frame}"
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_act_bare_string_actions_item_is_typed_invalid_args() {
+        let state = Arc::new(State::new());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        dispatch_call(
+            json!(1),
+            "desktop_act".to_string(),
+            json!({"actions": ["type"]}),
+            false,
+            &state,
+            &tx,
+        )
+        .await;
+        let frame = rx.try_recv().expect("refused before any worker starts");
+        assert!(frame.get("error").is_none(), "{frame}");
+        let result = &frame["result"];
+        assert_eq!(result["isError"], json!(true), "{result}");
+        let sc = sc_of(result);
+        assert_eq!(sc["code"], json!("invalid_args"));
+        assert_eq!(sc["reason"], json!("bad_value"));
+        assert_eq!(sc["tool"], json!("desktop_act"));
+        assert_eq!(sc["arg"], json!("actions"));
+        let expected = sc["expected"].as_str().expect("expected is a string");
+        assert!(
+            expected.contains("{\"type\":\"<action>\",\"text\":\"...\"}"),
+            "{expected}"
+        );
+        assert!(expected.contains("not bare strings"), "{expected}");
+        let example = sc["example"].as_str().expect("example is a string");
+        assert!(
+            example.contains("{\"type\":\"type\",\"text\":\"hello\"}"),
+            "{example}"
+        );
+        assert!(
+            state.desktop_calls.lock().await.is_empty(),
+            "nothing was registered or run"
+        );
+    }
+
+    #[tokio::test]
+    async fn browser_observe_with_url_hints_goto_and_keeps_engine_fields() {
+        let frame = call_frame("browser_observe", json!({"url": "https://example.com"})).await;
+        assert!(frame.get("error").is_none(), "{frame}");
+        let result = &frame["result"];
+        assert_eq!(result["isError"], json!(true), "{result}");
+        let sc = sc_of(result);
+        assert_eq!(sc["code"], json!("invalid_args"), "engine code kept: {sc}");
+        assert_eq!(
+            sc["reason"],
+            json!("unknown_arg"),
+            "engine reason kept: {sc}"
+        );
+        assert_eq!(sc["tool"], json!("snapshot"), "engine tool kept: {sc}");
+        assert_eq!(sc["arg"], json!("url"));
+        assert!(sc["received"].is_array(), "engine received kept: {sc}");
+        let expected = sc["expected"].as_str().expect("expected is a string");
+        assert!(
+            expected.contains("url is not a parameter of browser_observe"),
+            "{expected}"
+        );
+        assert!(expected.contains("mode=fetch"), "{expected}");
+        assert!(
+            expected.contains("browser_act") && expected.contains("goto"),
+            "{expected}"
+        );
+        let example = sc["example"].as_str().expect("example is a string");
+        assert!(
+            example.contains("\"action\":\"goto\"") && example.contains("https://example.com"),
+            "{example}"
+        );
+
+        let mut unrelated = json!({"structuredContent": {"code": "invalid_args", "reason": "unknown_arg", "arg": "foo"}});
+        enrich_browser_observe_url_error(&mut unrelated);
+        assert!(
+            unrelated["structuredContent"].get("expected").is_none(),
+            "only the url argument is enriched: {unrelated}"
+        );
     }
 }

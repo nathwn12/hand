@@ -1208,9 +1208,18 @@ struct ToolSpec {
 }
 
 fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
-    let context_enum: Vec<Value> = context_actions
+    // browser_session subAction carries both the tabs engine actions (action
+    // "tab": list|new|select|close) and the context engine actions (action
+    // "context"); the published enum must admit both sets.
+    let mut session_sub_actions = context_actions.clone();
+    for action in ["list", "new", "select", "close"] {
+        if !session_sub_actions.iter().any(|a| a == action) {
+            session_sub_actions.push(action.to_string());
+        }
+    }
+    let session_enum: Vec<Value> = session_sub_actions
         .iter()
-        .map(|a| Value::String(a.to_string()))
+        .map(|a| Value::String(a.clone()))
         .collect();
     vec![
         ToolSpec {
@@ -1369,7 +1378,7 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                         "launch", "attach", "detach", "close", "tab", "context", "viewport",
                     ]),
                 ),
-                ("subAction", json!({"type": "string", "enum": context_enum})),
+                ("subAction", json!({"type": "string", "enum": session_enum})),
                 ("endpoint", json!({"type": "string"})),
                 ("confirm", json!({"type": "boolean"})),
                 (
@@ -1574,7 +1583,7 @@ pub fn published_list() -> Value {
         props_from(&[
             (
                 "kind",
-                json!({"type": "string", "enum": ["window_appear", "window_disappear", "pixel", "stable", "element"]}),
+                json!({"type": "string", "enum": ["window_appear", "window_disappear", "pixel", "stable", "element"], "description": "wait kind: one of window_appear|window_disappear|pixel|stable|element"}),
             ),
             ("element", json!({"type": "string"})),
             ("selector", json!({"type": "string"})),
@@ -2528,6 +2537,144 @@ pub fn annotate_desktop(frame: &mut Value, alias: &str, new_name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tool description plus every nested inputSchema description that
+    /// survives compaction (restored property descriptions included).
+    fn published_text(tool: &Value) -> String {
+        fn walk(node: &Value, out: &mut String) {
+            match node {
+                Value::Object(map) => {
+                    if let Some(Value::String(description)) = map.get("description") {
+                        out.push('\n');
+                        out.push_str(description);
+                    }
+                    for (key, child) in map {
+                        if key != "description" {
+                            walk(child, out);
+                        }
+                    }
+                }
+                Value::Array(items) => {
+                    for item in items {
+                        walk(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = tool["description"].as_str().unwrap_or("").to_string();
+        walk(&tool["inputSchema"], &mut out);
+        out
+    }
+
+    fn published_tool<'a>(list: &'a Value, name: &str) -> &'a Value {
+        list["tools"]
+            .as_array()
+            .and_then(|tools| tools.iter().find(|t| t["name"].as_str() == Some(name)))
+            .unwrap_or_else(|| panic!("{name} must be published"))
+    }
+
+    #[test]
+    fn published_lists_state_the_four_agent_grammar_facts() {
+        for (label, list) in [
+            ("legacy", published_list()),
+            ("modern", published_list_modern()),
+        ] {
+            // desktop_act: actions[] items are objects, never bare strings.
+            let act = published_text(published_tool(&list, "desktop_act"));
+            for needle in [
+                "never a bare string",
+                r#"{"type":"<action type>","text":"..."}"#,
+                r#"{"type":"type","text":"hello"}"#,
+            ] {
+                assert!(
+                    act.contains(needle),
+                    "{label} desktop_act must state {needle:?}: {act}"
+                );
+            }
+
+            // browser_session: open a tab with action:"tab", subAction:"new".
+            let session_tool = published_tool(&list, "browser_session");
+            let session = published_text(session_tool);
+            for needle in [
+                r#"action:"tab", subAction:"new""#,
+                r#"never action:"new_tab""#,
+                "list|new|select|close",
+            ] {
+                assert!(
+                    session.contains(needle),
+                    "{label} browser_session must state {needle:?}: {session}"
+                );
+            }
+            let sub_actions: Vec<&str> = session_tool["inputSchema"]["properties"]["subAction"]
+                ["enum"]
+                .as_array()
+                .expect("browser_session subAction enum")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            for action in ["list", "new", "select", "close"] {
+                assert!(
+                    sub_actions.contains(&action),
+                    "{label} browser_session subAction enum must carry tab action {action:?}: {sub_actions:?}"
+                );
+            }
+            for action in ["create", "destroy_all", "import_state", "export_state"] {
+                assert!(
+                    sub_actions.contains(&action),
+                    "{label} browser_session subAction enum must keep context action {action:?}: {sub_actions:?}"
+                );
+            }
+
+            // browser_observe: no url argument navigates; goto via browser_act.
+            let observe = published_text(published_tool(&list, "browser_observe"));
+            for needle in [
+                "browser_observe has no url argument for navigation",
+                r#"navigate with browser_act action:"goto" first"#,
+            ] {
+                assert!(
+                    observe.contains(needle),
+                    "{label} browser_observe must state {needle:?}: {observe}"
+                );
+            }
+
+            // desktop_wait: kind is exactly the five published wait kinds.
+            let wait_tool = published_tool(&list, "desktop_wait");
+            let wait = published_text(wait_tool);
+            let kind_enum: Vec<&str> = wait_tool["inputSchema"]["properties"]["kind"]["enum"]
+                .as_array()
+                .expect("desktop_wait kind enum")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            assert_eq!(
+                kind_enum,
+                vec![
+                    "window_appear",
+                    "window_disappear",
+                    "pixel",
+                    "stable",
+                    "element"
+                ],
+                "{label} desktop_wait kind enum"
+            );
+            let kind_description = wait_tool["inputSchema"]["properties"]["kind"]["description"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("{label} desktop_wait kind keeps its restored description")
+                });
+            for kind in &kind_enum {
+                assert!(
+                    kind_description.contains(kind),
+                    "{label} desktop_wait kind description must name {kind}: {kind_description}"
+                );
+                assert!(
+                    wait.contains(kind),
+                    "{label} desktop_wait text must name {kind}: {wait}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn published_list_is_exactly_the_eleven_new_tools() {

@@ -11,9 +11,9 @@ touched), and Rust-side coverage stays in the existing suites below.
 
 ```powershell
 cargo build --release
-node benchmarks/eval/run.mjs --expect-version 0.10.1
+node benchmarks/eval/run.mjs --expect-version 0.10.4
 # installed binary instead of the repo build:
-node benchmarks/eval/run.mjs --exe <path-to-hand.exe> --expect-version 0.10.1
+node benchmarks/eval/run.mjs --exe <path-to-hand.exe> --expect-version 0.10.4
 ```
 
 Writes `report-<timestamp>.json` beside the runner (same receipt habit as

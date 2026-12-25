@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,8 @@ const noticesSource = join(here, "..", "THIRD-PARTY-NOTICES.md");
 const noticesDest = join(here, "THIRD-PARTY-NOTICES.md");
 const obscuraManifestSource = join(repo, "crates", "browser-engine", "scripts", "obscura-manifest.json");
 const obscuraManifestDest = join(here, "obscura-manifest.json");
+const skillsSource = join(repo, "skills");
+const skillsDest = join(here, "skills");
 // Explicit opt-in only. The default (FixA') path never bundles the Obscura
 // executables — Rust provisions them first-run — but always stages the
 // pinned runtime DLLs and manifest below.
@@ -27,6 +29,7 @@ for (const [source, label] of [
   [manifestSource, "chromium manifest"],
   [privacySource, "privacy notice"],
   [noticesSource, "third-party notices"],
+  [skillsSource, "skills directory"],
 ]) {
   if (!existsSync(source)) {
     console.error(`stage: no ${label} at ${source} — run cargo build --release first and keep crates/browser-engine/scripts/chromium-manifest.json`);
@@ -42,6 +45,20 @@ console.log(`stage: ${binaryDest} <- ${binarySource}`);
 console.log(`stage: ${manifestDest} <- ${manifestSource}`);
 console.log(`stage: ${privacyDest} <- ${privacySource}`);
 console.log(`stage: ${noticesDest} <- ${noticesSource}`);
+
+// Stage the repo's skills/ so the packed launcher can install them into host
+// skill directories (hand-mcp skills install) without a build or network.
+rmSync(skillsDest, { recursive: true, force: true });
+cpSync(skillsSource, skillsDest, { recursive: true });
+const stagedSkills = readdirSync(skillsDest, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && existsSync(join(skillsDest, entry.name, "SKILL.md")))
+  .map((entry) => entry.name)
+  .sort();
+if (!stagedSkills.length) {
+  console.error(`stage: no skills/<id>/SKILL.md found under ${skillsSource}; refusing to pack without skills`);
+  process.exit(1);
+}
+console.log(`stage: ${skillsDest} <- ${skillsSource} (${stagedSkills.join(", ")})`);
 
 function sha256File(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");

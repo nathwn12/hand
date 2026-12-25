@@ -67,14 +67,31 @@ published field must be able to go red.
 
 - Transport: newline-delimited JSON-RPC 2.0 over stdio. LSP-style
   `Content-Length` framing is not implemented.
-- Versions: `2025-06-18`, `2025-11-25`, `2026-07-28`. `initialize` echoes a
-  supported requested version, else `2025-11-25`; an explicit unsupported
-  version is refused `-32022` with the supported list.
-- Methods: `initialize`, `notifications/initialized`,
-  `notifications/cancelled`, `ping`, `tools/list`, `tools/call`,
-  `server/discover`.
-- `resultType: "complete"` is added to `tools/list`, `tools/call`, and
-  `server/discover` results for a 2026-07-28 peer.
+- Versions: `2024-11-05`, `2025-06-18`, `2025-11-25`,
+  `2026-07-28`. `initialize` echoes a supported requested version, else
+  `2025-11-25`; an explicit unsupported version is refused `-32022` with
+  the supported list.
+- Methods: `initialize`, `notifications/initialized` (accepted
+  notification, no reply), `notifications/cancelled`, `ping`,
+  `tools/list`, `tools/call`, `prompts/list`, `prompts/get`,
+  `resources/list`, `resources/read`, `resources/templates/list`,
+  `skills/list`, `skills/get`, `server/discover`.
+  `resources/directory/read` is not implemented; any other request method
+  is refused `-32601`. `ping` answers `{}` on a legacy peer and
+  `-32601` on a `2026-07-28` peer.
+- Capabilities, advertised on both `initialize` and `server/discover`:
+  `tools` (`listChanged: false`), `resources` (`{}`), `prompts`
+  (`listChanged: false`), and `extensions` with
+  `io.modelcontextprotocol/skills` set to `{}` — no `directoryRead`.
+  `server/discover` also carries `supportedVersions`.
+- Instructions: `initialize` and `server/discover` carry `instructions`
+  (identity and rules, per-tool parameter index, examples), capped at
+  4096 bytes; the unit test
+  `instructions_index_every_tool_and_keep_the_rules` enforces the cap.
+- `resultType: "complete"` is added to `initialize` (when it echoes
+  `2026-07-28`) and `tools/list` results for a `2026-07-28` peer, to
+  `tools/call` results for a modern peer, and to `server/discover`
+  results.
 - Tool failures are results (`isError: true` plus `structuredContent`)
   except request-level faults: missing tool name `-32602`, unknown method
   `-32601`, malformed frames `-32700`/`-32600`, reused in-flight desktop
@@ -86,10 +103,11 @@ published field must be able to go red.
 - A timed-out or cancelled call is never described as stopped: it carries
   `stopped: false`, `outcome: "unknown"`, `retry: "unsafe"`,
   `sideEffects: "may_still_land"`, and the browser slot it still holds.
-- Browser budgets: `_budgetMs` 2 s–600 s, 90 s default, overridable by
-  `HAND_TOOL_BUDGET_MS` then `GLADIUS_TOOL_BUDGET_MS`. `_budgetMs` is a
-  browser-domain argument; desktop tools refuse it. Desktop budgets stay
-  the desktop engine's own.
+- Browser budgets: `_budgetMs` 2 s–900 s (900000 ms agent ceiling, typed
+  refusal above it), derived default overridable by `HAND_TOOL_BUDGET_MS`
+  then `GLADIUS_TOOL_BUDGET_MS`. `_budgetMs` is a browser-domain argument;
+  desktop tools refuse it. Desktop calls get a derived budget banded
+  2 s–120 s from measured job latency.
 - Shutdown is bounded and reported: EOF drains tracked workers (5 s owned
   engine, 30 s attached), a 1 s shared abort settle, browser close (30 s
   bound), 2 s runtime teardown. Work cut at a bound reports `UNVERIFIED`
@@ -98,11 +116,11 @@ published field must be able to go red.
 
 ### Identity
 
-`initialize` answers once with both engines (live shape, 0.9.0):
+`initialize` answers once with both engines (live shape, 0.10.4):
 
 ```json
 {
-  "name": "hand", "title": "hand", "version": "0.9.0", "platform": "windows-x64",
+  "name": "hand", "title": "hand", "version": "0.10.4", "platform": "windows-x64",
   "engines": {
     "browser": {"engine": "gladius", "sourcePin": "59c6d77", "version": "0.8.0",
                 "available": true, "backend": "obscura", "toolCount": 35,

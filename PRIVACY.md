@@ -41,16 +41,17 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 - Processing happens on the Windows machine in one hand process.
 - An owned browser starts with a private `--user-data-dir` under the OS temporary directory. The profile is swept on close.
 - The pinned Chrome build is cached at `%LOCALAPPDATA%\gladius\chromium\<version>-<zip-sha8>`. It stays there until the user removes it.
+- The pinned Obscura build is cached at `%LOCALAPPDATA%\gladius\obscura` unless `GLADIUS_OBSCURA_CACHE` is set. It stays there until the user removes it.
 - Visual baselines default to `%LOCALAPPDATA%\gladius\visual` unless `GLADIUS_VISUAL_DIR` is set.
 - Trace, download, recording, and baseline outputs go to caller-chosen directories. hand does not choose those directories.
 - `browser_shot` trace cancel deletes only the files that tool created. Trace artifacts have no automatic retention expiry. Manage those directories yourself.
-- Diagnostics go to stderr only when `HAND_DEBUG` or `HAND_VERBOSE` is set to a truthy `1` or `true`. A healthy run is silent.
+- Stderr diagnostics are controlled by `HAND_LOG_LEVEL` (`off`, `error`, `warn`, `info`, `debug`; default `warn`); `HAND_DEBUG` or `HAND_VERBOSE` set to a truthy `1` or `true` imply `debug` when `HAND_LOG_LEVEL` is unset. stdout carries protocol frames only.
 
 ## 5. Recipients
 
 - hand sends tool replies to the MCP client on stdio. That client is the recipient.
 - hand operates no collection server. No third party receives data from hand by default.
-- Three outbound paths are caller-driven: a page URL in `browser_act` goto, `browser_observe` fetch mode, `browser_session` tab or context open, or a raw `browser_act` cdp call; the pinned Chrome download from Google storage, only when Chromium is forced with `HAND_BROWSER=chromium` or `GLADIUS_CHROMIUM` (the bundled Obscura default downloads nothing); and an external CDP endpoint named by `GLADIUS_CDP_URL`.
+- Outbound paths are caller-driven: a page URL in `browser_act` goto, `browser_observe` fetch mode, `browser_session` tab or context open, or a raw `browser_act` cdp call; the pinned Obscura 0.2.7 download from its GitHub release on first launch of the owned Obscura backend; the pinned Chrome download from Google storage, only when Chromium is forced with `HAND_BROWSER=chromium` or `GLADIUS_CHROMIUM`; and an external CDP endpoint named by `GLADIUS_CDP_URL`.
 - Use `GLADIUS_CDP_URL` only with a trusted endpoint. Its browser state can be exposed.
 - The host agent may send tool output to a model provider. hand does not control that step. **OWNER-CONFIRM:** name the model providers, state what they receive, and link their notices.
 
@@ -77,13 +78,14 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 
 ## 8. Transfers
 
-- When Chromium is forced, the launcher downloads one pinned Chrome for Testing archive from `storage.googleapis.com`. It checks size and SHA-256. The bundled Obscura default downloads nothing.
+- On first launch of the owned Obscura backend, hand downloads one pinned Obscura 0.2.7 archive from its GitHub release. It checks the archive size and SHA-256 and every extracted file against `obscura-manifest.json`.
+- When Chromium is forced, the launcher downloads one pinned Chrome for Testing archive from `storage.googleapis.com`. It checks size and SHA-256.
 - Caller-named URLs receive browser traffic. The caller decides each destination.
 - An optional external CDP URL receives a connection when the caller sets `GLADIUS_CDP_URL`.
 - No other hand-operated transfer appears in the reviewed sources.
 
 ## 9. Changes
 
-This file is versioned with the repository. The owner publishes changes with a release. This draft was written for hand 0.6.6 and aligned to hand 0.9.0.
+This file is versioned with the repository. The owner publishes changes with a release. This draft was written for hand 0.6.6 and aligned to hand 0.10.4.
 
 **OWNER-CONFIRM before publication:** controller, contact address, host and model-provider disclosure, and legal review. Remove this status line only after those items are settled.

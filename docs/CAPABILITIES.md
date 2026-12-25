@@ -4,9 +4,9 @@ Scope: the initial integration slice. A checked item was exercised on this
 machine in this working tree; an unchecked item is missing or unverified and is
 not to be claimed.
 
-## Current release: `0.9.0` (2026-12-15)
+## Last receipted release: `0.9.0` (2026-12-15); `0.10.4` receipts pending re-run
 
-Receipts for the current tree (`main` at the 0.9.0 release commit). Each
+Receipts below are for the 0.9.0 release commit; re-run them on the 0.10.4 tree before claiming them for it. Each
 row names its command; re-run on the tree you ship. Historical sections
 below keep their original dates and tool names as receipts.
 
