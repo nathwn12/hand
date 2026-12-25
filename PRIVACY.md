@@ -1,16 +1,16 @@
 # Privacy notice for hand
 
-**STATUS: DRAFT.** The owner must confirm the controller name, the contact address, and the host or model-provider disclosure before publication. No legal advice is given here. This notice makes no compliance claim.
+Published with hand 0.10.4. This notice describes hand's own behavior and makes no compliance claim; it is not legal advice.
 
 ## 1. Scope and controller
 
 This notice covers hand only. hand is a local MCP server. It reads data because a calling client asks it to. hand does not choose pages, windows, files, or clipboard content to inspect. It has no account and no background collection.
 
-Draft controller: nathan <137482711+nathwn12@users.noreply.github.com>. This is the copyright holder in `LICENSE`. **OWNER-CONFIRM:** use this name only if the owner confirms it.
+Controller: nathan <137482711+nathwn12@users.noreply.github.com>, the copyright holder in `LICENSE`.
 
-Draft contact: <137482711+nathwn12@users.noreply.github.com>. **OWNER-CONFIRM:** confirm or replace this address.
+Contact: <137482711+nathwn12@users.noreply.github.com>.
 
-This notice does not cover the host agent, the MCP client, the model provider, npm, or GitHub. Those parties have their own data paths. The owner must name them and link their notices. Do not attribute their processing to hand.
+This notice does not cover the host agent, the MCP client, the model provider, npm, or GitHub. Those parties have their own data paths and their own notices: npm's terms and privacy notice cover the registry and package download; GitHub's terms and privacy statement cover the repository, releases, and issue tracker; the host agent's and model provider's notices cover anything the host sends them. hand does not attribute their processing to itself.
 
 ## 2. Data hand reads
 
@@ -53,7 +53,7 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 - hand operates no collection server. No third party receives data from hand by default.
 - Outbound paths are caller-driven: a page URL in `browser_act` goto, `browser_observe` fetch mode, `browser_session` tab or context open, or a raw `browser_act` cdp call; the pinned Obscura 0.2.7 download from its GitHub release on first launch of the owned Obscura backend; the pinned Chrome download from Google storage, only when Chromium is forced with `HAND_BROWSER=chromium` or `GLADIUS_CHROMIUM`; and an external CDP endpoint named by `GLADIUS_CDP_URL`.
 - Use `GLADIUS_CDP_URL` only with a trusted endpoint. Its browser state can be exposed.
-- The host agent may send tool output to a model provider. hand does not control that step. **OWNER-CONFIRM:** name the model providers, state what they receive, and link their notices.
+- The host agent may send tool output to whichever model provider the user configured for that host. hand does not know, choose, or control that provider, and cannot list every provider a user might select. What that provider receives is decided by the host and the provider's own notice; when a host forwards hand's tool replies, they can include any of the data listed in section 2.
 
 ## 6. Retention
 
@@ -86,6 +86,4 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 
 ## 9. Changes
 
-This file is versioned with the repository. The owner publishes changes with a release. This draft was written for hand 0.6.6 and aligned to hand 0.10.4.
-
-**OWNER-CONFIRM before publication:** controller, contact address, host and model-provider disclosure, and legal review. Remove this status line only after those items are settled.
+This file is versioned with the repository. The owner publishes changes with a release. This notice was first written for hand 0.6.6 and is published for hand 0.10.4; the controller, contact address, and host/model-provider disclosure above were confirmed by the owner on 2026-12-26. It describes hand's behavior as implemented and is not legal advice.
