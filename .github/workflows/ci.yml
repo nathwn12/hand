@@ -409,22 +409,38 @@ jobs:
           echo "env-suites legs result: $result (advisory, non-blocking)"
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    concurrency:
+      group: hand-github-release
+      cancel-in-progress: false
     runs-on: windows-2022
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
-      - name: GitHub Release for the tag
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          lookup-only: true
+      - name: Build release exe
+        run: cargo build --locked --release
+      - name: Publish the single fixed GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "release $TAG already exists"
-          else
-            gh release create "$TAG" --title "$TAG" --generate-notes
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          SHORT="${SHA:0:12}"
+          NOTES="Latest build ${TAG} at ${SHORT} (${SHA}) on ${DATE}. Rebuilt on every version tag or manual dispatch; the asset is overwritten, never accumulated."
+          if gh release view release >/dev/null 2>&1; then
+            gh release delete release --yes --cleanup-tag
           fi
+          gh release create release --title release --target "$SHA" --notes "$NOTES" target/release/hand.exe
