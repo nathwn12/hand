@@ -8,6 +8,8 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/hand-mcp"><img src="https://img.shields.io/npm/v/hand-mcp" alt="npm version"></a>
+  <a href="https://github.com/nathwn12/hand/actions/workflows/ci.yml"><img src="https://github.com/nathwn12/hand/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/language-Rust-dea584?logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64">
   <img src="https://img.shields.io/badge/tools-11-brightgreen" alt="11 tools">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
@@ -18,6 +20,35 @@ tools, and `hand_status`. The 46 pre-v2 tool names remain as deprecated aliases;
 each routes to its new tool and answers with `deprecated:true` naming the
 replacement. Windows 10 or 11, x64 only. Every tool needs a caller — hand
 captures, reads, and sends nothing on a timer.
+
+**[Quick Start](#quick-start) · [Features](#features) · [Install](#install) · [MCP hosts](#mcp-hosts) · [Configuration](#configuration) · [Browser backends](#browser-backends) · [Safety and limits](#safety-and-limits) · [Development](#development) · [License](#license)**
+
+## Quick Start
+
+Verify the launcher, then register the server with your MCP host:
+
+```sh
+npx -y hand-mcp --version
+```
+
+```json
+{
+  "mcpServers": {
+    "hand": {
+      "command": "npx",
+      "args": ["-y", "hand-mcp", "mcp"]
+    }
+  }
+}
+```
+
+Or with OpenCode: `opencode mcp add hand -- npx -y hand-mcp`
+
+| Problem | hand |
+| --- | --- |
+| An agent needs the web *and* the desktop, from two servers | **One stdio server, 11 tools, one Rust binary** |
+| The agent steals your pointer and focus while it works | **Background-first** — posted messages + UIA patterns; foreground, cursor, and clipboard only on explicit opt-in |
+| Browser automation tied to Node / Playwright | Owned headless engine over CDP, provisioned and SHA-256 verified on first launch |
 
 ## Features
 
