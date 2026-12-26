@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, "..", "..");
-const DEFAULT_EXE = join(REPO, "target", "release", "hand.exe");
+const DEFAULT_EXE = join(REPO, "target", "dist", "hand.exe");
 const DEFAULT_COMPARE = "C:/Users/nathan/.local/share/hand-mcp-0.3.3/node_modules/hand-mcp/hand.exe";
 const LAUNCHER = join(REPO, "npm", "bin", "hand-mcp.js");
 const REQUEST_TIMEOUT_MS = 90_000;
@@ -57,7 +57,7 @@ function parseArgs(argv) {
 
 const USAGE = [
   "Usage: node benchmarks/perf/run.mjs [options]",
-  "  --exe <path>       hand executable to measure (default target/release/hand.exe)",
+  "  --exe <path>       hand executable to measure (default target/dist/hand.exe)",
   "  --compare <path>   older executable for the startup/handshake comparison",
   "  --reps N           repetitions per measurement, median of N (default 10)",
   "  --json             emit one JSON object instead of the aligned table",

@@ -491,10 +491,10 @@ export async function main(argv = process.argv.slice(2)) {
     return 1;
   }
 
-  const source = resolve(value("--source") ?? join(root, "target", "release", binName + ".exe"));
+  const source = resolve(value("--source") ?? join(root, "target", "dist", binName + ".exe"));
   const dest = resolve(value("--dest") ?? join(homedir(), ".local", "bin", binName + ".exe"));
   if (!existsSync(source)) {
-    console.log("FAIL install: no built binary at " + source + " \u2014 run cargo build --release");
+    console.log("FAIL install: no built binary at " + source + " \u2014 run cargo build --profile dist");
     return 1;
   }
 

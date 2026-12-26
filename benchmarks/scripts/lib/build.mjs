@@ -25,7 +25,7 @@ export function releaseIdentityFor(version) {
     basis: "embedded-build-metadata",
     embedded,
     reason: embedded
-      ? `the binary embeds commit ${embedded.sha}${embedded.dirty ? "-dirty" : ""} and profile ${JSON.stringify(embedded.profile)}; a self-report is not an attestation, so compare.mjs re-checks it against a recorded --release build receipt and artifact hash`
+      ? `the binary embeds commit ${embedded.sha}${embedded.dirty ? "-dirty" : ""} and profile ${JSON.stringify(embedded.profile)}; a self-report is not an attestation, so compare.mjs re-checks it against a recorded --profile dist build receipt and artifact hash`
       : `--version did not carry an embedded commit and cargo profile: ${JSON.stringify(stdout.slice(0, 200))}`,
   };
 }

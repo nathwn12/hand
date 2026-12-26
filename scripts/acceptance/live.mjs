@@ -294,7 +294,7 @@ try {
   mkdirSync(traceDir, { recursive: true });
 
   const explicit = valueOf("--exe");
-  const tried = explicit ? [explicit] : [join(root, "target", "release", "hand.exe"), join(root, "target", "debug", "hand.exe")];
+  const tried = explicit ? [explicit] : [join(root, "target", "dist", "hand.exe"), join(root, "target", "release", "hand.exe"), join(root, "target", "debug", "hand.exe")];
   const exe = explicit ? (existsSync(explicit) ? explicit : null) : tried.find((p) => existsSync(p)) || null;
   await run("binary", () => {
     requireThat(exe, "no binary found; tried " + tried.join(", "));

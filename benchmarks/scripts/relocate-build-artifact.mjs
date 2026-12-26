@@ -45,7 +45,7 @@ async function main() {
   await mkdir(artifactDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.(\d{3})Z$/, "$1Z");
   const ext = process.platform === "win32" ? ".exe" : "";
-  const filename = `${build.product}-${build.source.gitHead.slice(0, 8)}-${stamp}-relocated-release${ext}`;
+  const filename = `${build.product}-${build.source.gitHead.slice(0, 8)}-${stamp}-relocated-dist${ext}`;
   const durablePath = join(artifactDir, filename);
   await copyFile(build.output.path, durablePath);
   const copied = await hashFile(durablePath);
@@ -72,7 +72,7 @@ async function main() {
       atUtc: new Date().toISOString(),
     },
   };
-  const outName = `${build.product}-${build.source.gitHead.slice(0, 8)}-${stamp}-relocated-release.json`;
+  const outName = `${build.product}-${build.source.gitHead.slice(0, 8)}-${stamp}-relocated-dist.json`;
   const outPath = join(outDir, outName);
   const text = `${JSON.stringify(relocated, null, 2)}\n`;
   await writeFile(outPath, text, "utf8");

@@ -39,8 +39,20 @@ opt-level = 0
 inherits = "dev"
 
 [profile.release]
+lto = false
+codegen-units = 16
+incremental = true
+opt-level = 3
+strip = "symbols"
+debug = 0
+panic = "unwind" # panic=abort OUT: catch_unwind wraps tool calls
+
+[profile.dist]
+inherits = "release"
 lto = "thin"
 codegen-units = 1
+incremental = false
 opt-level = "z"
 strip = true
-panic = "unwind" # panic=abort OUT: catch_unwind wraps tool calls
+debug = 0
+panic = "unwind"

@@ -10,7 +10,7 @@ export const PRODUCT_CANDIDATES = {
   hand: {
     env: "HAND_MCP_BIN",
     paths: [
-      join(REPO_ROOT, "target", "release", "hand.exe"),
+      join(REPO_ROOT, "target", "dist", "hand.exe"),
       join(REPO_ROOT, "target", "debug", "hand.exe"),
     ],
   },

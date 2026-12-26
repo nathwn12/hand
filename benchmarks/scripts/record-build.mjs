@@ -52,7 +52,7 @@ async function main() {
     return 2;
   }
 
-  const args = ["build", "--release"];
+  const args = ["build", "--profile", "dist"];
   if (locked) args.push("--locked");
   args.push("--manifest-path", manifestPath, "--bin", options.bin, "--target-dir", targetDir);
   if (target) args.push("--target", target);
@@ -82,7 +82,7 @@ async function main() {
   const outputPath = join(
     targetDir,
     ...(target ? [target] : []),
-    "release",
+    "dist",
     process.platform === "win32" ? `${options.bin}.exe` : options.bin,
   );
   const command = {
@@ -145,7 +145,7 @@ async function main() {
         schema: BUILD_RECEIPT_SCHEMA,
         ok: true,
         product: options.product,
-        profile: "release",
+        profile: "dist",
         source,
         command,
         toolchain,
@@ -160,7 +160,7 @@ async function main() {
         return 1;
       }
       process.stdout.write(
-        `build receipt: ${written.path}\nprofile: release\ntarget: ${effectiveTarget}\noutput: ${outputPath}\nsha256: ${output.sha256}\nsource: ${source.gitHead}${source.dirty ? " (dirty)" : " (clean)"}\n`,
+        `build receipt: ${written.path}\nprofile: dist\ntarget: ${effectiveTarget}\noutput: ${outputPath}\nsha256: ${output.sha256}\nsource: ${source.gitHead}${source.dirty ? " (dirty)" : " (clean)"}\n`,
       );
       return 0;
     } catch (error) {
@@ -172,7 +172,7 @@ async function main() {
     schema: BUILD_RECEIPT_SCHEMA,
     ok: false,
     product: options.product,
-    profile: "release",
+    profile: "dist",
     source,
     command,
     toolchain,
@@ -181,7 +181,7 @@ async function main() {
     generatedAtUtc: new Date().toISOString(),
   };
   const written = await writeBuildReceipt(outDir, failed);
-  process.stderr.write(`release build failed: ${errors.join("; ")}\nfailed receipt: ${written.path}\n`);
+  process.stderr.write(`dist build failed: ${errors.join("; ")}\nfailed receipt: ${written.path}\n`);
   return 1;
 }
 
@@ -211,7 +211,7 @@ function tail(text) {
 
 async function writeBuildReceipt(dir, receipt) {
   await mkdir(dir, { recursive: true });
-  const filename = `${receipt.product}-${(receipt.source.gitHead ?? "nogit").slice(0, 8)}-${stamp()}-release${receipt.ok ? "" : "-failed"}.json`;
+  const filename = `${receipt.product}-${(receipt.source.gitHead ?? "nogit").slice(0, 8)}-${stamp()}-dist${receipt.ok ? "" : "-failed"}.json`;
   const path = join(dir, filename);
   const text = `${JSON.stringify(receipt, null, 2)}\n`;
   await writeFile(path, text, "utf8");

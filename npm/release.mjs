@@ -564,8 +564,8 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
     console.log(`check: --bin ${binLauncher} (installed artifact; build and pack skipped)`);
   } else {
     if (!noBuild) {
-      console.log(`build: cargo build --locked --release (${pkg.version} at ${head.slice(0, 8)})`);
-      step('build', () => execFileSync('cargo', ['build', '--locked', '--release'], { cwd: repo, stdio: ['ignore', 'inherit', 'inherit'] }));
+      console.log(`build: cargo build --locked --profile dist (${pkg.version} at ${head.slice(0, 8)})`);
+      step('build', () => execFileSync('cargo', ['build', '--locked', '--profile', 'dist'], { cwd: repo, stdio: ['ignore', 'inherit', 'inherit'] }));
     }
     work = mkdtempSync(join(tmpdir(), 'hand-release-'));
     tarballName = step('pack', () => {
@@ -989,8 +989,8 @@ async function publishMode() {
   }
 
   if (!skipBuild) {
-    console.log(`build: cargo build --locked --release (${pkg.version} at ${head.slice(0, 8)})`);
-    step('build', () => execFileSync('cargo', ['build', '--locked', '--release'], { cwd: repo, stdio: ['ignore', 'inherit', 'inherit'] }));
+    console.log(`build: cargo build --locked --profile dist (${pkg.version} at ${head.slice(0, 8)})`);
+    step('build', () => execFileSync('cargo', ['build', '--locked', '--profile', 'dist'], { cwd: repo, stdio: ['ignore', 'inherit', 'inherit'] }));
   }
 
   const packed = await packAndVerify(head, skipBuild);

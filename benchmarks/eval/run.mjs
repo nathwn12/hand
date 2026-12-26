@@ -123,9 +123,9 @@ async function main() {
     console.log('usage: node benchmarks/eval/run.mjs [--exe PATH] [--expect-version X.Y.Z]');
     return;
   }
-  const exe = args.exe || process.env.HAND_EXE || join(ROOT, 'target', 'release', 'hand.exe');
+  const exe = args.exe || process.env.HAND_EXE || join(ROOT, 'target', 'dist', 'hand.exe');
   if (!existsSync(exe)) {
-    console.log(`unsupported: hand exe not found at ${exe} (build with cargo build --release, or pass --exe)`);
+    console.log(`unsupported: hand exe not found at ${exe} (build with cargo build --profile dist, or pass --exe)`);
     process.exit(2);
   }
   const cases = [];

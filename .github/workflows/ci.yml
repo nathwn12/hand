@@ -50,6 +50,7 @@ concurrency:
 
 env:
   CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -106,9 +107,13 @@ jobs:
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        if: matrix.rust == 'true' && steps.scope.outputs.code == 'true'
+        if: matrix.rust == 'true' && steps.scope.outputs.code == 'true' && matrix.name == 'fmt'
         with:
-          components: rustfmt, clippy
+          components: rustfmt
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: matrix.rust == 'true' && steps.scope.outputs.code == 'true' && matrix.name == 'clippy'
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: matrix.rust == 'true' && steps.scope.outputs.code == 'true'
         with:
@@ -159,18 +164,8 @@ jobs:
             rust: 'true'
             when: desktop-or-full
             primary: 'true'
-          - name: discovery
-            cmd: cargo test --locked -p hand --test discovery
-            rust: 'true'
-            when: full
-            primary: 'false'
-          - name: no_steal
-            cmd: cargo test --locked -p hand --test no_steal
-            rust: 'true'
-            when: full
-            primary: 'false'
-          - name: skills
-            cmd: cargo test --locked -p hand --test skills
+          - name: integration
+            cmd: cargo test --locked -p hand --test discovery --test no_steal --test skills
             rust: 'true'
             when: full
             primary: 'false'
@@ -237,8 +232,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         if: matrix.rust == 'true' && steps.scope.outputs.code == 'true'
-        with:
-          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: matrix.rust == 'true' && steps.scope.outputs.code == 'true'
         with:
@@ -347,8 +340,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         if: steps.scope.outputs.code == 'true'
-        with:
-          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: steps.scope.outputs.code == 'true'
         with:
@@ -427,7 +418,7 @@ jobs:
         with:
           lookup-only: true
       - name: Build release exe
-        run: cargo build --locked --release
+        run: cargo build --locked --profile dist
       - name: Publish the single fixed GitHub Release
         shell: bash
         env:
@@ -443,4 +434,4 @@ jobs:
           if gh release view release >/dev/null 2>&1; then
             gh release delete release --yes --cleanup-tag
           fi
-          gh release create release --title release --target "$SHA" --notes "$NOTES" target/release/hand.exe
+          gh release create release --title release --target "$SHA" --notes "$NOTES" target/dist/hand.exe

@@ -10,8 +10,8 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 
-# Cap cargo parallelism so gates never saturate an 8-core machine.
-if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '4' }
+# Cap cargo parallelism at 8 physical-core jobs (matches .cargo/config.toml).
+if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '8' }
 
 function Invoke-Gate {
     param(

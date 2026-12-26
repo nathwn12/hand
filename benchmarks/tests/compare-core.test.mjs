@@ -39,7 +39,7 @@ function makeReceipt(product, scenario = "browser-snapshot", character = "a") {
     product: {
       id: product,
       executable: {
-        path: `Q:\\bench\\${product}\\target\\release\\${product}.exe`,
+        path: `Q:\\bench\\${product}\\target\\dist\\${product}.exe`,
         sha256: hash(character),
       },
       releaseIdentity: { verified: true, basis: "signed-test-fixture", claimed: "release" },
@@ -123,7 +123,7 @@ test("a complete browser comparison with release binaries passes its group", () 
 
 test("the executable path is not evidence; the embedded profile is a claim and verified release evidence decides", () => {
   const pathOnly = browserGroup((hand) => {
-    hand.product.executable.path = "Q:\\bench\\hand\\target\\release\\hand.exe";
+    hand.product.executable.path = "Q:\\bench\\hand\\target\\dist\\hand.exe";
   });
   assert.equal(pathOnly.allPass, true, pathOnly.differences.join("; "));
   assert.equal(

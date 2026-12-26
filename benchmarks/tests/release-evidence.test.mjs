@@ -50,7 +50,7 @@ async function makeCrate(dir) {
   await mkdir(join(crate, "src"), { recursive: true });
   await writeFile(
     join(crate, "Cargo.toml"),
-    '[package]\nname = "hand-bench-sample"\nversion = "0.1.0"\nedition = "2021"\n\n[[bin]]\nname = "hand-bench-sample"\npath = "src/main.rs"\n',
+    '[package]\nname = "hand-bench-sample"\nversion = "0.1.0"\nedition = "2021"\n\n[[bin]]\nname = "hand-bench-sample"\npath = "src/main.rs"\n\n[profile.dist]\ninherits = "release"\n',
     "utf8",
   );
   await writeFile(
@@ -90,7 +90,7 @@ async function makeCrate(dir) {
   return crate;
 }
 
-test("the recorder runs a real cargo --release build and binds its output", async () => {
+test("the recorder runs a real cargo --profile dist build and binds its output", async () => {
   await withTemp(async (dir) => {
     const crate = await makeCrate(dir);
     const out = join(dir, "builds");
@@ -120,8 +120,9 @@ test("the recorder runs a real cargo --release build and binds its output", asyn
     const entry = entries[0];
     assert.equal(entry.ok, true, entry.errors?.join("; "));
     assert.equal(entry.build.ok, true);
-    assert.equal(entry.build.profile, "release");
-    assert.ok(entry.build.command.args.includes("--release"));
+    assert.equal(entry.build.profile, "dist");
+    assert.ok(entry.build.command.args.includes("--profile"));
+    assert.ok(entry.build.command.args.includes("dist"));
     assert.match(entry.build.source.gitHead, /^[0-9a-f]{40}$/);
     assert.equal(entry.build.source.dirty, false);
     assert.ok(entry.build.toolchain.target);
@@ -384,7 +385,7 @@ test("the gate passes a browser group backed by a real local release build and a
     });
     const gladiusReceipt = measuredReceipt({
       id: "gladius",
-      path: "Q:\\pinned\\target\\release\\gladius.exe",
+      path: "Q:\\pinned\\target\\dist\\gladius.exe",
       sha256: gladiusPin.capture.capturedExecutableSha256,
       version: `gladius ${gladiusPin.version}`,
       paramsHash: hash("b"),

@@ -119,9 +119,9 @@ export async function loadBuildReceipt(file) {
   }
   if (build.schema !== BUILD_RECEIPT_SCHEMA) errors.push(`unexpected build receipt schema: ${build.schema}`);
   if (build.ok !== true) errors.push("build receipt is not a successful build");
-  if (build.profile !== "release") errors.push("build receipt profile is not release");
-  if (!Array.isArray(build.command?.args) || !build.command.args.includes("build") || !build.command.args.includes("--release")) {
-    errors.push("build receipt command is not a cargo build --release");
+  if (build.profile !== "dist") errors.push("build receipt profile is not dist");
+  if (!Array.isArray(build.command?.args) || !build.command.args.includes("build") || !build.command.args.includes("--profile") || !build.command.args.includes("dist")) {
+    errors.push("build receipt command is not a cargo build --profile dist");
   }
   if (typeof build.command?.program !== "string" || !basename(build.command.program).toLowerCase().includes("cargo")) {
     errors.push("build receipt command program is not cargo");
@@ -159,6 +159,7 @@ export async function verifyBuildReceipt({ build, receipt, currentBinarySha }) {
         reason: `the binary embeds commit ${embedded.sha} but the build receipt records ${build.source?.gitHead ?? "(missing)"}`,
       };
     }
+    // Cargo sets PROFILE=release for custom profiles inheriting release (dist).
     if (embedded.profile !== "release") {
       return {
         verified: false,
@@ -199,7 +200,7 @@ export async function verifyBuildReceipt({ build, receipt, currentBinarySha }) {
 }
 
 // A binary's --version is a self-report. It becomes an attested identity only
-// when a recorded --release build names the same commit and the artifact hash
+// when a recorded --profile dist build names the same commit and the artifact hash
 // matches. The receipt itself is never mutated.
 export function releaseIdentityFromEvidence(receipt, evidence) {
   const claimed = receipt?.product?.releaseIdentity ?? {};
@@ -223,7 +224,7 @@ export function releaseIdentityFromEvidence(receipt, evidence) {
     basis: "local-release-build-attestation",
     head,
     reference: evidence.reference,
-    reason: `a recorded cargo --release build at ${head} matches the embedded commit and artifact hash (${evidence.reference})`,
+    reason: `a recorded cargo --profile dist build at ${head} matches the embedded commit and artifact hash (${evidence.reference})`,
   };
 }
 

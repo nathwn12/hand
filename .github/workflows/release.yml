@@ -18,6 +18,9 @@ concurrency:
   group: npm-release
   cancel-in-progress: false
 
+env:
+  CARGO_BUILD_JOBS: '4'
+
 jobs:
   release:
     runs-on: windows-2022

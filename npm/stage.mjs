@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..");
-const binarySource = join(here, "..", "target", "release", "hand.exe");
+const binarySource = join(here, "..", "target", "dist", "hand.exe");
 const binaryDest = join(here, "hand.exe");
 const manifestSource = join(here, "..", "crates", "browser-engine", "scripts", "chromium-manifest.json");
 const manifestDest = join(here, "chromium-manifest.json");
@@ -32,7 +32,7 @@ for (const [source, label] of [
   [skillsSource, "skills directory"],
 ]) {
   if (!existsSync(source)) {
-    console.error(`stage: no ${label} at ${source} — run cargo build --release first and keep crates/browser-engine/scripts/chromium-manifest.json`);
+    console.error(`stage: no ${label} at ${source} — run cargo build --profile dist first and keep crates/browser-engine/scripts/chromium-manifest.json`);
     process.exit(1);
   }
 }

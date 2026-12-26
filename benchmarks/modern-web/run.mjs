@@ -33,7 +33,7 @@ function parseArgs(argv) {
 function usage() {
   console.log([
     "Usage: node benchmarks/modern-web/run.mjs [options]",
-    "  --exe <path>       hand executable (default: target/release/hand.exe, then target/debug/hand.exe)",
+    "  --exe <path>       hand executable (default: target/dist/hand.exe, then target/debug/hand.exe)",
     "  --filter <substr>  only run case ids containing this substring",
     "  --limit N          only run the first N selected cases",
     "  --negative         run the deliberately-broken negative fixtures (all must fail as intended)",
@@ -46,7 +46,7 @@ function resolveExe(requested) {
   if (requested) candidates.push(resolve(requested));
   else if (process.env.HAND_MCP_BIN) candidates.push(resolve(process.env.HAND_MCP_BIN));
   else {
-    candidates.push(join(REPO, "target", "release", "hand.exe"));
+    candidates.push(join(REPO, "target", "dist", "hand.exe"));
     candidates.push(join(REPO, "target", "debug", "hand.exe"));
   }
   const found = candidates.find((p) => existsSync(p));
