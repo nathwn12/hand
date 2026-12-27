@@ -61,6 +61,13 @@ Historical mapping into the 9 published tools:
 | Puppet `do` | `desktop_act` burst/window actions, including `wait_for` |
 | Puppet `window` focus | `desktop_session` focus, plus `pin`/`unpin`/`status` for a persistent focused-window target |
 
+0.12.0 is additive on top of that 9-tool surface: no new tool names and no
+aliases. It adds `desktop_session action:"watch"|"unwatch"|"clear_overlay"|
+"instructions"`, `desktop_act` `interrupt_on`/`pace`/`allow_overlay` plus
+`actions[].type:"annotate"`, `desktop_observe mode:"screen"` warm-frame
+reads (`frame_age_ms`/`generation`), and `hand_status` `watch`/
+`instructions` fields; see [ADR-0010](../adr/0010-skydive-parity.yaml).
+
 `tests/discovery.rs`, `tests/surface.rs`, and `tests/tools_payload.rs`
 assert the 9-tool order, the 0-alias status payload, and the published
 schema facts; `baseline/test/declared-additions.test.mjs` keeps the
@@ -119,11 +126,12 @@ comparator honest on the pinned historical floor.
 
 ### Identity
 
-`initialize` answers once with both engines (live shape, 0.11.0):
+`initialize` answers once with both engines (live shape; 0.12.0 echoes
+`version: "0.12.0"` and appends persistent agent instructions):
 
 ```json
 {
-  "name": "hand", "title": "hand", "version": "0.11.0", "platform": "windows-x64",
+  "name": "hand", "title": "hand", "version": "0.12.0", "platform": "windows-x64",
   "engines": {
     "browser": {"engine": "gladius", "sourcePin": "59c6d77", "version": "0.8.0",
                 "available": true, "backend": "obscura", "toolCount": 35,

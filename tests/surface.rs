@@ -31,6 +31,8 @@ fn hand_status_reports_the_surface_without_launching_anything() {
     let sc = structured(&resp);
     assert_eq!(sc["tools"], json!(9), "{sc}");
     assert_eq!(sc["aliases"], json!(0), "{sc}");
+    assert_eq!(sc["watch"]["active"], json!(false), "{sc}");
+    assert!(sc["memory"].is_object(), "{sc}");
     assert!(sc["browser"]["backend"].is_string(), "{sc}");
     assert!(sc["chromiumProvisioned"].is_boolean(), "{sc}");
     for key in ["GLADIUS_CHROMIUM", "GLADIUS_CDP_URL", "GLADIUS_OBSCURA_EXE"] {

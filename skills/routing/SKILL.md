@@ -1,6 +1,6 @@
 ---
 name: routing
-description: "Route work between hand's 9 browser and desktop tools and avoid damaging the host; sessions, pinning, screen eyes, scoping, and cleanup rules."
+description: "Route work between hand's 9 browser and desktop tools and avoid damaging the host; sessions, pinning, warm screen eyes and watch ring, user-priority interrupt, opt-in overlay, scoping, and cleanup rules."
 ---
 
 # routing
@@ -16,7 +16,7 @@ by where the target lives, not by convenience.
 
 - Web page, DOM, network, console, storage, screenshot of a page, extension popup, or anything reachable by URL: use browser_*.
 - A native window, installer, dialog, tray app, or anything outside the browser: use desktop_*.
-- Whole-screen situational awareness (displays, window map, cursor, optional OCR) with no target and no focus steal: `desktop_observe{mode:"screen"}`. For Chromium-family windows, read page content through `browser_observe`, never through the UIA tree.
+- Whole-screen situational awareness (displays, window map, cursor, OCR on by default) with no target and no focus steal: `desktop_observe{mode:"screen"}`. For a reactive loop, start `desktop_session{action:"watch"}` once (bounded local frame ring, `ocr:false` opts out of watched-frame OCR) and read warm frames with `frame_age_ms`/`generation`; stop with `unwatch`. For Chromium-family windows, read page content through `browser_observe`, never through the UIA tree.
 - Never drive a native app through the browser, or a web page through UI Automation. If a task spans both, run them as separate steps and keep their state separate.
 - Waiting is an action, not a tool: `browser_act{action:"wait", ...}` for selector/text/expression/ms/networkIdle; `desktop_act{actions:[{type:"wait_for", ...}]}` for window/pixel/stable/element waits.
 
@@ -26,6 +26,8 @@ by where the target lives, not by convenience.
 - `browser_observe` ax and assert modes and `browser_act` eval read the legacy page unless context: (and page: when the context holds several) is passed. An unknown context or page is refused typed; there is no fallback to the legacy page.
 - Desktop actions always name a target window (hwnd or titleContains) or use a persistent pin; a dead target returns a typed refusal. A window handle is never assumed to survive a close or relaunch.
 - `desktop_session{action:"pin", target:...}` binds one focused window for all subsequent target-accepting desktop calls without stealing focus; `status` reports the pin and `unpin` clears it. Identity is revalidated on every call and survives alt-tab, background/foreground transitions, and title changes. Unpin before switching to a different target, or pass an explicit `target` to override for one call.
+- `desktop_session{action:"instructions", text:...}` stores persistent agent preferences for the MCP session (empty `text` clears, `memory_reset` resets); they are echoed in `initialize.instructions` and `hand_status`.
+- `desktop_act` `interrupt_on` (`"cursor"`, `"foreground"`, `"input"`, or an array) yields to owner pointer/foreground/input changes during a burst; `pace` (`"deliberate"`, `"balanced"`, `"fast"`) sets inter-action cadence. An `interrupted` verdict is a reported result, not a protocol error.
 - Cancellation or budget expiry answers outcome: unknown, retry: unsafe. Do not retry unless you can verify state or the call is read-only.
 
 ## The rule that prevents damage
@@ -35,11 +37,13 @@ by where the target lives, not by convenience.
 - `desktop_act` with allow_cursor:true moves the real pointer (point guard, then restored); allow_clipboard:true writes the real clipboard (optional restore); allow_foreground:true focuses a window.
 - `desktop_act` window action and `desktop_session` focus need allow_foreground:true for focus or maximize. Pinning does not take focus.
 - `browser_act` clipboard writes replace the owner's clipboard text and need allow_clipboard:true.
+- `desktop_act allow_overlay:true` + `actions:[{type:"annotate",...}]` is the single explicit carve of the attention invariant (ADR-0010). Annotations auto-clear, never take focus, move the pointer, or make sound; without the opt-in they refuse typed `overlay_policy`. `desktop_session{action:"clear_overlay"}` removes them immediately.
+- Unredacted full-desktop capture (background windows and monitors) is the local default; there is no telemetry or upload path. Use `privacyMasks` per call to withhold regions. hand opens no microphone or audio device.
 - Do not pass these flags "just in case". Pass them only when the task requires it and the consequence is understood.
 
 ## Cleanup
 
-- Close what you open: tabs, contexts, traces, downloads, and window pins (`desktop_session{action:"unpin"}`). A launched browser profile is owned and reaped on EOF; an attached engine (GLADIUS_CDP_URL) is not.
+- Close what you open: tabs, contexts, traces, downloads, window pins (`desktop_session{action:"unpin"}`), the watch ring (`desktop_session{action:"unwatch"}`), and any overlay (`desktop_session{action:"clear_overlay"}`). A launched browser profile is owned and reaped on EOF; an attached engine (GLADIUS_CDP_URL) is not.
 - Verify before reporting: a tool result is delivery, not proof. Re-read state or capture evidence.
 - On failure, prefer typed errors and refusals over retries; a refused call leaves state intact.
 

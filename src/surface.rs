@@ -499,7 +499,8 @@ fn route_desktop_shot(obj: &mut Map<String, Value>) -> Result<Routed, String> {
 fn route_desktop_session(obj: &mut Map<String, Value>) -> Result<Routed, String> {
     let Some(action) = take_str(obj, "action") else {
         return Err(
-            "desktop_session: missing action (want focus|launch|pin|unpin|status)".to_string(),
+            "desktop_session: missing action (want focus|launch|pin|unpin|status|watch|unwatch|instructions|memory_reset|clear_overlay)"
+                .to_string(),
         );
     };
     match action.as_str() {
@@ -513,7 +514,7 @@ fn route_desktop_session(obj: &mut Map<String, Value>) -> Result<Routed, String>
                 Pseudo::None,
             ))
         }
-        "pin" | "unpin" | "status" => {
+        "pin" | "unpin" | "status" | "watch" | "unwatch" | "instructions" | "memory_reset" => {
             obj.insert("action".to_string(), Value::String(action));
             Ok(routed(
                 RouteDomain::Desktop,
@@ -523,6 +524,13 @@ fn route_desktop_session(obj: &mut Map<String, Value>) -> Result<Routed, String>
                 Pseudo::None,
             ))
         }
+        "clear_overlay" => Ok(routed(
+            RouteDomain::Desktop,
+            "overlay",
+            json!({"action": "clear_overlay"}),
+            "desktop_session",
+            Pseudo::None,
+        )),
         "launch" => {
             obj.insert("spawn_missing".to_string(), Value::Bool(true));
             if !obj.contains_key("actions") {
@@ -537,7 +545,7 @@ fn route_desktop_session(obj: &mut Map<String, Value>) -> Result<Routed, String>
             ))
         }
         other => Err(format!(
-            "desktop_session: unknown action '{other}' (want focus|launch|pin|unpin|status)"
+            "desktop_session: unknown action '{other}' (want focus|launch|pin|unpin|status|watch|unwatch|instructions|memory_reset|clear_overlay)"
         )),
     }
 }
@@ -969,6 +977,15 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
             extra_props: vec![
                 ("action", enum_prop(&["burst", "window"])),
                 ("subAction", json!({"type": "string"})),
+                (
+                    "interrupt_on",
+                    json!({"anyOf": [
+                        enum_prop(&["cursor", "foreground", "input"]),
+                        {"type": "array", "items": enum_prop(&["cursor", "foreground", "input"])}
+                    ]}),
+                ),
+                ("pace", enum_prop(&["deliberate", "balanced", "fast"])),
+                ("allow_overlay", json!({"type": "boolean"})),
             ],
         },
         ToolSpec {
@@ -1090,7 +1107,18 @@ pub fn published_list() -> Value {
         props_from(&[
             (
                 "action",
-                enum_prop(&["focus", "launch", "pin", "unpin", "status"]),
+                enum_prop(&[
+                    "focus",
+                    "launch",
+                    "pin",
+                    "unpin",
+                    "status",
+                    "watch",
+                    "unwatch",
+                    "instructions",
+                    "memory_reset",
+                    "clear_overlay",
+                ]),
             ),
             ("title", json!({"type": "string"})),
             ("hwnd", json!({"type": "integer"})),
@@ -1108,6 +1136,10 @@ pub fn published_list() -> Value {
             ("y", json!({"type": "integer"})),
             ("width", json!({"type": "integer"})),
             ("height", json!({"type": "integer"})),
+            ("ocr", json!({"type": "boolean"})),
+            ("interval_ms", json!({"type": "integer"})),
+            ("text", json!({"type": ["string", "null"]})),
+            ("memory_reset", json!({"type": "boolean"})),
         ]),
         &["action"],
         annotations(false, true, false, false),
@@ -2102,7 +2134,18 @@ mod tests {
                 .iter()
                 .filter_map(Value::as_str)
                 .collect();
-            for action in ["focus", "launch", "pin", "unpin", "status"] {
+            for action in [
+                "focus",
+                "launch",
+                "pin",
+                "unpin",
+                "status",
+                "watch",
+                "unwatch",
+                "instructions",
+                "memory_reset",
+                "clear_overlay",
+            ] {
                 assert!(
                     session_actions.contains(&action),
                     "{label} desktop_session action enum must carry {action}: {session_actions:?}"
@@ -2457,6 +2500,74 @@ mod tests {
         .expect("launch intact");
         assert_eq!(launch.engine_tool, "do");
         assert_eq!(launch.engine_args["spawn_missing"], json!(true));
+    }
+
+    #[test]
+    fn zero_twelve_routes_and_schema_carry_watch_memory_and_interrupt() {
+        let watch = resolve(
+            "desktop_session",
+            json!({"action": "watch", "ocr": false, "interval_ms": 200}),
+        )
+        .expect("watch");
+        assert_eq!(watch.engine_tool, "focus");
+        assert_eq!(watch.engine_args["action"], json!("watch"));
+        assert_eq!(watch.engine_args["ocr"], json!(false));
+        assert_eq!(watch.engine_args["interval_ms"], json!(200));
+
+        for action in ["unwatch", "instructions", "memory_reset"] {
+            let routed = resolve("desktop_session", json!({"action": action})).expect(action);
+            assert_eq!(routed.engine_tool, "focus", "action={action}");
+            assert_eq!(routed.engine_args["action"], json!(action));
+        }
+        let instructions = resolve(
+            "desktop_session",
+            json!({"action": "instructions", "text": "always use mode=tree"}),
+        )
+        .expect("instructions");
+        assert_eq!(
+            instructions.engine_args["text"],
+            json!("always use mode=tree")
+        );
+
+        let overlay = resolve(
+            "desktop_session",
+            json!({"action": "clear_overlay", "text": "ignored"}),
+        )
+        .expect("clear_overlay");
+        assert_eq!(overlay.engine_tool, "overlay");
+        assert_eq!(overlay.engine_args, json!({"action": "clear_overlay"}));
+
+        for (label, list) in [
+            ("legacy", published_list()),
+            ("modern", published_list_modern()),
+        ] {
+            let session_props = published_tool(&list, "desktop_session")["inputSchema"]
+                ["properties"]
+                .as_object()
+                .expect("desktop_session properties");
+            for key in ["ocr", "interval_ms", "text", "memory_reset"] {
+                assert!(
+                    session_props.contains_key(key),
+                    "{label} desktop_session must publish {key}"
+                );
+            }
+            let act_props = published_tool(&list, "desktop_act")["inputSchema"]["properties"]
+                .as_object()
+                .expect("desktop_act properties");
+            for key in [
+                "interrupt_on",
+                "pace",
+                "allow_overlay",
+                "verify",
+                "until",
+                "auto_fp",
+            ] {
+                assert!(
+                    act_props.contains_key(key),
+                    "{label} desktop_act must publish {key}"
+                );
+            }
+        }
     }
 
     #[test]

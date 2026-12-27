@@ -12,8 +12,8 @@ reproduce, taken from the revisions the specification pins:
 ([SPEC](../docs/SPEC.md)).
 
 This floor is the historical compatibility baseline of the 0.10.x surface;
-it is not the whole surface, and 0.11.0 supersedes it. The 0.11.0 build
-publishes **9 tools and 0 deprecated aliases**: `browser_observe`,
+it is not the whole surface, and 0.11.0 supersedes it; 0.12.0 is additive
+on top of that surface. The 0.11.0 and 0.12.0 builds publish **9 tools and 0 deprecated aliases**: `browser_observe`,
 `browser_act`, `browser_shot`, `browser_session`, `desktop_observe`,
 `desktop_act`, `desktop_shot`, `desktop_session`, and `hand_status`.
 `browser_wait`, `desktop_wait`, and all 46 legacy names (the 32 above plus
@@ -68,7 +68,7 @@ implying that 32 is everything:
 | Field | Content |
 | --- | --- |
 | `counts.total` / `browser` / `desktop` | the derived floor, 32 = 25 + 7 pinned legacy tools |
-| `counts.live` | how many tools the served binary published (11 in the committed `hand 0.10.0` capture; 0.11.0 publishes 9) |
+| `counts.live` | how many tools the served binary published (11 in the committed `hand 0.10.0` capture; 0.11.0 and 0.12.0 publish 9) |
 | `live.names` | every name the server answered with, sorted |
 | `live.extra` | the names above the floor, sorted (empty in the committed capture; `browser_wait` and `desktop_wait` were inside the historical floor) |
 | `live.toolCount` | `live.names.length` |
@@ -152,13 +152,13 @@ answers `tools/list` exits 2 and leaves the committed file untouched.
 provenance for what one binary publishes and are not part of the gate, which is
 why an addition above the floor is reported as `extra` and passes.
 
-### Re-baselining for 0.11.0
+### Re-baselining for 0.11.0 / 0.12.0
 
 The committed floor still pins the historical 11-tool surface (including
 `browser_wait` and `desktop_wait`) because `SPEC_REQUIRED` in
 `baseline/scripts/lib/catalog.mjs` and
 `baseline/catalog/hand-token-compact.tools.json` are frozen for this
-integration. Running `build-hand-catalog.mjs --serve <0.11.0 hand.exe>`
+integration. Running `build-hand-catalog.mjs --serve <0.12.0 hand.exe>`
 against the current floor reports `live-omits-floor-tool` for those two
 tools and exits 1. To re-baseline after integration: update `SPEC_REQUIRED`
 to the 9 published names, clear `provenance.aliases` to `{}`, re-capture

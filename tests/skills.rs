@@ -705,11 +705,30 @@ fn every_skill_frontmatter_is_strict_yaml() {
         "action:\"pin\"",
         "action:\"wait\"",
         "wait_for",
+        "action:\"watch\"",
+        "action:\"unwatch\"",
+        "action:\"instructions\"",
+        "action:\"clear_overlay\"",
+        "interrupt_on",
+        "allow_overlay:true",
+        "frame_age_ms",
     ] {
         assert!(
             driving.contains(needle),
             "hand-driving must document {needle:?}"
         );
+    }
+    let routing =
+        fs::read_to_string(skills_root.join("routing").join("SKILL.md")).expect("read routing");
+    for needle in [
+        "action:\"watch\"",
+        "action:\"unwatch\"",
+        "action:\"clear_overlay\"",
+        "interrupt_on",
+        "allow_overlay:true",
+        "privacyMasks",
+    ] {
+        assert!(routing.contains(needle), "routing must document {needle:?}");
     }
 }
 

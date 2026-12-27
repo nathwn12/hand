@@ -1,4 +1,5 @@
 use crate::cap::{bitblt_grab, resolve_selector};
+use crate::interrupt::{self, Observer, Pace};
 use crate::pointer_io::{self, PointerMoveKind};
 use crate::shot::element_model;
 use crate::{
@@ -284,7 +285,7 @@ fn py_type_name(v: &Value) -> &'static str {
     }
 }
 
-fn py_str(v: &Value) -> String {
+pub(crate) fn py_str(v: &Value) -> String {
     match v {
         Value::Null => "None".to_string(),
         Value::Bool(true) => "True".to_string(),
@@ -322,7 +323,7 @@ fn py_truthy(v: &Value) -> bool {
     }
 }
 
-fn py_int(v: &Value) -> Result<i64, String> {
+pub(crate) fn py_int(v: &Value) -> Result<i64, String> {
     if crate::is_int_overflow(v) {
         return Err(crate::int_overflow_err(v));
     }
@@ -401,7 +402,7 @@ fn elapsed_ms(t: &Instant) -> f64 {
 fn sleep_cancellable(ms: u64) -> bool {
     let mut left = ms;
     while left > 0 {
-        if crate::cancel::cancelled() {
+        if crate::cancel::cancelled() || interrupt::active_interrupt().is_some() {
             return true;
         }
         let s = left.min(50);
@@ -553,6 +554,9 @@ fn derived_verify_settle_cap_ms() -> u64 {
 }
 
 fn settle_verify_capture(target: i64) -> Result<crate::cap::Img, String> {
+    if interrupt::fast_pace_active() {
+        return verify_capture(target);
+    }
     let started = Instant::now();
     let cap = Duration::from_millis(derived_verify_settle_cap_ms());
     let mut prev: Option<crate::cap::Img> = None;
@@ -3130,7 +3134,7 @@ fn wf_nap(t0: &Instant, timeout_s: f64, poll_s: f64) -> bool {
     };
     let mut left = nap.max(0.0);
     while left > 0.0 {
-        if crate::cancel::cancelled() {
+        if crate::cancel::cancelled() || interrupt::active_interrupt().is_some() {
             LAST_NAP_RETURN.with(|c| *c.borrow_mut() = Some(Instant::now()));
             return true;
         }
@@ -5178,6 +5182,91 @@ fn expand_arg(v: Option<&Value>) -> Result<Option<bool>, String> {
     }
 }
 
+fn annotate_action(
+    i: usize,
+    typ_v: &Value,
+    ad: &Map<String, Value>,
+    allow_overlay: bool,
+    dry_run: bool,
+    t0: &Instant,
+) -> Map<String, Value> {
+    let mut m = base_entry(i, typ_v, false, elapsed_ms(t0));
+    let parsed = crate::overlay::parse_annotation(ad);
+    let shape_str = ad.get("shape").map(py_str).unwrap_or_default();
+    let shape = parsed
+        .as_ref()
+        .map(|a| a.shape.as_str().to_string())
+        .unwrap_or_else(|_| {
+            if shape_str.is_empty() {
+                if ad.get("text").is_some() {
+                    "text".to_string()
+                } else {
+                    "circle".to_string()
+                }
+            } else {
+                shape_str
+            }
+        });
+    let ms = parsed
+        .as_ref()
+        .map(|a| a.ms)
+        .unwrap_or(crate::overlay::DEFAULT_MS);
+    let mut aobj = Map::new();
+    aobj.insert("ok".to_string(), Value::from(false));
+    aobj.insert("ms".to_string(), Value::from(ms as i64));
+    aobj.insert("shape".to_string(), Value::from(shape));
+    m.insert("annotation".to_string(), Value::Object(aobj.clone()));
+    if !allow_overlay {
+        m.insert("code".to_string(), Value::from("overlay_policy"));
+        m.insert(
+            "error".to_string(),
+            Value::from(
+                "overlay_policy: on-screen annotations require allow_overlay:true; no window was created"
+                    .to_string(),
+            ),
+        );
+        m.insert(
+            "next_action".to_string(),
+            Value::from(crate::overlay::OVERLAY_POLICY_NEXT_ACTION),
+        );
+        m.insert("delivery".to_string(), Value::from("none"));
+        return m;
+    }
+    let ann = match parsed {
+        Ok(a) => a,
+        Err(e) => {
+            m.insert("code".to_string(), Value::from("invalid_args"));
+            m.insert("error".to_string(), Value::from(e));
+            m.insert("delivery".to_string(), Value::from("none"));
+            return m;
+        }
+    };
+    if dry_run {
+        aobj.insert("ok".to_string(), Value::from(true));
+        aobj.insert("dry_run".to_string(), Value::from(true));
+        m.insert("annotation".to_string(), Value::Object(aobj));
+        m.insert("ok".to_string(), Value::from(true));
+        m.insert("delivery".to_string(), Value::from("none"));
+        m.insert("effect".to_string(), Value::from("none"));
+        return m;
+    }
+    match crate::overlay::draw(&ann) {
+        Ok(()) => {
+            aobj.insert("ok".to_string(), Value::from(true));
+            m.insert("annotation".to_string(), Value::Object(aobj));
+            m.insert("ok".to_string(), Value::from(true));
+            m.insert("delivery".to_string(), Value::from("overlay"));
+            m.insert("effect".to_string(), Value::from("drawn"));
+        }
+        Err(e) => {
+            m.insert("code".to_string(), Value::from("overlay_unavailable"));
+            m.insert("error".to_string(), Value::from(e));
+            m.insert("delivery".to_string(), Value::from("none"));
+        }
+    }
+    m
+}
+
 pub struct DoArgs<'a> {
     pub actions: &'a [Value],
     pub background: Option<String>,
@@ -5203,6 +5292,9 @@ pub struct DoArgs<'a> {
     pub verify: bool,
     pub auto_fp: bool,
     pub until: Option<Value>,
+    pub interrupt_on: Vec<String>,
+    pub pace: String,
+    pub allow_overlay: bool,
 }
 
 impl<'a> DoArgs<'a> {
@@ -5232,6 +5324,9 @@ impl<'a> DoArgs<'a> {
             verify: false,
             auto_fp: false,
             until: None,
+            interrupt_on: Vec::new(),
+            pace: "balanced".to_string(),
+            allow_overlay: false,
         }
     }
 
@@ -5732,8 +5827,16 @@ pub fn do_burst(args: &DoArgs) -> String {
         None
     };
     let verify_before = verify_target.map(verify_capture_once);
+    let observer = Observer::new(&args.interrupt_on);
+    let pace = Pace::parse(Some(&args.pace)).unwrap_or(Pace::Balanced);
+    interrupt::set_fast_pace(pace.skips_optional_settles());
+    let mut interrupted_reason: Option<&'static str> = None;
 
     for (i, a) in actions.iter().enumerate() {
+        if let Some(reason) = observer.interrupted() {
+            interrupted_reason = Some(reason);
+            break;
+        }
         if t_all.elapsed() >= budget {
             let mut m = base_entry(i, &Value::from("burst"), false, 0.0);
             m.insert("code".to_string(), Value::from("burst_budget_exceeded"));
@@ -5799,6 +5902,33 @@ pub fn do_burst(args: &DoArgs) -> String {
         let ad: &Map<String, Value> = ad_auto.as_ref().unwrap_or(ad);
         let typ_v = ad["type"].clone();
         let typ = typ_v.as_str().unwrap_or("\u{0}");
+        if typ == "annotate" {
+            let m = annotate_action(i, &typ_v, ad, args.allow_overlay, dry_run, &t0);
+            note_action_ms(t0.elapsed().as_millis() as u64);
+            st.results.push(m);
+            let pause = pace.between_actions_ms();
+            if pause > 0 && i + 1 < actions.len() {
+                let mut left = pause;
+                let mut hit = None;
+                while left > 0 {
+                    if let Some(reason) = observer.interrupted() {
+                        hit = Some(reason);
+                        break;
+                    }
+                    if crate::cancel::cancelled() {
+                        break;
+                    }
+                    let s = left.min(10);
+                    std::thread::sleep(Duration::from_millis(s));
+                    left -= s;
+                }
+                if let Some(reason) = hit {
+                    interrupted_reason = Some(reason);
+                    break;
+                }
+            }
+            continue;
+        }
         let overrides_deadline = matches!(
             typ,
             "invoke" | "set_value" | "click" | "type" | "click_text" | "invoke_text"
@@ -9043,17 +9173,41 @@ pub fn do_burst(args: &DoArgs) -> String {
                 st.results.push(m);
             }
         }
+        let pause = pace.between_actions_ms();
+        if pause > 0 && i + 1 < actions.len() {
+            let mut left = pause;
+            let mut hit = None;
+            while left > 0 {
+                if let Some(reason) = observer.interrupted() {
+                    hit = Some(reason);
+                    break;
+                }
+                if crate::cancel::cancelled() {
+                    break;
+                }
+                let s = left.min(10);
+                std::thread::sleep(Duration::from_millis(s));
+                left -= s;
+            }
+            if let Some(reason) = hit {
+                interrupted_reason = Some(reason);
+                break;
+            }
+        }
     }
 
-    flush_pending_hover(&mut pending_hover, &mut st.results, &mut posted_total);
-    let (_, ferr) = st.flush();
-    if let Some(fe) = ferr {
-        fail_since_flush(&mut st.results, &mut st.marked, &fe, st.flush_uipi);
-    } else {
-        st.marked.clear();
+    let interrupted = interrupted_reason.is_some();
+    if !interrupted {
+        flush_pending_hover(&mut pending_hover, &mut st.results, &mut posted_total);
+        let (_, ferr) = st.flush();
+        if let Some(fe) = ferr {
+            fail_since_flush(&mut st.results, &mut st.marked, &fe, st.flush_uipi);
+        } else {
+            st.marked.clear();
+        }
     }
     let mut settle_applied: i64 = 0;
-    if settle_n != 0 && !crate::cancel::cancelled() {
+    if !interrupted && settle_n != 0 && !crate::cancel::cancelled() {
         if let Some(p) = bounded_pause(&t_all, budget, settle_n as u64) {
             settle_applied = p as i64;
             sleep_cancellable(p);
@@ -9067,7 +9221,12 @@ pub fn do_burst(args: &DoArgs) -> String {
         && (i32::MIN as i64..=i32::MAX as i64).contains(&cursor_before.1)
         && cursor_before.0 >= 0
         && cursor_before.1 >= 0;
-    if cursor_used && cursor_restore && entry_readable && !delivery_mark.overlapped() {
+    if !interrupted
+        && cursor_used
+        && cursor_restore
+        && entry_readable
+        && !delivery_mark.overlapped()
+    {
         let ok = pointer_io::set_cursor_pos(
             cursor_before.0 as i32,
             cursor_before.1 as i32,
@@ -9094,7 +9253,7 @@ pub fn do_burst(args: &DoArgs) -> String {
     let mut focus_restored = true;
     let mut foreground_restored: Option<bool> = None;
     let mut focus_guard_refusal: Option<String> = None;
-    if focus_guard && focus_after != focus_before && focus_before != 0 {
+    if !interrupted && focus_guard && focus_after != focus_before && focus_before != 0 {
         if dry_run || !args.allow_foreground {
             focus_restored = false;
             focus_guard_refusal =
@@ -9291,7 +9450,17 @@ pub fn do_burst(args: &DoArgs) -> String {
         .filter(|r| r.get("ok") != Some(&Value::from(true)))
         .count();
     let launch_failed = hidden_launch_requested && !hidden_created;
-    payload.insert("ok".to_string(), Value::from(failed == 0 && !launch_failed));
+    interrupt::set_fast_pace(false);
+    if let Some(reason) = interrupted_reason {
+        let mut iv = Map::new();
+        iv.insert("triggered".to_string(), Value::from(true));
+        iv.insert("reason".to_string(), Value::from(reason));
+        payload.insert("interrupted".to_string(), Value::Object(iv));
+    }
+    payload.insert(
+        "ok".to_string(),
+        Value::from(failed == 0 && !launch_failed && interrupted_reason.is_none()),
+    );
     payload.insert("failed".to_string(), Value::from(failed as i64));
     payload.insert(
         "results".to_string(),
@@ -9400,7 +9569,7 @@ pub fn do_burst(args: &DoArgs) -> String {
     if let Some(sm) = spawn_meta {
         payload.insert("spawn".to_string(), Value::Object(sm));
     }
-    if args.verify && !dry_run {
+    if args.verify && !dry_run && interrupted_reason.is_none() {
         let v = match &verify_before {
             Some(Ok(before)) => verification_object(verify_target, before),
             Some(Err(e)) => verification_unavailable(&format!("verify capture failed: {e}")),
@@ -9408,7 +9577,7 @@ pub fn do_burst(args: &DoArgs) -> String {
         };
         payload.insert("verification".to_string(), Value::Object(v));
     }
-    if let Some(u) = args.until.as_ref() {
+    if let Some(u) = args.until.as_ref().filter(|_| interrupted_reason.is_none()) {
         let mut wa = u.as_object().cloned().unwrap_or_default();
         let raw_kind = wa
             .get("kind")

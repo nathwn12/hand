@@ -1,7 +1,7 @@
 {
   "name": "hand-mcp",
-  "version": "0.11.0",
-  "description": "9-tool MCP server for headless browser automation (Obscura backend by default, Chromium optional) and background Windows desktop automation.",
+  "version": "0.12.0",
+  "description": "9-tool MCP server for headless browser automation (Obscura backend by default, Chromium optional) and local-only Windows desktop automation with a warm live frame ring, user-priority interrupts, and opt-in on-screen annotations.",
   "keywords": [
     "mcp",
     "mcp-server",

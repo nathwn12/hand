@@ -1505,7 +1505,10 @@ pub mod focus;
 pub mod gate;
 pub mod gpu;
 pub mod hidden;
+pub mod interrupt;
 pub mod no_steal;
+pub mod overlay;
+pub mod prefs;
 pub mod screen;
 pub mod screen_eyes;
 pub mod serve;
@@ -1513,6 +1516,7 @@ pub mod shot;
 pub mod target;
 pub mod uia;
 pub mod vision;
+pub mod watch;
 pub mod winop;
 
 pub fn tools_list() -> Value {

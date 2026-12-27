@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-27
+
+Additive Skydive-parity on top of the 9-tool / 0-alias surface. No tool
+names, removed aliases, or default safety contracts change; every new
+attention-visible behavior is opt-in and local-only.
+
+### Added
+
+- **Continuous live frame ring** — `desktop_session action:"watch"` starts a
+  bounded background capture ring of the full virtual desktop, with optional
+  `ocr` (default `true`) and `interval_ms`; `action:"unwatch"` stops it;
+  `desktop_observe mode:"screen"` reads the warm latest frame with zero
+  capture latency and reports `frame_age_ms`/`generation`; `hand_status`
+  reports `watch` status.
+- **OCR always-on by default on watched frames** — `ocr:false` opts out; a
+  missing Windows OCR language pack degrades to `ocr.unavailable` while the
+  live frame ring stays usable.
+- **User-priority interrupt** — `desktop_act` `interrupt_on` (`"cursor"`,
+  `"foreground"`, `"input"`, or an array) aborts a burst on owner pointer,
+  foreground, or input change; `pace` (`"deliberate"`, `"balanced"`,
+  `"fast"`) controls inter-action cadence; `interrupted` is a reported
+  verdict, never a protocol error.
+- **Opt-in on-screen annotations** — `desktop_act allow_overlay:true` plus
+  `{"type":"annotate","text":"...","x":...,"y":...,"color":"#...","r":...,"shape":"circle"|"text"|"highlight","ms":...}`;
+  `desktop_session action:"clear_overlay"` clears immediately; annotations
+  auto-clear, never take focus, move the pointer, or make sound; requests
+  without `allow_overlay:true` refuse as typed `overlay_policy`.
+- **Persistent agent preferences** — `desktop_session action:"instructions"`
+  with `text` (empty clears) and `memory_reset`; echoed in
+  `initialize.instructions` and `hand_status`.
+
+### Changed
+
+- **Unredacted full-desktop default** — capture covers the entire virtual
+  desktop including background windows and monitors; hand remains local-only
+  (no telemetry or upload path). Per-call `privacyMasks` remain available.
+- Documentation, skills, compatibility notes, and integration tests updated
+  for the additive 0.12.0 grammar; bundled `skills/` and `npm/skills/` stay
+  byte-identical.
+
+### Privacy
+
+- `PRIVACY.md` and `npm/PRIVACY.md` now describe the warm full-desktop
+  frame ring, always-on OCR on watched frames, persistent preferences, and
+  the local-only no-upload stance versus cloud-streamed desktop agents.
+  Annotations and watched frames never leave the Windows machine except in
+  tool replies to the local MCP client, and `privacyMasks` still apply per
+  call. [ADR-0010](adr/0010-skydive-parity.yaml) records the explicit
+  bright-line carve of ADR-0006's attention invariant for
+  `allow_overlay:true`.
+
 ## [0.11.0] - 2026-12-27
 
 A destructive, superseding redesign of the published MCP surface, aimed at a

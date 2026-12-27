@@ -181,6 +181,43 @@ fn restored_schema_facts_stay_published() {
         "browser_act must publish the wait action: {actions:?}"
     );
 
+    // 0.12.0 is additive: new grammar on the same 9 published tools.
+    let desktop_act = tool(tools, "desktop_act");
+    let dprops = &desktop_act["inputSchema"]["properties"];
+    assert!(
+        dprops.get("interrupt_on").is_some(),
+        "desktop_act must publish interrupt_on"
+    );
+    assert_eq!(
+        dprops["pace"]["enum"],
+        json!(["deliberate", "balanced", "fast"]),
+        "desktop_act must publish pace"
+    );
+    assert_eq!(dprops["allow_overlay"]["type"], json!("boolean"));
+    let desktop_session = tool(tools, "desktop_session");
+    let sprops = &desktop_session["inputSchema"]["properties"];
+    let session_actions = sprops["action"]["enum"]
+        .as_array()
+        .expect("desktop_session action enum");
+    for action in [
+        "watch",
+        "unwatch",
+        "instructions",
+        "memory_reset",
+        "clear_overlay",
+    ] {
+        assert!(
+            session_actions.iter().any(|a| a.as_str() == Some(action)),
+            "desktop_session must publish {action}: {session_actions:?}"
+        );
+    }
+    for key in ["ocr", "interval_ms", "text", "memory_reset"] {
+        assert!(
+            sprops.get(key).is_some(),
+            "desktop_session must publish {key}"
+        );
+    }
+
     // A cookie needs a value and an origin; two empty anyOf branches would make
     // the published origin rule vacuously true.
     let cookies = &tool(tools, "browser_session")["inputSchema"]["properties"]["cookies"]["items"];

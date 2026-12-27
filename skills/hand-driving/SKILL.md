@@ -1,6 +1,6 @@
 ---
 name: hand-driving
-description: "Drive hand's 9 browser and desktop tools without guessing grammar: rect conventions, target forms, screen eyes, window pin, waiting via actions, observe-act-verify loops, launch semantics, and failure recovery."
+description: "Drive hand's 9 browser and desktop tools without guessing grammar: rect conventions, target forms, warm screen eyes and watch ring, window pin, user-priority interrupt, opt-in overlay, waiting via actions, observe-act-verify loops, launch semantics, and failure recovery."
 ---
 
 # hand-driving
@@ -36,8 +36,16 @@ by default):
 
 - Entire-screen eyes (no target, no focus steal):
   `desktop_observe{mode:"screen"}` -> virtual-desktop displays, window map,
-  cursor; `desktop_observe{mode:"screen", ocr:true}` adds local OCR lines/words,
-  `ocr:false` gives the fast map only.
+  cursor; OCR is on by default on watched frames, `ocr:false` gives the fast
+  map only, and a missing Windows OCR language pack degrades to
+  `ocr.unavailable`.
+- Warm live frame ring:
+  `desktop_session{action:"watch", ocr:true, interval_ms:100}` starts a
+  bounded background capture ring of the full virtual desktop;
+  `desktop_observe{mode:"screen"}` then reads the warm latest frame with
+  zero capture latency and reports `frame_age_ms`/`generation`;
+  `desktop_session{action:"unwatch"}` stops it; `hand_status` reports
+  `watch` status.
 - Windows: `desktop_observe{mode:"windows", exe:"App.exe"}` -> hwnd, dwm_rect, title
 - Window tree: `desktop_observe{mode:"tree", hwnd:12345}`
 - Pin a focused window once, then omit `target` on later calls:
@@ -47,6 +55,22 @@ by default):
   background/foreground changes, and title changes; it never steals focus.
 - Act: `desktop_act{target:{hwnd:12345}, actions:[{type:"type", text:"hello"}]}`
   (with a pin, `desktop_act{actions:[{type:"type", text:"hello"}]}`)
+- Interrupt and pace:
+  `desktop_act{interrupt_on:"cursor", pace:"balanced", actions:[...]}`
+  (also `interrupt_on:"foreground"`, `"input"`, or an array; `pace` is
+  `"deliberate"`, `"balanced"`, or `"fast"`). Owner pointer, foreground,
+  or input change aborts the burst and reports `interrupted` as a verdict,
+  never a protocol error.
+- Opt-in overlay (off by default):
+  `desktop_act{allow_overlay:true, actions:[{type:"annotate", text:"Click here", x:400, y:300, shape:"circle", r:30, color:"#F9726E", ms:3000}]}`
+  (`shape` is `circle`|`text`|`highlight`); `desktop_session{action:"clear_overlay"}`
+  clears immediately. Annotations auto-clear and never take focus, move the
+  pointer, or make sound. Without `allow_overlay:true`, `annotate` refuses
+  typed `overlay_policy`.
+- Persistent agent preferences:
+  `desktop_session{action:"instructions", text:"Prefer posted input"}`
+  (empty `text` clears; `memory_reset:true` resets); echoed in
+  `initialize.instructions` and `hand_status`.
 - Wait: `desktop_act{actions:[{type:"wait_for", kind:"window_appear", selector:"<title>", timeout_ms:5000}]}`
   or `desktop_act{target:{hwnd:12345}, actions:[{type:"wait_for", kind:"element", element:"name:OK", state:"appear", timeout_ms:5000}]}`
 - Shot: `desktop_shot{target:"<title>"}` (or `target:{hwnd:12345}`, or omit with a pin)
@@ -61,11 +85,12 @@ Valid values:
 - `browser_shot` mode: `screenshot|baseline|trace`
 - `desktop_observe` mode: `tree|windows|cursor|ocr|screen|assert_layout`
 - `desktop_act` action: `burst|window`; `window` needs `subAction` `move|resize|minimize|maximize|restore|close|topmost|focus`
-- `desktop_act` actions[].type: `move|click|down|up|drag|scroll|type|key|hotkey|wait|wait_for|focus_window|invoke|set_value|clipboard_set|clipboard_get|paste|hover|file_copy|file_move|file_rename|retarget|clipboard_set_image|clipboard_get_image`
+- `desktop_act` actions[].type: `move|click|down|up|drag|scroll|type|key|hotkey|wait|wait_for|focus_window|invoke|set_value|clipboard_set|clipboard_get|paste|hover|file_copy|file_move|file_rename|retarget|clipboard_set_image|clipboard_get_image|annotate`
 - `desktop_shot` mode: `screenshot|diff|record`
-- `desktop_session` action: `focus|launch|pin|unpin|status`
+- `desktop_session` action: `focus|launch|pin|unpin|status|watch|unwatch|clear_overlay|instructions`
 
-Wrong shapes that fail: `browser_observe{url:...}` (unknown_arg; goto
+Wrong shapes that fail: `desktop_act{actions:[{type:"annotate",...}]}` without
+`allow_overlay:true` (typed `overlay_policy`), `browser_observe{url:...}` (unknown_arg; goto
 first), `browser_act{action:"goto", url:"file://..."}` (use localhost http),
 `browser_session{action:"tabs"}` (bad_value), `desktop_act{hwnd:...}` (use
 `target:{hwnd:...}`, `target:"<title>"`, or a pin), `desktop_act` action
@@ -91,8 +116,9 @@ Desktop region is corners; browser clip is x/y/w/h. Mixing them is the classic
 
 ## Desktop loop
 
-1. Choose your eyes: `desktop_observe{mode:"screen"}` for the whole virtual
-   desktop (displays + window map + cursor, optional OCR), or
+1. Choose your eyes: `desktop_session{action:"watch"}` once for a warm
+   live frame ring, then `desktop_observe{mode:"screen"}` for the whole
+   virtual desktop (displays + window map + cursor, OCR on by default), or
    `desktop_observe{mode:"windows", exe:"App.exe"}` for a targeted window
    list with hwnd, rect, dwm_rect, title. Never guess a window or its rect.
 2. Pin or name the target. `desktop_session{action:"pin", target:{hwnd:12345}}`
@@ -136,13 +162,18 @@ Desktop region is corners; browser clip is x/y/w/h. Mixing them is the classic
 | ambiguous selector | name matches many | add role= or index; filter the observe |
 | launched window vanished | hidden-desktop teardown | start the exe yourself, then observe/shot by title |
 | blank or occluded shot | window covered | window-scope shot still captures occluded windows; `allow_blank` only when measuring blankness itself |
+| `overlay_policy` | `annotate` without `allow_overlay:true` | pass `allow_overlay:true` deliberately, or use a text reply instead |
+| `interrupted` | owner pointer/foreground/input changed during a burst | re-observe state before any retry; do not blind-repeat a mutating action |
 
 ## Rules that never bend
 
 - Select one named window from observe output, or pin one; never assume the
   foreground window is your target.
-- Background-first action ladder; focus, cursor, and clipboard rungs need
-  their opt-in flags or they refuse typed.
+- Background-first action ladder; focus, cursor, clipboard, and overlay rungs
+  need their opt-in flags or they refuse typed. Annotations are the one
+  explicit carve of the attention invariant (ADR-0010): default off,
+  auto-clear, no activation, pointer move, or sound. Unwatch and
+  clear_overlay before handing the desktop back to the owner.
 - Cancel or budget expiry answers `outcome: unknown, retry: unsafe`:
   re-observe state before any retry; never blind-repeat a mutating action.
 - Close what you open, and verify before reporting.

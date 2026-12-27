@@ -1461,6 +1461,9 @@ fn call_do(args: &Map<String, Value>) -> String {
             "verify",
             "until",
             "auto_fp",
+            "interrupt_on",
+            "pace",
+            "allow_overlay",
         ],
     );
     let actions: Option<Vec<Value>> = match args.get("actions") {
@@ -1566,6 +1569,40 @@ fn call_do(args: &Map<String, Value>) -> String {
     let allow_keyboard_state = do_bool(args, &mut errs, "allow_keyboard_state");
     let verify = do_bool(args, &mut errs, "verify");
     let auto_fp = do_bool(args, &mut errs, "auto_fp");
+    let interrupt_on = match crate::interrupt::parse_modes(args.get("interrupt_on")) {
+        Ok(modes) => modes
+            .iter()
+            .map(|m| m.as_str().to_string())
+            .collect::<Vec<String>>(),
+        Err(e) => {
+            let v = args.get("interrupt_on").unwrap_or(&Value::Null);
+            errs.push(crate::VErr {
+                loc: "interrupt_on".to_string(),
+                msg: e,
+                typ: "value_error".to_string(),
+                iv: crate::render_iv(v),
+                it: crate::input_type_of(v).to_string(),
+            });
+            Vec::new()
+        }
+    };
+    let pace = match opt_str(args, &mut errs, "pace").flatten() {
+        None => "balanced".to_string(),
+        Some(s) => match crate::interrupt::Pace::parse(Some(&s)) {
+            Ok(p) => p.as_str().to_string(),
+            Err(e) => {
+                errs.push(crate::VErr {
+                    loc: "pace".to_string(),
+                    msg: e,
+                    typ: "value_error".to_string(),
+                    iv: crate::render_iv(&Value::String(s)),
+                    it: "str".to_string(),
+                });
+                "balanced".to_string()
+            }
+        },
+    };
+    let allow_overlay = do_bool(args, &mut errs, "allow_overlay").unwrap_or(false);
     let until: Option<Option<Value>> = match args.get("until") {
         None | Some(Value::Null) => Some(None),
         Some(v @ Value::Object(_)) => Some(Some(v.clone())),
@@ -1627,6 +1664,9 @@ fn call_do(args: &Map<String, Value>) -> String {
         spawn_height: spawn_height.filter(|v| *v != i64::MIN),
         verify: verify.unwrap_or(false),
         auto_fp: auto_fp.unwrap_or(false),
+        interrupt_on,
+        pace,
+        allow_overlay,
         until: until.unwrap(),
     });
     if !dry_run.unwrap_or(false) && !burst_retargeted(&out, dry_run.unwrap_or(false)) {
@@ -1776,13 +1816,33 @@ fn call_list_windows(args: &Map<String, Value>) -> String {
 
 fn call_focus(args: &Map<String, Value>) -> String {
     let mut errs = Vec::new();
-    check_no_extra(args, &mut errs, &["action", "target", "title", "hwnd"]);
+    check_no_extra(
+        args,
+        &mut errs,
+        &[
+            "action",
+            "target",
+            "title",
+            "hwnd",
+            "ocr",
+            "interval_ms",
+            "text",
+            "memory_reset",
+        ],
+    );
     let action = opt_str(args, &mut errs, "action")
         .flatten()
         .unwrap_or_default();
     let target = opt_target(args, &mut errs).flatten();
     let title = opt_str(args, &mut errs, "title").flatten();
     let hwnd = opt_int(args, &mut errs, "hwnd").flatten();
+    let ocr = match args.get("ocr") {
+        None => true,
+        Some(_) => req_bool(args, &mut errs, "ocr").unwrap_or(true),
+    };
+    let interval_ms = opt_int(args, &mut errs, "interval_ms").flatten();
+    let text = opt_str(args, &mut errs, "text").flatten();
+    let _ = req_bool(args, &mut errs, "memory_reset");
     if !errs.is_empty() {
         return err_result_text(&verr_text("focus", &errs));
     }
@@ -1797,6 +1857,34 @@ fn call_focus(args: &Map<String, Value>) -> String {
     match action.as_str() {
         "unpin" => wrapped_text(&py_dumps(&crate::focus::unpin())),
         "status" => wrapped_text(&py_dumps(&crate::focus::status_value())),
+        "watch" => match crate::watch::start(ocr, interval_ms.map(|n| n.max(0) as u64)) {
+            Ok(v) => wrapped_text(&py_dumps(&v)),
+            Err(e) => typed_focus_err(
+                "watch_unavailable",
+                e,
+                "desktop_session action:\"unwatch\" then retry",
+            ),
+        },
+        "unwatch" => wrapped_text(&py_dumps(&crate::watch::stop())),
+        "instructions" => {
+            let mut v = crate::prefs::set_instructions(text.as_deref());
+            if let Some(m) = v.as_object_mut() {
+                m.insert("ok".to_string(), Value::from(true));
+                m.insert("action".to_string(), Value::from("instructions"));
+                if let Some(t) = text.as_deref() {
+                    m.insert("instructions".to_string(), Value::from(t.trim()));
+                }
+            }
+            wrapped_text(&py_dumps(&v))
+        }
+        "memory_reset" => {
+            let mut v = crate::prefs::reset_memory();
+            if let Some(m) = v.as_object_mut() {
+                m.insert("ok".to_string(), Value::from(true));
+                m.insert("action".to_string(), Value::from("memory_reset"));
+            }
+            wrapped_text(&py_dumps(&v))
+        }
         "pin" => {
             let spec = match target {
                 Some(v) => v,
@@ -1826,7 +1914,31 @@ fn call_focus(args: &Map<String, Value>) -> String {
             }
         }
         other => err_result_text(&format!(
-            "unknown focus action '{other}' (want pin|unpin|status)"
+            "unknown focus action '{other}' (want pin|unpin|status|watch|unwatch|instructions|memory_reset)"
+        )),
+    }
+}
+
+fn call_overlay(args: &Map<String, Value>) -> String {
+    let mut errs = Vec::new();
+    check_no_extra(args, &mut errs, &["action"]);
+    let action = opt_str(args, &mut errs, "action")
+        .flatten()
+        .unwrap_or_default();
+    if !errs.is_empty() {
+        return err_result_text(&verr_text("overlay", &errs));
+    }
+    match action.as_str() {
+        "clear_overlay" => {
+            let cleared = crate::overlay::clear();
+            wrapped_text(&py_dumps(&serde_json::json!({
+                "ok": true,
+                "action": "clear_overlay",
+                "cleared": cleared,
+            })))
+        }
+        other => err_result_text(&format!(
+            "unknown overlay action '{other}' (want clear_overlay)"
         )),
     }
 }
@@ -1849,7 +1961,11 @@ fn tools_call(params: &Value) -> String {
     }
     let reply = match name {
         "focus" => call_focus(&args),
-        "screen" => crate::screen_eyes::dispatch(&args),
+        "overlay" => call_overlay(&args),
+        "screen" => match warm_screen_frame(&args) {
+            Some(frame) => frame,
+            None => crate::screen_eyes::dispatch(&args),
+        },
         "screenshot" => call_screenshot(&args),
         "diff" => call_diff(&args),
         "list_windows" => call_list_windows(&args),
@@ -1865,15 +1981,51 @@ fn tools_call(params: &Value) -> String {
         "record" => crate::record::dispatch_record(&args),
         _ => err_result_text(&format!("Unknown tool: '{name}'")),
     };
-    with_focus_pin(reply)
+    with_session_meta(reply)
 }
 
-/// Attribute desktop responses to the active focus pin without changing a
-/// single byte when no pin is active.
-fn with_focus_pin(reply: String) -> String {
-    let Some(pin) = crate::focus::attribution_value() else {
+/// Serve a full virtual-desktop `screen` request from the warm watch ring
+/// with zero fresh capture latency, annotated with `frame_age_ms` and
+/// `generation`. Falls back to a fresh capture for scoped or region reads,
+/// or when the warm frame cannot satisfy the requested OCR.
+fn warm_screen_frame(args: &Map<String, Value>) -> Option<String> {
+    let status = crate::watch::status_value();
+    if status.get("active").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let display = args
+        .get("display")
+        .map(|v| coerce_int(v).ok())
+        .unwrap_or(Some(-1))
+        .unwrap_or(-1);
+    if display != -1 || args.get("region").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let watch_ocr = status.get("ocr").and_then(Value::as_bool).unwrap_or(false);
+    if !watch_ocr
+        && args.contains_key("ocr")
+        && req_bool(args, &mut Vec::new(), "ocr").unwrap_or(true)
+    {
+        return None;
+    }
+    let frame = crate::watch::latest_frame()?;
+    Some(crate::wrapped_text(&crate::py_dumps(&frame)))
+}
+
+/// Attribute desktop responses to the active focus pin and watch session
+/// without changing a single byte when neither is active.
+fn with_session_meta(reply: String) -> String {
+    let mut meta = Map::new();
+    if let Some(pin) = crate::focus::attribution_value() {
+        meta.insert("focusPin".to_string(), pin);
+    }
+    let watch = crate::watch::status_value();
+    if watch.get("active").and_then(Value::as_bool) == Some(true) {
+        meta.insert("watch".to_string(), watch);
+    }
+    if meta.is_empty() {
         return reply;
-    };
+    }
     let Ok(mut outer) = serde_json::from_str::<Value>(&reply) else {
         return reply;
     };
@@ -1882,7 +2034,9 @@ fn with_focus_pin(reply: String) -> String {
         .get_mut("structuredContent")
         .and_then(Value::as_object_mut)
     {
-        sc.insert("focusPin".to_string(), pin.clone());
+        for (k, v) in &meta {
+            sc.insert(k.clone(), v.clone());
+        }
         changed = true;
     }
     if let Some(blocks) = outer.get_mut("content").and_then(Value::as_array_mut) {
@@ -1892,7 +2046,9 @@ fn with_focus_pin(reply: String) -> String {
                 .and_then(|v| v.as_str().map(str::to_string))
             {
                 if let Ok(Value::Object(mut payload)) = serde_json::from_str::<Value>(&s) {
-                    payload.insert("focusPin".to_string(), pin.clone());
+                    for (k, v) in &meta {
+                        payload.insert(k.clone(), v.clone());
+                    }
                     if let Ok(replaced) = serde_json::to_string(&Value::Object(payload)) {
                         *block.get_mut("text").expect("text block") = Value::from(replaced);
                         changed = true;

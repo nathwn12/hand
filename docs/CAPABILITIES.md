@@ -4,9 +4,22 @@ Scope: the initial integration slice. A checked item was exercised on this
 machine in this working tree; an unchecked item is missing or unverified and is
 not to be claimed.
 
-## Last receipted release: `0.9.0` (2026-12-15); `0.11.0` receipts pending re-run
+## Last receipted release: `0.9.0` (2026-12-15); `0.11.0`/`0.12.0` receipts pending re-run
 
-Receipts below are for the 0.9.0 release commit; re-run them on the 0.11.0 tree before claiming them for it. The
+Receipts below are for the 0.9.0 release commit; re-run them on the 0.12.0 tree before claiming them for it. The 0.12.0 additive Skydive-parity grammar below is a contract statement, not a live receipt: a concurrent session holds `target/debug/hand.exe`, so no dev-profile build or live binary probe was run by the docs lane. Integration owns the re-run.
+
+### 0.12.0 additive contract (decisions, receipts pending)
+
+| Contract | Where it is defined |
+| --- | --- |
+| Warm full-desktop frame ring (`desktop_session action:"watch"`/`"unwatch"`, `ocr` default true, `interval_ms`); `desktop_observe mode:"screen"` reads warm latest frame with `frame_age_ms`/`generation`; `hand_status` reports `watch` | [ADR-0010](../adr/0010-skydive-parity.yaml), [SPEC.md](SPEC.md), `tests/` |
+| OCR always-on on watched frames; `ocr:false` opts out; missing Windows OCR language pack degrades to `ocr.unavailable` | [ADR-0010](../adr/0010-skydive-parity.yaml), [PRIVACY.md](../PRIVACY.md) |
+| User-priority interrupt (`desktop_act interrupt_on` with `"cursor"`, `"foreground"`, `"input"`, or an array) and cadence (`pace` with `"deliberate"`, `"balanced"`, `"fast"`); `interrupted` verdict, never a protocol error | [ADR-0010](../adr/0010-skydive-parity.yaml) |
+| Opt-in on-screen annotations (`allow_overlay:true`, `{"type":"annotate",...}`, `desktop_session action:"clear_overlay"`); typed `overlay_policy` refusal without opt-in; auto-clear; no focus/cursor/sound | [ADR-0010](../adr/0010-skydive-parity.yaml) explicit carve of [ADR-0006](../adr/0006-no-steal-contract.yaml) |
+| Persistent agent preferences (`desktop_session action:"instructions"`, `text` empty clears, `memory_reset`); echoed in `initialize.instructions` and `hand_status` | [ADR-0010](../adr/0010-skydive-parity.yaml) |
+| Unredacted full-desktop default including background windows/monitors; local-only, no telemetry or upload; `privacyMasks` still per call | [ADR-0010](../adr/0010-skydive-parity.yaml), [PRIVACY.md](../PRIVACY.md) |
+
+ The
 0.11.0 destructive redesign publishes 9 tools and 0 aliases (added
 `desktop_observe mode:"screen"`, `desktop_session action:"pin"|"unpin"|"status"`,
 `browser_act action:"wait"`, `desktop_act actions:[{type:"wait_for"}]`;

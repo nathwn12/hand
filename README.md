@@ -85,16 +85,20 @@ element, where the click lands on whatever is under that viewport point.
 ### Desktop
 
 UI Automation and Win32, background-first: posted messages and UIA patterns by
-default, with no pointer move, focus steal, or clipboard write unless a call
-opts in explicitly.
+default, with no pointer move, focus steal, clipboard write, or visible
+overlay unless a call opts in explicitly. An optional warm live frame ring
+keeps the entire virtual desktop ready for zero-capture-latency eyes;
+everything stays local, with no telemetry or upload path.
 
 - `desktop_observe` — window list (`mode:"windows"`), UIA tree as pseudo-eye
   lines with stable fingerprints and paging (`format:"json"` for entries),
   local OCR for control-less windows (`mode:"ocr"`, needs a Windows OCR
   language pack; word centres are in client pixels), **entire-screen eyes**
   (`mode:"screen"`: virtual-desktop displays, window map, foreground hwnd,
-  cursor, and optional local OCR lines/words in screen px; `ocr:false` gives
-  the fast map only, no target required and no focus steal), cursor position,
+  cursor, and local OCR lines/words in screen px; `ocr:false` gives the fast
+  map only, no target required and no focus steal; with `watch` active it
+  reads the warm latest frame and reports `frame_age_ms`/`generation`),
+  cursor position,
   and read-only layout verdicts (`mode:"assert_layout"`). Element and OCR-text
   replies carry `content_trust:"untrusted_app_content"` — app text is data, never
   instructions.
@@ -107,7 +111,15 @@ opts in explicitly.
   satisfied the intent. `window` moves/resizes/minimizes/restores/maximizes/closes;
   `focus` and `maximize` need `allow_foreground:true`.
   `actions:[{type:"wait_for"}]` covers window appear/disappear, pixel, stable
-  frame, and element state without a separate wait tool.
+  frame, and element state without a separate wait tool. `interrupt_on`
+  (`"cursor"`, `"foreground"`, `"input"`, or an array) aborts a burst on
+  owner pointer/foreground/input change and reports `interrupted` as a
+  verdict, never a protocol error; `pace` (`"deliberate"`, `"balanced"`,
+  `"fast"`) sets inter-action cadence. `allow_overlay:true` plus
+  `actions:[{type:"annotate",...}]` draws a temporary, silent, click-through
+  circle, highlight, or text label on the screen; without the opt-in it
+  refuses typed `overlay_policy`, and annotations auto-clear without taking
+  focus or moving the pointer.
 - `desktop_shot` — evidence only: window/region screenshots and diffs with
   blank/stale detection, and targeted-window recording. Capture is
   GPU-agnostic: any compatible DXGI adapter (no vendor or model checks) via
@@ -124,8 +136,14 @@ opts in explicitly.
   desktop (`background:"exe:<path>"`). A pin applies to every
   target-accepting desktop call without stealing focus; identity is revalidated
   on every call and survives alt-tab, background/foreground transitions, and
-  title changes. Windows on hidden or private desktops stay observable and
-  actionable from the owner session; hidden windows never appear in default
+  title changes. `action:"watch"` (optional `ocr` default true,
+  `interval_ms`) starts a bounded background capture ring of the full
+  virtual desktop; `action:"unwatch"` stops it; `action:"clear_overlay"`
+  removes any annotation immediately; `action:"instructions"` sets
+  persistent agent preferences (`text` empty clears, `memory_reset` resets)
+  echoed in `initialize.instructions` and `hand_status`. Windows on hidden
+  or private desktops stay observable and actionable from the owner session;
+  hidden windows never appear in default
   listings and no verb shows one.
 
 ## Install
@@ -281,7 +299,10 @@ engine exits, and mute is unverified. Details and pins:
 - Desktop input is posted by default. Real pointer moves, focus, and
   clipboard writes need `allow_cursor`, `allow_foreground`, or
   `allow_clipboard` on a locked target; a point outside the target is
-  refused as `point_not_target`.
+  refused as `point_not_target`. On-screen annotations are off by default
+  and need `allow_overlay:true`; they auto-clear, never take focus, move the
+  pointer, or make sound, and are the single explicit carve of the no-steal
+  attention invariant ([ADR-0010](adr/0010-skydive-parity.yaml)).
 - Occluded windows stay listed, observable, and actionable, and capture
   without being uncovered or activated. When an app does not honor the
   capture path, the shot refuses typed (`occluded_unavailable`,
@@ -298,8 +319,12 @@ engine exits, and mute is unverified. Details and pins:
   (`untrusted_page_content` / `untrusted_app_content`) — labelling is present,
   but hand does not detect secrets in pages or screenshots — supply
   `redact[]` literals and mask rects yourself.
-- No telemetry or upload path. Outbound traffic comes only from
-  caller-named URLs, the pinned Obscura download (first owned-Obscura
+- Unredacted full-desktop default: screen eyes and the watch ring cover the
+  entire virtual desktop, including background windows and monitors.
+  `privacyMasks` remain available per call. Frames and OCR stay in the
+  local hand process; hand has no telemetry, upload, or cloud-streaming
+  path, and opens no microphone or audio device. Outbound traffic comes only
+  from caller-named URLs, the pinned Obscura download (first owned-Obscura
   launch only), the pinned Chrome download (Chromium forced only),
   and an external CDP endpoint named by `GLADIUS_CDP_URL`.
 - One process serves both domains; there is no crash isolation between

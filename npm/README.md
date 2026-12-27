@@ -19,7 +19,7 @@ npx -y hand-mcp --version
 
 A global install is refused by design (`preinstall` enforces it); the server
 belongs in the client's process tree. Pin an exact version when you need a
-repeatable build, e.g. `npx -y hand-mcp@0.11.0`. A healthy run prints nothing
+repeatable build, e.g. `npx -y hand-mcp@0.12.0`. A healthy run prints nothing
 during MCP work.
 
 ## Wire it to a client
@@ -110,11 +110,11 @@ legacy verb names answer `unknown_tool`.
 | `browser_act` | goto, click, type, eval, hover, select, key, upload, drag, wheel, form, download, cdp, clipboard, storage, dialog, navigate, `wait`, ordered `run` batches; tighter click settle (15/60 ms, 5 ms poll) |
 | `browser_shot` | screenshots, visual baselines, traces (HAR, step PNGs, optional video). Evidence only, never to locate a click |
 | `browser_session` | launch owned engine, CDP attach (`confirm:true`), detach; tabs, isolated contexts, viewport |
-| `desktop_observe` | window list, UIA tree with stable fingerprints, local OCR, `mode:"screen"` entire-desktop eyes (displays, window map, cursor, optional OCR, no target or focus steal), cursor position, layout verdicts |
-| `desktop_act` | ordered burst on one locked window (Invoke first, posted fallback), including `wait_for` actions; real pointer/focus/clipboard writes need explicit opt-ins |
+| `desktop_observe` | window list, UIA tree with stable fingerprints, local OCR, `mode:"screen"` entire-desktop eyes (displays, window map, cursor, local OCR, no target or focus steal; warm latest frame with `frame_age_ms`/`generation` when `watch` is active), cursor position, layout verdicts |
+| `desktop_act` | ordered burst on one locked window (Invoke first, posted fallback), including `wait_for` actions; `interrupt_on`/`pace` for owner-priority interrupt and cadence; `allow_overlay:true` + `annotate` for temporary silent on-screen annotations; real pointer/focus/clipboard writes need explicit opt-ins |
 | `desktop_shot` | window/region screenshot and diff, targeted recording. GPU-agnostic capture (any DXGI adapter) with exact-size scaling, WGC negative cache, 250 ms deadline, 20 ms stale sleep and 9-point occlusion probe; never activates the window or moves the pointer |
-| `desktop_session` | locked-window focus (gated by `allow_foreground:true`), persistent window pin (`pin`/`unpin`/`status`, revalidated every call, no focus steal), or program launch, including on a hidden desktop |
-| `hand_status` | backend, provisioning, environment presence, and tool counts (9 tools, 0 aliases) — launches nothing |
+| `desktop_session` | locked-window focus (gated by `allow_foreground:true`), persistent window pin (`pin`/`unpin`/`status`, revalidated every call, no focus steal), `watch`/`unwatch` warm full-desktop frame ring (OCR default on), `clear_overlay`, `instructions` (persistent preferences, `memory_reset`), or program launch, including on a hidden desktop |
+| `hand_status` | backend, provisioning, environment presence, `watch` status, agent instructions, and tool counts (9 tools, 0 aliases) — launches nothing |
 
 ## Browser backends
 
@@ -142,14 +142,21 @@ engine exits, mute unverified.
 - Desktop input is posted by default: no pointer move, focus steal, or
   clipboard write without `allow_cursor`, `allow_foreground`, or
   `allow_clipboard` on a locked target. Points outside the target refuse as
-  `point_not_target`.
+  `point_not_target`. On-screen annotations are off by default and need
+  `allow_overlay:true`; they auto-clear, never take focus, move the pointer,
+  or make sound, and are the one explicit carve of the no-steal attention
+  invariant ([ADR-0010](https://github.com/nathwn12/hand/blob/main/adr/0010-skydive-parity.yaml)).
+- Unredacted full-desktop default: screen eyes and `watch` cover the entire
+  virtual desktop including background windows and connected monitors.
+  `privacyMasks` still apply per call. Frames and OCR stay local.
 - Occluded windows capture without being uncovered; minimized windows refuse
   screenshots (`window_minimized`) and are never restored; hidden windows
   stay out of listings and are never shown.
 - No credential or payment tool, no UAC bypass, no challenge bypass.
   Elevated windows are reported UIPI-blocked. Do not put secrets on the
   clipboard before a read, or pass credentials in tool arguments.
-- No telemetry or upload. Outbound traffic is caller-driven only:
+- No telemetry, upload, cloud video streaming, or microphone capture.
+  Outbound traffic is caller-driven only:
   caller-named URLs, the pinned Obscura download (first owned-Obscura
   launch only), the pinned Chrome download (Chromium forced only), and
   an external CDP endpoint you name.

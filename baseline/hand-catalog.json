@@ -1,5 +1,5 @@
 {
-  "$comment": "Derived baseline for hand. This is the historical 11-tool 0.10.x surface (browser_observe, browser_act, browser_wait, browser_shot, browser_session, desktop_observe, desktop_act, desktop_wait, desktop_shot, desktop_session, hand_status) captured from the hand binary's tools/list; the 46 legacy names are recorded under provenance.aliases as historical routing facts, not published tools. 0.11.0 supersedes this floor with 9 published tools and 0 aliases (browser_wait, desktop_wait, and all aliases removed). Regenerate after re-baselining SPEC_REQUIRED and the compact capture as documented in baseline/README.md.",
+  "$comment": "Derived baseline for hand. This is the historical 11-tool 0.10.x surface (browser_observe, browser_act, browser_wait, browser_shot, browser_session, desktop_observe, desktop_act, desktop_wait, desktop_shot, desktop_session, hand_status) captured from the hand binary's tools/list; the 46 legacy names are recorded under provenance.aliases as historical routing facts, not published tools. 0.11.0 supersedes this floor with 9 published tools and 0 aliases (browser_wait, desktop_wait, and all aliases removed); 0.12.0 is additive on that 9-tool surface. Regenerate after re-baselining SPEC_REQUIRED and the compact capture as documented in baseline/README.md.",
   "blockers": [],
   "counts": {
     "browser": 5,
@@ -88,7 +88,7 @@
       ]
     },
     "generator": "baseline/scripts/lib/catalog.mjs buildHandCatalog over a served tools/list capture (baseline/scripts/capture-mcp-catalog.mjs captureCatalog); live block via baseline/scripts/build-hand-catalog.mjs captureLiveTools/withLive",
-    "migration": "historical 11-tool 0.10.x surface (browser_observe, browser_act, browser_wait, browser_shot, browser_session, desktop_observe, desktop_act, desktop_wait, desktop_shot, desktop_session, hand_status); the 46 legacy names in aliases are historical routing facts, not required tools; 0.11.0 publishes 9 tools with 0 aliases",
+    "migration": "historical 11-tool 0.10.x surface (browser_observe, browser_act, browser_wait, browser_shot, browser_session, desktop_observe, desktop_act, desktop_wait, desktop_shot, desktop_session, hand_status); the 46 legacy names in aliases are historical routing facts, not required tools; 0.11.0 and 0.12.0 publish 9 tools with 0 aliases",
     "sources": {
       "gladius": {
         "canonicalHash": "sha256:88334ed7ff2d6d873bdd8e9bf231ee3d6998e3c6a5aba37ba98537101a984476",

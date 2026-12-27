@@ -175,12 +175,25 @@ fn ocr_of(png: &[u8], origin: [i64; 4]) -> Value {
     }
 }
 
-/// Execute the screen tool and return the MCP envelope.
-pub fn dispatch(args: &Map<String, Value>) -> String {
-    let a = match parse_args(args) {
-        Ok(a) => a,
-        Err(errs) => return crate::err_result_text(&crate::verr_text("screen", &errs)),
+/// Capture one compact screen-eyes frame without touching focus, z-order,
+/// the pointer, or the clipboard. Used by both `dispatch` and the background
+/// watch ring; every API here is background-safe (ADR-0006 no-steal).
+pub fn capture_frame(display: i64, region: Option<Vec<i32>>, ocr: bool) -> Result<Value, String> {
+    let region = match region {
+        None => None,
+        Some(r) if r.len() == 4 => Some([r[0] as i64, r[1] as i64, r[2] as i64, r[3] as i64]),
+        Some(_) => {
+            return Err(typed_err(
+                "bad_region",
+                "region needs 4 corners",
+                "pass [left,top,right,bottom] in screen pixels",
+            ))
+        }
     };
+    capture_frame_inner(display, region, ocr)
+}
+
+fn capture_frame_inner(display: i64, region: Option<[i64; 4]>, ocr: bool) -> Result<Value, String> {
     let mons = crate::display_monitors();
     let (vx, vy, vr, vb) = crate::virtual_rect();
     let displays: Vec<Value> = mons
@@ -188,55 +201,55 @@ pub fn dispatch(args: &Map<String, Value>) -> String {
         .enumerate()
         .map(|(i, r)| json!({"index": i, "rect": r}))
         .collect();
-    let scope: [i64; 4] = if a.display == -1 {
+    let scope: [i64; 4] = if display == -1 {
         [vx as i64, vy as i64, vr as i64, vb as i64]
     } else {
-        match crate::screen::monitor_rect(&mons, a.display) {
+        match crate::screen::monitor_rect(&mons, display) {
             Ok(m) => [m[0] as i64, m[1] as i64, m[2] as i64, m[3] as i64],
             Err(e) => {
-                return typed_err(
+                return Err(typed_err(
                     "bad_display",
                     e,
                     "pass display=-1 for the virtual desktop or 0..displays.len()-1",
-                )
+                ))
             }
         }
     };
-    let rect = match a.region {
+    let rect = match region {
         None => scope,
         Some(r) => {
             if r[0] < scope[0] || r[1] < scope[1] || r[2] > scope[2] || r[3] > scope[3] {
-                return typed_err(
+                return Err(typed_err(
                     "bad_region",
                     format!(
                         "region [{},{},{},{}] lies outside the captured scope [{},{},{},{}]",
                         r[0], r[1], r[2], r[3], scope[0], scope[1], scope[2], scope[3]
                     ),
                     "pass a region wholly inside the virtual desktop or selected display",
-                );
+                ));
             }
             match crate::validate_region(r[0], r[1], r[2], r[3], MAX_GRAB_EDGE) {
                 Ok(_) => r,
                 Err(crate::RegionReject::Order) => {
-                    return typed_err(
+                    return Err(typed_err(
                         "bad_region",
                         "region must have right>left and bottom>top",
                         "pass [left,top,right,bottom] in screen pixels",
-                    )
+                    ))
                 }
                 Err(crate::RegionReject::Extreme) => {
-                    return typed_err(
+                    return Err(typed_err(
                         "bad_region",
                         "region coordinates outside i32 range",
                         "pass screen pixel coordinates inside i32 range",
-                    )
+                    ))
                 }
                 Err(crate::RegionReject::OverCap(w, h)) => {
-                    return typed_err(
+                    return Err(typed_err(
                         "bad_region",
                         format!("region {w}x{h} exceeds the {MAX_GRAB_EDGE}px capture edge"),
                         "shrink the region",
-                    )
+                    ))
                 }
             }
         }
@@ -273,7 +286,7 @@ pub fn dispatch(args: &Map<String, Value>) -> String {
     out.insert("capture_ms".to_string(), Value::from(capture_ms));
     match grab {
         Ok((_img, png)) => {
-            if a.ocr {
+            if ocr {
                 let ocr = ocr_of(&png, rect);
                 let ocr_ms = ocr
                     .get("ocr_ms")
@@ -295,7 +308,26 @@ pub fn dispatch(args: &Map<String, Value>) -> String {
             out.insert("ocr_ms".to_string(), Value::from(0));
         }
     }
-    crate::wrapped_text(&crate::py_dumps(&Value::Object(out)))
+    Ok(Value::Object(out))
+}
+
+/// Execute the screen tool and return the MCP envelope.
+pub fn dispatch(args: &Map<String, Value>) -> String {
+    let a = match parse_args(args) {
+        Ok(a) => a,
+        Err(errs) => return crate::err_result_text(&crate::verr_text("screen", &errs)),
+    };
+    let mut frame = match capture_frame_inner(a.display, a.region, a.ocr) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let watch = crate::watch::status_value();
+    if watch.get("active").and_then(Value::as_bool) == Some(true) {
+        if let Some(m) = frame.as_object_mut() {
+            m.insert("watch".to_string(), watch);
+        }
+    }
+    crate::wrapped_text(&crate::py_dumps(&frame))
 }
 
 #[cfg(test)]

@@ -254,13 +254,61 @@ fn server_info() -> Value {
     })
 }
 
+const INSTRUCTIONS_BUDGET: usize = 4096;
+
+fn truncate_utf8(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn custom_instructions() -> Option<String> {
+    let text = desktop_engine::prefs::custom_instructions();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn append_custom_instructions(text: String) -> String {
+    let custom = custom_instructions();
+    instructions_with_custom(text, custom.as_deref())
+}
+
+fn instructions_with_custom(mut text: String, custom: Option<&str>) -> String {
+    let Some(custom) = custom.map(str::trim).filter(|s| !s.is_empty()) else {
+        return truncate_utf8(&text, INSTRUCTIONS_BUDGET).to_string();
+    };
+    let suffix = format!("\nCustom instructions: {custom}");
+    if text.len() + suffix.len() <= INSTRUCTIONS_BUDGET {
+        text.push_str(&suffix);
+        return text;
+    }
+    // Drop only the droppable example tail to make room for persistent custom
+    // guidance: the parameter index and all protocol rules stay intact.
+    const EXTRA_EXAMPLES: &str = " Desktop: desktop_observe{mode:\"windows\"} -> hwnd/dwm_rect, then desktop_shot by plain title string; desktop_act{target:\"<title>\",actions:[{...}]}.\n";
+    let core_len = text
+        .strip_suffix(EXTRA_EXAMPLES)
+        .map(|core| core.len())
+        .unwrap_or(text.len());
+    let budget = INSTRUCTIONS_BUDGET.saturating_sub(core_len);
+    if budget == 0 {
+        return truncate_utf8(&text, INSTRUCTIONS_BUDGET).to_string();
+    }
+    text.truncate(core_len);
+    text.push_str(truncate_utf8(&suffix, budget));
+    text
+}
+
 fn instructions() -> String {
     let mut text = String::from(
         "hand is a standalone MCP server. Browser: start with browser_observe for eN pseudo-eye refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Unknown tools return a -32602 protocol error whose data carries the typed reason. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: any positive integer ms up to 900000 (agent-set ceiling, typed-refused above); default derived from measured call latency unless HAND_TOOL_BUDGET_MS (or GLADIUS_TOOL_BUDGET_MS) override set; desktop derived budget banded 2s..120s from measured job latency.\nParameters (required | [optional]):\n",
     );
     let catalog = catalog::combined_list();
     let Some(tools) = catalog["tools"].as_array() else {
-        return text;
+        return append_custom_instructions(text);
     };
     for tool in tools {
         let Some(name) = tool["name"].as_str() else {
@@ -313,7 +361,7 @@ fn instructions() -> String {
     text.push_str(
         "Examples: desktop_shot{target:\"Notepad\",region:[100,100,500,400]} — region is [x1,y1,x2,y2] screen-px corners inside the frame (dwm_rect), NOT browser clip{x,y,width,height} viewport CSS px. Browser: browser_observe{} -> eN refs, then browser_act{action:\"click\",target:\"e3\"}. Desktop: desktop_observe{mode:\"windows\"} -> hwnd/dwm_rect, then desktop_shot by plain title string; desktop_act{target:\"<title>\",actions:[{...}]}.\n",
     );
-    text
+    append_custom_instructions(text)
 }
 
 fn handshake_result(params: &Value) -> Value {
@@ -588,7 +636,8 @@ fn resolve_bad_value_hint(called: &str, prose: &str) -> (String, String) {
             "{\"mode\":\"screenshot\"}".to_string(),
         ),
         "desktop_session" => (
-            "action: focus|launch|pin|unpin|status".to_string(),
+            "action: focus|launch|pin|unpin|status|watch|unwatch|instructions|memory_reset|clear_overlay"
+                .to_string(),
             "{\"action\":\"focus\"}".to_string(),
         ),
         _ => (
@@ -1694,6 +1743,10 @@ fn hand_status_body(state: &State, measured: std::collections::BTreeMap<String, 
     let desktop = desktop_engine::provenance();
     let chromium_provisioned = browser_engine::chromium_path().is_ok();
     let backend = browser["backend"].as_str().unwrap_or("").to_string();
+    let focus_pin = desktop_engine::focus::status_value();
+    let watch = desktop_engine::watch::status_value();
+    let custom = custom_instructions();
+    let memory = desktop_engine::prefs::status_value();
     json!({
         "content": [{"type": "text", "text": format!(
             "hand {} tools={} aliases=0 browser backend={} chromiumProvisioned={}",
@@ -1708,7 +1761,10 @@ fn hand_status_body(state: &State, measured: std::collections::BTreeMap<String, 
             "platform": platform_name(),
             "tools": surface::NEW_TOOLS.len(),
             "aliases": 0,
-            "focusPin": desktop_engine::focus::status_value(),
+            "focusPin": focus_pin,
+            "watch": watch,
+            "instructions": custom,
+            "memory": memory,
             "browser": browser,
             "desktop": desktop,
             "chromiumProvisioned": chromium_provisioned,
@@ -3406,11 +3462,57 @@ mod invalid_args_hint_tests {
             desktop_engine::focus::status_value(),
             "{frame}"
         );
+        assert_eq!(
+            sc["watch"],
+            desktop_engine::watch::status_value(),
+            "{frame}"
+        );
+        assert!(sc.get("instructions").is_some(), "{frame}");
+        assert_eq!(
+            sc["memory"]["customInstructions"],
+            sc["instructions"].is_string(),
+            "{frame}"
+        );
+        assert!(sc["memory"]["customInstructionsChars"].is_u64(), "{frame}");
         assert!(
             result["content"][0]["text"]
                 .as_str()
                 .is_some_and(|s| s.contains("tools=9 aliases=0")),
             "{frame}"
+        );
+    }
+
+    #[test]
+    fn custom_instructions_append_within_the_4096_byte_budget() {
+        let base = instructions();
+        let base = base
+            .split("\nCustom instructions: ")
+            .next()
+            .unwrap_or(&base)
+            .to_string();
+        let short = instructions_with_custom(base.clone(), Some("Prefer mode=tree"));
+        assert!(short.len() <= INSTRUCTIONS_BUDGET);
+        assert!(
+            short.contains("Custom instructions: Prefer mode=tree"),
+            "{short}"
+        );
+        for name in surface::NEW_TOOLS {
+            assert!(short.contains(name), "custom instructions lost {name}");
+        }
+        let huge = "x".repeat(INSTRUCTIONS_BUDGET * 2);
+        let clamped = instructions_with_custom(base, Some(&huge));
+        assert!(clamped.len() <= INSTRUCTIONS_BUDGET, "{}", clamped.len());
+        assert!(
+            clamped.contains("Custom instructions:"),
+            "custom instructions must be appended even when truncated"
+        );
+        assert!(
+            clamped.contains("never the foreground window"),
+            "protocol rules must survive custom instruction truncation"
+        );
+        assert!(
+            clamped.is_char_boundary(clamped.len()),
+            "truncation must land on a UTF-8 boundary"
         );
     }
 

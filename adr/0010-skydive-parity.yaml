@@ -1,0 +1,136 @@
+id: 10
+title: "0.12.0 Skydive parity: warm desktop ring, user-priority interrupt, opt-in overlay, local-only"
+status: decided
+date: "2026-12-27"
+amends:
+  - "ADR-0006 no-steal contract: attention invariant amended by explicit opt-in overlay only"
+context: |-
+  OpenAI's Skydive (announced 2026-12-14, Windows support 2026-12-18) replaces
+  the turn-based screenshot loop with a continuous live video feed of the
+  entire desktop, parallel audio-visual streaming to the model, real-time
+  user-priority interrupts, adjustable action speed, persistent custom
+  instructions / memory reset, and on-screen text, circles, highlights and
+  drawings layered over the apps being used. Primary sources:
+  - https://openai.com/index/meet-skydive/ (live video feed of the entire
+    desktop, continuous streaming of audio and images, overlay graphics and
+    annotations, user inputs always prioritized over agent inputs, no
+    retention of raw video/audio but text summaries and action records may
+    be retained on safety flags)
+  - https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows
+    (Deliberate/Balanced/Fast action speed, moving mouse or typing to take
+    over, custom instructions, memory reset, screen recording and microphone
+    permissions, no retention of raw video/audio)
+  - https://developers.openai.com/codex/features/skydive.md (same help-center
+    feature surface: interrupt and steer, custom instructions, memory reset,
+    mouse speed)
+  - https://venturebeat.com/orchestration/openai-unveils-skydive-a-persistent-audio-visual-agent-that-controls-your-entire-computer-by-voice-in-near-realtime
+    (independent report on cloud streaming of the full desktop, absence of
+    on-device app-level blackout zones, background windows and connected
+    monitors continuously visible, and flagged-session text summaries with
+    a 30-day retention window)
+  0.11.0 (ADR-0009) already provides 9 tools / 0 aliases, persistent focused
+  window pin, entire-desktop screen eyes, and compact action-based waits. The
+  remaining structural gap against Skydive is the cold capture per call:
+  desktop_observe mode:"screen" captures on demand, so an agent loop still
+  pays capture latency and can miss changes between calls. ADR-0006's
+  attention invariant forbids any visible fixture, popup, sound, or other
+  visible effect on the owner's screen in any production path, so Skydive's
+  always-on overlay collaboration is a bright-line conflict, not a default
+  we may quietly adopt.
+
+decision: |-
+  0.12.0 is additive and local-only. It keeps the 9 published tools and 0
+  aliases, keeps ADR-0006's mouse, keyboard, clipboard, window and attention
+  invariants intact by default, and adds five Skydive-parity mechanisms:
+
+  == A. Warm continuous live frame ring ==
+  desktop_session action:"watch" (optional ocr bool, default true; optional
+  interval_ms) starts a bounded background capture ring over the full virtual
+  desktop; action:"unwatch" stops it. desktop_observe mode:"screen" reads
+  the warm latest frame with zero capture latency and reports frame_age_ms
+  and generation; hand_status reports watch status. OCR is always-on by
+  default on watched frames; ocr:false opts out; a missing Windows OCR
+  language pack degrades honestly to ocr.unavailable while the frame ring
+  and display/window/cursor map stay usable. The ring is bounded in frames
+  and memory, local to the hand process, and never writes an artifact or
+  starts a network stream.
+
+  == B. User-priority interrupt and cadence ==
+  desktop_act accepts interrupt_on:"cursor"|"foreground"|"input" (or an
+  array) to abort a burst when the owner changes pointer position, foreground
+  window, or input state; pace:"deliberate"|"balanced"|"fast" controls
+  inter-action cadence. An interrupt is reported as an interrupted verdict
+  with delivered/remaining evidence, never a protocol error and never a
+  silent success. It gives the owner the same "take control at any time"
+  priority Skydive advertises without granting the agent any new default
+  input privilege.
+
+  == C. Opt-in on-screen annotations: the ADR-0006 bright-line carve ==
+  ADR-0006's attention line ("no FlashWindow, MessageBeep, MessageBox,
+  sound, popup or visible fixture on the owner's screen in any production
+  path") is amended by explicit opt-in overlay only. No rule is deleted or
+  weakened for the default path: the attention invariant stands unchanged
+  for every call without allow_overlay:true. With allow_overlay:true,
+  desktop_act accepts {"type":"annotate","text":"...","x":...,"y":...,
+  "color":"#...","r":...,"shape":"circle"|"text"|"highlight","ms":...}
+  and desktop_session action:"clear_overlay" removes the overlay immediately.
+  Conditions that make this a bounded carve rather than a relaxation:
+  - default off: allow_overlay is absent/false on every existing call, so
+    the owner's desktop stays visually untouched exactly as in 0.11.0;
+  - explicit policy refusal: an annotate action without allow_overlay:true
+    refuses typed overlay_policy before any pixel is drawn;
+  - auto-clear: each annotation expires after ms, and clear_overlay clears
+    immediately, so no residual pixels survive a call or a crashed burst;
+  - no focus steal, no cursor move, no sound: the overlay is a
+    non-interactive, topmost, click-through transparent layer; it never
+    activates, raises, or takes focus from any window, never calls
+    FlashWindow/MessageBeep/MessageBox, and never moves the pointer;
+  - no activation rung: annotation is a presentation channel, not a way to
+    bypass target locking, foreground gating, or any ADR-0006 delivery rule.
+  This carve is visible in ADR-0006, SPEC.md, PRIVACY.md, the skills, and
+  the tool description, so nothing is silently removed.
+
+  == D. Persistent agent preferences ==
+  desktop_session action:"instructions" with text (empty clears) and
+  memory_reset stores agent preferences for the MCP session; they are echoed
+  in initialize.instructions and hand_status. This is the local equivalent of
+  Skydive custom instructions and memory reset, with no cloud profile and
+  no cross-session persistence.
+
+  == E. Unredacted full-desktop default, local-only ==
+  Captured frames cover the entire virtual desktop including background
+  windows and connected monitors by default, matching Skydive's whole-screen
+  sight. hand has no telemetry or upload path: frames and OCR stay in the
+  local process and are returned only in tool replies to the local MCP
+  client. Per-call privacyMasks remain available to callers who need to
+  withhold regions before a reply leaves the machine. We deliberately do not
+  adopt Skydive's cloud streaming of continuous desktop video, its flagged
+  transcript/summary retention, or its lack of on-device blackout zones;
+  those are cloud-service properties of the ChatGPT desktop app, not
+  requirements for a local MCP stdio server.
+
+  == F. No microphone or audio capture ==
+  Skydive's voice loop streams raw microphone audio tokens to a hosted model
+  in real time. hand is an MCP stdio tool server: the client already owns
+  the conversation, the model provider, and any audio input path. Adding
+  microphone capture would create a second, unmanaged audio route, require
+  a new OS permission and a continuous token stream hand does not have, and
+  bring no capability an MCP client cannot supply itself. Text tool calls
+  and persistent instructions cover the agent-facing part of Skydive's
+  voice/steering loop. No audio device is opened by hand.
+
+consequences: |-
+  The default desktop path is unchanged from 0.11.0: no pointer move, no
+  focus theft, no clipboard write, no visible overlay, no sound. Every new
+  attention-visible behavior is behind an explicit opt-in or an explicit
+  session action (watch, instructions), and unwatch / clear_overlay / empty
+  instructions text give the owner clean reversal. Watch reduces warm
+  screen-eye latency at the cost of a bounded local capture/OCR loop, which
+  is visible in hand_status and frame_age_ms. The attention carve is
+  enforceable by source audit: overlay drawing is reachable only through
+  allow_overlay:true, and tests assert the typed overlay_policy refusal.
+  ADR-0002, ADR-0003, ADR-0004, ADR-0005, ADR-0006, ADR-0007, ADR-0008 and
+  ADR-0009 remain in force except for the single explicit overlay carve
+  recorded above.
+
+undo: git revert <sha>

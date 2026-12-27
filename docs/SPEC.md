@@ -29,8 +29,10 @@ effect — without disturbing the person at the machine.
 - **Out of scope:** macOS/Linux support, human-like foreground input as a
   default, transparent access to a logged-in browser, mobile/touch,
   cross-window dragging, universal application compatibility, replacing a
-  browser's native test runner. Feature work outside these boundaries needs
-  its own decision record.
+  browser's native test runner, microphone/audio capture, and cloud
+  streaming of desktop video. hand is an MCP stdio tool server: the client
+  owns the conversation and any audio input path. Feature work outside
+  these boundaries needs its own decision record.
 
 ## Identity and surface
 
@@ -45,9 +47,12 @@ aliases**. Waiting is an action (`browser_act action:"wait"`,
 and all legacy verb names answer `unknown_tool` with `did_you_mean`, never
 `deprecated:true`; no drop-in compatibility with the old products is claimed.
 `hand_status` reports the published tool count (9), alias count (0), active
-focus pin, and derived budgets/slots.
+focus pin, derived budgets/slots, the live `watch` status, and persistent
+agent instructions. Session preferences are set with
+`desktop_session action:"instructions"` (`text` empty clears, `memory_reset`
+resets) and echoed in `initialize.instructions` and `hand_status`.
 
-Desktop eyes cover four scopes: a persistent focused-window pin
+Desktop eyes cover four scopes plus an optional warm live ring: a persistent focused-window pin
 (`desktop_session action:"pin"|"unpin"|"status"`), whole-window UIA tree or
 OCR, `desktop_observe mode:"screen"` (virtual-desktop displays, window map,
 foreground hwnd, cursor, and optional local OCR lines/words in screen px with
@@ -55,7 +60,12 @@ no target and no focus steal; `ocr:false` gives the fast map only), and
 targeted shots. A pin stores a full `TargetLock` and is revalidated on every
 target-accepting desktop call so hwnd recycling, pid reuse, alt-tab,
 background/foreground changes, z-order changes, and title changes are caught
-without activating or raising the window.
+without activating or raising the window. `desktop_session action:"watch"`
+starts a bounded background capture ring of the entire virtual desktop,
+with OCR on by default (`ocr:false` opts out; a missing Windows OCR
+language pack degrades to `ocr.unavailable`); `action:"unwatch"` stops it.
+`desktop_observe mode:"screen"` then reads the warm latest frame with zero
+capture latency and reports `frame_age_ms`/`generation`.
 
 The pinned engines' historical contracts, name mapping, and allowance gate
 are recorded in [COMPATIBILITY.md](COMPATIBILITY.md) and `baseline/`.
@@ -137,6 +147,14 @@ crash.
   ([ADR-0005](../adr/0005-perception-is-measured-framed-and-background-safe.yaml)).
   Every action, including each action in a batch, revalidates its target
   first; a batch is ordered, not atomic.
+- **Attention invariant, one explicit carve.** ADR-0006 forbids visible
+  fixtures, popups, sound, and attention grabs on the owner's screen in any
+  production path. ADR-0010 amends that rule for `allow_overlay:true` only:
+  `desktop_act` accepts `{"type":"annotate",...}` with `ms` auto-clear,
+  `desktop_session action:"clear_overlay"` clears immediately, and a call
+  without `allow_overlay:true` refuses typed `overlay_policy`. The overlay
+  is a non-interactive, click-through, silent layer that never takes focus,
+  moves the pointer, or makes sound. No other attention rule is weakened.
 - Elevated windows and inaccessible desktops fail explicitly; hand never
   escalates. Background-safe transport does not make a sensitive action
   safe — authorization stays with the calling agent.
@@ -148,7 +166,13 @@ crash.
 - Capture only what the caller requests. Screenshots, text, titles, and
   logs can contain private data; there is no telemetry or upload by
   default, no secrets in diagnostic logs by default, and no persistent
-  artifacts unless requested. Snapshot/element/OCR-text content is labelled
+  artifacts unless requested. On watched frames and `desktop_observe
+  mode:"screen"` the default capture is the unredacted entire virtual
+  desktop including background windows and connected monitors; per-call
+  `privacyMasks` remain available. Watch frames, OCR text, and annotations
+  stay in the local hand process and are returned only in tool replies to
+  the local MCP client; hand has no streaming or upload path
+  ([ADR-0010](../adr/0010-skydive-parity.yaml)). Snapshot/element/OCR-text content is labelled
   `content_trust` (`untrusted_page_content` / `untrusted_app_content`);
   labelling does not detect secrets. Named challenges and consent steps are
   not bypassed — return the blocker.
@@ -223,6 +247,19 @@ safety contract.
   mid-flow prevents later actions reaching a replacement.
 - Clipboard reads are explicit and bounded; writes stay opt-in. Screenshots
   and clipboard data are never logged or uploaded by default.
+- A warm live frame ring (`desktop_session action:"watch"`/`"unwatch"`)
+  keeps the latest full-desktop frame and optional OCR in memory for
+  zero-capture-latency `desktop_observe mode:"screen"` reads, reporting
+  `frame_age_ms`/`generation` and `ocr.unavailable` when the Windows OCR
+  language pack is absent. `desktop_act` `interrupt_on` (`"cursor"`,
+  `"foreground"`, `"input"`, or an array) aborts a burst on owner
+  pointer/foreground/input change; `pace` (`"deliberate"`, `"balanced"`,
+  `"fast"`) sets inter-action cadence; `interrupted` is a reported verdict,
+  never a protocol error.
+- Opt-in on-screen annotations (`allow_overlay:true` and `{"type":"annotate"}`)
+  are a local presentation channel only, bounded by `ms` auto-clear and
+  `desktop_session action:"clear_overlay"`, with no activation, pointer
+  movement, or sound (ADR-0010 carve of ADR-0006).
 
 Coordinate spaces stay explicit: element and window rectangles in screen
 pixels, target-bound pointer coordinates in client pixels, screenshots
@@ -298,5 +335,8 @@ Decisions behind this contract: [ADR-0002](../adr/0002-real-keyboard-input-is-op
 (typed canvas absence, OCR), [ADR-0004](../adr/0004-capture-frame-and-dpi-are-stated.yaml)
 (stated capture frame and DPI), [ADR-0005](../adr/0005-perception-is-measured-framed-and-background-safe.yaml)
 (measured, framed, background-safe perception), and
-[ADR-0006](../adr/0006-no-steal-contract.yaml) (no-steal contract).
+[ADR-0006](../adr/0006-no-steal-contract.yaml) (no-steal contract), and
+[ADR-0010](../adr/0010-skydive-parity.yaml) (0.12.0 Skydive parity,
+local-only no-upload stance, and the explicit opt-in overlay carve of
+ADR-0006's attention invariant).
 

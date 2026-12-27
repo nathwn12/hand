@@ -23,6 +23,17 @@ until the 0.11.0 release build is re-measured. The dated tables below
 remain the historical record; their exe sizes (0.4.0, 0.6.x) are not
 overwritten.
 
+0.12.0 adds a warm continuous live frame ring (`desktop_session
+action:"watch"`) so `desktop_observe mode:"screen"` reads the latest
+cached full-desktop frame instead of capturing on demand; the reply reports
+`frame_age_ms` and `generation` so staleness is measured rather than
+assumed. `desktop_act` `interrupt_on` and `pace` bound burst latency and
+give owner input priority, and the `interrupted` verdict is reported, never a protocol error. No new timing table is claimed
+for 0.12.0: `target/debug/hand.exe` was held by a concurrent session
+during the docs pass, so no benchmark was run. Re-measure warm
+`mode:"screen"` frame age and capture cadence on a 0.12.0 release build
+before claiming a number.
+
 Wall-clock timings from the live probes on the release exe (owner's
 machine, RX 9070 XT, interactive desktop with owner activity present).
 These are receipts for the stated operations, not the ≥100-request gate
