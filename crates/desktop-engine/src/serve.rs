@@ -269,8 +269,20 @@ fn call_window(args: &Map<String, Value>) -> String {
     if !errs.is_empty() {
         return err_result_text(&verr_text("window", &errs));
     }
+    let action = action.unwrap();
+    if matches!(
+        action.to_ascii_lowercase().as_str(),
+        "move" | "resize" | "minimize" | "restore" | "close" | "topmost"
+    ) && !crate::presence::allows_input()
+    {
+        return wrapped_text(&py_dumps(&serde_json::json!({
+            "ok": false, "code": "owner_present", "action": action,
+            "error": "owner_present: window changes are paused during owner activity",
+            "next_action": crate::presence::OWNER_PRESENT_NEXT_ACTION
+        })));
+    }
     do_window(&WinArgs {
-        action: action.unwrap(),
+        action,
         title: title.unwrap(),
         hwnd: hwnd.unwrap(),
         x: x.unwrap(),
@@ -2794,18 +2806,16 @@ mod tests {
                 "auto_fp": true,
                 "until": {"kind": "window", "selector": "hwnd:99999999", "timeout_ms": 0, "poll_ms": 5},
                 "actions": [
-                    {"type": "wait", "ms": 0},
                     {"type": "click_text", "text": "OK"}
                 ]
             }
         });
         let out = tools_call(&params);
         let env: Value = serde_json::from_str(&out).expect("envelope");
-        assert_eq!(env["isError"], Value::from(false), "{out}");
+        assert_eq!(env["isError"], Value::from(true), "{out}");
         let sc = &env["structuredContent"];
-        assert_eq!(sc["results"][0]["type"], Value::from("wait"));
-        assert_eq!(sc["results"][1]["type"], Value::from("click_text"));
-        assert_eq!(sc["results"][1]["code"], Value::from("target_required"));
+        assert_eq!(sc["results"][0]["type"], Value::from("click_text"));
+        assert_eq!(sc["results"][0]["code"], Value::from("target_required"));
         assert_eq!(sc["until"]["satisfied"], Value::from(false));
         assert_eq!(sc["until"]["timed_out"], Value::from(true));
         assert!(sc["until"]["by"].is_null());

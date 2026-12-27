@@ -5376,9 +5376,15 @@ impl<'a> DoArgs<'a> {
     }
 }
 
-fn effective_interrupt_modes(modes: &[String]) -> Vec<String> {
+fn effective_interrupt_modes(modes: &[String], shared: bool) -> Vec<String> {
     let mut out = modes.to_vec();
-    if crate::presence::forced_interrupt() && !out.iter().any(|m| m.eq_ignore_ascii_case("input")) {
+    #[cfg(test)]
+    if crate::presence::effective_mode() == "fixture" {
+        return out;
+    }
+    if (shared || crate::presence::forced_interrupt())
+        && !out.iter().any(|m| m.eq_ignore_ascii_case("input"))
+    {
         out.push("input".to_string());
     }
     out
@@ -5646,6 +5652,9 @@ pub fn do_burst(args: &DoArgs) -> String {
     let allow_foreground = args.allow_foreground && allows_input;
     let allow_cursor = args.allow_cursor && allows_input;
     let allow_overlay = args.allow_overlay && allows_input;
+    let allow_clipboard = args.allow_clipboard && allows_input;
+    let shared =
+        !args.dry_run && (allow_cursor || allow_foreground || allow_overlay || allow_clipboard);
     let desktop = args.desktop.clone();
     let mut clip = ClipboardLedger::new(args.restore_clipboard);
     let t_all = Instant::now();
@@ -5868,7 +5877,7 @@ pub fn do_burst(args: &DoArgs) -> String {
         None
     };
     let verify_before = verify_target.map(verify_capture_once);
-    let observer = Observer::new(&effective_interrupt_modes(&args.interrupt_on));
+    let observer = Observer::new(&effective_interrupt_modes(&args.interrupt_on, shared));
     let pace = Pace::parse(Some(&args.pace)).unwrap_or(Pace::Balanced);
     interrupt::set_fast_pace(pace.skips_optional_settles());
     let mut interrupted_reason: Option<&'static str> = None;
@@ -6175,7 +6184,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     bg_hwnd.is_some() || (typ == "focus_window" && ad.get("hwnd").is_some()),
                 )
                 .private_desktop(private_desktop)
-                .allow_clipboard(args.allow_clipboard);
+                .allow_clipboard(allow_clipboard);
         let gate_delivery = match gate.decide(typ, has_coords, has_element) {
             Err(e) => {
                 let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
@@ -7857,7 +7866,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     None | Some(Value::Null) => None,
                     Some(v) => Some(py_str(v)),
                 };
-                if text_opt.is_some() && !args.allow_clipboard {
+                if text_opt.is_some() && !allow_clipboard {
                     let e = crate::gate::no_clipboard_policy("paste");
                     let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                     m.insert("code".to_string(), Value::from(e.code));
@@ -8089,7 +8098,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                 return Ok(Some(d));
             }
             if typ == "clipboard_set" {
-                if !args.allow_clipboard {
+                if !allow_clipboard {
                     let e = crate::gate::no_clipboard_policy("clipboard_set");
                     let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                     m.insert("code".to_string(), Value::from(e.code));
@@ -8184,7 +8193,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                 }
             }
             if typ == "clipboard_set_image" {
-                if !args.allow_clipboard {
+                if !allow_clipboard {
                     let e = crate::gate::no_clipboard_policy("clipboard_set_image");
                     let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
                     m.insert("code".to_string(), Value::from(e.code));
@@ -9242,6 +9251,9 @@ pub fn do_burst(args: &DoArgs) -> String {
         }
     }
 
+    if shared && interrupted_reason.is_none() {
+        interrupted_reason = observer.interrupted();
+    }
     let interrupted = interrupted_reason.is_some();
     if !interrupted {
         flush_pending_hover(&mut pending_hover, &mut st.results, &mut posted_total);
@@ -9260,6 +9272,10 @@ pub fn do_burst(args: &DoArgs) -> String {
         }
     }
     clip.finish();
+    if shared && interrupted_reason.is_none() {
+        interrupted_reason = observer.interrupted();
+    }
+    let interrupted = interrupted_reason.is_some();
     let cursor_mid = cursor_now();
     let mut cursor_restored: Option<bool> = None;
     let cursor_used = allow_cursor && !dry_run && st.pointer_moved();
@@ -9732,7 +9748,7 @@ mod tests {
     impl TestAfk {
         fn new() -> Self {
             let prev = crate::presence::effective_mode();
-            crate::presence::set_call_mode(Some("afk"));
+            crate::presence::set_call_mode(Some("fixture"));
             Self((prev != "auto").then_some(prev))
         }
     }
@@ -15431,16 +15447,24 @@ mod tests {
 
     #[test]
     fn forced_interrupt_adds_input_mode_unless_afk() {
-        crate::presence::set_call_mode(Some("afk"));
-        assert_eq!(effective_interrupt_modes(&[]), Vec::<String>::new());
+        let _g = crate::presence::CallModeGuard::new(None);
+        let expected = crate::presence::owner_present()
+            .then(|| "input".to_string())
+            .into_iter()
+            .collect::<Vec<_>>();
+        assert_eq!(effective_interrupt_modes(&[], false), expected);
+        assert_eq!(effective_interrupt_modes(&[], true), vec!["input"]);
         crate::presence::set_call_mode(Some("strict"));
-        assert_eq!(effective_interrupt_modes(&[]), vec!["input".to_string()]);
         assert_eq!(
-            effective_interrupt_modes(&["cursor".to_string()]),
+            effective_interrupt_modes(&[], false),
+            vec!["input".to_string()]
+        );
+        assert_eq!(
+            effective_interrupt_modes(&["cursor".to_string()], false),
             vec!["cursor".to_string(), "input".to_string()]
         );
         assert_eq!(
-            effective_interrupt_modes(&["input".to_string()]),
+            effective_interrupt_modes(&["input".to_string()], false),
             vec!["input".to_string()]
         );
         crate::presence::clear_call_mode();

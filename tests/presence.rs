@@ -292,39 +292,34 @@ fn presence_strict_forces_input_interrupt_and_interrupt_is_a_verdict() {
 }
 
 #[test]
-fn presence_afk_keeps_gated_flags_and_auto_omits_presence_when_afk() {
+fn presence_afk_respects_measured_activity_and_auto_omits_presence_when_afk() {
     let mut s = Session::spawn();
     let afk = s.call(
         "desktop_act",
         json!({
             "presence": "afk",
             "allow_cursor": true,
+            "allow_clipboard": true,
             "allow_overlay": true,
             "actions": [{"type": "annotate", "text": "Look here", "x": 20, "y": 20, "color": "#F9726E", "shape": "circle", "ms": 100}],
             "dry_run": true
         }),
     );
-    assert!(
-        !is_error(&afk),
-        "afk dry_run annotate failed: {}",
-        text_of(&afk)
-    );
     assert!(afk["error"].is_null(), "{afk}");
     let sc = structured(&afk);
-    assert!(
-        sc.get("presenceGate").is_none(),
-        "afk must not gate input flags: {sc}"
-    );
-    assert_eq!(
-        sc["results"][0]["ok"],
-        json!(true),
-        "afk dry_run annotate must succeed: {sc}"
-    );
-    assert_ne!(
-        sc["results"][0]["code"],
-        json!("owner_present"),
-        "afk must not refuse owner_present: {sc}"
-    );
+    if sc["presence"]["owner_present"] == true {
+        assert!(is_error(&afk));
+        assert!(sc["presenceGate"]["gated"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("allow_clipboard")));
+        assert_eq!(sc["presenceGate"]["code"], "owner_present", "{sc}");
+        assert_eq!(sc["results"][0]["code"], "owner_present", "{sc}");
+    } else {
+        assert!(!is_error(&afk));
+        assert!(sc.get("presenceGate").is_none(), "{sc}");
+        assert_eq!(sc["results"][0]["ok"], true, "{sc}");
+    }
     assert_presence(&sc["presence"]);
     assert_eq!(sc["presence"]["mode"], json!("afk"), "{sc}");
     assert_eq!(
@@ -426,4 +421,20 @@ fn auto_mode_omits_presence_when_owner_goes_afk() {
         sc.get("presence").is_none(),
         "auto+afk normal responses must not carry presence: {sc}"
     );
+}
+
+#[test]
+fn strict_refuses_disruptive_window_changes_before_dispatch() {
+    let mut s = Session::spawn();
+    for action in [
+        "move", "resize", "minimize", "restore", "close", "topmost", "ToPmOsT",
+    ] {
+        let response = s.call(
+            "desktop_act",
+            json!({
+                "action":"window", "subAction":action, "target":{"hwnd":1}, "presence":"strict"
+            }),
+        );
+        assert_eq!(structured(&response)["code"], "owner_present", "{response}");
+    }
 }

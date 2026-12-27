@@ -119,10 +119,10 @@ telemetry or upload path.
   verdict, never a protocol error; `pace` (`"deliberate"`, `"balanced"`,
   `"fast"`) sets inter-action cadence and defaults to `["input"]` so owner
   input aborts a burst as an `interrupted` verdict. `presence`
-  (`"auto"`|`"strict"`|`"afk"`, default `"auto"`) gates input flags by owner
-  presence: while `owner_present` is true, cursor, focus, clipboard, and
-  overlay writers refuse typed `owner_present`; when AFK, those opt-in flags
-  are allowed. `allow_overlay:true` plus
+  (`"auto"`|`"strict"`|`"afk"`, default `"auto"`) controls cursor, focus,
+  clipboard and overlay writers. `"afk"` follows `"auto"`: these opt-ins
+  require measured AFK. `"strict"` always blocks them. Blocked writers
+  return `owner_present`. `allow_overlay:true` plus
   `actions:[{type:"annotate",...}]` draws a temporary, silent, click-through
   circle, highlight, or text label on the screen; without the opt-in it
   refuses typed `overlay_policy`, and annotations auto-clear without taking

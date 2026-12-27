@@ -159,20 +159,25 @@ crash.
   typed `owner_present`. No other attention rule is weakened.
 - **Presence-aware zero-steal (ADR-0011).** Read-only local session signals
   (`GetLastInputInfo` with wrap-safe `GetTickCount64` math,
-  `SetWinEventHook EVENT_SYSTEM_FOREGROUND`, and keyboard/foreground
+  cursor movement, held keys and mouse buttons, and foreground/focus
   activity) drive an `active`/`afk` state machine with `HAND_AFK_MS`
   (default 15000 ms, clamped 1000..600000 ms). `hand_status.presence`
   reports `state`, `idle_ms`, `threshold_ms`, `last_signal`,
-  `foreground_hwnd`, `typing`, `owner_present`, and `mode`. While
-  `owner_present` is true, `desktop_act` enforces strict zero-steal
-  background delivery: `presence` (`"auto"`|`"strict"`|`"afk"`, default
-  `"auto"`) and typed `owner_present` refusals on cursor, focus,
-  clipboard and overlay writers. When the owner is AFK those opt-in input
-  flags are allowed; `interrupt_on` defaults to `["input"]` and is forced
-  on while `owner_present` is true, so owner input aborts a burst with an
-  `interrupted` verdict. Synthetic cursor
-  state is frame metadata only, never the physical pointer. Presence
-  telemetry stays local and is never uploaded.
+  `foreground_hwnd`, `typing`, `owner_present`, and `mode`. `desktop_act` defaults to
+  `presence:"auto"`. `"afk"` is accepted for compatibility and follows
+  `"auto"`: only measured AFK permits opt-in cursor, focus, clipboard and
+  overlay writers. Neither mode can override an active owner. `"strict"`
+  blocks these writers even when idle. Window move, resize, stacking,
+  minimize, restore and close also require measured idle. Blocked writers
+  return `owner_present`; posted messages and UIA background actions remain
+  available (ADR-0012). `interrupt_on` defaults to `["input"]` and is
+  forced on while `owner_present` is true in `"auto"` mode, or whenever
+  shared input is enabled, so owner input aborts a burst with an `interrupted`
+  verdict. `"afk"` keeps background-only bursts from being force-interrupted
+  while still blocking every stealing writer. Changes in
+  focus or held input restart the idle interval. Synthetic cursor state is
+  frame metadata only, never the physical pointer. Presence telemetry stays
+  local and is never uploaded.
 - Elevated windows and inaccessible desktops fail explicitly; hand never
   escalates. Background-safe transport does not make a sensitive action
   safe — authorization stays with the calling agent.

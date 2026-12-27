@@ -1,6 +1,7 @@
 id: 11
 title: "0.13.0 zero-steal adaptive posture: owner presence, AFK-gated input flags, synthetic cursor telemetry"
 status: decided
+# ADR-0012 supersedes the afk request policy in section B and consequences.
 date: "2026-12-27"
 amends:
   - "ADR-0010 overlay opt-in is additionally gated by owner presence; ADR-0006 invariants are preserved unchanged"

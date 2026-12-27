@@ -70,7 +70,8 @@ before claiming a number.
 0.13.0 adds read-only owner presence detection (HAND_AFK_MS default 15000 ms,
 clamped 1000..600000 ms) and a default interrupt_on:["input"] burst abort.
 The state machine switches desktop_act between strict zero-steal background
-delivery while owner_present is true and opt-in input flags when AFK; owner
+delivery while owner_present is true and opt-in input flags when measured AFK
+in `auto` or `afk` mode. `strict` always blocks those flags. Owner
 input aborts a burst rather than waiting for its pace cadence to finish.
 Synthetic cursor state is carried as frame metadata, never through a physical
 pointer move. Published background-computer-use work reports an in-process

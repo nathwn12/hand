@@ -61,8 +61,9 @@ by default):
   15000 ms (clamped 1000..600000). `desktop_act` accepts top-level
   `presence:"auto"|"strict"|"afk"` (default `"auto"`). While
   `owner_present` is true, cursor/focus/clipboard/overlay writers refuse
-  typed `owner_present`, including `allow_overlay:true`; when AFK those
-  opt-in flags are allowed. Synthetic cursor state is frame metadata only,
+  typed `owner_present`, including `allow_overlay:true`. `"afk"` follows
+  `"auto"`: only measured AFK permits those flags. `"strict"` always
+  blocks them. Synthetic cursor state is frame metadata only,
   never a physical pointer move.
 - Interrupt and pace:
   `desktop_act{interrupt_on:"cursor", pace:"balanced", actions:[...]}`
@@ -175,7 +176,7 @@ Desktop region is corners; browser clip is x/y/w/h. Mixing them is the classic
 | launched window vanished | hidden-desktop teardown | start the exe yourself, then observe/shot by title |
 | blank or occluded shot | window covered | window-scope shot still captures occluded windows; `allow_blank` only when measuring blankness itself |
 | `overlay_policy` | `annotate` without `allow_overlay:true` | pass `allow_overlay:true` deliberately, or use a text reply instead |
-| `owner_present` | input/overlay flag or `presence:"afk"` while owner is active | stay on posted/UIA background delivery; wait for `hand_status.presence.state:"afk"` or pass `presence:"strict"` |
+| `owner_present` | gated writer while active or in `"strict"` mode | use posted/UIA background actions; opt-in writers require measured AFK and `"auto"` or `"afk"` |
 | `interrupted` | owner pointer/foreground/input changed during a burst | re-observe state before any retry; do not blind-repeat a mutating action |
 
 ## Rules that never bend

@@ -75,8 +75,9 @@ gains `presence` (state, idle_ms, threshold_ms, last_signal, foreground_hwnd,
 typing, owner_present, mode) and `env.HAND_AFK_MS`; `initialize.instructions`
 and `server/discover` include the presence rule within the 4096-byte budget.
 Owner-present calls refuse cursor/focus/clipboard/overlay writers typed
-`owner_present`, including ADR-0010's `allow_overlay:true` carve; AFK calls
-allow those opt-in flags. See [ADR-0011](../adr/0011-zero-steal-adaptive-posture.yaml).
+`owner_present`, including ADR-0010's `allow_overlay:true` carve. The accepted
+`"afk"` value follows `"auto"`: only measured AFK permits these flags.
+`"strict"` always blocks them. See [ADR-0012](../adr/0012-measured-presence.yaml).
 
 `tests/discovery.rs`, `tests/surface.rs`, and `tests/tools_payload.rs`
 assert the 9-tool order, the 0-alias status payload, and the published

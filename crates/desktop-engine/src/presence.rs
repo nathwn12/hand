@@ -26,9 +26,14 @@ pub const DEFAULT_AFK_MS: u64 = 15_000;
 pub const MIN_AFK_MS: u64 = 1_000;
 pub const MAX_AFK_MS: u64 = 600_000;
 pub const OWNER_PRESENT_NEXT_ACTION: &str =
-    "wait for owner idle >= HAND_AFK_MS or set presence:\"afk\" on the call";
+    "wait for owner idle >= HAND_AFK_MS or use background delivery";
 
-const GATED_FLAGS: &[&str] = &["allow_cursor", "allow_foreground", "allow_overlay"];
+const GATED_FLAGS: &[&str] = &[
+    "allow_cursor",
+    "allow_foreground",
+    "allow_overlay",
+    "allow_clipboard",
+];
 
 thread_local! {
     static CALL_MODE: Cell<Option<&'static str>> = const { Cell::new(None) };
@@ -37,6 +42,7 @@ thread_local! {
 
 #[derive(Clone, Copy, Default)]
 struct Baseline {
+    activity_ms: Option<u64>,
     cursor: Option<(i64, i64)>,
     foreground: Option<i64>,
     focus: Option<i64>,
@@ -64,6 +70,8 @@ impl Drop for CallModeGuard {
 pub fn parse_mode(s: &str) -> Option<&'static str> {
     match s.trim().to_ascii_lowercase().as_str() {
         "auto" => Some("auto"),
+        #[cfg(test)]
+        "fixture" => Some("fixture"),
         "strict" => Some("strict"),
         "afk" => Some("afk"),
         _ => None,
@@ -89,10 +97,14 @@ pub fn take_call_receipt() -> Option<Value> {
 
 /// Wrap-safe idle time from `GetLastInputInfo`'s 32-bit tick against
 /// `GetTickCount64`. `SendInput` may supply its own tick count, so a tick
-/// ahead of the current low 32 bits is clamped to the system uptime rather
-/// than wrapping into a 49.7-day idle claim.
+/// ahead of the current low 32 bits is treated as recent activity.
 pub(crate) fn idle_from_ticks(now_ms: u64, last_tick: u32) -> u64 {
-    ((now_ms as u32).wrapping_sub(last_tick) as u64).min(now_ms)
+    let elapsed = (now_ms as u32).wrapping_sub(last_tick) as i32;
+    if elapsed < 0 || elapsed as u64 > now_ms {
+        0
+    } else {
+        elapsed as u64
+    }
 }
 
 pub(crate) fn threshold_for_env(raw: Option<&str>) -> u64 {
@@ -102,7 +114,7 @@ pub(crate) fn threshold_for_env(raw: Option<&str>) -> u64 {
 }
 
 pub(crate) fn allows_input_for(mode: &str, state: &str) -> bool {
-    mode == "afk" || (mode == "auto" && state == "afk")
+    matches!(mode, "auto" | "afk") && state == "afk"
 }
 
 pub(crate) fn forced_interrupt_for(mode: &str, owner_present: bool) -> bool {
@@ -123,8 +135,24 @@ fn is_typing_vk(vk: i32) -> bool {
     )
 }
 
-fn typing_key_down() -> bool {
-    (0..=255).any(|vk| is_typing_vk(vk) && (unsafe { GetAsyncKeyState(vk) } as u16) & 0x8000 != 0)
+fn held_controls() -> (bool, bool) {
+    let mut typing = false;
+    let mut held = false;
+    for vk in 1..=254 {
+        if unsafe { GetAsyncKeyState(vk) } < 0 {
+            held = true;
+            typing |= is_typing_vk(vk);
+        }
+    }
+    (typing, held)
+}
+
+fn recent_activity(previous: Option<u64>, now: u64, active: bool, threshold: u64) -> Option<u64> {
+    if active {
+        Some(now)
+    } else {
+        previous.filter(|last| now.saturating_sub(*last) < threshold)
+    }
 }
 
 fn input_tick() -> Option<u32> {
@@ -157,6 +185,7 @@ struct Sample {
     focus: Option<i64>,
     tick: Option<u32>,
     typing: bool,
+    held: bool,
     now_ms: u64,
 }
 
@@ -166,7 +195,7 @@ fn sample() -> Sample {
     let foreground = unsafe { GetForegroundWindow() } as i64;
     let focus = foreground_focus(foreground);
     let tick = input_tick();
-    let typing = typing_key_down();
+    let (typing, held) = held_controls();
     let now_ms = unsafe { GetTickCount64() };
     Sample {
         cursor,
@@ -174,6 +203,7 @@ fn sample() -> Sample {
         focus,
         tick,
         typing,
+        held,
         now_ms,
     }
 }
@@ -182,10 +212,7 @@ fn sample() -> Sample {
 pub fn status_value() -> Value {
     let s = sample();
     let threshold_ms = threshold_for_env(std::env::var("HAND_AFK_MS").ok().as_deref());
-    let idle_ms = s
-        .tick
-        .map(|t| idle_from_ticks(s.now_ms, t))
-        .unwrap_or(threshold_ms);
+    let idle_ms = s.tick.map(|t| idle_from_ticks(s.now_ms, t)).unwrap_or(0);
     let mut prev = BASELINE.lock().unwrap_or_else(|p| p.into_inner());
     let (last_signal, fresh_input) = match *prev {
         Some(b) => {
@@ -214,14 +241,21 @@ pub fn status_value() -> Value {
         }
         None => ("none", false),
     };
+    let activity_ms = recent_activity(
+        prev.and_then(|b| b.activity_ms),
+        s.now_ms,
+        s.held || fresh_input,
+        threshold_ms,
+    );
     *prev = Some(Baseline {
+        activity_ms,
         cursor: s.cursor,
         foreground: Some(s.foreground),
         focus: s.focus,
         tick: s.tick,
     });
     drop(prev);
-    let state = if idle_ms < threshold_ms || fresh_input {
+    let state = if activity_ms.is_some() || idle_ms < threshold_ms {
         "active"
     } else {
         "afk"
@@ -243,17 +277,25 @@ pub fn owner_present() -> bool {
     status_value()
         .get("owner_present")
         .and_then(Value::as_bool)
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 pub fn allows_input() -> bool {
+    #[cfg(test)]
+    if effective_mode() == "fixture" {
+        return true;
+    }
     allows_input_for(
         effective_mode(),
-        status_value()["state"].as_str().unwrap_or("afk"),
+        status_value()["state"].as_str().unwrap_or("active"),
     )
 }
 
 pub fn forced_interrupt() -> bool {
+    #[cfg(test)]
+    if effective_mode() == "fixture" {
+        return false;
+    }
     forced_interrupt_for(effective_mode(), owner_present())
 }
 
@@ -324,7 +366,15 @@ mod tests {
             1_296
         );
         // SendInput can supply a future tick: never claim a 49.7-day idle.
-        assert_eq!(idle_from_ticks(1_000, 5_000), 1_000);
+        assert_eq!(idle_from_ticks(1_000, 5_000), 0);
+    }
+
+    #[test]
+    fn activity_survives_repeated_reads_without_extending_idle() {
+        let last = recent_activity(None, 100, true, 1000);
+        assert_eq!(recent_activity(last, 1099, false, 1000), Some(100));
+        assert_eq!(recent_activity(last, 1100, false, 1000), None);
+        assert_eq!(recent_activity(last, 1100, true, 1000), Some(1100));
     }
 
     #[test]
@@ -352,7 +402,8 @@ mod tests {
         set_call_mode(Some("strict"));
         assert_eq!(effective_mode(), "strict");
 
-        assert!(allows_input_for("afk", "active"));
+        assert!(!allows_input_for("afk", "active"));
+        assert!(allows_input_for("afk", "afk"));
         assert!(allows_input_for("auto", "afk"));
         assert!(!allows_input_for("auto", "active"));
         assert!(!allows_input_for("strict", "afk"));
@@ -378,12 +429,17 @@ mod tests {
         assert_eq!(receipt["next_action"], json!(OWNER_PRESENT_NEXT_ACTION));
         assert_eq!(
             receipt["gated"],
-            json!(["allow_cursor", "allow_foreground", "allow_overlay"])
+            json!([
+                "allow_cursor",
+                "allow_foreground",
+                "allow_overlay",
+                "allow_clipboard"
+            ])
         );
         assert_eq!(args["allow_cursor"], json!(false));
         assert_eq!(args["allow_foreground"], json!(false));
         assert_eq!(args["allow_overlay"], json!(false));
-        assert_eq!(args["allow_clipboard"], json!(true));
+        assert_eq!(args["allow_clipboard"], json!(false));
         assert_eq!(args["actions"], json!([{"type": "wait", "ms": 0}]));
         assert_eq!(take_call_receipt(), Some(receipt));
         assert_eq!(take_call_receipt(), None);
@@ -402,7 +458,7 @@ mod tests {
         set_call_mode(Some("afk"));
         let mut args = Map::new();
         args.insert("allow_cursor".into(), json!(true));
-        assert!(gate_args(&mut args).is_none());
+        assert!(gate_args_with(&mut args, allows_input_for(effective_mode(), "afk")).is_none());
         assert_eq!(args["allow_cursor"], json!(true));
     }
 }

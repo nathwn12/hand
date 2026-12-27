@@ -1,0 +1,19 @@
+id: 12
+title: "Use measured presence for both auto and afk"
+status: decided
+date: "2026-12-28"
+amends:
+  - "ADR-0011 section B and   Keep the idle interval after observed focus changes or held controls.
+  Shared input always watches for owner return, including before restoration.
+consequences: supersedes the separate afk request policy"
+context: |-
+  A caller can request a delivery policy but cannot establish that the owner
+  is away. A background action is safe under the same rules in either mode.
+decision: |-
+  Accept presence:"afk" for compatibility and evaluate it exactly like the
+  default "auto". Only measured AFK permits opt-in cursor, focus, clipboard
+  and overlay writers. "strict" always blocks those writers.
+consequences: |-
+  An active owner causes gated writers to return owner_present. The mode
+  alone never rejects a background action. Target and interrupt rules stand.
+undo: git revert <sha>

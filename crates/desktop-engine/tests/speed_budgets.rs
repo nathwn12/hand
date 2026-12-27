@@ -134,6 +134,7 @@ fn burst(desk: &PrivateDesk, hwnd: i64, actions: Value) -> Value {
             "target": {"hwnd": hwnd},
             "auto_postcondition": false,
             "presence": "afk",
+            "interrupt_on": [],
             "actions": actions
         }),
     ))

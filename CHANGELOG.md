@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `desktop_act` accepts `presence:"afk"` and evaluates it as `"auto"`: an
+  active owner blocks gated writers even with `"afk"`, and `"strict"` always
+  blocks them. Clipboard writes now honor the presence gate, and window
+  move/resize/stacking/minimize/restore/close require measured idle.
+  Held controls and focus changes restart the idle clock; shared-input bursts
+  re-check for owner return before restoring cursor or focus.
+
 ## [0.13.0] - 2026-12-27
 
 Additive zero-steal adaptive posture on top of the 9-tool / 0-alias surface.

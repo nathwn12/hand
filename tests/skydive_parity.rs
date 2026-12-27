@@ -320,15 +320,13 @@ fn annotate_refuses_without_overlay_opt_in_and_clear_overlay_works() {
             "dry_run": true
         }),
     );
-    let body = serde_json::to_string(&refused).expect("frame serializes");
-    assert!(
-        body.contains("overlay_policy"),
-        "annotate without allow_overlay:true must refuse typed overlay_policy: {body}"
-    );
-    assert!(
-        body.contains("allow_overlay:true"),
-        "the refusal must name the opt-in: {body}"
-    );
+    let refusal = structured(&refused);
+    let expected = if refusal["presence"]["owner_present"] == true {
+        "owner_present"
+    } else {
+        "overlay_policy"
+    };
+    assert_eq!(refusal["results"][0]["code"], expected, "{refusal}");
 
     let allowed = s.call(
         "desktop_act",
@@ -342,17 +340,12 @@ fn annotate_refuses_without_overlay_opt_in_and_clear_overlay_works() {
             "dry_run": true
         }),
     );
-    assert!(
-        !is_error(&allowed),
-        "opted-in dry-run annotate refused: {}",
-        text_of(&allowed)
-    );
-    assert!(
-        !serde_json::to_string(&allowed)
-            .expect("frame serializes")
-            .contains("overlay_policy"),
-        "allow_overlay:true must clear the policy refusal: {allowed}"
-    );
+    let result = structured(&allowed);
+    if result["presence"]["owner_present"] == true {
+        assert_eq!(result["results"][0]["code"], "owner_present", "{result}");
+    } else {
+        assert_eq!(result["results"][0]["ok"], true, "{result}");
+    }
 
     let cleared = s.call("desktop_session", json!({"action": "clear_overlay"}));
     assert!(
