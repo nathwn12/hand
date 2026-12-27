@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-27
+
+Additive zero-steal adaptive posture on top of the 9-tool / 0-alias surface.
+No tool names or aliases change; the default path stays strictly non-invasive
+while the owner is present, and aggressive input flags become available only
+when the owner is away.
+
+### Added
+
+- **Owner presence detection** — read-only session signals (`GetLastInputInfo`
+  with wrap-safe math against `GetTickCount64`, `SetWinEventHook
+  EVENT_SYSTEM_FOREGROUND`, and keyboard/foreground activity) drive an
+  `active`/`afk` state machine with `HAND_AFK_MS` (default 15000 ms, clamped
+  1000..600000 ms). `hand_status` reports `presence` with `state`, `idle_ms`,
+  `threshold_ms`, `last_signal`, `foreground_hwnd`, `typing`, `owner_present`,
+  and `mode`, plus `HAND_AFK_MS` in the env-presence booleans.
+- **`desktop_act` `presence`** — top-level enum `["auto","strict","afk"]`
+  (default `"auto"`), forwarded to the engine. `auto` follows the observed
+  state; `strict` forces owner-present background delivery; `afk` requests
+  aggressive delivery and refuses typed `owner_present` while the owner is
+  active. With `owner_present:true`, every attention/cursor/focus/clipboard
+  writer refuses typed `owner_present`, including `allow_overlay:true`.
+- **Default owner-priority interrupt** — `desktop_act` now defaults
+  `interrupt_on:["input"]`, so any owner input aborts a burst and reports
+  `interrupted` as a verdict rather than a protocol error. Callers can still
+  override `interrupt_on` explicitly.
+- **Synthetic cursor telemetry** — frame metadata reports synthetic cursor
+  state for background actuation; hand never calls `SetCursorPos` to simulate
+  an owner cursor or reads the physical pointer as an actuation channel.
+
+### Changed
+
+- `initialize.instructions` and `server/discover` instructions carry a concise
+  presence rule (owner-present → strict zero-steal background delivery; AFK →
+  input flags allowed; owner input aborts the burst via the default
+  `interrupt_on:["input"]`) within the existing 4096-byte budget.
+- Catalog descriptions, skills, compatibility, performance, and privacy notes
+  updated for presence-aware zero-steal; bundled `skills/` and `npm/skills/`
+  stay byte-identical. ADR-0010's `allow_overlay:true` carve is now
+  additionally gated by presence; ADR-0006 invariants are preserved.
+
+### Privacy
+
+- Presence signals are read-only, local to the hand process, and never
+  uploaded. `PRIVACY.md` and `npm/PRIVACY.md` record the presence telemetry
+  fields and the local-only no-upload stance. [ADR-0011](adr/0011-zero-steal-adaptive-posture.yaml)
+  records the state machine, typed refusals, and primary-source citations.
+
 ## [0.12.0] - 2026-12-27
 
 Additive Skydive-parity on top of the 9-tool / 0-alias surface. No tool

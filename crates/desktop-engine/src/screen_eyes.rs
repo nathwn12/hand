@@ -114,9 +114,9 @@ fn cursor_pos() -> Value {
     }
 }
 
-fn ocr_of(png: &[u8], origin: [i64; 4]) -> Value {
+fn ocr_of(bgra: &[u8], w: i32, h: i32, origin: [i64; 4]) -> Value {
     let started = Instant::now();
-    match crate::vision::ocr_png(png) {
+    match crate::vision::ocr_bgra(bgra, w, h) {
         Err(e) => {
             let (code, cause, next_action) = e.cause_and_next();
             json!({
@@ -275,19 +275,43 @@ fn capture_frame_inner(display: i64, region: Option<[i64; 4]>, ocr: bool) -> Res
     out.insert("foreground_hwnd".to_string(), Value::from(foreground_hwnd));
 
     let capture_started = Instant::now();
-    let grab = crate::cap::bitblt_grab(
+    if !ocr {
+        let probe = crate::cap::bitblt_probe(
+            rect[0] as i32,
+            rect[1] as i32,
+            (rect[2] - rect[0]) as i32,
+            (rect[3] - rect[1]) as i32,
+        );
+        let capture_ms = capture_started.elapsed().as_millis() as u64;
+        out.insert("capture_ms".to_string(), Value::from(capture_ms));
+        out.insert("ocr_ms".to_string(), Value::from(0));
+        if let Err(e) = probe {
+            out.insert("ok".to_string(), Value::from(false));
+            out.insert("code".to_string(), Value::from("capture_unavailable"));
+            out.insert(
+                "error".to_string(),
+                Value::from(format!("screen capture failed: {e}")),
+            );
+        }
+        return Ok(Value::Object(out));
+    }
+    let grab = crate::cap::bitblt_bgra(
         rect[0] as i32,
         rect[1] as i32,
         (rect[2] - rect[0]) as i32,
         (rect[3] - rect[1]) as i32,
-    )
-    .and_then(|img| crate::cap::encode_png(&img).map(|png| (img, png)));
+    );
     let capture_ms = capture_started.elapsed().as_millis() as u64;
     out.insert("capture_ms".to_string(), Value::from(capture_ms));
     match grab {
-        Ok((_img, png)) => {
+        Ok(bgra) => {
             if ocr {
-                let ocr = ocr_of(&png, rect);
+                let ocr = ocr_of(
+                    &bgra,
+                    (rect[2] - rect[0]) as i32,
+                    (rect[3] - rect[1]) as i32,
+                    rect,
+                );
                 let ocr_ms = ocr
                     .get("ocr_ms")
                     .and_then(Value::as_u64)
@@ -327,7 +351,7 @@ pub fn dispatch(args: &Map<String, Value>) -> String {
             m.insert("watch".to_string(), watch);
         }
     }
-    crate::wrapped_text(&crate::py_dumps(&frame))
+    crate::wrapped_text(&crate::py_dumps_compact(&frame))
 }
 
 #[cfg(test)]

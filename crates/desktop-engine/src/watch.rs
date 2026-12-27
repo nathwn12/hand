@@ -182,7 +182,6 @@ pub fn annotate_frame(frame: &mut Value) {
 
 fn loop_body(stop: Arc<AtomicBool>, state: Arc<WatchState>, ocr: bool, interval_ms: u64) {
     crate::cancel::set_current(stop.clone());
-    let interval = Duration::from_millis(interval_ms);
     while !stop.load(Ordering::SeqCst) && !crate::cancel::cancelled() {
         let started = Instant::now();
         let outcome = std::panic::catch_unwind(|| crate::screen_eyes::capture_frame(-1, None, ocr));
@@ -199,7 +198,10 @@ fn loop_body(stop: Arc<AtomicBool>, state: Arc<WatchState>, ocr: bool, interval_
                 captured_at: Instant::now(),
             });
         }
-        let deadline = Instant::now() + interval;
+        // Derived cadence guard: never spin faster than the capture that
+        // just completed, so slow OCR frames do not saturate the ring.
+        let effective_ms = interval_ms.max(state.last_capture_ms.load(Ordering::Relaxed));
+        let deadline = started + Duration::from_millis(effective_ms);
         while !stop.load(Ordering::SeqCst) && !crate::cancel::cancelled() {
             let now = Instant::now();
             if now >= deadline {

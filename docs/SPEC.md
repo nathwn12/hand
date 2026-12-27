@@ -47,8 +47,8 @@ aliases**. Waiting is an action (`browser_act action:"wait"`,
 and all legacy verb names answer `unknown_tool` with `did_you_mean`, never
 `deprecated:true`; no drop-in compatibility with the old products is claimed.
 `hand_status` reports the published tool count (9), alias count (0), active
-focus pin, derived budgets/slots, the live `watch` status, and persistent
-agent instructions. Session preferences are set with
+focus pin, derived budgets/slots, the live `watch` status, owner `presence`,
+and persistent agent instructions. Session preferences are set with
 `desktop_session action:"instructions"` (`text` empty clears, `memory_reset`
 resets) and echoed in `initialize.instructions` and `hand_status`.
 
@@ -154,7 +154,25 @@ crash.
   `desktop_session action:"clear_overlay"` clears immediately, and a call
   without `allow_overlay:true` refuses typed `overlay_policy`. The overlay
   is a non-interactive, click-through, silent layer that never takes focus,
-  moves the pointer, or makes sound. No other attention rule is weakened.
+  moves the pointer, or makes sound. ADR-0011 additionally gates that carve
+  by presence: while `owner_present` is true, `allow_overlay:true` refuses
+  typed `owner_present`. No other attention rule is weakened.
+- **Presence-aware zero-steal (ADR-0011).** Read-only local session signals
+  (`GetLastInputInfo` with wrap-safe `GetTickCount64` math,
+  `SetWinEventHook EVENT_SYSTEM_FOREGROUND`, and keyboard/foreground
+  activity) drive an `active`/`afk` state machine with `HAND_AFK_MS`
+  (default 15000 ms, clamped 1000..600000 ms). `hand_status.presence`
+  reports `state`, `idle_ms`, `threshold_ms`, `last_signal`,
+  `foreground_hwnd`, `typing`, `owner_present`, and `mode`. While
+  `owner_present` is true, `desktop_act` enforces strict zero-steal
+  background delivery: `presence` (`"auto"`|`"strict"`|`"afk"`, default
+  `"auto"`) and typed `owner_present` refusals on cursor, focus,
+  clipboard and overlay writers. When the owner is AFK those opt-in input
+  flags are allowed; `interrupt_on` defaults to `["input"]` and is forced
+  on while `owner_present` is true, so owner input aborts a burst with an
+  `interrupted` verdict. Synthetic cursor
+  state is frame metadata only, never the physical pointer. Presence
+  telemetry stays local and is never uploaded.
 - Elevated windows and inaccessible desktops fail explicitly; hand never
   escalates. Background-safe transport does not make a sensitive action
   safe — authorization stays with the calling agent.
@@ -255,7 +273,12 @@ safety contract.
   `"foreground"`, `"input"`, or an array) aborts a burst on owner
   pointer/foreground/input change; `pace` (`"deliberate"`, `"balanced"`,
   `"fast"`) sets inter-action cadence; `interrupted` is a reported verdict,
-  never a protocol error.
+  never a protocol error; `interrupt_on` now defaults to `["input"]` so
+  owner input aborts a burst without extra arguments.
+- Presence-aware delivery (`desktop_act` `presence`:
+  `"auto"`|`"strict"`|`"afk"`, default `"auto"`) gates input flags by
+  read-only owner presence; `hand_status` reports `presence` state,
+  threshold, idle time and last signal (ADR-0011).
 - Opt-in on-screen annotations (`allow_overlay:true` and `{"type":"annotate"}`)
   are a local presentation channel only, bounded by `ms` auto-clear and
   `desktop_session action:"clear_overlay"`, with no activation, pointer
@@ -338,5 +361,8 @@ Decisions behind this contract: [ADR-0002](../adr/0002-real-keyboard-input-is-op
 [ADR-0006](../adr/0006-no-steal-contract.yaml) (no-steal contract), and
 [ADR-0010](../adr/0010-skydive-parity.yaml) (0.12.0 Skydive parity,
 local-only no-upload stance, and the explicit opt-in overlay carve of
-ADR-0006's attention invariant).
+ADR-0006's attention invariant), and
+[ADR-0011](../adr/0011-zero-steal-adaptive-posture.yaml) (0.13.0
+presence-aware zero-steal posture, AFK-gated input flags, and synthetic
+cursor telemetry).
 

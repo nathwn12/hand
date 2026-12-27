@@ -5,6 +5,39 @@ reading taken by benchmarks/perf/run.mjs (Node process.hrtime.bigint()), every s
 a byte count from a real file or a real protocol frame, and nothing is estimated.
 Reproduce with "node benchmarks/perf/run.mjs" (optionally --exe <path> --reps N --json).
 
+## 0.13.0 measured 10x win: screen/watch capture (2026-12-27, debug build)
+
+Measured on the owner's interactive Windows desktop (2560x1440 virtual desktop,
+debug profile) against a clean 0.12.0 source snapshot (1620880) with a serial
+interleaved A/B harness over MCP stdio; full ledger in
+`work/runs/10x-hunt/LEDGER.md` (ignored). Commands:
+`cargo build --offline --bin hand --target-dir <iso>`,
+`node hunt.mjs`, `node hunt2.mjs`, `node stress.mjs`, `node ab.mjs`,
+`node ab-ocr.mjs`, `bench_parts.exe 10`, `bench_gdi.exe`, `bench_shot.exe`.
+
+Stage breakdown (p50 ms): `window_rows` 14.69, `BitBlt` 28.02,
+`GetDIBits` 3.17, scalar BGRA->RGB loop 135.23, `encode_png` 345.48,
+`ocr_png` 284.15. `capture_frame_inner` ran the 135 ms conversion and
+345 ms PNG encode on every `ocr:false` watch frame even though nobody
+consumed the pixels, saturating the 100 ms watch ring at ~2.5 fps.
+
+| Metric | Before | After | Ratio | Risk |
+| --- | ---: | ---: | ---: | --- |
+| `screen` / watch `ocr:false` p50 | 440.32 ms | 56.15 ms | 7.8x | low |
+| Serial interleaved A/B (3 rounds) | 349.88 / 324.63 / 377.31 ms | 34.67 / 35.20 / 46.30 ms | 10.09x / 9.22x / 8.15x | low |
+| `capture_ms` (`ocr:false`) | 336 ms | 26 ms | 12.9x | low |
+| Watch `last_capture_ms` / effective fps | 609 ms / ~2.5 fps | 47 ms / ~10 fps | ~4x fps | low |
+| `ocr:true` p50 (direct BGRA8 -> WinRT SoftwareBitmap) | 785.26 ms | 220.04 ms | 3.57x | medium |
+| `capture_ms` (`ocr:true`) | 332 ms | 37 ms | 8.97x | medium |
+| Rapid 15 calls / full desktop / 800x600 region | 484.32 / 535.27 / 103.99 ms | 61.64 / 43.51 / 25.80 ms | 7.85x / 12.30x / 4.03x | low |
+| Compact screen JSON (`ocr:false`) | 26,699 B | 25,248 B | 1.06x | low |
+
+Bad conditions checked: rapid calls, full-desktop and small regions,
+`bad_region` typed error unchanged, OCR output parity (53 lines / 420 words,
+identical word samples). Untaken lower wins in the ledger: defer WGC until
+after REUSE-cache check (1.19-1.24x, medium risk), persistent WGC session
+caching (high risk).
+
 ## Last measured release: 0.9.0 (2026-12-15)
 
 0.10.3 figures (release-build measurement; not re-timed by the docs pass -
@@ -33,6 +66,19 @@ for 0.12.0: `target/debug/hand.exe` was held by a concurrent session
 during the docs pass, so no benchmark was run. Re-measure warm
 `mode:"screen"` frame age and capture cadence on a 0.12.0 release build
 before claiming a number.
+
+0.13.0 adds read-only owner presence detection (HAND_AFK_MS default 15000 ms,
+clamped 1000..600000 ms) and a default interrupt_on:["input"] burst abort.
+The state machine switches desktop_act between strict zero-steal background
+delivery while owner_present is true and opt-in input flags when AFK; owner
+input aborts a burst rather than waiting for its pace cadence to finish.
+Synthetic cursor state is carried as frame metadata, never through a physical
+pointer move. Published background-computer-use work reports an in-process
+perception loop improving from 594.6 ms to 9.9 ms p50
+(https://saturday.mershlab.com/blog/ghost-display-background-computer-use);
+that is an external result, not a hand measurement. No new timing table is
+claimed for 0.13.0: presence signal overhead and AFK burst latency must be
+re-measured on a release build before quoting a number.
 
 Wall-clock timings from the live probes on the release exe (owner's
 machine, RX 9070 XT, interactive desktop with owner activity present).

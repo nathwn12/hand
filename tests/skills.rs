@@ -712,6 +712,9 @@ fn every_skill_frontmatter_is_strict_yaml() {
         "interrupt_on",
         "allow_overlay:true",
         "frame_age_ms",
+        "HAND_AFK_MS",
+        "owner_present",
+        "presence:\"afk\"",
     ] {
         assert!(
             driving.contains(needle),
@@ -727,6 +730,8 @@ fn every_skill_frontmatter_is_strict_yaml() {
         "interrupt_on",
         "allow_overlay:true",
         "privacyMasks",
+        "HAND_AFK_MS",
+        "owner_present",
     ] {
         assert!(routing.contains(needle), "routing must document {needle:?}");
     }

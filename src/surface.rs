@@ -965,6 +965,18 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                     ]),
                 ),
                 ("format", enum_prop(&["lines", "json"])),
+                (
+                    "display",
+                    json!({"type": "integer", "default": -1, "description": "mode=screen: -1 for all monitors, 0.. for one display"}),
+                ),
+                (
+                    "region",
+                    json!({"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4, "description": "mode=screen: [x1,y1,x2,y2] screen-px corners inside the frame"}),
+                ),
+                (
+                    "ocr",
+                    json!({"type": "boolean", "description": "mode=screen: OCR the full desktop (default true; false gives the fast window-map-only frame)"}),
+                ),
             ],
         },
         ToolSpec {
@@ -986,6 +998,7 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                 ),
                 ("pace", enum_prop(&["deliberate", "balanced", "fast"])),
                 ("allow_overlay", json!({"type": "boolean"})),
+                ("presence", enum_prop(&["auto", "strict", "afk"])),
             ],
         },
         ToolSpec {

@@ -60,6 +60,11 @@ fn nine_tools_and_zero_aliases_still_hold_with_the_0120_routes() {
     assert_eq!(sc["aliases"], json!(0));
     assert!(sc["watch"].is_object(), "hand_status reports watch: {sc}");
     assert!(sc["memory"].is_object(), "hand_status reports memory: {sc}");
+    assert!(
+        sc["presence"].is_object(),
+        "hand_status reports presence: {sc}"
+    );
+    assert_eq!(sc["presence"]["mode"], json!("auto"), "{sc}");
 
     let act = common::tool(&tools, "desktop_act");
     let props = &act["inputSchema"]["properties"];
@@ -73,6 +78,11 @@ fn nine_tools_and_zero_aliases_still_hold_with_the_0120_routes() {
         "pace enum published"
     );
     assert_eq!(props["allow_overlay"]["type"], json!("boolean"));
+    assert_eq!(
+        props["presence"]["enum"],
+        json!(["auto", "strict", "afk"]),
+        "presence enum published"
+    );
 
     let session = common::tool(&tools, "desktop_session");
     let sprops = &session["inputSchema"]["properties"];
@@ -302,6 +312,7 @@ fn annotate_refuses_without_overlay_opt_in_and_clear_overlay_works() {
     let refused = s.call(
         "desktop_act",
         json!({
+            "presence": "afk",
             "actions": [{
                 "type": "annotate", "text": "Look here", "x": 20, "y": 20,
                 "r": 24, "color": "#F9726E", "shape": "circle", "ms": 100
@@ -322,6 +333,7 @@ fn annotate_refuses_without_overlay_opt_in_and_clear_overlay_works() {
     let allowed = s.call(
         "desktop_act",
         json!({
+            "presence": "afk",
             "allow_overlay": true,
             "actions": [{
                 "type": "annotate", "text": "Look here", "x": 20, "y": 20,

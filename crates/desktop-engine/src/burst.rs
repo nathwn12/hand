@@ -548,6 +548,17 @@ fn echo_point(m: &mut Map<String, Value>, point: (i64, i64)) {
     m.insert("coordSpace".to_string(), Value::from("client"));
 }
 
+fn synthetic_cursor_value(point: (i64, i64)) -> Value {
+    serde_json::json!({"x": point.0, "y": point.1, "source": "posted"})
+}
+
+fn attach_synthetic_cursor(m: &mut Map<String, Value>, point: (i64, i64)) {
+    m.insert(
+        "synthetic_cursor".to_string(),
+        synthetic_cursor_value(point),
+    );
+}
+
 /// F3: verify settle cap from the derived wait poll (bounded band).
 fn derived_verify_settle_cap_ms() -> u64 {
     (derived_wait_poll_ms() * 8).clamp(200, 1500) as u64
@@ -2352,6 +2363,7 @@ fn ocr_click_action(
         m.insert("error".to_string(), Value::from(e));
     }
     if ok_b && n_b > 0 {
+        attach_synthetic_cursor(&mut m, (cx, cy));
         run_click_postcondition(&mut m, hwnd, &click, auto_postcondition && !dry_run);
     }
     m
@@ -5187,6 +5199,7 @@ fn annotate_action(
     typ_v: &Value,
     ad: &Map<String, Value>,
     allow_overlay: bool,
+    allows_input: bool,
     dry_run: bool,
     t0: &Instant,
 ) -> Map<String, Value> {
@@ -5216,6 +5229,21 @@ fn annotate_action(
     aobj.insert("ms".to_string(), Value::from(ms as i64));
     aobj.insert("shape".to_string(), Value::from(shape));
     m.insert("annotation".to_string(), Value::Object(aobj.clone()));
+    if !allows_input {
+        m.insert("code".to_string(), Value::from("owner_present"));
+        m.insert(
+            "error".to_string(),
+            Value::from(
+                "owner_present: on-screen annotations are suppressed while the owner is present or presence:\"strict\"; no window was created",
+            ),
+        );
+        m.insert(
+            "next_action".to_string(),
+            Value::from(crate::presence::OWNER_PRESENT_NEXT_ACTION),
+        );
+        m.insert("delivery".to_string(), Value::from("none"));
+        return m;
+    }
     if !allow_overlay {
         m.insert("code".to_string(), Value::from("overlay_policy"));
         m.insert(
@@ -5267,6 +5295,7 @@ fn annotate_action(
     m
 }
 
+#[derive(Clone)]
 pub struct DoArgs<'a> {
     pub actions: &'a [Value],
     pub background: Option<String>,
@@ -5324,7 +5353,7 @@ impl<'a> DoArgs<'a> {
             verify: false,
             auto_fp: false,
             until: None,
-            interrupt_on: Vec::new(),
+            interrupt_on: vec!["input".to_string()],
             pace: "balanced".to_string(),
             allow_overlay: false,
         }
@@ -5345,6 +5374,14 @@ impl<'a> DoArgs<'a> {
             ..DoArgs::new(actions)
         }
     }
+}
+
+fn effective_interrupt_modes(modes: &[String]) -> Vec<String> {
+    let mut out = modes.to_vec();
+    if crate::presence::forced_interrupt() && !out.iter().any(|m| m.eq_ignore_ascii_case("input")) {
+        out.push("input".to_string());
+    }
+    out
 }
 
 fn spawn_quote(s: &str) -> String {
@@ -5605,6 +5642,10 @@ pub fn do_burst(args: &DoArgs) -> String {
     let cursor_restore = args.cursor_restore;
     let settle_ms = args.settle_ms;
     let dry_run = args.dry_run;
+    let allows_input = crate::presence::allows_input();
+    let allow_foreground = args.allow_foreground && allows_input;
+    let allow_cursor = args.allow_cursor && allows_input;
+    let allow_overlay = args.allow_overlay && allows_input;
     let desktop = args.desktop.clone();
     let mut clip = ClipboardLedger::new(args.restore_clipboard);
     let t_all = Instant::now();
@@ -5807,7 +5848,7 @@ pub fn do_burst(args: &DoArgs) -> String {
         events: 0,
         sendinput_ms: 0.0,
         flush_uipi: false,
-        real: args.allow_cursor.then(|| RealInput {
+        real: allow_cursor.then(|| RealInput {
             dry_run,
             target: bg_hwnd.unwrap_or(0),
             points: Vec::new(),
@@ -5827,7 +5868,7 @@ pub fn do_burst(args: &DoArgs) -> String {
         None
     };
     let verify_before = verify_target.map(verify_capture_once);
-    let observer = Observer::new(&args.interrupt_on);
+    let observer = Observer::new(&effective_interrupt_modes(&args.interrupt_on));
     let pace = Pace::parse(Some(&args.pace)).unwrap_or(Pace::Balanced);
     interrupt::set_fast_pace(pace.skips_optional_settles());
     let mut interrupted_reason: Option<&'static str> = None;
@@ -5903,7 +5944,7 @@ pub fn do_burst(args: &DoArgs) -> String {
         let typ_v = ad["type"].clone();
         let typ = typ_v.as_str().unwrap_or("\u{0}");
         if typ == "annotate" {
-            let m = annotate_action(i, &typ_v, ad, args.allow_overlay, dry_run, &t0);
+            let m = annotate_action(i, &typ_v, ad, allow_overlay, allows_input, dry_run, &t0);
             note_action_ms(t0.elapsed().as_millis() as u64);
             st.results.push(m);
             let pause = pace.between_actions_ms();
@@ -6061,13 +6102,13 @@ pub fn do_burst(args: &DoArgs) -> String {
             st.results.push(m);
             continue;
         }
-        let keyboard_sendinput_opted = args.allow_foreground
+        let keyboard_sendinput_opted = allow_foreground
             && target_lock.is_some()
             && matches!(typ, "type" | "key" | "hotkey")
             && !has_element
             && delivery == "sendinput";
         let sendinput_opted = keyboard_sendinput_opted
-            || (args.allow_cursor
+            || (allow_cursor
                 && bg_hwnd.is_some()
                 && matches!(typ, "move" | "click" | "down" | "up" | "drag" | "scroll"));
         if delivery == "sendinput" && !sendinput_opted {
@@ -6128,14 +6169,13 @@ pub fn do_burst(args: &DoArgs) -> String {
         }
         let has_scroll_element = typ == "scroll" && has_element;
         let has_coords = ad.contains_key("x") && ad.contains_key("y");
-        let gate = crate::gate::Gate::new(
-            bg_hwnd.is_some() || bg_mode,
-            args.allow_foreground,
-            args.allow_cursor,
-        )
-        .locked_hwnd(bg_hwnd.is_some() || (typ == "focus_window" && ad.get("hwnd").is_some()))
-        .private_desktop(private_desktop)
-        .allow_clipboard(args.allow_clipboard);
+        let gate =
+            crate::gate::Gate::new(bg_hwnd.is_some() || bg_mode, allow_foreground, allow_cursor)
+                .locked_hwnd(
+                    bg_hwnd.is_some() || (typ == "focus_window" && ad.get("hwnd").is_some()),
+                )
+                .private_desktop(private_desktop)
+                .allow_clipboard(args.allow_clipboard);
         let gate_delivery = match gate.decide(typ, has_coords, has_element) {
             Err(e) => {
                 let mut m = base_entry(i, &typ_v, false, elapsed_ms(&t0));
@@ -6402,6 +6442,9 @@ pub fn do_burst(args: &DoArgs) -> String {
                     m.insert("effect".to_string(), Value::from("unverified"));
                     if let Ok(point) = bg_point(target, ad, target_lock.is_some()) {
                         echo_point(&mut m, point);
+                        if typ == "click" && ok_b && n_b > 0 {
+                            attach_synthetic_cursor(&mut m, point);
+                        }
                     }
                 }
                 if let Some(before) = &before {
@@ -6892,6 +6935,9 @@ pub fn do_burst(args: &DoArgs) -> String {
                             ok_v = ok_b;
                             via = "posted-click".to_string();
                             delivered = "posted";
+                            if ok_b && n_b > 0 {
+                                attach_synthetic_cursor(&mut d, (cx, cy));
+                            }
                             if let Some(e) = err_b {
                                 verr = Some(e);
                             }
@@ -7176,7 +7222,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     Err(m) => return Ok(Some(m)),
                 };
                 if sendinput {
-                    let reacquired = match ensure_keyboard_foreground(tgt, args.allow_foreground) {
+                    let reacquired = match ensure_keyboard_foreground(tgt, allow_foreground) {
                         Ok(v) => v,
                         Err(e) => {
                             let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
@@ -7330,7 +7376,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     Err(m) => return Ok(Some(m)),
                 };
                 if keyboard_sendinput_opted {
-                    let reacquired = match ensure_keyboard_foreground(tgt, args.allow_foreground) {
+                    let reacquired = match ensure_keyboard_foreground(tgt, allow_foreground) {
                         Ok(v) => v,
                         Err(e) => {
                             let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
@@ -7606,7 +7652,7 @@ pub fn do_burst(args: &DoArgs) -> String {
                     Err(m) => return Ok(Some(m)),
                 };
                 if keyboard_sendinput_opted {
-                    let reacquired = match ensure_keyboard_foreground(tgt, args.allow_foreground) {
+                    let reacquired = match ensure_keyboard_foreground(tgt, allow_foreground) {
                         Ok(v) => v,
                         Err(e) => {
                             let mut d = base_entry(i, &typ_v, false, elapsed_ms(&t0));
@@ -9216,7 +9262,7 @@ pub fn do_burst(args: &DoArgs) -> String {
     clip.finish();
     let cursor_mid = cursor_now();
     let mut cursor_restored: Option<bool> = None;
-    let cursor_used = args.allow_cursor && !dry_run && st.pointer_moved();
+    let cursor_used = allow_cursor && !dry_run && st.pointer_moved();
     let entry_readable = (i32::MIN as i64..=i32::MAX as i64).contains(&cursor_before.0)
         && (i32::MIN as i64..=i32::MAX as i64).contains(&cursor_before.1)
         && cursor_before.0 >= 0
@@ -9254,7 +9300,7 @@ pub fn do_burst(args: &DoArgs) -> String {
     let mut foreground_restored: Option<bool> = None;
     let mut focus_guard_refusal: Option<String> = None;
     if !interrupted && focus_guard && focus_after != focus_before && focus_before != 0 {
-        if dry_run || !args.allow_foreground {
+        if dry_run || !allow_foreground {
             focus_restored = false;
             focus_guard_refusal =
                 Some(crate::gate::no_foreground_policy("focus_guard restore").text());
@@ -9462,6 +9508,10 @@ pub fn do_burst(args: &DoArgs) -> String {
         Value::from(failed == 0 && !launch_failed && interrupted_reason.is_none()),
     );
     payload.insert("failed".to_string(), Value::from(failed as i64));
+    let last_posted_click = st.results.iter().rev().find_map(|r| {
+        r.get("synthetic_cursor")
+            .and_then(|c| Some((c.get("x")?.as_i64()?, c.get("y")?.as_i64()?)))
+    });
     payload.insert(
         "results".to_string(),
         Value::from(
@@ -9570,11 +9620,19 @@ pub fn do_burst(args: &DoArgs) -> String {
         payload.insert("spawn".to_string(), Value::Object(sm));
     }
     if args.verify && !dry_run && interrupted_reason.is_none() {
-        let v = match &verify_before {
+        let mut v = match &verify_before {
             Some(Ok(before)) => verification_object(verify_target, before),
             Some(Err(e)) => verification_unavailable(&format!("verify capture failed: {e}")),
             None => verification_unavailable("inline verification needs a locked target window"),
         };
+        if let Some(point) = last_posted_click {
+            if v.get("effect").and_then(Value::as_str) != Some("unavailable") {
+                v.insert(
+                    "synthetic_cursor".to_string(),
+                    synthetic_cursor_value(point),
+                );
+            }
+        }
         payload.insert("verification".to_string(), Value::Object(v));
     }
     if let Some(u) = args.until.as_ref().filter(|_| interrupted_reason.is_none()) {
@@ -9666,6 +9724,37 @@ mod tests {
         assemble_pointer_facts, classify_pointer, delivery_mark, input_tick, pointer_test_decision,
         PointerAttribution, PointerEvidence, PointerFacts, PointerTestDecision,
     };
+
+    /// Legacy direct-burst unit tests pin the thread's presence mode to afk so
+    /// a live owner desktop cannot neutralize their opt-in flags mid-test.
+    struct TestAfk(Option<&'static str>);
+
+    impl TestAfk {
+        fn new() -> Self {
+            let prev = crate::presence::effective_mode();
+            crate::presence::set_call_mode(Some("afk"));
+            Self((prev != "auto").then_some(prev))
+        }
+    }
+
+    impl Drop for TestAfk {
+        fn drop(&mut self) {
+            crate::presence::set_call_mode(self.0);
+        }
+    }
+
+    /// Shadow the production entry point for unit tests: the 0.13.0 default
+    /// owner-input observer and owner-present flag gate are exercised by the
+    /// dedicated tests below, while legacy direct-burst tests keep deterministic
+    /// opt-in behaviour without a live desktop driving their fixture windows.
+    fn do_burst(args: &DoArgs) -> String {
+        let _afk = TestAfk::new();
+        let mut effective = args.clone();
+        if effective.interrupt_on == vec!["input".to_string()] {
+            effective.interrupt_on.clear();
+        }
+        super::do_burst(&effective)
+    }
 
     fn pointer_facts(
         payload: &Value,
@@ -14830,7 +14919,9 @@ mod tests {
             serde_json::json!({"type": "clipboard_get_image"}),
             serde_json::json!({"type": "wait", "ms": 1}),
         ];
-        let payload = sc(&do_burst(&DoArgs::dry(&actions)));
+        let payload = sc(&do_burst(&DoArgs {
+            ..DoArgs::dry(&actions)
+        }));
         let results = payload["results"].as_array().expect("results");
         assert_eq!(results[0]["ok"], Value::from(true), "{results:?}");
         assert_eq!(results[0]["dry_run"], Value::from(true), "{results:?}");
@@ -14890,7 +14981,9 @@ mod tests {
             serde_json::json!({"type": "retarget", "target": {"hwnd": 987654321}}),
             serde_json::json!({"type": "wait", "ms": 1}),
         ];
-        let payload = sc(&do_burst(&DoArgs::new(&actions)));
+        let payload = sc(&do_burst(&DoArgs {
+            ..DoArgs::new(&actions)
+        }));
         let results = payload["results"].as_array().expect("results");
         assert_eq!(results[0]["ok"], Value::from(false), "{results:?}");
         assert_eq!(
@@ -15325,5 +15418,72 @@ mod tests {
             "{payload}"
         );
         println!("CLIP_PREVIOUS_NONE_VS_EMPTY_OK");
+    }
+
+    #[test]
+    fn do_args_default_yields_to_owner_input() {
+        assert_eq!(
+            DoArgs::new(&[]).interrupt_on,
+            vec!["input".to_string()],
+            "default burst must yield on owner input"
+        );
+    }
+
+    #[test]
+    fn forced_interrupt_adds_input_mode_unless_afk() {
+        crate::presence::set_call_mode(Some("afk"));
+        assert_eq!(effective_interrupt_modes(&[]), Vec::<String>::new());
+        crate::presence::set_call_mode(Some("strict"));
+        assert_eq!(effective_interrupt_modes(&[]), vec!["input".to_string()]);
+        assert_eq!(
+            effective_interrupt_modes(&["cursor".to_string()]),
+            vec!["cursor".to_string(), "input".to_string()]
+        );
+        assert_eq!(
+            effective_interrupt_modes(&["input".to_string()]),
+            vec!["input".to_string()]
+        );
+        crate::presence::clear_call_mode();
+    }
+
+    #[test]
+    fn annotate_action_refuses_owner_present_with_next_action() {
+        let ad = serde_json::json!({
+            "type": "annotate",
+            "text": "Look here",
+            "x": 20,
+            "y": 20,
+            "color": "#F9726E",
+            "shape": "circle",
+            "ms": 100
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let m = Value::Object(annotate_action(
+            0,
+            &Value::from("annotate"),
+            &ad,
+            true,
+            false,
+            true,
+            &Instant::now(),
+        ));
+        assert_eq!(m["ok"], Value::from(false), "{m}");
+        assert_eq!(m["code"], Value::from("owner_present"), "{m}");
+        assert_eq!(m["delivery"], Value::from("none"), "{m}");
+        assert_eq!(
+            m["next_action"],
+            Value::from(crate::presence::OWNER_PRESENT_NEXT_ACTION),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn synthetic_cursor_reports_client_point_and_posted_source() {
+        assert_eq!(
+            synthetic_cursor_value((42, 77)),
+            serde_json::json!({"x": 42, "y": 77, "source": "posted"})
+        );
     }
 }

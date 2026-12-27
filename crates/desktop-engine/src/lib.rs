@@ -1509,6 +1509,7 @@ pub mod interrupt;
 pub mod no_steal;
 pub mod overlay;
 pub mod prefs;
+pub mod presence;
 pub mod screen;
 pub mod screen_eyes;
 pub mod serve;

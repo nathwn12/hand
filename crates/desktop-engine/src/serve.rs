@@ -8,8 +8,8 @@ use crate::shot::{compact_entry, elements_object, CaptureFrame};
 use crate::winop::{do_cursor, do_window, WinArgs};
 use crate::{
     check_no_extra, coerce_int, coerce_str, display_monitors, err_result_text, missing_arg,
-    opt_int, opt_str, py_dumps, req_bool, req_int, req_str, verr_text, wrapped_text, ALL_VERSIONS,
-    LATEST_VERSION, MODERN_VERSION, SUPPORTED_VERSIONS,
+    opt_int, opt_str, py_dumps, req_bool, req_int, req_str, verr_text, wrapped_text, VErr,
+    ALL_VERSIONS, LATEST_VERSION, MODERN_VERSION, SUPPORTED_VERSIONS,
 };
 use serde_json::{Map, Value};
 use std::io::{BufRead, Write};
@@ -1464,6 +1464,7 @@ fn call_do(args: &Map<String, Value>) -> String {
             "interrupt_on",
             "pace",
             "allow_overlay",
+            "presence",
         ],
     );
     let actions: Option<Vec<Value>> = match args.get("actions") {
@@ -1944,11 +1945,32 @@ fn call_overlay(args: &Map<String, Value>) -> String {
 }
 
 fn tools_call(params: &Value) -> String {
+    // Per-call presence mode is thread-local; the guard clears it and any
+    // gate receipt even if dispatch panics.
+    let _presence_guard = crate::presence::CallModeGuard::new(None);
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let mut args: Map<String, Value> = match params.get("arguments") {
         Some(Value::Object(m)) => m.clone(),
         _ => Map::new(),
     };
+    if let Some(v) = args.remove("presence") {
+        match v {
+            Value::Null => {}
+            Value::String(s) if crate::presence::parse_mode(&s).is_some() => {
+                crate::presence::set_call_mode(Some(&s));
+            }
+            other => {
+                let errs = [VErr {
+                    loc: "presence".to_string(),
+                    msg: "Input should be 'auto', 'strict' or 'afk'".to_string(),
+                    typ: "literal_error".to_string(),
+                    iv: crate::render_iv(&other),
+                    it: crate::input_type_of(&other).to_string(),
+                }];
+                return err_result_text(&verr_text(name, &errs));
+            }
+        }
+    }
     // Central pin injection for target-accepting engine tools. list_windows,
     // cursor, focus (pin management) and screen (entire-screen eyes) stay global.
     if matches!(
@@ -1958,6 +1980,11 @@ fn tools_call(params: &Value) -> String {
         if let Err(typed) = crate::focus::apply(&mut args) {
             return wrapped_text(&typed);
         }
+    }
+    // Owner-present gate: neutralises stealing opt-ins only; background
+    // delivery and read-only calls stay byte-identical.
+    if matches!(name, "do" | "window" | "focus" | "overlay" | "screenshot") {
+        crate::presence::gate_args(&mut args);
     }
     let reply = match name {
         "focus" => call_focus(&args),
@@ -2012,8 +2039,8 @@ fn warm_screen_frame(args: &Map<String, Value>) -> Option<String> {
     Some(crate::wrapped_text(&crate::py_dumps(&frame)))
 }
 
-/// Attribute desktop responses to the active focus pin and watch session
-/// without changing a single byte when neither is active.
+/// Attribute desktop responses to the active focus pin, watch session and
+/// owner presence without changing a single byte when none is active.
 fn with_session_meta(reply: String) -> String {
     let mut meta = Map::new();
     if let Some(pin) = crate::focus::attribution_value() {
@@ -2022,6 +2049,12 @@ fn with_session_meta(reply: String) -> String {
     let watch = crate::watch::status_value();
     if watch.get("active").and_then(Value::as_bool) == Some(true) {
         meta.insert("watch".to_string(), watch);
+    }
+    if crate::presence::effective_mode() != "auto" || crate::presence::owner_present() {
+        meta.insert("presence".to_string(), crate::presence::status_value());
+    }
+    if let Some(gate) = crate::presence::take_call_receipt() {
+        meta.insert("presenceGate".to_string(), gate);
     }
     if meta.is_empty() {
         return reply;

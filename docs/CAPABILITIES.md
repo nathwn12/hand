@@ -4,9 +4,19 @@ Scope: the initial integration slice. A checked item was exercised on this
 machine in this working tree; an unchecked item is missing or unverified and is
 not to be claimed.
 
-## Last receipted release: `0.9.0` (2026-12-15); `0.11.0`/`0.12.0` receipts pending re-run
+## Last receipted release: `0.9.0` (2026-12-15); `0.11.0`/`0.12.0`/`0.13.0` receipts pending re-run
 
-Receipts below are for the 0.9.0 release commit; re-run them on the 0.12.0 tree before claiming them for it. The 0.12.0 additive Skydive-parity grammar below is a contract statement, not a live receipt: a concurrent session holds `target/debug/hand.exe`, so no dev-profile build or live binary probe was run by the docs lane. Integration owns the re-run.
+Receipts below are for the 0.9.0 release commit; re-run them on the 0.13.0 tree before claiming them for it. The 0.12.0 and 0.13.0 additive contract tables below are contract statements, not live receipts: a concurrent session holds the live dev-profile binary, so no dev-profile build or live binary probe was run by the docs lane. Integration owns the re-run.
+
+### 0.13.0 additive contract (decisions, receipts pending)
+
+| Contract | Where it is defined |
+| --- | --- |
+| Read-only presence state machine (`active`/`afk`, `GetLastInputInfo` wrap-safe against `GetTickCount64`, `SetWinEventHook EVENT_SYSTEM_FOREGROUND`, typing/foreground activity); `HAND_AFK_MS` default 15000 clamped 1000..600000 | [ADR-0011](../adr/0011-zero-steal-adaptive-posture.yaml), [SPEC.md](SPEC.md) |
+| `hand_status.presence` (`state`, `idle_ms`, `threshold_ms`, `last_signal`, `foreground_hwnd`, `typing`, `owner_present`, `mode`) and `HAND_AFK_MS` env-presence boolean | [ADR-0011](../adr/0011-zero-steal-adaptive-posture.yaml), `src/server.rs` |
+| `desktop_act` `presence` (`"auto"`|`"strict"`|`"afk"`, default `"auto"`) with typed `owner_present` refusal on cursor/focus/clipboard/overlay writers; opt-in input flags allowed only when AFK | [ADR-0011](../adr/0011-zero-steal-adaptive-posture.yaml), [PRIVACY.md](../PRIVACY.md) |
+| Default `interrupt_on:["input"]`, forced while `owner_present` or `presence:"strict"`, aborts a burst on owner input with an `interrupted` verdict, never a protocol error | [ADR-0011](../adr/0011-zero-steal-adaptive-posture.yaml), [ADR-0010](../adr/0010-skydive-parity.yaml) |
+| Synthetic cursor state as frame metadata only, never the physical pointer; ADR-0006 invariants preserved; ADR-0010 overlay additionally gated by presence | [ADR-0011](../adr/0011-zero-steal-adaptive-posture.yaml), [ADR-0006](../adr/0006-no-steal-contract.yaml) |
 
 ### 0.12.0 additive contract (decisions, receipts pending)
 

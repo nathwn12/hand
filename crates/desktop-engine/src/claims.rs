@@ -75,6 +75,7 @@ pub const ERROR_CODES: &[&str] = &[
     "no_image_format",
     "no_steal_violation",
     "no_text_format",
+    "owner_present",
     "point_not_target",
     "occluded_unavailable",
     "offscreen_element",

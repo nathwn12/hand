@@ -70,6 +70,58 @@ fn r<T: std::fmt::Debug>(v: windows::core::Result<T>) -> Result<T, OcrUnavailabl
     v.map_err(|e| OcrUnavailable::Failed(format!("{e:?}")))
 }
 
+/// OCR directly from a BGRA8 frame buffer (no PNG encode/decode).
+pub fn ocr_bgra(bgra: &[u8], w: i32, h: i32) -> Result<Vec<Word>, OcrUnavailable> {
+    use std::future::IntoFuture;
+    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let langs = r(OcrEngine::AvailableRecognizerLanguages())?;
+    if r(langs.Size())? == 0 {
+        return Err(OcrUnavailable::NoLanguage);
+    }
+    OCR_ENGINE_COUNT.fetch_add(1, Ordering::Relaxed);
+    let engine = r(OcrEngine::TryCreateFromUserProfileLanguages())?;
+    let stream = r(InMemoryRandomAccessStream::new())?;
+    let writer = r(DataWriter::CreateDataWriter(&stream))?;
+    r(writer.WriteBytes(bgra))?;
+    let buffer = r(writer.DetachBuffer())?;
+    let bitmap = r(SoftwareBitmap::CreateCopyFromBuffer(
+        &buffer,
+        BitmapPixelFormat::Bgra8,
+        w,
+        h,
+    ))?;
+    let result = r(block_ready(
+        r(engine.RecognizeAsync(&bitmap))?.into_future(),
+    )?)?;
+    let lines = r(result.Lines())?;
+    let mut out = Vec::new();
+    for i in 0..r(lines.Size())? {
+        let line = r(lines.GetAt(i))?;
+        let wrds = r(line.Words())?;
+        for j in 0..r(wrds.Size())? {
+            let word = r(wrds.GetAt(j))?;
+            let rect = r(word.BoundingRect())?;
+            if rect.Width <= 0.0 || rect.Height <= 0.0 {
+                continue;
+            }
+            out.push(Word {
+                text: r(word.Text())?.to_string_lossy(),
+                x: rect.X,
+                y: rect.Y,
+                w: rect.Width,
+                h: rect.Height,
+            });
+        }
+    }
+    Ok(out)
+}
 pub fn ocr_png(png: &[u8]) -> Result<Vec<Word>, OcrUnavailable> {
     use std::future::IntoFuture;
     use windows::Graphics::Imaging::BitmapDecoder;

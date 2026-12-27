@@ -19,7 +19,7 @@ npx -y hand-mcp --version
 
 A global install is refused by design (`preinstall` enforces it); the server
 belongs in the client's process tree. Pin an exact version when you need a
-repeatable build, e.g. `npx -y hand-mcp@0.12.0`. A healthy run prints nothing
+repeatable build, e.g. `npx -y hand-mcp@0.13.0`. A healthy run prints nothing
 during MCP work.
 
 ## Wire it to a client
@@ -111,10 +111,10 @@ legacy verb names answer `unknown_tool`.
 | `browser_shot` | screenshots, visual baselines, traces (HAR, step PNGs, optional video). Evidence only, never to locate a click |
 | `browser_session` | launch owned engine, CDP attach (`confirm:true`), detach; tabs, isolated contexts, viewport |
 | `desktop_observe` | window list, UIA tree with stable fingerprints, local OCR, `mode:"screen"` entire-desktop eyes (displays, window map, cursor, local OCR, no target or focus steal; warm latest frame with `frame_age_ms`/`generation` when `watch` is active), cursor position, layout verdicts |
-| `desktop_act` | ordered burst on one locked window (Invoke first, posted fallback), including `wait_for` actions; `interrupt_on`/`pace` for owner-priority interrupt and cadence; `allow_overlay:true` + `annotate` for temporary silent on-screen annotations; real pointer/focus/clipboard writes need explicit opt-ins |
+| `desktop_act` | ordered burst on one locked window (Invoke first, posted fallback), including `wait_for` actions; `presence` (`"auto"`|`"strict"`|`"afk"`, default `"auto"`) gates input flags by owner presence; `interrupt_on` defaults to `["input"]` and `pace` sets cadence; `allow_overlay:true` + `annotate` for temporary silent on-screen annotations; real pointer/focus/clipboard writes need explicit opt-ins and an AFK owner |
 | `desktop_shot` | window/region screenshot and diff, targeted recording. GPU-agnostic capture (any DXGI adapter) with exact-size scaling, WGC negative cache, 250 ms deadline, 20 ms stale sleep and 9-point occlusion probe; never activates the window or moves the pointer |
 | `desktop_session` | locked-window focus (gated by `allow_foreground:true`), persistent window pin (`pin`/`unpin`/`status`, revalidated every call, no focus steal), `watch`/`unwatch` warm full-desktop frame ring (OCR default on), `clear_overlay`, `instructions` (persistent preferences, `memory_reset`), or program launch, including on a hidden desktop |
-| `hand_status` | backend, provisioning, environment presence, `watch` status, agent instructions, and tool counts (9 tools, 0 aliases) — launches nothing |
+| `hand_status` | backend, provisioning, environment presence, `watch` status, owner `presence` (state, idle_ms, threshold_ms, last_signal, foreground_hwnd, typing, owner_present, mode), agent instructions, and tool counts (9 tools, 0 aliases) — launches nothing |
 
 ## Browser backends
 
@@ -145,7 +145,16 @@ engine exits, mute unverified.
   `point_not_target`. On-screen annotations are off by default and need
   `allow_overlay:true`; they auto-clear, never take focus, move the pointer,
   or make sound, and are the one explicit carve of the no-steal attention
-  invariant ([ADR-0010](https://github.com/nathwn12/hand/blob/main/adr/0010-skydive-parity.yaml)).
+  invariant ([ADR-0010](https://github.com/nathwn12/hand/blob/main/adr/0010-skydive-parity.yaml)),
+  now additionally gated by owner presence
+  ([ADR-0011](https://github.com/nathwn12/hand/blob/main/adr/0011-zero-steal-adaptive-posture.yaml)).
+- Presence-aware zero-steal: read-only local signals drive `active`/`afk`
+  state (`HAND_AFK_MS` default 15000 ms, clamped 1000..600000). While the
+  owner is present, cursor, focus, clipboard, and overlay writers refuse
+  typed `owner_present`; `interrupt_on` defaults to `["input"]` and is forced
+  while the owner is present, so owner input aborts a burst. Synthetic cursor
+  state is frame metadata only, never a
+  physical pointer move.
 - Unredacted full-desktop default: screen eyes and `watch` cover the entire
   virtual desktop including background windows and connected monitors.
   `privacyMasks` still apply per call. Frames and OCR stay local.

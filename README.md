@@ -86,9 +86,11 @@ element, where the click lands on whatever is under that viewport point.
 
 UI Automation and Win32, background-first: posted messages and UIA patterns by
 default, with no pointer move, focus steal, clipboard write, or visible
-overlay unless a call opts in explicitly. An optional warm live frame ring
-keeps the entire virtual desktop ready for zero-capture-latency eyes;
-everything stays local, with no telemetry or upload path.
+overlay unless a call opts in explicitly. Owner presence gates that opt-in:
+strict zero-steal while you are at the machine, input flags allowed when you
+are AFK. An optional warm live frame ring keeps the entire virtual desktop
+ready for zero-capture-latency eyes; everything stays local, with no
+telemetry or upload path.
 
 - `desktop_observe` — window list (`mode:"windows"`), UIA tree as pseudo-eye
   lines with stable fingerprints and paging (`format:"json"` for entries),
@@ -115,7 +117,12 @@ everything stays local, with no telemetry or upload path.
   (`"cursor"`, `"foreground"`, `"input"`, or an array) aborts a burst on
   owner pointer/foreground/input change and reports `interrupted` as a
   verdict, never a protocol error; `pace` (`"deliberate"`, `"balanced"`,
-  `"fast"`) sets inter-action cadence. `allow_overlay:true` plus
+  `"fast"`) sets inter-action cadence and defaults to `["input"]` so owner
+  input aborts a burst as an `interrupted` verdict. `presence`
+  (`"auto"`|`"strict"`|`"afk"`, default `"auto"`) gates input flags by owner
+  presence: while `owner_present` is true, cursor, focus, clipboard, and
+  overlay writers refuse typed `owner_present`; when AFK, those opt-in flags
+  are allowed. `allow_overlay:true` plus
   `actions:[{type:"annotate",...}]` draws a temporary, silent, click-through
   circle, highlight, or text label on the screen; without the opt-in it
   refuses typed `overlay_policy`, and annotations auto-clear without taking
@@ -141,7 +148,10 @@ everything stays local, with no telemetry or upload path.
   virtual desktop; `action:"unwatch"` stops it; `action:"clear_overlay"`
   removes any annotation immediately; `action:"instructions"` sets
   persistent agent preferences (`text` empty clears, `memory_reset` resets)
-  echoed in `initialize.instructions` and `hand_status`. Windows on hidden
+  echoed in `initialize.instructions` and `hand_status`. `hand_status` also
+  reports read-only `presence` (`state`, `idle_ms`, `threshold_ms`,
+  `last_signal`, `foreground_hwnd`, `typing`, `owner_present`, `mode`).
+  Windows on hidden
   or private desktops stay observable and actionable from the owner session;
   hidden windows never appear in default
   listings and no verb shows one.
@@ -266,6 +276,7 @@ Local skill directories read by each host (documented paths):
 | `HAND_OBSCURA_ALLOW_PRIVATE_NETWORK` / `HAND_OBSCURA_ALLOW_FILE_ACCESS` | on | `0` re-locks the matching owned-Obscura capability flag for the launch (a launch arg wins over env). |
 | `HAND_BROWSER_CALLS` / `HAND_DESKTOP_CALLS` | derived | Positive integer override for the derived concurrency slots (echoed in `hand_status.effective`). |
 | `HAND_TOOL_BUDGET_MS` | derived | Positive integer override for the derived per-call budget default (`_budgetMs` still wins per call). |
+| `HAND_AFK_MS` | `15000` | Idle threshold in ms before owner presence becomes `afk`; clamped to 1000..600000. |
 | `HAND_CDP_MAX_PAYLOAD_BYTES` | derived | Positive integer override for the CDP websocket message ceiling (default derives from RAM; echoed in `hand_status`). |
 | `GLADIUS_CHROMIUM` | unset | Use an existing `chrome-headless-shell.exe` instead of the pinned cache copy. |
 | `GLADIUS_CHROMIUM_CACHE` | unset | Override the Chromium cache root. |
@@ -302,7 +313,15 @@ engine exits, and mute is unverified. Details and pins:
   refused as `point_not_target`. On-screen annotations are off by default
   and need `allow_overlay:true`; they auto-clear, never take focus, move the
   pointer, or make sound, and are the single explicit carve of the no-steal
-  attention invariant ([ADR-0010](adr/0010-skydive-parity.yaml)).
+  attention invariant ([ADR-0010](adr/0010-skydive-parity.yaml)), now also
+  gated by owner presence ([ADR-0011](adr/0011-zero-steal-adaptive-posture.yaml)).
+- Presence-aware zero-steal: read-only local signals drive `active`/`afk`
+  state (`HAND_AFK_MS` default 15000 ms, clamped 1000..600000). While the
+  owner is present, `desktop_act` enforces background delivery and refuses
+  cursor, focus, clipboard, and overlay writers typed `owner_present`;
+  `interrupt_on` defaults to `["input"]` and is forced while the owner is
+  present, so owner input aborts a burst. Synthetic
+  cursor state is frame metadata only, never a physical pointer move.
 - Occluded windows stay listed, observable, and actionable, and capture
   without being uncovered or activated. When an app does not honor the
   capture path, the shot refuses typed (`occluded_unavailable`,

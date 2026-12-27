@@ -461,6 +461,105 @@ pub fn occlusion_of(hwnd: HWND, rect: [i32; 4]) -> Occlusion {
     }
 }
 
+/// Validate the desktop BitBlt path without pixel readback (no OCR, no PNG).
+/// Used for `ocr:false` screen/watch frames where only capture success and
+/// timing are needed; removes dead BGRA->RGB conversion and PNG encoding.
+pub fn bitblt_probe(l: i32, t: i32, w: i32, h: i32) -> Result<(), String> {
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+    unsafe {
+        let sdc = GetDC(null_hwnd());
+        if sdc.is_null() {
+            return Err("GetDC(NULL) failed".to_string());
+        }
+        let memdc = CreateCompatibleDC(sdc);
+        if memdc.is_null() {
+            ReleaseDC(null_hwnd(), sdc);
+            return Err("CreateCompatibleDC failed".to_string());
+        }
+        let hbm = CreateCompatibleBitmap(sdc, w, h);
+        if hbm.is_null() {
+            DeleteDC(memdc);
+            ReleaseDC(null_hwnd(), sdc);
+            return Err("CreateCompatibleBitmap failed".to_string());
+        }
+        let old = SelectObject(memdc, hbm);
+        let r = BitBlt(memdc, 0, 0, w, h, sdc, l, t, SRCCOPY);
+        SelectObject(memdc, old);
+        DeleteObject(hbm);
+        DeleteDC(memdc);
+        ReleaseDC(null_hwnd(), sdc);
+        if r == 0 {
+            Err("BitBlt failed".to_string())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// BitBlt + GetDIBits straight into a BGRA buffer (no RGB conversion).
+/// Fed directly to WinRT `SoftwareBitmap::CreateCopyFromBuffer(Bgra8)` for OCR.
+pub fn bitblt_bgra(l: i32, t: i32, w: i32, h: i32) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+    unsafe {
+        let sdc = GetDC(null_hwnd());
+        if sdc.is_null() {
+            return Err("GetDC(NULL) failed".to_string());
+        }
+        let memdc = CreateCompatibleDC(sdc);
+        if memdc.is_null() {
+            ReleaseDC(null_hwnd(), sdc);
+            return Err("CreateCompatibleDC failed".to_string());
+        }
+        let hbm = CreateCompatibleBitmap(sdc, w, h);
+        if hbm.is_null() {
+            DeleteDC(memdc);
+            ReleaseDC(null_hwnd(), sdc);
+            return Err("CreateCompatibleBitmap failed".to_string());
+        }
+        let old = SelectObject(memdc, hbm);
+        let r = BitBlt(memdc, 0, 0, w, h, sdc, l, t, SRCCOPY);
+        let out = if r == 0 {
+            Err("BitBlt failed".to_string())
+        } else {
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: 0,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                },
+                bmiColors: [Default::default()],
+            };
+            let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
+            let lines = GetDIBits(
+                memdc,
+                hbm,
+                0,
+                h as u32,
+                buf.as_mut_ptr() as *mut _,
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            if lines != h {
+                Err(format!("GetDIBits returned {lines}/{h} lines"))
+            } else {
+                Ok(buf)
+            }
+        };
+        SelectObject(memdc, old);
+        DeleteObject(hbm);
+        DeleteDC(memdc);
+        ReleaseDC(null_hwnd(), sdc);
+        out
+    }
+}
 pub fn bitblt_grab(l: i32, t: i32, w: i32, h: i32) -> Result<Img, String> {
     use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
     grab_bits(w, h, |memdc| unsafe {

@@ -133,6 +133,7 @@ fn burst(desk: &PrivateDesk, hwnd: i64, actions: Value) -> Value {
         json!({
             "target": {"hwnd": hwnd},
             "auto_postcondition": false,
+            "presence": "afk",
             "actions": actions
         }),
     ))

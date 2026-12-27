@@ -194,6 +194,11 @@ fn restored_schema_facts_stay_published() {
         "desktop_act must publish pace"
     );
     assert_eq!(dprops["allow_overlay"]["type"], json!("boolean"));
+    assert_eq!(
+        dprops["presence"]["enum"],
+        json!(["auto", "strict", "afk"]),
+        "desktop_act must publish presence"
+    );
     let desktop_session = tool(tools, "desktop_session");
     let sprops = &desktop_session["inputSchema"]["properties"];
     let session_actions = sprops["action"]["enum"]

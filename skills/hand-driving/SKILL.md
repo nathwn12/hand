@@ -1,6 +1,6 @@
 ---
 name: hand-driving
-description: "Drive hand's 9 browser and desktop tools without guessing grammar: rect conventions, target forms, warm screen eyes and watch ring, window pin, user-priority interrupt, opt-in overlay, waiting via actions, observe-act-verify loops, launch semantics, and failure recovery."
+description: "Drive hand's 9 browser and desktop tools without guessing grammar: rect conventions, target forms, warm screen eyes and watch ring, window pin, presence-aware zero-steal and AFK-gated input flags, user-priority interrupt, opt-in overlay, waiting via actions, observe-act-verify loops, launch semantics, and failure recovery."
 ---
 
 # hand-driving
@@ -55,12 +55,23 @@ by default):
   background/foreground changes, and title changes; it never steals focus.
 - Act: `desktop_act{target:{hwnd:12345}, actions:[{type:"type", text:"hello"}]}`
   (with a pin, `desktop_act{actions:[{type:"type", text:"hello"}]}`)
+- Presence and owner-picked policy (ADR-0011): `hand_status` reports
+  `presence` {state:"active"|"afk", idle_ms, threshold_ms, last_signal,
+  foreground_hwnd, typing, owner_present, mode}; `HAND_AFK_MS` defaults to
+  15000 ms (clamped 1000..600000). `desktop_act` accepts top-level
+  `presence:"auto"|"strict"|"afk"` (default `"auto"`). While
+  `owner_present` is true, cursor/focus/clipboard/overlay writers refuse
+  typed `owner_present`, including `allow_overlay:true`; when AFK those
+  opt-in flags are allowed. Synthetic cursor state is frame metadata only,
+  never a physical pointer move.
 - Interrupt and pace:
   `desktop_act{interrupt_on:"cursor", pace:"balanced", actions:[...]}`
   (also `interrupt_on:"foreground"`, `"input"`, or an array; `pace` is
   `"deliberate"`, `"balanced"`, or `"fast"`). Owner pointer, foreground,
   or input change aborts the burst and reports `interrupted` as a verdict,
-  never a protocol error.
+  never a protocol error. `interrupt_on` defaults to `["input"]` and is
+  forced while `owner_present` is true, so owner input aborts a burst
+  without extra arguments.
 - Opt-in overlay (off by default):
   `desktop_act{allow_overlay:true, actions:[{type:"annotate", text:"Click here", x:400, y:300, shape:"circle", r:30, color:"#F9726E", ms:3000}]}`
   (`shape` is `circle`|`text`|`highlight`); `desktop_session{action:"clear_overlay"}`
@@ -84,13 +95,14 @@ Valid values:
 - `browser_session` action: `launch|attach|detach|close|tab|context|viewport` (tab uses `subAction` `list|new|select|close`)
 - `browser_shot` mode: `screenshot|baseline|trace`
 - `desktop_observe` mode: `tree|windows|cursor|ocr|screen|assert_layout`
-- `desktop_act` action: `burst|window`; `window` needs `subAction` `move|resize|minimize|maximize|restore|close|topmost|focus`
+- `desktop_act` action: `burst|window`; `window` needs `subAction` `move|resize|minimize|maximize|restore|close|topmost|focus`; `presence: auto|strict|afk` (default `auto`)
 - `desktop_act` actions[].type: `move|click|down|up|drag|scroll|type|key|hotkey|wait|wait_for|focus_window|invoke|set_value|clipboard_set|clipboard_get|paste|hover|file_copy|file_move|file_rename|retarget|clipboard_set_image|clipboard_get_image|annotate`
 - `desktop_shot` mode: `screenshot|diff|record`
 - `desktop_session` action: `focus|launch|pin|unpin|status|watch|unwatch|clear_overlay|instructions`
 
 Wrong shapes that fail: `desktop_act{actions:[{type:"annotate",...}]}` without
-`allow_overlay:true` (typed `overlay_policy`), `browser_observe{url:...}` (unknown_arg; goto
+`allow_overlay:true` (typed `overlay_policy`), `desktop_act{presence:"afk",
+allow_cursor:true}` while `owner_present` (typed `owner_present`), `browser_observe{url:...}` (unknown_arg; goto
 first), `browser_act{action:"goto", url:"file://..."}` (use localhost http),
 `browser_session{action:"tabs"}` (bad_value), `desktop_act{hwnd:...}` (use
 `target:{hwnd:...}`, `target:"<title>"`, or a pin), `desktop_act` action
@@ -163,6 +175,7 @@ Desktop region is corners; browser clip is x/y/w/h. Mixing them is the classic
 | launched window vanished | hidden-desktop teardown | start the exe yourself, then observe/shot by title |
 | blank or occluded shot | window covered | window-scope shot still captures occluded windows; `allow_blank` only when measuring blankness itself |
 | `overlay_policy` | `annotate` without `allow_overlay:true` | pass `allow_overlay:true` deliberately, or use a text reply instead |
+| `owner_present` | input/overlay flag or `presence:"afk"` while owner is active | stay on posted/UIA background delivery; wait for `hand_status.presence.state:"afk"` or pass `presence:"strict"` |
 | `interrupted` | owner pointer/foreground/input changed during a burst | re-observe state before any retry; do not blind-repeat a mutating action |
 
 ## Rules that never bend
@@ -170,9 +183,11 @@ Desktop region is corners; browser clip is x/y/w/h. Mixing them is the classic
 - Select one named window from observe output, or pin one; never assume the
   foreground window is your target.
 - Background-first action ladder; focus, cursor, clipboard, and overlay rungs
-  need their opt-in flags or they refuse typed. Annotations are the one
-  explicit carve of the attention invariant (ADR-0010): default off,
-  auto-clear, no activation, pointer move, or sound. Unwatch and
+  need their opt-in flags and an AFK owner, or they refuse typed
+  `owner_present` (ADR-0011). Annotations are the one explicit carve of the
+  attention invariant (ADR-0010): default off, additionally gated by
+  presence, auto-clear, no activation, pointer move, or sound. `interrupt_on`
+  defaults to `["input"]` so owner input aborts a burst. Unwatch and
   clear_overlay before handing the desktop back to the owner.
 - Cancel or budget expiry answers `outcome: unknown, retry: unsafe`:
   re-observe state before any retry; never blind-repeat a mutating action.

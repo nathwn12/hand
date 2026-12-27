@@ -68,6 +68,16 @@ aliases. It adds `desktop_session action:"watch"|"unwatch"|"clear_overlay"|
 reads (`frame_age_ms`/`generation`), and `hand_status` `watch`/
 `instructions` fields; see [ADR-0010](../adr/0010-skydive-parity.yaml).
 
+0.13.0 is additive on the same 9-tool surface with no new tool names and no
+aliases: `desktop_act` gains top-level `presence` (`"auto"`|`"strict"`|`"afk"`,
+default `"auto"`) and defaults `interrupt_on` to `["input"]`; `hand_status`
+gains `presence` (state, idle_ms, threshold_ms, last_signal, foreground_hwnd,
+typing, owner_present, mode) and `env.HAND_AFK_MS`; `initialize.instructions`
+and `server/discover` include the presence rule within the 4096-byte budget.
+Owner-present calls refuse cursor/focus/clipboard/overlay writers typed
+`owner_present`, including ADR-0010's `allow_overlay:true` carve; AFK calls
+allow those opt-in flags. See [ADR-0011](../adr/0011-zero-steal-adaptive-posture.yaml).
+
 `tests/discovery.rs`, `tests/surface.rs`, and `tests/tools_payload.rs`
 assert the 9-tool order, the 0-alias status payload, and the published
 schema facts; `baseline/test/declared-additions.test.mjs` keeps the
@@ -126,12 +136,13 @@ comparator honest on the pinned historical floor.
 
 ### Identity
 
-`initialize` answers once with both engines (live shape; 0.12.0 echoes
-`version: "0.12.0"` and appends persistent agent instructions):
+`initialize` answers once with both engines (live shape; 0.13.0 echoes
+`version: "0.13.0"`, appends persistent agent instructions and the presence
+rule):
 
 ```json
 {
-  "name": "hand", "title": "hand", "version": "0.12.0", "platform": "windows-x64",
+  "name": "hand", "title": "hand", "version": "0.13.0", "platform": "windows-x64",
   "engines": {
     "browser": {"engine": "gladius", "sourcePin": "59c6d77", "version": "0.8.0",
                 "available": true, "backend": "obscura", "toolCount": 35,

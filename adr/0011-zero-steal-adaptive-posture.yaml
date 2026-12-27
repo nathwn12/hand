@@ -1,0 +1,121 @@
+id: 11
+title: "0.13.0 zero-steal adaptive posture: owner presence, AFK-gated input flags, synthetic cursor telemetry"
+status: decided
+date: "2026-12-27"
+amends:
+  - "ADR-0010 overlay opt-in is additionally gated by owner presence; ADR-0006 invariants are preserved unchanged"
+context: |-
+  ADR-0006 fixes the owner's mouse, keyboard, clipboard, window and attention
+  invariants as the default desktop contract. ADR-0010 adds warm screen eyes,
+  a user-priority interrupt, opt-in annotations and persistent preferences,
+  all local-only, but still treats every call as potentially owner-present:
+  an agent left running while the owner is away cannot use real pointer,
+  focus or clipboard flags, and an agent active while the owner is present
+  needs an explicit interrupt contract rather than opt-in discipline alone.
+  0.13.0 maximizes zero-steal when the owner is at the machine and lets the
+  agent work aggressively when the owner is AFK, without a new tool, a new
+  alias, a cloud service, or a physical-pointer simulation channel. Primary
+  sources:
+  - https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo
+    (session-specific LASTINPUTINFO idle time; the tick value is not
+    guaranteed to increase monotonically between calls, so idle math must be
+    wrap-safe against GetTickCount64)
+  - https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-gettickcount64
+    (64-bit monotonic-ish tick count used as the wrap-safe time base)
+  - https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook
+    (EVENT_SYSTEM_FOREGROUND foreground-change notifications; read-only
+    observation of the owner's session, never input injection)
+  - https://dev.to/vladtarrow/driving-a-windows-desktop-app-from-an-ai-agent-without-stealing-focus-2gg4
+    (UIA patterns plus PrintWindow PW_RENDERFULLCONTENT for background
+    actuation and perception; avoid FindFirst/FindAll Descendants sweeps on
+    heavy Qt applications)
+  - https://saturday.mershlab.com/blog/ghost-display-background-computer-use
+    (semantic background actuation with an in-process perception loop,
+    reported 594.6 ms to 9.9 ms p50, local-only with no upload)
+  - https://cua.ai/blog/inside-windows-computer-use
+    (synthetic cursor separate from the physical pointer; PrintWindow to WGC
+    to marked BitBlt capture router)
+
+decision: |-
+  0.13.0 is additive on 0.12.0. The published surface stays at 9 tools and
+  0 aliases; presence is a property of existing calls, not a new tool.
+
+  == A. Read-only signals and state machine ==
+  Presence derives from read-only local Windows session signals only:
+  GetLastInputInfo (session-specific idle time, with wrap-safe arithmetic
+  against GetTickCount64 because the tick is not guaranteed incremental),
+  SetWinEventHook(EVENT_SYSTEM_FOREGROUND) foreground transitions, and
+  keyboard/foreground activity telemetry. No signal path injects input,
+  activates a window, moves the physical pointer, or opens a microphone.
+  The state machine has two states:
+  - active (owner present): idle_ms < threshold_ms, or recent typing or
+    foreground activity by the owner.
+  - afk (owner away): idle_ms >= threshold_ms with no more recent owner
+    signal.
+  HAND_AFK_MS sets threshold_ms, default 15000 and clamped to 1000..600000
+  inclusive. hand_status reports presence as {state:"active"|"afk", idle_ms,
+  threshold_ms, last_signal, foreground_hwnd, typing, owner_present, mode},
+  and reports HAND_AFK_MS in the env-presence booleans (names only, never
+  values). Presence signals are local to the hand process and never uploaded.
+
+  == B. desktop_act presence and owner_present gating ==
+  desktop_act accepts top-level presence:"auto"|"strict"|"afk" (default
+  "auto"), forwarded to the desktop engine on the existing route.
+  - auto follows the observed state: owner-present means strict zero-steal
+    background delivery, afk means input flags are allowed.
+  - strict forces owner-present background delivery regardless of idle_ms.
+  - afk requests aggressive delivery and refuses typed owner_present when
+    the observed state is active.
+  With owner_present:true, every flag that touches the owner's mouse,
+  keyboard, focus, clipboard or attention (allow_cursor, allow_foreground,
+  allow_clipboard, allow_overlay and their dependent verbs) refuses typed
+  owner_present before any writer runs. Only posted messages and UIA
+  background patterns on a locked target remain available, so ADR-0006's
+  invariants hold unchanged whenever a person is at the machine. When the
+  owner is AFK, those explicit opt-in flags are allowed as before.
+
+  == C. Default owner-priority interrupt ==
+  desktop_act defaults interrupt_on to ["input"] and forces that mode
+  whenever owner_present is true or presence:"strict" is selected: the engine
+  appends "input" to any caller-supplied list in that state, so a caller
+  cannot suppress the owner's priority. Any owner input during a burst
+  aborts the burst and reports interrupted as a verdict with
+  delivered/remaining evidence, never a protocol error and never a silent
+  success. This extends ADR-0010's user-priority interrupt to the default
+  path so an AFK burst yields the instant the owner returns.
+
+  == D. Synthetic cursor telemetry, never the physical pointer ==
+  Synthetic cursor state is reported as frame metadata for background
+  actuation and capture routing, distinct from the physical pointer. hand
+  never calls SetCursorPos or SendInput to fabricate owner cursor movement,
+  never reads the physical pointer as an actuation channel, and keeps
+  ADR-0006's zero-call-site guard on the banned writers. Capture keeps the
+  PrintWindow/memory-DC and WGC background-safe path (PW_RENDERFULLCONTENT
+  where applicable), avoiding expensive descendant UIA sweeps on heavy
+  Qt-family applications.
+
+  == E. ADR-0010 overlay gating and local-only stance ==
+  ADR-0010's allow_overlay:true carve remains explicit and auto-clearing,
+  and is now additionally gated by presence: while owner_present is true an
+  annotation request refuses typed owner_present rather than drawing on the
+  owner's screen. ADR-0006's mouse, keyboard, clipboard, window and attention
+  invariants are preserved; only the AFK window permits the already opt-in
+  writers. Presence telemetry, watched frames, OCR text and annotations stay
+  in the local hand process with no telemetry, upload or cloud video stream.
+  hand remains an MCP stdio tool server, local-only by construction.
+
+consequences: |-
+  The default desktop path when the owner is present is zero-steal and now
+  includes an automatic input interrupt; callers that need real input while
+  present must wait for AFK or use an explicit presence:"afk" request, which
+  is refused while the owner is active. An AFK agent can use the existing
+  opt-in flags without adding a tool or weakening target locking: every
+  injection-time and flush-time guard from ADR-0002 and ADR-0006 stays in
+  force. HAND_AFK_MS makes the idle threshold operator-controlled within a
+  bounded range, visible in hand_status.presence.threshold_ms. Read-only
+  presence hooks add no input writer and no network path; the guarded writer
+  audit in tests/non_steal_guard.rs remains the enforcement point. ADR-0002
+  through ADR-0010 remain in force, with ADR-0010's overlay carve narrowed by
+  presence as recorded above.
+
+undo: git revert <sha>

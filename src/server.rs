@@ -304,7 +304,7 @@ fn instructions_with_custom(mut text: String, custom: Option<&str>) -> String {
 
 fn instructions() -> String {
     let mut text = String::from(
-        "hand is a standalone MCP server. Browser: start with browser_observe for eN pseudo-eye refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Errors are typed tool results, not protocol errors. Unknown tools return a -32602 protocol error whose data carries the typed reason. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: any positive integer ms up to 900000 (agent-set ceiling, typed-refused above); default derived from measured call latency unless HAND_TOOL_BUDGET_MS (or GLADIUS_TOOL_BUDGET_MS) override set; desktop derived budget banded 2s..120s from measured job latency.\nParameters (required | [optional]):\n",
+        "hand is a standalone MCP server. Browser: start with browser_observe for eN pseudo-eye refs; refs die on navigation and stale refs fail typed. Desktop: select one named window; never the foreground window, activation, pointer or clipboard. Presence: owner-present -> strict zero-steal; AFK -> input flags; owner input aborts via default interrupt_on:[\"input\"]. Errors are typed tool results, not protocol errors. Unknown tools return a -32602 protocol error whose data carries the typed reason. Cancel or budget expiry: outcome:unknown, retry:unsafe. Verification is separate from delivery. No telemetry or upload. Browser _budgetMs: any positive integer ms up to 900000; default derived from measured call latency unless HAND_TOOL_BUDGET_MS (or GLADIUS_TOOL_BUDGET_MS) override set; desktop derived 2s..120s from measured job latency.\nParameters (required | [optional]):\n",
     );
     let catalog = catalog::combined_list();
     let Some(tools) = catalog["tools"].as_array() else {
@@ -359,7 +359,7 @@ fn instructions() -> String {
         text.push('\n');
     }
     text.push_str(
-        "Examples: desktop_shot{target:\"Notepad\",region:[100,100,500,400]} — region is [x1,y1,x2,y2] screen-px corners inside the frame (dwm_rect), NOT browser clip{x,y,width,height} viewport CSS px. Browser: browser_observe{} -> eN refs, then browser_act{action:\"click\",target:\"e3\"}. Desktop: desktop_observe{mode:\"windows\"} -> hwnd/dwm_rect, then desktop_shot by plain title string; desktop_act{target:\"<title>\",actions:[{...}]}.\n",
+        "Examples: desktop_shot{target:\"Notepad\",region:[100,100,500,400]} — region is [x1,y1,x2,y2] screen-px corners, NOT browser clip{x,y,width,height} viewport CSS px. Browser: browser_observe{} -> eN refs, then browser_act{action:\"click\",target:\"e3\"}. Desktop: desktop_observe{mode:\"windows\"} -> hwnd/dwm_rect, then desktop_shot by plain title string; desktop_act{target:\"<title>\",actions:[{...}]}.\n",
     );
     append_custom_instructions(text)
 }
@@ -1722,6 +1722,7 @@ fn hand_status_body(state: &State, measured: std::collections::BTreeMap<String, 
         "HAND_BROWSER_CALLS": env_present("HAND_BROWSER_CALLS"),
         "HAND_DESKTOP_CALLS": env_present("HAND_DESKTOP_CALLS"),
         "HAND_CDP_MAX_PAYLOAD_BYTES": env_present("HAND_CDP_MAX_PAYLOAD_BYTES"),
+        "HAND_AFK_MS": env_present("HAND_AFK_MS"),
     });
     let env_budget = std::env::var("HAND_TOOL_BUDGET_MS")
         .ok()
@@ -1745,6 +1746,7 @@ fn hand_status_body(state: &State, measured: std::collections::BTreeMap<String, 
     let backend = browser["backend"].as_str().unwrap_or("").to_string();
     let focus_pin = desktop_engine::focus::status_value();
     let watch = desktop_engine::watch::status_value();
+    let presence = desktop_engine::presence::status_value();
     let custom = custom_instructions();
     let memory = desktop_engine::prefs::status_value();
     json!({
@@ -1763,6 +1765,7 @@ fn hand_status_body(state: &State, measured: std::collections::BTreeMap<String, 
             "aliases": 0,
             "focusPin": focus_pin,
             "watch": watch,
+            "presence": presence,
             "instructions": custom,
             "memory": memory,
             "browser": browser,

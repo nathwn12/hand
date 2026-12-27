@@ -1,6 +1,6 @@
 # Privacy notice for hand
 
-Published with hand 0.12.0. This notice describes hand's own behavior and makes no compliance claim; it is not legal advice.
+Published with hand 0.13.0. This notice describes hand's own behavior and makes no compliance claim; it is not legal advice.
 
 ## 1. Scope and controller
 
@@ -25,7 +25,8 @@ This notice does not cover the host agent, the MCP client, the model provider, n
 | Virtual-desktop displays, window map, foreground hwnd, cursor | `desktop_observe` screen mode | On call; read-only, no target and no focus change |
 | Full-desktop frames (all monitors, including background windows) | `desktop_session action:"watch"` live frame ring, `desktop_observe mode:"screen"` warm reads | Only after explicit `watch`; bounded in-memory ring; `unwatch` clears it; no file is written. Unredacted by default; `privacyMasks` apply per call |
 | Persistent agent preferences (`text`, `memory_reset`) | `desktop_session action:"instructions"` | On explicit call; held in memory for the MCP session; `initialize.instructions` and `hand_status` echo them |
-| On-screen annotation text, coordinates, color, shape, duration | `desktop_act allow_overlay:true` with `{"type":"annotate",...}` | Only with explicit opt-in; auto-clears after `ms` or on `clear_overlay`; no screenshot is written |
+| On-screen annotation text, coordinates, color, shape, duration | `desktop_act allow_overlay:true` with `{"type":"annotate",...}` | Only with explicit opt-in and an AFK owner; auto-clears after `ms` or on `clear_overlay`; no screenshot is written |
+| Owner presence signals: session idle ms, `HAND_AFK_MS` threshold, last signal, foreground hwnd, typing flag, active/afk mode | `hand_status` `presence`, `desktop_act` `presence` gating | Read-only local session observation on every presence check; held in process memory, never uploaded |
 | Pinned window identity (hwnd, pid, exe, class, appId, host) | `desktop_session` pin/status | On explicit pin; held for the session until `unpin`, revalidated on every call |
 | Window handle, pid, exe, title, class, rects, dpi, elevated flag | `desktop_observe` windows mode | On call; read-only |
 | UI Automation names, automation ids, roles, rects, fingerprints | `desktop_observe` tree mode | On call |
@@ -33,7 +34,7 @@ This notice does not cover the host agent, the MCP client, the model provider, n
 | File paths | `browser_act` upload/download, `browser_shot` trace, `desktop_shot` record, visual baselines | The caller supplies every path. |
 | Tool arguments and replies | MCP stdio channel | Every call |
 
-hand does not read the clipboard on capture. hand does not record screens by default; `desktop_session action:"watch"` is an explicit opt-in that keeps a bounded in-memory ring of full-desktop frames, never a file or a video stream. hand does not open a microphone or audio device, and does not collect device ids, advertising ids, or locations. The server declares "No telemetry or upload" in its instructions and capability list.
+hand does not read the clipboard on capture. Presence detection uses read-only Windows session signals (GetLastInputInfo with wrap-safe GetTickCount64 math, SetWinEventHook EVENT_SYSTEM_FOREGROUND, and keyboard/foreground activity); it never injects input or reads keystroke content. Synthetic cursor state is carried as frame metadata, never by moving or reading the physical pointer as an actuation channel. hand does not record screens by default; `desktop_session action:"watch"` is an explicit opt-in that keeps a bounded in-memory ring of full-desktop frames, never a file or a video stream. hand does not open a microphone or audio device, and does not collect device ids, advertising ids, or locations. The server declares "No telemetry or upload" in its instructions and capability list.
 
 Clipboard reads return text. Blind clipboard or file transfer is not current behavior. Do not place secrets on the clipboard before a read.
 
@@ -43,7 +44,7 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 
 ## 4. Local processing and storage
 
-- Processing happens on the Windows machine in one hand process. Watched full-desktop frames, their OCR text, persistent agent instructions, and any annotations live only in that process's memory; no cloud video streaming, no upload path, and no audio capture exist.
+- Processing happens on the Windows machine in one hand process. Watched full-desktop frames, their OCR text, owner presence signals, persistent agent instructions, and any annotations live only in that process's memory; no cloud video streaming, no upload path, and no audio capture exist.
 - An owned browser starts with a private `--user-data-dir` under the OS temporary directory. The profile is swept on close.
 - The pinned Chrome build is cached at `%LOCALAPPDATA%\gladius\chromium\<version>-<zip-sha8>`. It stays there until the user removes it.
 - The pinned Obscura build is cached at `%LOCALAPPDATA%\gladius\obscura` unless `GLADIUS_OBSCURA_CACHE` is set. It stays there until the user removes it.
@@ -77,7 +78,7 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 - `allow_foreground:true` opts in to focus or maximize on a locked target.
 - `desktop_session action:"watch"` opts in to the full-desktop frame ring (`ocr:false` disables watched-frame OCR; `action:"unwatch"` stops it). Unredacted full-desktop capture is the default; `privacyMasks` on a capture call withhold named rectangles before a reply leaves the machine.
 - `desktop_session action:"instructions"` sets persistent preferences (`text` empty clears, `memory_reset` resets), and `desktop_session action:"clear_overlay"` removes any active annotation immediately.
-- `desktop_act allow_overlay:true` opts in to temporary on-screen annotations (`{"type":"annotate",...}`); without it an annotate action refuses typed `overlay_policy`. `interrupt_on` (`"cursor"`, `"foreground"`, `"input"`, or an array) lets owner pointer/foreground/input changes abort a burst.
+- `desktop_act allow_overlay:true` opts in to temporary on-screen annotations (`{"type":"annotate",...}`); without it an annotate action refuses typed `overlay_policy`. While `owner_present` is true, cursor, focus, clipboard, and overlay writers (including annotations) refuse typed `owner_present`; `desktop_act` `presence` (`"auto"`|`"strict"`|`"afk"`, default `"auto"`) selects the policy, and `HAND_AFK_MS` (default 15000 ms, clamped 1000..600000) sets the idle threshold. `interrupt_on` defaults to `["input"]` so owner input aborts a burst; `"cursor"`, `"foreground"`, `"input"`, or an array can be passed explicitly.
 - `HAND_SKIP_PROVISION=1`, `GLADIUS_CHROMIUM`, and `GLADIUS_CHROMIUM_CACHE` control browser provisioning and the cache path.
 - `GLADIUS_CDP_URL` attaches to an external engine instead of launching one.
 - `browser_observe` network mode supports `blockedUrls`, `abort`, `offline`, and `restore`. The caller controls traffic.
@@ -91,8 +92,8 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 - When Chromium is forced, the launcher downloads one pinned Chrome for Testing archive from `storage.googleapis.com`. It checks size and SHA-256.
 - Caller-named URLs receive browser traffic. The caller decides each destination.
 - An optional external CDP URL receives a connection when the caller sets `GLADIUS_CDP_URL`.
-- No other hand-operated transfer appears in the reviewed sources. In particular, watched frames, OCR text, annotations, persistent instructions, and microphone audio are never uploaded by hand; [ADR-0010](adr/0010-skydive-parity.yaml) records the local-only stance against cloud-streamed desktop agents.
+- No other hand-operated transfer appears in the reviewed sources. In particular, watched frames, OCR text, presence signals, annotations, persistent instructions, and microphone audio are never uploaded by hand; [ADR-0010](adr/0010-skydive-parity.yaml) records the local-only stance against cloud-streamed desktop agents and [ADR-0011](adr/0011-zero-steal-adaptive-posture.yaml) records the presence-aware zero-steal posture.
 
 ## 9. Changes
 
-This file is versioned with the repository. The owner publishes changes with a release. This notice was first written for hand 0.6.6 and is published for hand 0.12.0; the controller, contact address, and host/model-provider disclosure above were confirmed by the owner on 2026-12-26. It describes hand's behavior as implemented and is not legal advice.
+This file is versioned with the repository. The owner publishes changes with a release. This notice was first written for hand 0.6.6 and is published for hand 0.13.0; the controller, contact address, and host/model-provider disclosure above were confirmed by the owner on 2026-12-26. It describes hand's behavior as implemented and is not legal advice.
