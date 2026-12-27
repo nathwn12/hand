@@ -420,6 +420,7 @@ struct Shared {
     dialog: AsyncMutex<Option<DialogRecord>>,
     file_chooser: AsyncMutex<Option<FileChooserRecord>>,
     load_notify: tokio::sync::Notify,
+    nav_epoch: AtomicU64,
     tab_order: AsyncMutex<Vec<String>>,
     console: AsyncMutex<VecDeque<ConsoleMsg>>,
     console_bytes: AtomicUsize,
@@ -795,6 +796,7 @@ fn new_shared(sink: WsSink, excluded_contexts: Arc<Mutex<HashMap<String, String>
         dialog: AsyncMutex::new(None),
         file_chooser: AsyncMutex::new(None),
         load_notify: tokio::sync::Notify::new(),
+        nav_epoch: AtomicU64::new(0),
         tab_order: AsyncMutex::new(Vec::new()),
         console: AsyncMutex::new(VecDeque::new()),
         console_bytes: AtomicUsize::new(0),
@@ -1001,6 +1003,14 @@ impl Drop for DragInterceptGuard {
     }
 }
 
+const RESOLVE_OBJECT_CACHE_CAP: usize = 2048;
+
+#[derive(Default)]
+struct ResolveObjectCache {
+    key: String,
+    oids: HashMap<i64, String>,
+}
+
 pub struct Browser {
     id: u64,
     state: AsyncMutex<Option<Inner>>,
@@ -1013,6 +1023,7 @@ pub struct Browser {
     snap_seq: std::sync::atomic::AtomicUsize,
     snap_cache: AsyncMutex<Option<SnapshotCache>>,
     ax_hash: AsyncMutex<Option<AxHashState>>,
+    resolve_objects: AsyncMutex<ResolveObjectCache>,
     snapshot_lock: AsyncMutex<()>,
     excluded_contexts: Arc<Mutex<HashMap<String, String>>>,
     generation: AtomicU64,
@@ -1063,6 +1074,7 @@ impl Browser {
             snap_seq: std::sync::atomic::AtomicUsize::new(1),
             snap_cache: AsyncMutex::new(None),
             ax_hash: AsyncMutex::new(None),
+            resolve_objects: AsyncMutex::new(ResolveObjectCache::default()),
             snapshot_lock: AsyncMutex::new(()),
             excluded_contexts: no_excluded_contexts(),
             generation: AtomicU64::new(0),
@@ -1447,6 +1459,46 @@ impl Browser {
         *self.ax_hash.lock().await = Some(state);
     }
 
+    /// Navigation counter from CDP events; snapshot object handles are only
+    /// valid inside one execution context, so a navigation invalidates them.
+    pub(crate) async fn nav_epoch(&self) -> u64 {
+        match self.shared().await {
+            Ok(s) => s.nav_epoch.load(Ordering::SeqCst),
+            Err(_) => 0,
+        }
+    }
+
+    /// Bounded per-generation cache of `backendDOMNodeId -> objectId` for
+    /// DOM.resolveNode reuse inside one snapshot generation. Keyed by
+    /// generation, navigation epoch, frame/session/scope and last snapshot url;
+    /// any mismatch clears the cache.
+    pub(crate) async fn resolve_objects_for(&self, key: &str) -> HashMap<i64, String> {
+        let cache = self.resolve_objects.lock().await;
+        if cache.key == key {
+            cache.oids.clone()
+        } else {
+            HashMap::new()
+        }
+    }
+
+    pub(crate) async fn resolve_objects_merge(
+        &self,
+        key: &str,
+        entries: impl IntoIterator<Item = (i64, String)>,
+    ) {
+        let mut cache = self.resolve_objects.lock().await;
+        if cache.key != key {
+            cache.key = key.to_string();
+            cache.oids.clear();
+        }
+        for (backend, oid) in entries {
+            if cache.oids.len() >= RESOLVE_OBJECT_CACHE_CAP {
+                break;
+            }
+            cache.oids.insert(backend, oid);
+        }
+    }
+
     pub async fn store_snapshot(&self, cache: SnapshotCache) {
         *self.snap_cache.lock().await = Some(cache);
     }
@@ -1657,6 +1709,11 @@ impl Browser {
 
     async fn install(&self, inner: Inner) -> Arc<Shared> {
         self.generation.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut cache = self.resolve_objects.lock().await;
+            cache.key.clear();
+            cache.oids.clear();
+        }
         let shared = inner.shared.clone();
         let (owned_pid, live_name): (Option<u32>, Option<&str>) = match &inner.engine {
             Engine::Owned { pid, .. } => (Some(*pid), Some("chromium")),
@@ -4268,7 +4325,7 @@ fn flatten_frames(node: &Value, out: &mut Vec<Value>) {
     }
 }
 
-fn is_truthy(v: &Value) -> bool {
+pub(crate) fn is_truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
@@ -5295,6 +5352,12 @@ async fn reader_loop(mut stream: WsReader, shared: Arc<Shared>) {
             shared.fetch_events.lock().await.push_back(v.clone());
             shared.fetch_notify.notify_waiters();
             continue;
+        }
+        if matches!(
+            v.get("method").and_then(|m| m.as_str()),
+            Some("Page.loadEventFired" | "Page.frameNavigated")
+        ) {
+            shared.nav_epoch.fetch_add(1, Ordering::SeqCst);
         }
         if v.get("method").and_then(|m| m.as_str()) == Some("Page.loadEventFired") {
             shared.load_notify.notify_waiters();
@@ -7582,6 +7645,7 @@ mod tests {
             snap_seq: AtomicUsize::new(1),
             snap_cache: AsyncMutex::new(None),
             ax_hash: AsyncMutex::new(None),
+            resolve_objects: AsyncMutex::new(ResolveObjectCache::default()),
             snapshot_lock: AsyncMutex::new(()),
             excluded_contexts: no_excluded_contexts(),
             generation: AtomicU64::new(0),
@@ -7720,6 +7784,7 @@ mod tests {
             snap_seq: AtomicUsize::new(1),
             snap_cache: AsyncMutex::new(None),
             ax_hash: AsyncMutex::new(None),
+            resolve_objects: AsyncMutex::new(ResolveObjectCache::default()),
             snapshot_lock: AsyncMutex::new(()),
             excluded_contexts: no_excluded_contexts(),
             generation: AtomicU64::new(0),
@@ -8744,6 +8809,7 @@ mod tests {
             snap_seq: AtomicUsize::new(1),
             snap_cache: AsyncMutex::new(None),
             ax_hash: AsyncMutex::new(None),
+            resolve_objects: AsyncMutex::new(ResolveObjectCache::default()),
             snapshot_lock: AsyncMutex::new(()),
             excluded_contexts: no_excluded_contexts(),
             generation: AtomicU64::new(0),
@@ -10084,6 +10150,35 @@ mod tests {
             calls.load(Ordering::SeqCst),
             OWNED_LAUNCH_ATTEMPTS,
             "an always-retryable failure must run exactly the bound"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_objects_cache_is_keyed_and_bounded() {
+        let b = Browser::new();
+        b.resolve_objects_merge("gen0|nav0", vec![(1, "o1".to_string())])
+            .await;
+        assert_eq!(
+            b.resolve_objects_for("gen0|nav0").await.get(&1),
+            Some(&"o1".to_string())
+        );
+        assert!(
+            b.resolve_objects_for("gen0|nav1").await.is_empty(),
+            "navigation invalidates cached objectIds"
+        );
+        assert!(
+            b.resolve_objects_for("gen1|nav0").await.is_empty(),
+            "generation/context change invalidates cached objectIds"
+        );
+        b.resolve_objects_merge(
+            "gen0|nav0",
+            (1..=RESOLVE_OBJECT_CACHE_CAP + 50).map(|i| (i as i64, format!("o{i}"))),
+        )
+        .await;
+        assert_eq!(
+            b.resolve_objects_for("gen0|nav0").await.len(),
+            RESOLVE_OBJECT_CACHE_CAP,
+            "cache stays bounded"
         );
     }
 }

@@ -181,6 +181,7 @@ fn py_repr_str(s: &str) -> String {
     o
 }
 
+#[derive(Debug)]
 struct VErr {
     loc: String,
     msg: String,
@@ -189,7 +190,7 @@ struct VErr {
     it: String,
 }
 
-fn input_type_of(v: &Value) -> &'static str {
+pub(crate) fn input_type_of(v: &Value) -> &'static str {
     match v {
         Value::Null => "NoneType",
         Value::Bool(_) => "bool",
@@ -206,7 +207,7 @@ fn input_type_of(v: &Value) -> &'static str {
     }
 }
 
-fn render_iv(v: &Value) -> String {
+pub(crate) fn render_iv(v: &Value) -> String {
     match v {
         Value::Null => "None".to_string(),
         Value::Bool(true) => "True".to_string(),
@@ -217,7 +218,7 @@ fn render_iv(v: &Value) -> String {
     }
 }
 
-fn verr_text(tool: &str, errs: &[VErr]) -> String {
+pub(crate) fn verr_text(tool: &str, errs: &[VErr]) -> String {
     let mut s = if errs.len() == 1 {
         format!("1 validation error for call[{tool}]")
     } else {
@@ -499,7 +500,12 @@ fn opt_str(args: &Map<String, Value>, errs: &mut Vec<VErr>, name: &str) -> Optio
     }
 }
 
-fn req_int(args: &Map<String, Value>, errs: &mut Vec<VErr>, name: &str, dflt: i64) -> Option<i64> {
+pub(crate) fn req_int(
+    args: &Map<String, Value>,
+    errs: &mut Vec<VErr>,
+    name: &str,
+    dflt: i64,
+) -> Option<i64> {
     match args.get(name) {
         None => Some(dflt),
         Some(Value::Null) => {
@@ -562,7 +568,11 @@ fn req_str(
     }
 }
 
-fn req_bool(args: &Map<String, Value>, errs: &mut Vec<VErr>, name: &str) -> Option<bool> {
+pub(crate) fn req_bool(
+    args: &Map<String, Value>,
+    errs: &mut Vec<VErr>,
+    name: &str,
+) -> Option<bool> {
     match args.get(name) {
         None => Some(false),
         Some(Value::Null) => {
@@ -591,7 +601,7 @@ fn req_bool(args: &Map<String, Value>, errs: &mut Vec<VErr>, name: &str) -> Opti
     }
 }
 
-fn check_no_extra(args: &Map<String, Value>, errs: &mut Vec<VErr>, known: &[&str]) {
+pub(crate) fn check_no_extra(args: &Map<String, Value>, errs: &mut Vec<VErr>, known: &[&str]) {
     for (k, v) in args.iter() {
         if !known.contains(&k.as_str()) {
             errs.push(VErr {
@@ -739,7 +749,7 @@ fn jstr(s: &str) -> String {
     serde_json::to_string(s).unwrap()
 }
 
-fn text_block(s: &str) -> String {
+pub(crate) fn text_block(s: &str) -> String {
     format!("{{\"text\":{},\"type\":\"text\"}}", jstr(s))
 }
 
@@ -787,7 +797,7 @@ pub(crate) fn payload_is_err(sc: &Value) -> bool {
     }
 }
 
-fn wrapped_text(s: &str) -> String {
+pub(crate) fn wrapped_text(s: &str) -> String {
     let Some(sc) = structured_of_text(s) else {
         return tool_err_blocks(&[text_block(
             "error: internal: tool payload is not a JSON object or array",
@@ -802,7 +812,7 @@ fn wrapped_text(s: &str) -> String {
     )
 }
 
-fn err_result_text(s: &str) -> String {
+pub(crate) fn err_result_text(s: &str) -> String {
     format!("{{\"content\":[{}],\"isError\":true}}", text_block(s))
 }
 
@@ -929,7 +939,7 @@ unsafe extern "system" fn mon_cb_h(hm: HMONITOR, _hdc: HDC, rc: *mut RECT, lp: L
     1
 }
 
-fn display_monitors() -> Vec<[i32; 4]> {
+pub(crate) fn display_monitors() -> Vec<[i32; 4]> {
     let mut v: Vec<[i32; 4]> = Vec::new();
     unsafe {
         EnumDisplayMonitors(
@@ -968,7 +978,7 @@ fn monitor_device(hmon: HMONITOR) -> String {
     }
 }
 
-fn virtual_rect() -> (i32, i32, i32, i32) {
+pub(crate) fn virtual_rect() -> (i32, i32, i32, i32) {
     unsafe {
         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
         let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -1491,11 +1501,13 @@ pub mod dxgi;
 pub mod fileop;
 #[cfg(test)]
 pub mod fixture;
+pub mod focus;
 pub mod gate;
 pub mod gpu;
 pub mod hidden;
 pub mod no_steal;
 pub mod screen;
+pub mod screen_eyes;
 pub mod serve;
 pub mod shot;
 pub mod target;

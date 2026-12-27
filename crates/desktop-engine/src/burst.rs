@@ -552,11 +552,11 @@ fn derived_verify_settle_cap_ms() -> u64 {
     (derived_wait_poll_ms() * 8).clamp(200, 1500) as u64
 }
 
-fn apply_pixel_verify(m: &mut Map<String, Value>, target: i64, before: &crate::cap::Img) {
+fn settle_verify_capture(target: i64) -> Result<crate::cap::Img, String> {
     let started = Instant::now();
     let cap = Duration::from_millis(derived_verify_settle_cap_ms());
     let mut prev: Option<crate::cap::Img> = None;
-    let after_result = loop {
+    loop {
         match verify_capture(target) {
             Ok(img) => {
                 let settled = prev.as_ref().is_some_and(|p| {
@@ -565,19 +565,91 @@ fn apply_pixel_verify(m: &mut Map<String, Value>, target: i64, before: &crate::c
                         .unwrap_or(false)
                 });
                 if settled || started.elapsed() >= cap || crate::cancel::cancelled() {
-                    break Ok(img);
+                    return Ok(img);
                 }
                 prev = Some(img);
                 std::thread::sleep(Duration::from_millis(derived_wait_poll_ms() as u64));
             }
             Err(e) => {
-                break match prev {
+                return match prev {
                     Some(p) => Ok(p),
                     None => Err(e),
                 }
             }
         }
+    }
+}
+
+/// Inline `verify:true` verdict: pre/post pixel diff of the locked target.
+/// Kept separate from `results` so delivery is never reported as verification.
+fn verification_unavailable(error: &str) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("ok".to_string(), Value::from(false));
+    m.insert("changed_px".to_string(), Value::from(0));
+    m.insert("ratio".to_string(), Value::from(0.0));
+    m.insert("bbox".to_string(), Value::Null);
+    m.insert("capture_ms".to_string(), Value::from(0.0));
+    m.insert("effect".to_string(), Value::from("unavailable"));
+    m.insert("error".to_string(), Value::from(error));
+    m
+}
+
+fn verification_object(target: Option<i64>, before: &crate::cap::Img) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("changed_px".to_string(), Value::from(0));
+    m.insert("ratio".to_string(), Value::from(0.0));
+    m.insert("bbox".to_string(), Value::Null);
+    m.insert("capture_ms".to_string(), Value::from(0.0));
+    let Some(target) = target else {
+        return verification_unavailable("inline verification needs a locked target window");
     };
+    let started = Instant::now();
+    let after = settle_verify_capture(target);
+    m.insert(
+        "capture_ms".to_string(),
+        Value::from(py_round_n(elapsed_ms(&started), 3)),
+    );
+    match after {
+        Ok(after) => match crate::cap::pixel_diff(before, &after, 0, None) {
+            Ok(diff) => {
+                m.insert("changed_px".to_string(), Value::from(diff.changed));
+                m.insert("ratio".to_string(), Value::from(py_round_n(diff.ratio, 6)));
+                m.insert(
+                    "bbox".to_string(),
+                    match diff.bbox {
+                        Some(b) => Value::from(vec![
+                            Value::from(b[0]),
+                            Value::from(b[1]),
+                            Value::from(b[2]),
+                            Value::from(b[3]),
+                        ]),
+                        None => Value::Null,
+                    },
+                );
+                let verified = !diff.identical;
+                m.insert("ok".to_string(), Value::from(verified));
+                m.insert(
+                    "effect".to_string(),
+                    Value::from(if verified { "verified" } else { "unchanged" }),
+                );
+            }
+            Err(e) => {
+                m.insert("ok".to_string(), Value::from(false));
+                m.insert("effect".to_string(), Value::from("unavailable"));
+                m.insert("error".to_string(), Value::from(e));
+            }
+        },
+        Err(e) => {
+            m.insert("ok".to_string(), Value::from(false));
+            m.insert("effect".to_string(), Value::from("unavailable"));
+            m.insert("error".to_string(), Value::from(e));
+        }
+    }
+    m
+}
+
+fn apply_pixel_verify(m: &mut Map<String, Value>, target: i64, before: &crate::cap::Img) {
+    let after_result = settle_verify_capture(target);
     match after_result {
         Ok(after) => match crate::cap::pixel_diff(before, &after, 0, None) {
             Ok(diff) => {
@@ -1978,6 +2050,15 @@ fn verify_capture(hwnd: i64) -> Result<crate::cap::Img, String> {
 }
 
 fn verify_capture_once(hwnd: i64) -> Result<crate::cap::Img, String> {
+    capture_target_frame(hwnd, crate::shot::CaptureFrame::Window)
+}
+
+/// The one capture path used by inline verification and OCR grounding:
+/// `screen::dispatch_screenshot_with_frame` → `shot::capture_window_with_frame_opts`.
+fn capture_target_frame(
+    hwnd: i64,
+    frame: crate::shot::CaptureFrame,
+) -> Result<crate::cap::Img, String> {
     let args = crate::screen::ShotArgs {
         element: None,
         allow_blank: false,
@@ -1995,8 +2076,9 @@ fn verify_capture_once(hwnd: i64) -> Result<crate::cap::Img, String> {
         target: Some(serde_json::json!({ "hwnd": hwnd })),
         privacy_masks: vec![],
     };
-    let reply: Value = serde_json::from_str(&crate::screen::dispatch_screenshot(&args))
-        .map_err(|e| format!("verify capture unparseable: {e}"))?;
+    let reply: Value =
+        serde_json::from_str(&crate::screen::dispatch_screenshot_with_frame(&args, frame))
+            .map_err(|e| format!("verify capture unparseable: {e}"))?;
     if reply.get("isError") == Some(&Value::from(true)) {
         let detail = reply
             .get("content")
@@ -2024,6 +2106,251 @@ fn verify_capture_once(hwnd: i64) -> Result<crate::cap::Img, String> {
         .decode(b64)
         .map_err(|e| format!("verify capture is not base64: {e}"))?;
     crate::cap::decode_png(&bytes).map_err(|e| format!("verify capture: {e}"))
+}
+
+enum OcrResolve {
+    One(crate::vision::TextHit),
+    Ambiguous(Vec<crate::vision::TextHit>),
+    Refusal {
+        code: &'static str,
+        error: String,
+        next_action: &'static str,
+    },
+}
+
+/// Capture the locked target's client frame and OCR it on the existing capture path.
+fn resolve_ocr_text(hwnd: i64, needle: &str) -> OcrResolve {
+    let img = match capture_target_frame(hwnd, crate::shot::CaptureFrame::Client) {
+        Ok(im) => im,
+        Err(e) => {
+            return OcrResolve::Refusal {
+                code: "capture_unavailable",
+                error: format!("ocr_unavailable: capture failed ({e})"),
+                next_action: "Retry with a visible, unobstructed locked target window, or use desktop_observe mode=tree.",
+            }
+        }
+    };
+    let png = match crate::cap::encode_png(&img) {
+        Ok(p) => p,
+        Err(e) => {
+            return OcrResolve::Refusal {
+                code: "capture_unavailable",
+                error: format!("capture_unavailable: could not encode the OCR frame: {e}"),
+                next_action: "Retry with a visible target window.",
+            }
+        }
+    };
+    let words = match crate::vision::ocr_png(&png) {
+        Ok(w) => w,
+        Err(e) => {
+            let (_code, error, next) = e.cause_and_next();
+            return OcrResolve::Refusal {
+                code: "capture_unavailable",
+                error: format!("ocr_unavailable: {error}"),
+                next_action: next,
+            };
+        }
+    };
+    match crate::vision::match_text(&words, needle) {
+        crate::vision::TextMatch::One(hit) => OcrResolve::One(hit),
+        crate::vision::TextMatch::Ambiguous(hits) => OcrResolve::Ambiguous(hits),
+        crate::vision::TextMatch::NotFound => OcrResolve::Refusal {
+            code: "background_unavailable",
+            error: format!("ocr_text_not_found: no OCR word or line matched {needle:?} on the locked target"),
+            next_action: "Use desktop_observe mode=ocr to inspect the recognised words, or pass a shorter substring.",
+        },
+    }
+}
+
+fn ocr_refusal_entry(
+    i: usize,
+    typ_v: &Value,
+    code: &'static str,
+    error: String,
+    next_action: &'static str,
+    candidates: Option<Vec<Value>>,
+    t0: &Instant,
+) -> Map<String, Value> {
+    let mut m = base_entry(i, typ_v, false, elapsed_ms(t0));
+    m.insert("code".to_string(), Value::from(code));
+    m.insert("error".to_string(), Value::from(error));
+    m.insert("next_action".to_string(), Value::from(next_action));
+    m.insert("delivered".to_string(), Value::from("none"));
+    m.insert("effect".to_string(), Value::from("unverified"));
+    if let Some(c) = candidates {
+        m.insert("candidates".to_string(), Value::from(c));
+    }
+    m
+}
+
+/// `click_text` / `invoke_text`: resolve OCR text on the locked target and
+/// click the matched word/line centre through the existing posted-click path.
+#[allow(clippy::too_many_arguments)]
+fn ocr_click_action(
+    i: usize,
+    typ_v: &Value,
+    ad: &Map<String, Value>,
+    hwnd: Option<i64>,
+    allow_uia: bool,
+    dry_run: bool,
+    private_desktop: bool,
+    auto_postcondition: bool,
+    t0: &Instant,
+) -> Map<String, Value> {
+    let text = ad.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if text.is_empty() {
+        return ocr_refusal_entry(
+            i,
+            typ_v,
+            "invalid_args",
+            "invalid_args: click_text/invoke_text needs a non-empty text string".to_string(),
+            "Pass {\"type\":\"click_text\",\"text\":\"<visible label>\"} on a locked target window.",
+            None,
+            t0,
+        );
+    }
+    let Some(hwnd) = hwnd.filter(|h| *h > 0) else {
+        return ocr_refusal_entry(
+            i,
+            typ_v,
+            "target_required",
+            "target_required: OCR text grounding needs a locked target window; nothing was sent"
+                .to_string(),
+            "Pin a window with desktop_session action:\"pin\", or pass target on desktop_act.",
+            None,
+            t0,
+        );
+    };
+    let hit = match resolve_ocr_text(hwnd, text) {
+        OcrResolve::One(h) => h,
+        OcrResolve::Ambiguous(hits) => {
+            let cands: Vec<Value> = hits
+                .iter()
+                .map(|h| Value::Object(crate::vision::text_hit_json(h)))
+                .collect();
+            return ocr_refusal_entry(
+                i,
+                typ_v,
+                "ambiguous_target",
+                format!("ocr_text_ambiguous: {text:?} matched {} OCR spans; refusing to guess which one to click", hits.len()),
+                "Pass a more specific text substring that matches one word or line.",
+                Some(cands),
+                t0,
+            );
+        }
+        OcrResolve::Refusal {
+            code,
+            error,
+            next_action,
+        } => return ocr_refusal_entry(i, typ_v, code, error, next_action, None, t0),
+    };
+    let (cx, cy) = (hit.cx.round() as i64, hit.cy.round() as i64);
+    let mut m = base_entry(i, typ_v, true, elapsed_ms(t0));
+    m.insert("mode".to_string(), Value::from("background"));
+    m.insert("bg_hwnd".to_string(), Value::from(hwnd));
+    m.insert("note".to_string(), Value::from(BG_NOTE));
+    m.insert(
+        "grounding".to_string(),
+        Value::Object(crate::vision::text_hit_json(&hit)),
+    );
+    echo_point(&mut m, (cx, cy));
+    m.insert("ocr_text".to_string(), Value::from(text));
+    if dry_run {
+        m.insert("posted".to_string(), Value::from(0));
+        m.insert("dry_run".to_string(), Value::from(true));
+        m.insert("delivered".to_string(), Value::from("none"));
+        m.insert("effect".to_string(), Value::from("none"));
+        return m;
+    }
+    if let Some(msg) = uipi_refusal(hwnd) {
+        m.insert("ok".to_string(), Value::from(false));
+        m.insert("code".to_string(), Value::from("uipi_blocked"));
+        m.insert("error".to_string(), Value::from(msg));
+        m.insert("delivered".to_string(), Value::from("none"));
+        m.insert("effect".to_string(), Value::from("unverified"));
+        return m;
+    }
+    let mut click = Map::new();
+    click.insert("type".to_string(), Value::from("click"));
+    click.insert("x".to_string(), Value::from(cx));
+    click.insert("y".to_string(), Value::from(cy));
+    for key in ["button", "count", "hover"] {
+        if let Some(v) = ad.get(key) {
+            click.insert(key.to_string(), v.clone());
+        }
+    }
+    if let Err(e) = msg_coords(cx, cy) {
+        m.insert("ok".to_string(), Value::from(false));
+        m.insert("code".to_string(), Value::from("invalid_args"));
+        m.insert(
+            "error".to_string(),
+            Value::from(format!("bad OCR point: {e}")),
+        );
+        m.insert("delivered".to_string(), Value::from("none"));
+        return m;
+    }
+    if allow_uia {
+        if let Some((sx, sy)) = crate::target::client_point_to_screen(hwnd, cx, cy) {
+            let owner = point_owner_at(hwnd, sx, sy);
+            match crate::uia::uia_snap_activate_from_point(sx, sy, hwnd) {
+                crate::uia::SnapOutcome::Fired(via) => {
+                    m.insert("delivered".to_string(), Value::from("uia"));
+                    m.insert("via".to_string(), Value::from(via));
+                    m.insert("click_path".to_string(), Value::from("pattern"));
+                    m.insert("effect".to_string(), Value::from("pattern-returned"));
+                    m.insert("posted".to_string(), Value::from(0));
+                    return m;
+                }
+                crate::uia::SnapOutcome::Mismatch(root) => {
+                    if point_guard(hwnd, "click", sx, sy, &owner).is_err()
+                        && unsafe { IsWindowVisible(root as HWND) } != 0
+                    {
+                        let actual = describe_window(root);
+                        let e = crate::gate::point_not_target("click", sx, sy, &actual);
+                        m.insert("ok".to_string(), Value::from(false));
+                        m.insert("code".to_string(), Value::from(e.code));
+                        m.insert("error".to_string(), Value::from(e.text()));
+                        m.insert("delivered".to_string(), Value::from("none"));
+                        m.insert("effect".to_string(), Value::from("unverified"));
+                        m.insert("actualWindow".to_string(), Value::from(actual));
+                        return m;
+                    }
+                }
+                crate::uia::SnapOutcome::Uncertain => {
+                    m.insert("ok".to_string(), Value::from(false));
+                    m.insert(
+                        "code".to_string(),
+                        Value::from(crate::gate::BACKGROUND_UNAVAILABLE),
+                    );
+                    m.insert(
+                        "error".to_string(),
+                        Value::from(
+                            "background_unavailable: UIA pattern activation did not return within its deadline; nothing was posted.",
+                        ),
+                    );
+                    m.insert("delivered".to_string(), Value::from("uia"));
+                    m.insert("via".to_string(), Value::from("uia-pattern"));
+                    m.insert("click_path".to_string(), Value::from("pattern"));
+                    m.insert("effect".to_string(), Value::from("unverified"));
+                    return m;
+                }
+                crate::uia::SnapOutcome::Miss => {}
+            }
+        }
+    }
+    let (ok_b, err_b, n_b) = bg_execute(hwnd, &click, true, private_desktop);
+    m.insert("ok".to_string(), Value::from(ok_b));
+    m.insert("posted".to_string(), Value::from(n_b));
+    m.insert("delivered".to_string(), Value::from("posted"));
+    m.insert("effect".to_string(), Value::from("unverified"));
+    m.insert("click_path".to_string(), Value::from("posted"));
+    if let Some(e) = err_b {
+        m.insert("error".to_string(), Value::from(e));
+    }
+    if ok_b && n_b > 0 {
+        run_click_postcondition(&mut m, hwnd, &click, auto_postcondition && !dry_run);
+    }
+    m
 }
 
 fn bg_is_text_control(h: HWND) -> bool {
@@ -2935,6 +3262,126 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
             }
         }
     }
+    if kind == "ocr_text" {
+        let needle = a
+            .get("text")
+            .or_else(|| a.get("selector"))
+            .map(py_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if needle.is_empty() {
+            return wf_done(
+                t0,
+                false,
+                false,
+                Some("wait_for kind=ocr_text needs \"text\" (or \"selector\")".to_string()),
+            );
+        }
+        let want_present = a
+            .get("state")
+            .map(py_str)
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase()
+            != "disappear";
+        let tgt = a
+            .get("_target_hwnd")
+            .and_then(|v| v.as_i64())
+            .filter(|h| *h > 0);
+        loop {
+            if crate::cancel::cancelled() {
+                return wf_done(t0, false, false, Some("cancelled".to_string()));
+            }
+            let mut found: Option<crate::vision::TextHit> = None;
+            if let Some(h) = tgt {
+                match resolve_ocr_text(h, &needle) {
+                    OcrResolve::One(hit) => found = Some(hit),
+                    OcrResolve::Ambiguous(hits) => {
+                        let cands: Vec<Value> = hits
+                            .iter()
+                            .map(|h| Value::Object(crate::vision::text_hit_json(h)))
+                            .collect();
+                        let mut d = wf_done(
+                            t0,
+                            false,
+                            false,
+                            Some(format!(
+                                "ocr_text_ambiguous: {needle:?} matched {} OCR spans; pass a more specific text",
+                                hits.len()
+                            )),
+                        );
+                        d.insert("candidates".to_string(), Value::from(cands));
+                        return d;
+                    }
+                    OcrResolve::Refusal {
+                        code,
+                        error,
+                        next_action,
+                    } => {
+                        if code != "background_unavailable" {
+                            let mut d = wf_done(t0, false, false, Some(error));
+                            d.insert("code".to_string(), Value::from(code));
+                            d.insert("next_action".to_string(), Value::from(next_action));
+                            return d;
+                        }
+                    }
+                }
+            }
+            if found.is_some() == want_present {
+                return wf_done_element(
+                    t0,
+                    true,
+                    true,
+                    found.as_ref().map(crate::vision::text_hit_json),
+                    None,
+                );
+            }
+            if t0.elapsed().as_secs_f64() >= timeout_s {
+                return wf_done(t0, true, false, None);
+            }
+            if wf_nap(t0, timeout_s, poll_s) {
+                return wf_done(t0, false, false, Some("cancelled".to_string()));
+            }
+        }
+    }
+    if kind == "pixel" && a.get("color").is_none() {
+        let parsed: Result<(i64, i64), ()> = (|| {
+            let x = py_int(a.get("x").unwrap_or(&Value::Null)).map_err(|_| ())?;
+            let y = py_int(a.get("y").unwrap_or(&Value::Null)).map_err(|_| ())?;
+            Ok((x, y))
+        })();
+        let (x, y) = match parsed {
+            Ok(p) => p,
+            Err(_) => {
+                return wf_done(
+                    t0,
+                    false,
+                    false,
+                    Some("wait_for kind=pixel without color needs x and y (ints)".to_string()),
+                );
+            }
+        };
+        let mut baseline: Option<Vec<u8>> = None;
+        loop {
+            if crate::cancel::cancelled() {
+                return wf_done(t0, false, false, Some("cancelled".to_string()));
+            }
+            if let Ok(img) = bitblt_grab(x as i32, y as i32, 1, 1) {
+                match baseline.as_ref() {
+                    None => baseline = Some(img.px),
+                    Some(b) if b != &img.px => return wf_done(t0, true, true, None),
+                    _ => {}
+                }
+            }
+            if t0.elapsed().as_secs_f64() >= timeout_s {
+                return wf_done(t0, true, false, None);
+            }
+            if wf_nap(t0, timeout_s, poll_s) {
+                return wf_done(t0, false, false, Some("cancelled".to_string()));
+            }
+        }
+    }
     if kind == "pixel" {
         let parsed: Result<(i64, i64, [i64; 3], i64), ()> = (|| {
             let x = py_int(a.get("x").unwrap_or(&Value::Null)).map_err(|_| ())?;
@@ -3298,7 +3745,7 @@ fn wait_for(a: &Map<String, Value>, t0: &Instant) -> Map<String, Value> {
         false,
         false,
         Some(format!(
-            "unknown wait_for kind \"{kind}\" (want window_appear|window_disappear|pixel|stable|element)"
+            "unknown wait_for kind \"{kind}\" (want window_appear|window_disappear|pixel|stable|element|ocr_text)"
         )),
     )
 }
@@ -4753,6 +5200,9 @@ pub struct DoArgs<'a> {
     pub spawn_y: Option<i64>,
     pub spawn_width: Option<i64>,
     pub spawn_height: Option<i64>,
+    pub verify: bool,
+    pub auto_fp: bool,
+    pub until: Option<Value>,
 }
 
 impl<'a> DoArgs<'a> {
@@ -4779,6 +5229,9 @@ impl<'a> DoArgs<'a> {
             spawn_y: None,
             spawn_width: None,
             spawn_height: None,
+            verify: false,
+            auto_fp: false,
+            until: None,
         }
     }
 
@@ -5271,6 +5724,14 @@ pub fn do_burst(args: &DoArgs) -> String {
     };
 
     let mut pending_hover: Option<PendingHover> = None;
+    let verify_target = if args.verify && !dry_run {
+        bg_hwnd
+            .or_else(|| target_lock.as_ref().map(|l| l.hwnd))
+            .filter(|h| *h > 0)
+    } else {
+        None
+    };
+    let verify_before = verify_target.map(verify_capture_once);
 
     for (i, a) in actions.iter().enumerate() {
         if t_all.elapsed() >= budget {
@@ -5311,11 +5772,37 @@ pub fn do_burst(args: &DoArgs) -> String {
                 continue;
             }
         };
-        let typ_v = ad["type"].clone();
-        let typ = typ_v.as_str().unwrap_or("\u{0}");
         let has_element =
             matches!(ad.get("element"), Some(v) if py_truthy(v) && !py_str(v).trim().is_empty());
-        let overrides_deadline = matches!(typ, "invoke" | "set_value" | "click" | "type");
+        let ad_auto: Option<Map<String, Value>> =
+            if args.auto_fp && !ad.contains_key("expect_fp") && has_element {
+                let tgt = bg_hwnd.or_else(|| target_lock.as_ref().map(|l| l.hwnd));
+                tgt.and_then(|h| {
+                    let model = crate::shot::refresh_model(h as HWND, resolve_depth);
+                    let (entry, merr, _) =
+                        match_element(&model.entries, ad.get("element"), ad.get("index"));
+                    match (entry, merr) {
+                        (Some(e), None) => {
+                            let fp = entry_str(&e, "fp");
+                            (!fp.is_empty()).then(|| {
+                                let mut m = ad.clone();
+                                m.insert("expect_fp".to_string(), Value::from(fp));
+                                m
+                            })
+                        }
+                        _ => None,
+                    }
+                })
+            } else {
+                None
+            };
+        let ad: &Map<String, Value> = ad_auto.as_ref().unwrap_or(ad);
+        let typ_v = ad["type"].clone();
+        let typ = typ_v.as_str().unwrap_or("\u{0}");
+        let overrides_deadline = matches!(
+            typ,
+            "invoke" | "set_value" | "click" | "type" | "click_text" | "invoke_text"
+        );
         let action_timeout = if overrides_deadline {
             match ad.get("timeout_ms") {
                 None | Some(Value::Null) => None,
@@ -5424,6 +5911,23 @@ pub fn do_burst(args: &DoArgs) -> String {
                     "unknown delivery \"{delivery}\" (want auto|posted|sendinput)"
                 )),
             );
+            st.results.push(m);
+            continue;
+        }
+        if matches!(typ, "click_text" | "invoke_text") {
+            let m = ocr_click_action(
+                i,
+                &typ_v,
+                ad,
+                bg_hwnd.or_else(|| target_lock.as_ref().map(|l| l.hwnd)),
+                typ == "invoke_text",
+                dry_run,
+                private_desktop,
+                args.auto_postcondition && !dry_run,
+                &t0,
+            );
+            posted_total += m.get("posted").and_then(Value::as_i64).unwrap_or(0);
+            note_action_ms(t0.elapsed().as_millis() as u64);
             st.results.push(m);
             continue;
         }
@@ -8896,6 +9400,85 @@ pub fn do_burst(args: &DoArgs) -> String {
     if let Some(sm) = spawn_meta {
         payload.insert("spawn".to_string(), Value::Object(sm));
     }
+    if args.verify && !dry_run {
+        let v = match &verify_before {
+            Some(Ok(before)) => verification_object(verify_target, before),
+            Some(Err(e)) => verification_unavailable(&format!("verify capture failed: {e}")),
+            None => verification_unavailable("inline verification needs a locked target window"),
+        };
+        payload.insert("verification".to_string(), Value::Object(v));
+    }
+    if let Some(u) = args.until.as_ref() {
+        let mut wa = u.as_object().cloned().unwrap_or_default();
+        let raw_kind = wa
+            .get("kind")
+            .map(py_str)
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        let kind = match raw_kind.as_str() {
+            "window" => {
+                if wa
+                    .get("state")
+                    .map(py_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .eq_ignore_ascii_case("disappear")
+                {
+                    "window_disappear"
+                } else {
+                    "window_appear"
+                }
+            }
+            "pixel" | "element" | "stable" | "ocr_text" | "window_appear" | "window_disappear" => {
+                raw_kind.as_str()
+            }
+            other => other,
+        };
+        wa.insert("kind".to_string(), Value::from(kind));
+        if wa.get("kind") == Some(&Value::from("element")) && wa.get("element").is_none() {
+            if let Some(sel) = wa.get("selector").cloned() {
+                wa.insert("element".to_string(), sel);
+            }
+        }
+        let left_ms = budget_left_ms(&t_all, budget);
+        let want_ms = opt_py_int(&wa, "timeout_ms", derived_wait_timeout_ms())
+            .unwrap_or_else(|_| derived_wait_timeout_ms());
+        if want_ms > left_ms {
+            wa.insert("timeout_ms".to_string(), Value::from(left_ms.max(0)));
+        }
+        if let Some(h) = bg_hwnd.or_else(|| target_lock.as_ref().map(|l| l.hwnd)) {
+            wa.insert("_target_hwnd".to_string(), Value::from(h));
+        }
+        wa.insert(
+            "_appear_baseline".to_string(),
+            Value::from(
+                appear_baseline
+                    .iter()
+                    .map(|h| Value::from(*h))
+                    .collect::<Vec<_>>(),
+            ),
+        );
+        let t_until = Instant::now();
+        let wr = wait_for(&wa, &t_until);
+        let satisfied = wr.get("satisfied") == Some(&Value::from(true));
+        let timed_out = !satisfied && wr.get("ok") == Some(&Value::from(true));
+        let mut uv = Map::new();
+        uv.insert("satisfied".to_string(), Value::from(satisfied));
+        uv.insert(
+            "by".to_string(),
+            wr.get("satisfied_by").cloned().unwrap_or(Value::Null),
+        );
+        uv.insert(
+            "ms".to_string(),
+            wr.get("waited_ms").cloned().unwrap_or(Value::from(0.0)),
+        );
+        uv.insert("timed_out".to_string(), Value::from(timed_out));
+        if let Some(e) = wr.get("error") {
+            uv.insert("error".to_string(), e.clone());
+        }
+        payload.insert("until".to_string(), Value::Object(uv));
+    }
     let text = crate::py_dumps(&Value::Object(payload));
     match hidden_png {
         Some(png) if !png.is_empty() => crate::wrapped_text_with_image(
@@ -12316,6 +12899,90 @@ mod tests {
             second.get("ok"),
             Some(&Value::from(true)),
             "fresh fp must resolve, got: {second:?}"
+        );
+    }
+
+    #[test]
+    fn inline_verify_and_until_report_verdicts_separately_from_results() {
+        let actions = [serde_json::json!({"type": "wait", "ms": 0})];
+        let mut args = DoArgs::new(&actions);
+        args.verify = true;
+        args.until = Some(serde_json::json!({
+            "kind": "window",
+            "selector": "hwnd:99999999",
+            "timeout_ms": 0,
+            "poll_ms": 5
+        }));
+        let sc: Value = serde_json::from_str::<Value>(&do_burst(&args))
+            .expect("payload")
+            .get("structuredContent")
+            .cloned()
+            .expect("structuredContent");
+        assert_eq!(sc["ok"], Value::from(true));
+        assert_eq!(sc["results"][0]["type"], Value::from("wait"));
+        assert!(sc["results"][0].get("verification").is_none());
+        let v = &sc["verification"];
+        assert_eq!(v["effect"], Value::from("unavailable"));
+        assert_eq!(v["ok"], Value::from(false));
+        assert_eq!(v["changed_px"], Value::from(0));
+        assert_eq!(v["ratio"], Value::from(0.0));
+        assert!(v["bbox"].is_null());
+        assert!(v["capture_ms"].is_number());
+        assert!(v["error"].is_string());
+        assert_eq!(sc["until"]["satisfied"], Value::from(false));
+        assert_eq!(sc["until"]["timed_out"], Value::from(true));
+        assert_eq!(sc["until"]["by"], Value::Null);
+        assert!(sc["until"]["ms"].is_number());
+    }
+
+    #[test]
+    fn click_text_and_until_ocr_text_parse_and_refuse_typed() {
+        let actions = vec![serde_json::json!({"type": "click_text", "text": "OK"})];
+        let mut args = DoArgs::new(&actions);
+        args.until = Some(serde_json::json!({
+            "kind": "ocr_text",
+            "text": "OK",
+            "timeout_ms": 0,
+            "poll_ms": 5
+        }));
+        let sc: Value = serde_json::from_str::<Value>(&do_burst(&args))
+            .expect("payload")
+            .get("structuredContent")
+            .cloned()
+            .expect("structuredContent");
+        assert_eq!(sc["results"][0]["type"], Value::from("click_text"));
+        assert_eq!(sc["results"][0]["code"], Value::from("target_required"));
+        assert!(sc["results"][0]["next_action"].is_string());
+        assert_eq!(sc["until"]["satisfied"], Value::from(false));
+        assert_eq!(sc["until"]["timed_out"], Value::from(true));
+        let plain: Value =
+            serde_json::from_str::<Value>(&do_burst(&DoArgs::new(&actions))).expect("payload");
+        assert!(plain["structuredContent"].get("until").is_none());
+        assert!(plain["structuredContent"].get("verification").is_none());
+    }
+
+    #[test]
+    fn auto_fp_opt_in_resolves_without_expect_fp_and_default_keeps_the_contract() {
+        let _g = crate::fixture::desktop();
+        let (_fx, bg) = fixture_bg();
+        let actions = vec![serde_json::json!({"type": "invoke", "element": "name:OK"})];
+        let (_, plain) = burst_bg(&actions, &bg, false);
+        assert_eq!(plain["code"], Value::from(EXPECT_FP_REQUIRED), "{plain:?}");
+        let out = do_burst(&DoArgs {
+            auto_fp: true,
+            background: Some(bg),
+            ..DoArgs::new(&actions)
+        });
+        let sc: Value = serde_json::from_str::<Value>(&out)
+            .expect("payload")
+            .get("structuredContent")
+            .cloned()
+            .expect("structuredContent");
+        assert_ne!(
+            sc["results"][0]["code"],
+            Value::from(EXPECT_FP_REQUIRED),
+            "auto_fp must resolve the fingerprint inside the burst: {}",
+            sc["results"][0]
         );
     }
 

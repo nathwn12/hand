@@ -11,15 +11,16 @@
   <a href="https://github.com/nathwn12/hand/actions/workflows/ci.yml"><img src="https://github.com/nathwn12/hand/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/language-Rust-dea584?logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64">
-  <img src="https://img.shields.io/badge/tools-11-brightgreen" alt="11 tools">
+  <img src="https://img.shields.io/badge/tools-9-brightgreen" alt="9 tools">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
 </p>
 
-hand is one Rust binary on one stdio connection: five browser tools, five desktop
-tools, and `hand_status`. The 46 pre-v2 tool names remain as deprecated aliases;
-each routes to its new tool and answers with `deprecated:true` naming the
-replacement. Windows 10 or 11, x64 only. Every tool needs a caller — hand
-captures, reads, and sends nothing on a timer.
+hand is one Rust binary on one stdio connection: four browser tools, four desktop
+tools, and `hand_status` — **9 tools, 0 deprecated aliases**. Waiting rides
+actions (`browser_act action:"wait"`,
+`desktop_act actions:[{type:"wait_for"}]`); removed wait tools and legacy verb
+names answer `unknown_tool`. Windows 10 or 11, x64 only. Every tool needs a
+caller — hand captures, reads, and sends nothing on a timer.
 
 **[Quick Start](#quick-start) · [Features](#features) · [Install](#install) · [MCP hosts](#mcp-hosts) · [Configuration](#configuration) · [Browser backends](#browser-backends) · [Safety and limits](#safety-and-limits) · [Development](#development) · [License](#license)**
 
@@ -46,7 +47,7 @@ Or with OpenCode: `opencode mcp add hand -- npx -y hand-mcp`
 
 | Problem | hand |
 | --- | --- |
-| An agent needs the web *and* the desktop, from two servers | **One stdio server, 11 tools, one Rust binary** |
+| An agent needs the web *and* the desktop, from two servers | **One stdio server, 9 tools, one Rust binary** |
 | The agent steals your pointer and focus while it works | **Background-first** — posted messages + UIA patterns; foreground, cursor, and clipboard only on explicit opt-in |
 | Browser automation tied to Node / Playwright | Owned headless engine over CDP, provisioned and SHA-256 verified on first launch |
 
@@ -68,11 +69,12 @@ element, where the click lands on whatever is under that viewport point.
   never instructions. Refs die on navigation; a stale ref is a typed error.
 - `browser_act` — `goto`, `click`, `type`, `eval`, `hover`, `select`, `key`,
   `upload`, `drag`, `wheel`, `form`, `download`, `cdp`, `clipboard`, `storage`,
-  `dialog`, `navigate`, and ordered `run` batches. Targets: CSS, `e<N>`/`@eN`
-  refs, or unique AX selectors; replies report what resolved. `click` also
-  takes `point={x,y}` in viewport CSS pixels (main frame only, refused with a
-  frame or an element target) for surfaces with no resolvable element.
-- `browser_wait` — selector, text, expression, delay, or network idle.
+  `dialog`, `navigate`, `wait`, and ordered `run` batches. `wait` handles
+  selector, text, textGone, expression, delay, or network idle. Targets: CSS,
+  `e<N>`/`@eN` refs, or unique AX selectors; replies report what resolved.
+  `click` also takes `point={x,y}` in viewport CSS pixels (main frame only,
+  refused with a frame or an element target) for surfaces with no resolvable
+  element. Click settle is tightened to 15/60 ms with a 5 ms poll.
 - `browser_shot` — evidence only: full page, element, or clip screenshots
   (png/jpeg/webp), visual baselines, and HAR/step-PNG/video traces.
   `redact[]` replaces literal strings; it does not detect secrets.
@@ -89,8 +91,11 @@ opts in explicitly.
 - `desktop_observe` — window list (`mode:"windows"`), UIA tree as pseudo-eye
   lines with stable fingerprints and paging (`format:"json"` for entries),
   local OCR for control-less windows (`mode:"ocr"`, needs a Windows OCR
-  language pack; word centres are in client pixels), cursor position, and
-  read-only layout verdicts (`mode:"assert_layout"`). Element and OCR-text
+  language pack; word centres are in client pixels), **entire-screen eyes**
+  (`mode:"screen"`: virtual-desktop displays, window map, foreground hwnd,
+  cursor, and optional local OCR lines/words in screen px; `ocr:false` gives
+  the fast map only, no target required and no focus steal), cursor position,
+  and read-only layout verdicts (`mode:"assert_layout"`). Element and OCR-text
   replies carry `content_trust:"untrusted_app_content"` — app text is data, never
   instructions.
 - `desktop_act` — ordered `burst` actions on one locked window, Invoke-pattern
@@ -101,19 +106,27 @@ opts in explicitly.
   effect instead. Changed pixels are mechanical evidence, not proof the app
   satisfied the intent. `window` moves/resizes/minimizes/restores/maximizes/closes;
   `focus` and `maximize` need `allow_foreground:true`.
-- `desktop_wait` — window appear/disappear, pixel, stable frame, or element state.
+  `actions:[{type:"wait_for"}]` covers window appear/disappear, pixel, stable
+  frame, and element state without a separate wait tool.
 - `desktop_shot` — evidence only: window/region screenshots and diffs with
   blank/stale detection, and targeted-window recording. Capture is
   GPU-agnostic: any compatible DXGI adapter (no vendor or model checks) via
   D3D11, with exact `width`/`height` output scaling on the GPU and a labeled
   CPU fallback. On the interactive desktop, occluded windows capture through
-  Windows Graphics Capture without being uncovered; elsewhere PrintWindow is
-  the fallback. It never activates the window or moves the pointer.
+  Windows Graphics Capture without being uncovered (a WGC negative cache with
+  a 250 ms deadline, 20 ms stale-detection sleep, and a 9-point occlusion
+  probe keep capture tight); elsewhere PrintWindow is the fallback. It never
+  activates the window or moves the pointer.
 - `desktop_session` — focus a locked window (the one foreground-taking verb,
-  gated by `allow_foreground:true`) or launch a program on the owner desktop
-  or a hidden desktop (`background:"exe:<path>"`). Windows on hidden or
-  private desktops stay observable and actionable from the owner session;
-  hidden windows never appear in default listings and no verb shows one.
+  gated by `allow_foreground:true`), **pin** a persistent focused window
+  (`action:"pin"` with `target`, `title`, or `hwnd`; `status` and
+  `unpin` manage it), or launch a program on the owner desktop or a hidden
+  desktop (`background:"exe:<path>"`). A pin applies to every
+  target-accepting desktop call without stealing focus; identity is revalidated
+  on every call and survives alt-tab, background/foreground transitions, and
+  title changes. Windows on hidden or private desktops stay observable and
+  actionable from the owner session; hidden windows never appear in default
+  listings and no verb shows one.
 
 ## Install
 

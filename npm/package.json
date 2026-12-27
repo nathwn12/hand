@@ -1,7 +1,7 @@
 {
   "name": "hand-mcp",
-  "version": "0.10.4",
-  "description": "11-tool MCP server for headless browser automation (Obscura backend by default, Chromium optional) and background Windows desktop automation.",
+  "version": "0.11.0",
+  "description": "9-tool MCP server for headless browser automation (Obscura backend by default, Chromium optional) and background Windows desktop automation.",
   "keywords": [
     "mcp",
     "mcp-server",
@@ -33,6 +33,7 @@
     "hand-mcp": "bin/hand-mcp.js"
   },
   "scripts": {
+    "postinstall": "node ./bin/hand-mcp.js prefetch",
     "prepack": "node ./stage.mjs",
     "preinstall": "node -e \"if(process.env.npm_config_global==='true'){console.error('hand-mcp: global install refused — use npx hand-mcp@'+require('./package.json').version);process.exit(1)}\""
   },

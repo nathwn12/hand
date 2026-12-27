@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-27
+
+A destructive, superseding redesign of the published MCP surface, aimed at a
+lighter, faster, more correct agent loop with fewer tool calls. Legacy names
+and compatibility shims are removed, not deprecated.
+
+### Added
+
+- `desktop_observe` `mode:"screen"`: entire-screen eyes with no target
+  required and no focus steal. Returns virtual-desktop displays, a window map,
+  and the cursor; `ocr:true` adds local OCR lines/words, `ocr:false` gives the
+  fast map only.
+- `desktop_session` `action:"pin"|"unpin"|"status"`: persistent focused-window
+  pin. `pin` takes `target` (or `title`/`hwnd`) and applies to every
+  target-accepting desktop call on subsequent calls without stealing focus.
+  Identity is revalidated on every call and survives alt-tab, background /
+  foreground transitions, and title changes.
+- `browser_act` `action:"wait"`: waits for `selector`, `text`,
+  `textGone`, `expression`, `ms`, `time`, or `networkIdle`, folding the
+  removed `browser_wait` into the action tool.
+- `desktop_act` `actions:[{type:"wait_for"}]`: window, pixel, stable-frame,
+  and element waits folded into the action batch, replacing `desktop_wait`.
+
+### Changed
+
+- Published surface reduced to **9 tools**: `browser_observe`,
+  `browser_act`, `browser_shot`, `browser_session`, `desktop_observe`,
+  `desktop_act`, `desktop_shot`, `desktop_session`, and `hand_status`.
+  `hand_status` reports `tools: 9` and `aliases: 0`.
+- Skills rewritten for the 9-tool grammar, pin workflow, screen eyes, and
+  waiting through actions; bundled `skills/` and `npm/skills/` stay
+  byte-identical.
+- Documentation, compatibility baseline notes, and integration tests updated
+  for the 9-tool surface and zero aliases.
+
+### Removed
+
+- `browser_wait` and `desktop_wait` as published tools (use
+  `browser_act action:"wait"` and `desktop_act actions:[{type:"wait_for"}]`).
+- All 46 deprecated legacy aliases (0 aliases). Unknown legacy names return the
+  typed `unknown_tool` protocol error; there is no compatibility routing.
+
+### Performance
+
+- Browser click settle tightened to 15/60 ms with a 5 ms poll.
+- Desktop capture adds a WGC negative cache with a 250 ms deadline, 20 ms
+  stale-detection sleep, and a 9-point occlusion probe.
+
 ## [0.10.4] - 2026-12-26
 
 ### Added

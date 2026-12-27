@@ -258,6 +258,130 @@ pub fn group_lines(words: &[Word]) -> Vec<LineGroup> {
     lines
 }
 
+/// OCR→click grounding result: one hit, ambiguous hits with candidates, or no match.
+#[derive(Clone, Debug)]
+pub struct TextHit {
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub cx: f64,
+    pub cy: f64,
+    pub exact: bool,
+    pub line: usize,
+}
+
+#[derive(Debug)]
+pub enum TextMatch {
+    One(TextHit),
+    Ambiguous(Vec<TextHit>),
+    NotFound,
+}
+
+fn norm_text(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+pub fn text_hit_json(h: &TextHit) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("text".to_string(), Value::from(h.text.clone()));
+    m.insert("x".to_string(), px(h.x));
+    m.insert("y".to_string(), px(h.y));
+    m.insert("w".to_string(), px(h.w));
+    m.insert("h".to_string(), px(h.h));
+    m.insert("centre".to_string(), json!({"x": px(h.cx), "y": px(h.cy)}));
+    m.insert("exact".to_string(), Value::from(h.exact));
+    m.insert("line".to_string(), Value::from(h.line as i64));
+    m
+}
+
+/// Find the word/line centre matching `needle` (case-insensitive substring,
+/// exact-first). More than one hit is refused with candidates rather than
+/// clicking an arbitrary match.
+pub fn match_text(words: &[Word], needle: &str) -> TextMatch {
+    let needle = norm_text(needle);
+    if needle.is_empty() {
+        return TextMatch::NotFound;
+    }
+    let mut spans: Vec<(String, [f64; 4], usize)> = Vec::new();
+    for (li, line) in group_lines(words).iter().enumerate() {
+        if line.indices.len() == 1 {
+            let w = &words[line.indices[0]];
+            spans.push((
+                norm_text(&w.text),
+                [w.x as f64, w.y as f64, w.w as f64, w.h as f64],
+                li,
+            ));
+        } else {
+            for &idx in &line.indices {
+                let w = &words[idx];
+                spans.push((
+                    norm_text(&w.text),
+                    [w.x as f64, w.y as f64, w.w as f64, w.h as f64],
+                    li,
+                ));
+            }
+            let line_text = line
+                .indices
+                .iter()
+                .map(|&i| words[i].text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            spans.push((norm_text(&line_text), [line.x, line.y, line.w, line.h], li));
+        }
+    }
+    let collect = |exact: bool| -> Vec<TextHit> {
+        let mut hits: Vec<TextHit> = Vec::new();
+        for (text, [x, y, w, h], line) in &spans {
+            let hit = if exact {
+                text == &needle
+            } else {
+                text.contains(&needle)
+            };
+            if !hit {
+                continue;
+            }
+            let cx = x + w / 2.0;
+            let cy = y + h / 2.0;
+            let duplicate = hits.iter().any(|prev: &TextHit| {
+                prev.text.eq_ignore_ascii_case(text)
+                    && (prev.cx - cx).abs() < 0.5
+                    && (prev.cy - cy).abs() < 0.5
+            });
+            if duplicate {
+                continue;
+            }
+            hits.push(TextHit {
+                text: text.clone(),
+                x: *x,
+                y: *y,
+                w: *w,
+                h: *h,
+                cx,
+                cy,
+                exact,
+                line: *line,
+            });
+        }
+        hits
+    };
+    let exact = collect(true);
+    let hits = if exact.is_empty() {
+        collect(false)
+    } else {
+        exact
+    };
+    match hits.len() {
+        1 => TextMatch::One(hits.into_iter().next().expect("one hit")),
+        0 => TextMatch::NotFound,
+        _ => TextMatch::Ambiguous(hits),
+    }
+}
+
 fn median(mut v: Vec<f64>) -> f64 {
     if v.is_empty() {
         return 0.0;
@@ -1269,6 +1393,41 @@ mod tests {
             y,
             w: word_w,
             h,
+        }
+    }
+
+    #[test]
+    fn match_text_prefers_exact_case_insensitive_and_refuses_ambiguity() {
+        let words = vec![
+            w("OK", 10.0, 20.0, 20.0, 12.0),
+            w("Cancel", 60.0, 60.0, 40.0, 12.0),
+            w("OK", 10.0, 100.0, 20.0, 12.0),
+        ];
+        match match_text(&words, "ok") {
+            TextMatch::Ambiguous(hits) => assert_eq!(hits.len(), 2),
+            other => panic!("expected ambiguity, got {other:?}"),
+        }
+        match match_text(&words, "can") {
+            TextMatch::One(hit) => {
+                assert!(!hit.exact);
+                assert_eq!((hit.cx, hit.cy), (80.0, 66.0));
+            }
+            other => panic!("expected one substring hit, got {other:?}"),
+        }
+        match match_text(&words, "missing") {
+            TextMatch::NotFound => {}
+            other => panic!("expected no match, got {other:?}"),
+        }
+        let unique = vec![
+            w("Save", 5.0, 7.0, 30.0, 10.0),
+            w("Cancel", 50.0, 7.0, 40.0, 10.0),
+        ];
+        match match_text(&unique, "SAVE") {
+            TextMatch::One(hit) => {
+                assert!(hit.exact);
+                assert_eq!((hit.cx, hit.cy), (20.0, 12.0));
+            }
+            other => panic!("expected one exact hit, got {other:?}"),
         }
     }
 

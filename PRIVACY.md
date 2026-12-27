@@ -1,6 +1,6 @@
 # Privacy notice for hand
 
-Published with hand 0.10.4. This notice describes hand's own behavior and makes no compliance claim; it is not legal advice.
+Published with hand 0.11.0. This notice describes hand's own behavior and makes no compliance claim; it is not legal advice.
 
 ## 1. Scope and controller
 
@@ -21,7 +21,9 @@ This notice does not cover the host agent, the MCP client, the model provider, n
 | Console messages | CDP console ring, RAM-derived byte budget (live cap echoed per reply) | On call |
 | Cookies and web storage | `browser_act` storage action, `browser_session` context state export | On call |
 | Page or window pixels, clips, diffs, video frames | `browser_shot`, `desktop_shot` (screenshot/diff/record), `browser_shot` (trace) | On call |
-| OCR words, boxes, centre points, and layout classes | `desktop_observe` OCR mode | On call; needs an installed Windows OCR language pack |
+| OCR words, boxes, centre points, and layout classes | `desktop_observe` OCR mode, `desktop_observe` screen mode (`ocr:true`) | On call; needs an installed Windows OCR language pack; screen mode degrades to `ocr.unavailable` when it is missing |
+| Virtual-desktop displays, window map, foreground hwnd, cursor | `desktop_observe` screen mode | On call; read-only, no target and no focus change |
+| Pinned window identity (hwnd, pid, exe, class, appId, host) | `desktop_session` pin/status | On explicit pin; held for the session until `unpin`, revalidated on every call |
 | Window handle, pid, exe, title, class, rects, dpi, elevated flag | `desktop_observe` windows mode | On call; read-only |
 | UI Automation names, automation ids, roles, rects, fingerprints | `desktop_observe` tree mode | On call |
 | Clipboard text | `browser_act` clipboard read, `desktop_act` burst `clipboard_get` | On explicit call. The text returns to the caller. |
@@ -86,4 +88,4 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 
 ## 9. Changes
 
-This file is versioned with the repository. The owner publishes changes with a release. This notice was first written for hand 0.6.6 and is published for hand 0.10.4; the controller, contact address, and host/model-provider disclosure above were confirmed by the owner on 2026-12-26. It describes hand's behavior as implemented and is not legal advice.
+This file is versioned with the repository. The owner publishes changes with a release. This notice was first written for hand 0.6.6 and is published for hand 0.11.0; the controller, contact address, and host/model-provider disclosure above were confirmed by the owner on 2026-12-26. It describes hand's behavior as implemented and is not legal advice.

@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 /// deltas (screenshot purpose/out/max_px, run result_mode/out). Limit set
 /// from that measurement, 104 bytes left.
 /// 29,026 at the 11-tool v2 surface (union schemas, one description per
-/// tool). Limit unchanged.
+/// tool); 0.11.0 reduces the published surface to 9 tools. Limit unchanged.
 const PAYLOAD_LIMIT: usize = 39_526;
 
 /// C59: drift limit recomputed from the captured baseline payload
@@ -66,7 +66,7 @@ fn contains_all(actual: &Value, expected: &[&str]) {
 }
 
 #[test]
-fn tools_list_stays_within_the_measured_budget_with_the_eleven_tools() {
+fn tools_list_stays_within_the_measured_budget_with_the_nine_tools() {
     let mut session = Session::spawn();
     let frame = session.request("tools/list", json!({}));
     let tools = frame["result"]["tools"]
@@ -75,8 +75,8 @@ fn tools_list_stays_within_the_measured_budget_with_the_eleven_tools() {
 
     assert_eq!(
         tools.len(),
-        11,
-        "the published catalog is the 11-tool v2 surface"
+        9,
+        "the published catalog is the 9-tool surface"
     );
 
     let payload = serde_json::to_string(tools).expect("tools serialize");
@@ -158,8 +158,8 @@ fn restored_schema_facts_stay_published() {
         .as_str()
         .expect("browser_observe description");
     assert!(
-        snap.contains("selector"),
-        "browser_observe description must name selector: {snap}"
+        snap.contains("role=/name=/label=/text="),
+        "browser_observe description must name AX selectors: {snap}"
     );
     let run = tool(tools, "browser_act")["description"]
         .as_str()
@@ -171,9 +171,15 @@ fn restored_schema_facts_stay_published() {
         );
     }
 
-    // Without minProperties, {} runs no condition and returns ok:true.
-    let wait = tool(tools, "browser_wait");
-    assert_eq!(wait["inputSchema"]["minProperties"], json!(1));
+    // Waiting is an action on browser_act, not a separate published tool.
+    let act = tool(tools, "browser_act");
+    let actions = act["inputSchema"]["properties"]["action"]["enum"]
+        .as_array()
+        .expect("browser_act action enum");
+    assert!(
+        actions.iter().any(|a| a.as_str() == Some("wait")),
+        "browser_act must publish the wait action: {actions:?}"
+    );
 
     // A cookie needs a value and an origin; two empty anyOf branches would make
     // the published origin rule vacuously true.

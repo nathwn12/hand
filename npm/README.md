@@ -4,7 +4,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/hand-mcp"><img src="https://img.shields.io/npm/v/hand-mcp" alt="npm version" /></a>
   <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/tools-11-brightgreen" alt="11 tools" />
+  <img src="https://img.shields.io/badge/tools-9-brightgreen" alt="9 tools" />
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license" />
 </p>
 
@@ -19,7 +19,7 @@ npx -y hand-mcp --version
 
 A global install is refused by design (`preinstall` enforces it); the server
 belongs in the client's process tree. Pin an exact version when you need a
-repeatable build, e.g. `npx -y hand-mcp@0.10.4`. A healthy run prints nothing
+repeatable build, e.g. `npx -y hand-mcp@0.11.0`. A healthy run prints nothing
 during MCP work.
 
 ## Wire it to a client
@@ -99,22 +99,22 @@ Local skill directories read by each host (documented paths):
 
 ## Tools
 
-One connection, 11 tools. The 46 pre-v2 names remain as deprecated aliases;
-each routes to its new tool and answers with `deprecated:true`.
+One connection, **9 tools, 0 deprecated aliases**. Waiting rides
+`browser_act{action:"wait", ...}` and
+`desktop_act{actions:[{type:"wait_for", ...}]}`; removed wait tools and
+legacy verb names answer `unknown_tool`.
 
 | Tool | What it does |
 | --- | --- |
 | `browser_observe` | AX tree as `e<N>` pseudo-eye lines (`format:"json"` for entries); targets, layout, network, console, fetch, audit, metrics, assert modes |
-| `browser_act` | goto, click, type, eval, hover, select, key, upload, drag, wheel, form, download, cdp, clipboard, storage, dialog, navigate, ordered `run` batches |
-| `browser_wait` | selector, text, expression, delay, or network idle |
+| `browser_act` | goto, click, type, eval, hover, select, key, upload, drag, wheel, form, download, cdp, clipboard, storage, dialog, navigate, `wait`, ordered `run` batches; tighter click settle (15/60 ms, 5 ms poll) |
 | `browser_shot` | screenshots, visual baselines, traces (HAR, step PNGs, optional video). Evidence only, never to locate a click |
 | `browser_session` | launch owned engine, CDP attach (`confirm:true`), detach; tabs, isolated contexts, viewport |
-| `desktop_observe` | window list, UIA tree with stable fingerprints, local OCR, cursor position, layout verdicts |
-| `desktop_act` | ordered burst on one locked window (Invoke first, posted fallback); real pointer/focus/clipboard writes need explicit opt-ins |
-| `desktop_wait` | window, pixel, stable-frame, or element-state waits |
-| `desktop_shot` | window/region screenshot and diff, targeted recording. GPU-agnostic capture (any DXGI adapter) with exact-size scaling; never activates the window or moves the pointer |
-| `desktop_session` | locked-window focus (gated by `allow_foreground:true`) or program launch, including on a hidden desktop |
-| `hand_status` | backend, provisioning, environment presence, and tool counts — launches nothing |
+| `desktop_observe` | window list, UIA tree with stable fingerprints, local OCR, `mode:"screen"` entire-desktop eyes (displays, window map, cursor, optional OCR, no target or focus steal), cursor position, layout verdicts |
+| `desktop_act` | ordered burst on one locked window (Invoke first, posted fallback), including `wait_for` actions; real pointer/focus/clipboard writes need explicit opt-ins |
+| `desktop_shot` | window/region screenshot and diff, targeted recording. GPU-agnostic capture (any DXGI adapter) with exact-size scaling, WGC negative cache, 250 ms deadline, 20 ms stale sleep and 9-point occlusion probe; never activates the window or moves the pointer |
+| `desktop_session` | locked-window focus (gated by `allow_foreground:true`), persistent window pin (`pin`/`unpin`/`status`, revalidated every call, no focus steal), or program launch, including on a hidden desktop |
+| `hand_status` | backend, provisioning, environment presence, and tool counts (9 tools, 0 aliases) — launches nothing |
 
 ## Browser backends
 
@@ -160,7 +160,7 @@ stored locally, who receives it, retention, and controls.
 
 ## Package contents
 
-`bin/hand-mcp.js`, `hand.exe`, both vcruntime DLLs,
+`bin/hand-mcp.js`, `skills/`, `hand.exe`, both vcruntime DLLs,
 `obscura-manifest.json`,
 `chromium-manifest.json`, `LICENSE`, `README.md`, `PRIVACY.md`, and
 `THIRD-PARTY-NOTICES.md`. Requires Node >= 22.14.0. No compiler and no

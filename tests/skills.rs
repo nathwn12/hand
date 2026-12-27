@@ -233,8 +233,8 @@ fn every_advertised_tool_schema_has_a_valid_root() {
     let tools = s.list_tools();
     assert_eq!(
         tools.len(),
-        11,
-        "expected the published 11-tool catalog, got {} tools",
+        9,
+        "expected the published 9-tool catalog, got {} tools",
         tools.len()
     );
     let forbidden = ["oneOf", "anyOf", "allOf", "enum", "const", "not"];
@@ -382,7 +382,7 @@ fn negotiated_modern_revision_marks_every_result() {
 #[test]
 fn assert_layout_without_ref_or_selector_is_rejected_by_the_handler() {
     let mut s = Session::spawn();
-    let resp = s.call("browser_assert_layout", json!({"checks": {"exists": true}}));
+    let resp = s.call("browser_observe", json!({"checks": {"exists": true}}));
     assert!(
         common::is_error(&resp),
         "a targetless assert_layout must be a typed tool error: {resp}"
@@ -665,6 +665,52 @@ fn every_skill_frontmatter_is_strict_yaml() {
         names.iter().any(|n| n == "routing"),
         "routing skill missing: {names:?}"
     );
+    // The npm package ships byte-identical copies of the bundled skills.
+    let npm_root = manifest.join("npm").join("skills");
+    for path in &files {
+        let name = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .expect("skill directory name");
+        let mirror = npm_root.join(name).join("SKILL.md");
+        let mirrored =
+            fs::read(&mirror).unwrap_or_else(|e| panic!("read {}: {e}", mirror.display()));
+        let original = fs::read(path).expect("read original skill");
+        assert_eq!(
+            mirrored,
+            original,
+            "{} must mirror {} byte for byte",
+            mirror.display(),
+            path.display()
+        );
+    }
+    for path in &files {
+        let text = fs::read_to_string(path).expect("read skill");
+        assert!(
+            !text.contains("browser_wait{") && !text.contains("desktop_wait{"),
+            "{} must not teach removed wait tools",
+            path.display()
+        );
+        assert!(
+            text.contains("9 tools") || text.contains("9 browser and desktop tools"),
+            "{} must state the 9-tool surface",
+            path.display()
+        );
+    }
+    let driving = fs::read_to_string(skills_root.join("hand-driving").join("SKILL.md"))
+        .expect("read hand-driving");
+    for needle in [
+        "mode:\"screen\"",
+        "action:\"pin\"",
+        "action:\"wait\"",
+        "wait_for",
+    ] {
+        assert!(
+            driving.contains(needle),
+            "hand-driving must document {needle:?}"
+        );
+    }
 }
 
 #[test]

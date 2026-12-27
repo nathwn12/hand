@@ -1,0 +1,69 @@
+id: 8
+title: 0.11.0 is a destructive, superseding tool-surface and backend redesign
+status: decided
+date: "2026-12-27"
+context: |-
+  0.11.0 replaces the 0.10.x surface outright: lighter, more aggressive speed,
+  more correctness, fewer tool calls, bigger value.
+  [Superseded by ADR-0008] 0.10.x published 11 tools with deprecated aliases
+  and separate wait tools (browser_wait, desktop_wait). Those surface facts
+  are retained as history only; they are not the 0.11.0 contract.
+  Current truth: 9 published tools, 0 deprecated aliases. Waiting is folded
+  into browser_act action:"wait" and desktop_act wait_for. desktop_observe
+  mode:"screen" gives entire-screen eyes; desktop_session
+  action:"pin"|"unpin"|"status" gives a persistent focused-window mode that
+  survives alt-tab, background and foreground transitions.
+  ADR-0006 (no-steal invariants) and ADR-0007 (non-chromium backend contract,
+  Obscura-first pins, no runtime fallback, no silent backend upgrade) stay in
+  force. This record decides the 0.11.0 surface and the blood-browser question
+  only; it does not relax the no-steal or backend-selection gates.
+
+  Candidate backend: context-dot-dev/blood-browser. Primary source
+  https://github.com/context-dot-dev/blood-browser/blob/main/docs/WINDOWS.md
+  states verbatim:
+  "The experimental CLI requires an x86-64-v3 CPU with AVX2. It supports HTML, text, Markdown, JavaScript, screenshots and PDFs. Use WSL or Docker for servers, CDP, WebDriver, MCP, agents and saved scripts."
+  and
+  "The service, agent, saved scripts, MCP, CDP and WebDriver still need Unix worker support."
+  Upstream docs/CDP.md confirms CDP coverage (AX tree, Fetch, Runtime, Page,
+  Input, screencast) on Linux/macOS; Windows lacks that CDP surface.
+  hand is Windows x64 and requires a stateful CDP server (targets, sessions,
+  AX trees, events, input and capture across many calls). blood-browser's
+  Windows build is a stateless CLI: one process per invocation, sequential
+  URLs, with CDP/WebDriver/MCP/service explicitly deferred to Unix workers.
+decision: |-
+  Publish exactly 9 tools and 0 deprecated aliases, superseding 0.10.x.
+  No legacy tool names, no deprecated fields, no compatibility shim.
+  - Wait lives in browser_act action:"wait" and desktop_act wait_for.
+  - Entire-screen eyes live in desktop_observe mode:"screen".
+  - Persistent focused-window mode lives in desktop_session
+    action:"pin"|"unpin"|"status", surviving alt-tab, background and
+    foreground transitions.
+  Mark superseded 0.10.x surface facts visibly wherever they are cited;
+  never silently remove them.
+
+  DO NOT swap the shipped browser backend to context-dot-dev/blood-browser.
+  The Windows x64 artifact is a stateless CLI that cannot serve hand's
+  stateful CDP protocol, and its own documentation refuses Windows CDP,
+  WebDriver, MCP, service, agent and saved scripts pending Unix worker
+  support. Keep the shipped Obscura/Chromium/external-cdp selection order
+  from ADR-0007 unchanged; no default flip and no runtime auto-update.
+  GLADIUS_CDP_URL already permits attaching to any CDP engine
+  (crates/browser-engine/src/browser.rs:520-525,833-873): if upstream adds
+  Windows CDP, or if hand runs under WSL/Linux, attach explicitly and name
+  the backend as external-cdp. Never label an attach headless or muted.
+
+  ADR-0006 no-steal invariants and ADR-0007 non-chromium backend contract
+  remain in force. Pin, unpin and screen eyes do not buy speed by stealing
+  the owner's mouse, keyboard, clipboard, focus, z order or attention.
+consequences: |-
+  The 0.11.0 surface is destructive for callers of 0.10.x tool names;
+  migration is to the 9 published tools, not to aliases.
+  No blood-browser binary is bundled, provisioned or auto-selected on
+  Windows. Any future reconsideration needs a Windows CDP service with
+  measured parity against the acceptance gates in
+  docs/NONCHROMIUM-BACKEND.md and a new decision or amendment to this
+  record.
+  Speed work stays inside the existing CDP surface: tighter settle windows,
+  cached unchanged snapshot/find reuse, and fewer round trips per call.
+  CDP protocol surface, backend selection and manifest pins are unchanged.
+undo: git revert <sha>; the 0.11.0 surface reverts to 0.10.x, while ADR-0006 and ADR-0007 remain in force.

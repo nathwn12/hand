@@ -17,51 +17,54 @@ the source: the same modules, locks, deadlines, schemas, typed codes, and
 result bodies are compiled in, adapted in place (see
 [Intentional differences](#intentional-differences)).
 
-Executable check:
+Executable check (historical floor):
 
 ```powershell
 node baseline/scripts/compare-catalog.mjs --serve <path-to-hand.exe> --baseline hand
 ```
 
+`baseline/hand-catalog.json` still pins the historical 11-tool surface with
+`browser_wait`/`desktop_wait`; the 0.11.0 binary publishes 9 tools and 0
+aliases. Re-baselining the comparator requires updating `SPEC_REQUIRED` in
+`baseline/scripts/lib/catalog.mjs`, re-capturing
+`baseline/catalog/hand-token-compact.tools.json` from the rebuilt binary,
+and regenerating with `node baseline/scripts/build-hand-catalog.mjs --serve
+<path-to-hand.exe>`.
+
 ## Published surface
 
-hand publishes 11 tools. The 46 pre-v2 names (32-name floor plus 14 hand
-additions below) remain as deprecated aliases: each routes to its new tool
-and answers with `deprecated:true` naming the replacement. The floor is
-served with no undeclared allowances — names, parameters, bounds,
-annotations, and result bodies are the pinned source's; every permitted
-difference is declared in `baseline/declared-additions.json`, the single
-versioned allowance file. `outputSchema`, `title`, and
-`additionalProperties:false` are not published (no runtime consumer reads
-them; unknown keys are still refused by name).
+hand publishes **9 tools, 0 deprecated aliases**: `browser_observe`,
+`browser_act`, `browser_shot`, `browser_session`, `desktop_observe`,
+`desktop_act`, `desktop_shot`, `desktop_session`, and `hand_status`.
+Waiting is folded into actions (`browser_act action:"wait"` and
+`desktop_act actions:[{type:"wait_for"}]`); `browser_wait`, `desktop_wait`,
+and all 46 legacy verb names are removed and answer `unknown_tool` with
+`did_you_mean`, never `deprecated:true`. No drop-in compatibility with the
+old products is claimed.
 
-Migration is one-to-one by group:
+The historical 32-name floor (Gladius 25 + Puppet 7) and the 14 hand
+additions are retained in `baseline/` as provenance and pinned engine
+contracts, not as published names. `baseline/declared-additions.json`
+remains the single versioned allowance file for the comparator.
+`outputSchema`, `title`, and `additionalProperties:false` are not published
+(no runtime consumer reads them; unknown keys are still refused by name).
+
+Historical mapping into the 9 published tools:
 
 | Legacy group | Published as |
 | --- | --- |
 | Gladius navigate/snapshot/evaluate/console/network/fetch_text | `browser_act` goto/eval, `browser_observe` ax/console/network/fetch modes |
-| Gladius click/type/hover/select/key/upload/wait_for | `browser_act` actions, `browser_wait` |
+| Gladius click/type/hover/select/key/upload/wait_for | `browser_act` actions, including `action:"wait"` |
 | Gladius screenshot/visual/viewport/tabs/targets/close/storage/dialog/history/cdp | `browser_shot`, `browser_observe` layout/audit modes, `browser_session`, `browser_act` storage/dialog/cdp actions |
 | Puppet screenshot/diff | `desktop_shot` screenshot/diff |
-| Puppet list_windows/window/cursor/elements | `desktop_observe` windows/tree/cursor modes |
-| Puppet `do` | `desktop_act` burst/window actions, `desktop_wait` |
+| Puppet list_windows/window/cursor/elements | `desktop_observe` windows/tree/cursor modes, plus `mode:"screen"` for entire-desktop eyes |
+| Puppet `do` | `desktop_act` burst/window actions, including `wait_for` |
+| Puppet `window` focus | `desktop_session` focus, plus `pin`/`unpin`/`status` for a persistent focused-window target |
 
-Hand additions with no legacy counterpart live inside the 11 tools as
-modes and actions: isolated contexts, wheel, drag, form batches,
-downloads, assertions, layout audit, traces, metrics, page clipboard,
-record, OCR, and layout verdicts. Their bodies are new; a migration stays
-one-to-one for every legacy name. The old products are not modified or
-retired; no drop-in compatibility is claimed.
-
-Gate tests: `tests/discovery.rs`
-(`tool_bodies_are_engine_bodies_under_the_prefix`,
-`catalog_is_the_floor_plus_hand_additions`) parse the committed floor and
-declared additions and require structural equality outside the declared
-paths; `baseline/test/declared-additions.test.mjs` proves the comparator
-red on an undeclared addition, a deleted declared path, and a stale
-description, and green on the declared set. The reference is the
-regenerated floor on disk, never the engine's own `list()` — a deleted
-published field must be able to go red.
+`tests/discovery.rs`, `tests/surface.rs`, and `tests/tools_payload.rs`
+assert the 9-tool order, the 0-alias status payload, and the published
+schema facts; `baseline/test/declared-additions.test.mjs` keeps the
+comparator honest on the pinned historical floor.
 
 ## Protocol surface
 
@@ -116,11 +119,11 @@ published field must be able to go red.
 
 ### Identity
 
-`initialize` answers once with both engines (live shape, 0.10.4):
+`initialize` answers once with both engines (live shape, 0.11.0):
 
 ```json
 {
-  "name": "hand", "title": "hand", "version": "0.10.4", "platform": "windows-x64",
+  "name": "hand", "title": "hand", "version": "0.11.0", "platform": "windows-x64",
   "engines": {
     "browser": {"engine": "gladius", "sourcePin": "59c6d77", "version": "0.8.0",
                 "available": true, "backend": "obscura", "toolCount": 35,
@@ -128,12 +131,12 @@ published field must be able to go red.
     "desktop": {"engine": "puppet", "sourcePin": "0f790be", "version": "8.0.0",
                 "available": true, "backend": "uia+win32", "toolCount": 10}
   },
-  "count": 11
+  "count": 9
 }
 ```
 
 `toolCount` per engine is that engine's internal legacy catalog size;
-`count` is the published 11-tool surface. `browser.backend`/`caps`/
+`count` is the published 9-tool surface. `browser.backend`/`caps`/
 `cdpUrl` come from the browser engine's own `backend_info()`, so an
 attached or capability-restricted engine is described as it really is.
 

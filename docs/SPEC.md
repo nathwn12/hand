@@ -37,15 +37,28 @@ effect — without disturbing the person at the machine.
 Product and executable: **hand**. npm package: **hand-mcp**. MCP stdio is
 the primary interface; stdout carries protocol frames only.
 
-The published surface is 11 tools — `browser_observe`, `browser_act`,
-`browser_wait`, `browser_shot`, `browser_session`, `desktop_observe`,
-`desktop_act`, `desktop_wait`, `desktop_shot`, `desktop_session`,
-`hand_status`. The 46 pre-v2 names remain as deprecated aliases (typed
-`deprecated:true` marker naming the replacement); their bodies are the two
-pinned engines' contracts under the `browser_`/`desktop_` prefixes. The
-compatibility floor, name mapping, and allowance gate are recorded in
-[COMPATIBILITY.md](COMPATIBILITY.md) and `baseline/`; no drop-in
-compatibility with the old products is claimed.
+The published surface is 9 tools — `browser_observe`, `browser_act`,
+`browser_shot`, `browser_session`, `desktop_observe`, `desktop_act`,
+`desktop_shot`, `desktop_session`, and `hand_status` — with **0 deprecated
+aliases**. Waiting is an action (`browser_act action:"wait"`,
+`desktop_act actions:[{type:"wait_for"}]`), not a tool. Removed wait tools
+and all legacy verb names answer `unknown_tool` with `did_you_mean`, never
+`deprecated:true`; no drop-in compatibility with the old products is claimed.
+`hand_status` reports the published tool count (9), alias count (0), active
+focus pin, and derived budgets/slots.
+
+Desktop eyes cover four scopes: a persistent focused-window pin
+(`desktop_session action:"pin"|"unpin"|"status"`), whole-window UIA tree or
+OCR, `desktop_observe mode:"screen"` (virtual-desktop displays, window map,
+foreground hwnd, cursor, and optional local OCR lines/words in screen px with
+no target and no focus steal; `ocr:false` gives the fast map only), and
+targeted shots. A pin stores a full `TargetLock` and is revalidated on every
+target-accepting desktop call so hwnd recycling, pid reuse, alt-tab,
+background/foreground changes, z-order changes, and title changes are caught
+without activating or raising the window.
+
+The pinned engines' historical contracts, name mapping, and allowance gate
+are recorded in [COMPATIBILITY.md](COMPATIBILITY.md) and `baseline/`.
 
 One MCP connection owns a lazy browser engine with explicitly identified
 isolated contexts and pages. Desktop calls select windows with the target

@@ -8,7 +8,7 @@ import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { acquireLock, bundledObscuraExe, cleanupProvision, defaultObscuraCacheEnv, deriveLockTimeoutMs, provision, provisionLockPath, recoverStaleLock, releaseLock, shouldProvision, tryAcquireLock, verifyCache } from './bin/hand-mcp.js';
+import { acquireLock, bundledObscuraExe, cleanupProvision, defaultObscuraCacheEnv, deriveLockTimeoutMs, extractPinnedZip, OBSCURA_PREFETCH, obscuraCacheLeaf, obscuraCacheRoot, prefetchObscura, provision, provisionLockPath, recoverStaleLock, releaseLock, runPrefetchCli, shouldProvision, tryAcquireLock, verifyCache, verifyObscuraLeaf } from './bin/hand-mcp.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TAR = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
@@ -827,4 +827,276 @@ test('unknown subcommands list skills; unknown skills targets are refused', (t) 
   const badFlag = runSkillsCli(home, ['skills', 'install', '--nope']);
   assert.equal(badFlag.status, 2);
   assert.match(badFlag.stderr, /unknown option for skills install: --nope/);
+});
+// --- Obscura postinstall prefetch (offline fixtures only) ---
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makeStoredZip(entries) {
+  const chunks = [];
+  const central = [];
+  let offset = 0;
+  for (const { name, bytes } of entries) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const crc = crc32(bytes);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(bytes.length, 18);
+    local.writeUInt32LE(bytes.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    chunks.push(local, nameBuf, bytes);
+    const dir = Buffer.alloc(46);
+    dir.writeUInt32LE(0x02014b50, 0);
+    dir.writeUInt16LE(20, 4);
+    dir.writeUInt16LE(20, 6);
+    dir.writeUInt32LE(crc, 16);
+    dir.writeUInt32LE(bytes.length, 20);
+    dir.writeUInt32LE(bytes.length, 24);
+    dir.writeUInt16LE(nameBuf.length, 28);
+    dir.writeUInt32LE(offset, 42);
+    central.push(dir, nameBuf);
+    offset += local.length + nameBuf.length + bytes.length;
+  }
+  const cd = Buffer.concat(central);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...chunks, cd, eocd]);
+}
+
+function obscuraFixture(t, options = {}) {
+  const base = mkdtempSync(join(HERE, '.tmp-hand-mcp-'));
+  let server = null;
+  t.after(async () => {
+    try { server?.closeAllConnections?.(); } catch {}
+    server?.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+  const srcDir = join(base, 'src');
+  mkdirSync(srcDir, { recursive: true });
+  const fileEntries = options.entries || OBSCURA_PREFETCH.files.map((pin, i) => ({
+    name: pin.name,
+    bytes: Buffer.from(`obscura-test-${i}-${pin.name}\n`),
+  }));
+  for (const entry of fileEntries) writeFileSync(join(srcDir, entry.name), entry.bytes);
+  const zipBytes = options.zipBytes || makeStoredZip(fileEntries);
+  const pins = {
+    version: OBSCURA_PREFETCH.version,
+    short8: OBSCURA_PREFETCH.short8,
+    leafName: OBSCURA_PREFETCH.leafName,
+    url: 'http://127.0.0.1:1/unused.zip',
+    size: zipBytes.length,
+    sha256: sha256(zipBytes),
+    files: fileEntries.map((entry) => ({ name: entry.name, sha256: sha256(entry.bytes), size: entry.bytes.length })),
+  };
+  const state = { hits: 0 };
+  server = createServer((req, res) => {
+    state.hits++;
+    if (options.status && options.status !== 200) {
+      res.writeHead(options.status, { 'content-type': 'text/plain' });
+      res.end('fixture error');
+      return;
+    }
+    const body = options.serveBytes || zipBytes;
+    res.writeHead(200, { 'content-type': 'application/zip', 'content-length': body.length });
+    res.end(body);
+  });
+  return new Promise((resolvePromise) => {
+    server.listen(0, '127.0.0.1', () => {
+      pins.url = `http://127.0.0.1:${server.address().port}/obscura.zip`;
+      resolvePromise({ base, srcDir, zipBytes, pins, state });
+    });
+  });
+}
+
+function runPrefetchSubprocess(env, extra = {}) {
+  return spawnSync(process.execPath, [join(HERE, 'bin', 'hand-mcp.js'), 'prefetch'], {
+    cwd: extra.cwd || HERE,
+    env: { ...process.env, ...env },
+    encoding: 'utf8',
+  });
+}
+
+test('obscuraCacheRoot and obscuraCacheLeaf mirror Rust cache resolution', () => {
+  const local = 'C:\\Users\\tester\\AppData\\Local';
+  assert.equal(obscuraCacheRoot({ LOCALAPPDATA: local }), join(local, 'gladius', 'obscura'));
+  assert.equal(obscuraCacheRoot({ GLADIUS_OBSCURA_CACHE: '  D:\\cache\\obscura  ', LOCALAPPDATA: local }), 'D:\\cache\\obscura');
+  assert.equal(obscuraCacheRoot({ GLADIUS_OBSCURA_CACHE: '  ', LOCALAPPDATA: '  ' }), null);
+  assert.equal(obscuraCacheRoot({}), null);
+  assert.equal(obscuraCacheLeaf({ GLADIUS_OBSCURA_CACHE: 'D:\\cache\\obscura' }), join('D:\\cache\\obscura', '0.2.7-be983b66'));
+  assert.equal(OBSCURA_PREFETCH.leafName, '0.2.7-be983b66');
+  assert.equal(OBSCURA_PREFETCH.size, 72427564);
+  assert.equal(OBSCURA_PREFETCH.sha256, 'be983b663552e11faf8c1e07696578bad622dbeb48afb9f59036032ca8e97fb3');
+  assert.equal(OBSCURA_PREFETCH.files.length, 4);
+});
+
+test('HAND_SKIP_PROVISION=1 skips prefetch entirely with no filesystem or network effect', async (t) => {
+  const f = await obscuraFixture(t);
+  const cacheRoot = join(f.base, 'cache');
+  const fetchImpl = async () => { throw new Error('network must not be touched'); };
+  const env = { HAND_SKIP_PROVISION: '1', GLADIUS_OBSCURA_CACHE: cacheRoot };
+  const result = await prefetchObscura({ env, pins: f.pins, fetchImpl });
+  assert.equal(result.status, 'skipped');
+  assert.match(result.reason, /HAND_SKIP_PROVISION=1/);
+  assert.equal(existsSync(cacheRoot), false);
+  assert.equal(f.state.hits, 0);
+
+  const cli = runPrefetchSubprocess({ ...env, LOCALAPPDATA: join(f.base, 'localappdata') });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stderr, /hand-mcp: obscura prefetch skipped: HAND_SKIP_PROVISION=1/);
+  assert.equal(existsSync(cacheRoot), false);
+  assert.equal(existsSync(join(f.base, 'localappdata')), false);
+});
+
+test('prefetchObscura skips explicit CDP attach and explicit exe override', async (t) => {
+  const f = await obscuraFixture(t);
+  for (const [key, value] of [['GLADIUS_CDP_URL', 'ws://127.0.0.1:9/'], ['GLADIUS_OBSCURA_EXE', 'C:\\obscura.exe']]) {
+    const root = join(f.base, key);
+    const result = await prefetchObscura({
+      env: { [key]: value, GLADIUS_OBSCURA_CACHE: root },
+      pins: f.pins,
+      fetchImpl: async () => { throw new Error('network must not be touched'); },
+    });
+    assert.equal(result.status, 'skipped');
+    assert.equal(existsSync(root), false);
+  }
+  assert.equal(f.state.hits, 0);
+});
+
+test('prefetchObscura publishes the exact Rust leaf, is idempotent offline, and reuses verified files', async (t) => {
+  const f = await obscuraFixture(t);
+  const cacheRoot = join(f.base, 'cache');
+  const env = { GLADIUS_OBSCURA_CACHE: cacheRoot };
+  const first = await prefetchObscura({ env, pins: f.pins, ...quiet, log: () => {} });
+  assert.equal(first.status, 'provisioned');
+  assert.equal(first.leaf, join(cacheRoot, '0.2.7-be983b66'));
+  assert.deepEqual(readdirSync(cacheRoot), ['0.2.7-be983b66']);
+  assert.deepEqual((await verifyObscuraLeaf(first.leaf, f.pins)).ok, true);
+  for (const entry of f.pins.files) {
+    assert.deepEqual(readFileSync(join(first.leaf, entry.name)), readFileSync(join(f.srcDir, entry.name)));
+  }
+  assert.equal(f.state.hits, 1);
+
+  const second = await prefetchObscura({
+    env,
+    pins: f.pins,
+    fetchImpl: async () => { throw new Error('network must not be touched'); },
+    log: () => {},
+  });
+  assert.equal(second.status, 'reused');
+  assert.equal(f.state.hits, 1);
+  assert.deepEqual(readdirSync(cacheRoot), ['0.2.7-be983b66']);
+});
+
+test('prefetchObscura cleans its own temp paths on download failure', async (t) => {
+  const f = await obscuraFixture(t, { status: 404 });
+  const cacheRoot = join(f.base, 'cache');
+  await assert.rejects(
+    prefetchObscura({ env: { GLADIUS_OBSCURA_CACHE: cacheRoot }, pins: f.pins, ...quiet, log: () => {} }),
+    /HTTP 404/,
+  );
+  assert.deepEqual(readdirSync(cacheRoot), []);
+});
+
+test('runPrefetchCli is non-fatal on HTTP failure with a one-line diagnostic', async (t) => {
+  const f = await obscuraFixture(t, { status: 404 });
+  const cacheRoot = join(f.base, 'cache');
+  const diagnostics = [];
+  const code = await runPrefetchCli([], {
+    env: { GLADIUS_OBSCURA_CACHE: cacheRoot },
+    pins: f.pins,
+    ...quiet,
+    log: () => {},
+    error: (line) => diagnostics.push(line),
+  });
+  assert.equal(code, 0);
+  assert.equal(diagnostics.length, 1, diagnostics.join('\n'));
+  assert.match(diagnostics[0], /^hand-mcp: obscura prefetch skipped: .*HTTP 404/);
+  assert.deepEqual(readdirSync(cacheRoot), []);
+  assert.equal(f.state.hits, 1);
+});
+
+test('extractPinnedZip rejects traversal, unexpected entries, duplicates, and hash drift', async (t) => {
+  const f = await obscuraFixture(t);
+  const dest = join(f.base, 'staging');
+  mkdirSync(dest, { recursive: true });
+  const traversalZip = join(f.base, 'traversal.zip');
+  writeFileSync(traversalZip, makeStoredZip([
+    { name: '../evil.exe', bytes: Buffer.from('evil') },
+    ...f.pins.files.map((pin) => ({ name: pin.name, bytes: readFileSync(join(f.srcDir, pin.name)) })),
+  ]));
+  await assert.rejects(extractPinnedZip(traversalZip, dest, f.pins), /unexpected zip entry "\.\.\/evil\.exe"/);
+  assert.deepEqual(readdirSync(dest), []);
+  assert.equal(existsSync(join(f.base, 'evil.exe')), false);
+
+  const dupZip = join(f.base, 'dup.zip');
+  const good = f.pins.files.map((pin) => ({ name: pin.name, bytes: readFileSync(join(f.srcDir, pin.name)) }));
+  writeFileSync(dupZip, makeStoredZip([...good, good[0]]));
+  await assert.rejects(extractPinnedZip(dupZip, dest, f.pins), /duplicate zip entry/);
+  assert.deepEqual(readdirSync(dest), []);
+
+  const driftZip = join(f.base, 'drift.zip');
+  const drifted = good.map((entry, i) => i === 0 ? { ...entry, bytes: Buffer.from('tampered') } : entry);
+  writeFileSync(driftZip, makeStoredZip(drifted));
+  await assert.rejects(extractPinnedZip(driftZip, dest, f.pins), /sha256 mismatch|pinned size/);
+  assert.deepEqual(readdirSync(dest), []);
+});
+
+test('extractPinnedZip handles a deflate-compressed zip from tar.exe and prefetch refuses to overwrite a corrupt leaf', async (t) => {
+  const f = await obscuraFixture(t);
+  const deflateZip = join(f.base, 'deflate.zip');
+  const names = f.pins.files.map((pin) => pin.name);
+  const tarResult = spawnSync(TAR, ['-a', '-cf', deflateZip, '-C', f.srcDir, ...names], { encoding: 'utf8' });
+  assert.equal(tarResult.status, 0, `tar fixture creation failed: ${tarResult.stderr}`);
+  const zipBytes = readFileSync(deflateZip);
+  const pins = { ...f.pins, size: zipBytes.length, sha256: sha256(zipBytes) };
+  const serveDeflate = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/zip', 'content-length': zipBytes.length });
+    res.end(zipBytes);
+  });
+  await new Promise((resolvePromise) => serveDeflate.listen(0, '127.0.0.1', resolvePromise));
+  t.after(() => { serveDeflate.closeAllConnections?.(); serveDeflate.close(); });
+  const cacheRoot = join(f.base, 'cache');
+  const env = { GLADIUS_OBSCURA_CACHE: cacheRoot };
+  const first = await prefetchObscura({
+    env,
+    pins: { ...pins, url: `http://127.0.0.1:${serveDeflate.address().port}/obscura.zip` },
+    ...quiet,
+    log: () => {},
+  });
+  assert.equal(first.status, 'provisioned');
+  assert.equal((await verifyObscuraLeaf(first.leaf, pins)).ok, true);
+
+  writeFileSync(join(first.leaf, pins.files[0].name), Buffer.from('corrupt'));
+  const before = snapshotTree(first.leaf);
+  await assert.rejects(
+    prefetchObscura({
+      env,
+      pins: { ...pins, url: `http://127.0.0.1:${serveDeflate.address().port}/obscura.zip` },
+      ...quiet,
+      log: () => {},
+    }),
+    /refusing to overwrite existing obscura cache leaf/,
+  );
+  assert.deepEqual(snapshotTree(first.leaf), before);
+  assert.deepEqual(readdirSync(cacheRoot), ['0.2.7-be983b66']);
 });

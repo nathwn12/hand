@@ -4,11 +4,17 @@ Scope: the initial integration slice. A checked item was exercised on this
 machine in this working tree; an unchecked item is missing or unverified and is
 not to be claimed.
 
-## Last receipted release: `0.9.0` (2026-12-15); `0.10.4` receipts pending re-run
+## Last receipted release: `0.9.0` (2026-12-15); `0.11.0` receipts pending re-run
 
-Receipts below are for the 0.9.0 release commit; re-run them on the 0.10.4 tree before claiming them for it. Each
-row names its command; re-run on the tree you ship. Historical sections
-below keep their original dates and tool names as receipts.
+Receipts below are for the 0.9.0 release commit; re-run them on the 0.11.0 tree before claiming them for it. The
+0.11.0 destructive redesign publishes 9 tools and 0 aliases (added
+`desktop_observe mode:"screen"`, `desktop_session action:"pin"|"unpin"|"status"`,
+`browser_act action:"wait"`, `desktop_act actions:[{type:"wait_for"}]`;
+removed `browser_wait`, `desktop_wait`, and all 46 deprecated aliases), with
+tighter browser click settle (15/60 ms, 5 ms poll) and desktop capture
+(WGC negative cache + 250 ms deadline, 20 ms stale-detection sleep, 9-point
+occlusion probe). Each row names its command; re-run on the tree you ship.
+Historical sections below keep their original dates and tool names as receipts.
 
 | Claim | Evidence |
 | --- | --- |

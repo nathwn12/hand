@@ -80,7 +80,7 @@ test("committed catalogues match the pinned canonical hashes", () => {
   }
 });
 
-test("pinned legacy captures are the alias surface the 11 tools answer for", () => {
+test("pinned legacy captures are the historical 11-tool floor's recorded aliases", () => {
   for (const [key, tools] of [["gladius", gladiusTools], ["puppet", puppetTools]]) {
     const source = pins.sources[key];
     assert.equal(tools.length, source.expectedToolCount, `${key} tool count`);

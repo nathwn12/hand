@@ -315,7 +315,8 @@ const SETTLE_JS_TEMPLATE: &str = r#"(() => {
     }
     await race('raf', {RAF_MS}, (ok) => requestAnimationFrame(() => ok()));
     await race('raf', {RAF_MS}, (ok) => requestAnimationFrame(() => ok()));
-    return {settled: timeouts.length === 0, timeouts: timeouts, fontsPending: fontsPending};
+    return {settled: timeouts.length === 0, timeouts: timeouts, fontsPending: fontsPending,
+            live: [window.innerWidth, window.innerHeight, window.devicePixelRatio, location.href]};
   })();
 })()"#;
 
@@ -799,6 +800,7 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
     maybe_test_delay().await;
     let mut settle_timeouts: Vec<String> = Vec::new();
     let mut fonts_pending: i64 = 0;
+    let mut live = Value::Null;
     let pending = browser
         .eval("(() => { let f = 0; try { f = Array.from(document.fonts || []).filter((x) => x.status === 'loading').length; } catch (e) {} let i = 0; try { i = Array.from(document.images || []).filter((x) => !x.complete).length; } catch (e) {} return f + i; })()")
         .await
@@ -820,6 +822,9 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
                 }
             }
             fonts_pending = v.get("fontsPending").and_then(|n| n.as_i64()).unwrap_or(0);
+            if let Some(m) = v.get("live").filter(|m| m.is_array()) {
+                live = m.clone();
+            }
         }
         Ok(Err(e)) => {
             warn(&format!(
@@ -832,7 +837,9 @@ pub async fn capture(browser: &Browser, opts: &Options) -> Result<Capture, Strin
             settle_timeouts.push("settleCap".to_string());
         }
     }
-    let live = live_metrics(browser).await;
+    if live.is_null() {
+        live = live_metrics(browser).await;
+    }
     let shot = browser
         .command("Page.captureScreenshot", shot_params(opts), true)
         .await;

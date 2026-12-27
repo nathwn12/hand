@@ -95,7 +95,7 @@ fn desktop_enumerates_and_inspects_a_background_window_without_stealing() {
     let fg_before = foreground_now();
     let cursor_before = cursor_now();
 
-    let listed = s.call("desktop_list_windows", json!({}));
+    let listed = s.call("desktop_observe", json!({"mode": "windows"}));
     assert!(
         !is_error(&listed),
         "list_windows failed: {}",
@@ -133,7 +133,10 @@ fn desktop_enumerates_and_inspects_a_background_window_without_stealing() {
     let hwnd = candidate["hwnd"].as_i64().expect("hwnd");
     let target_pid = candidate["pid"].as_u64().map(|p| p as u32);
 
-    let elements = s.call("desktop_elements", json!({"target": {"hwnd": hwnd}}));
+    let elements = s.call(
+        "desktop_observe",
+        json!({"mode": "tree", "format": "json", "target": {"hwnd": hwnd}}),
+    );
     assert!(
         !is_error(&elements),
         "elements on a live window failed: {}",
@@ -184,8 +187,8 @@ fn desktop_enumerates_and_inspects_a_background_window_without_stealing() {
     );
 
     let missing = s.call(
-        "desktop_elements",
-        json!({"target": {"titleContains": "__hand_no_such_window_7f3a__"}}),
+        "desktop_observe",
+        json!({"mode": "tree", "format": "json", "target": {"titleContains": "__hand_no_such_window_7f3a__"}}),
     );
     assert!(
         is_error(&missing),
@@ -219,7 +222,7 @@ fn desktop_enumerates_and_inspects_a_background_window_without_stealing() {
         );
     }
 
-    let cursor = s.call("desktop_cursor", json!({}));
+    let cursor = s.call("desktop_observe", json!({"mode": "cursor"}));
     assert!(!is_error(&cursor), "cursor failed: {}", text_of(&cursor));
     let c = structured(&cursor);
     assert!(

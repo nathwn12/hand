@@ -1,0 +1,132 @@
+id: 9
+title: "0.11.0 destructive redesign: one-call eyes, persistent focus, aggressive hands"
+status: decided
+date: "2026-12-27"
+supersedes:
+  - "0.10.x published surface (11 tools, 46 deprecated aliases, observe-act-observe loop)"
+context: |-
+  Recon of 0.10.4 found the real cost is not individual tool latency (AX
+  snapshot ~6.3 ms, click ~132 ms, desktop capture ~60.7 ms) but the
+  round-trip loop: 10 act-observe rounds measured 1342.09 ms median and
+  20,026 bytes per round (docs/PERFORMANCE.md:338-361). Nine of the
+  current costs are structural:
+  - Every desktop call re-resolves its target; no cross-call focus state
+    (crates/desktop-engine/src/screen.rs:590-610,636-638).
+  - Entire-desktop pixel eyes exist (desktop_shot display=-1, virtual_rect)
+    but semantic whole-screen eyes do not: tree/ocr/assert_layout all
+    require one locked window (crates/desktop-engine/src/schemas.rs:8).
+  - Two incompatible coordinate systems in one server (browser CSS viewport
+    vs desktop screen-px corners vs client-area x/y) (src/catalog.rs:110,116).
+  - WGC is attempted on every window capture with a 1500 ms deadline and
+    recreated from scratch, then swallowed by .ok() (gpu.rs:433-527,
+    shot.rs:351-353).
+  - Stale detection sleeps 100 ms and calls PrintWindow twice (shot.rs:510-531).
+  - Slots are acquired with try_acquire_owned and refuse immediately busy;
+    unmeasured calls start with an 80 s budget on 16 cores (src/server.rs:52-104,
+    1827-1838,2059-2071).
+  - 11 published tools + 46 deprecated aliases over 36 browser + 10 desktop
+    internal tools, 29,026-byte tools/list payload (tests/tools_payload.rs:13-22).
+  - blood-browser's Windows x64 build has no CDP server
+    (context-dot-dev/blood-browser docs/WINDOWS.md); see ADR 0008.
+  ADR 0006 no-steal invariants and ADR 0007 non-chromium backend contract
+  remain in force for every decision below.
+
+decision: |-
+  0.11.0 is a destructive, superseding redesign. Fewer calls, bigger value
+  per call, tighter reaction, wider sight, stronger correctness. No legacy
+  alias compatibility promise.
+
+  == A. Surface: 9 tools, 0 aliases ==
+  Published: browser_observe, browser_act, browser_shot, browser_session,
+  desktop_observe, desktop_act, desktop_shot, desktop_session, hand_status.
+  Removed: browser_wait, desktop_wait (folded into browser_act action:"wait"
+  and desktop_act actions[].type:"wait_for"), and all 46 deprecated aliases.
+  Unknown legacy names answer unknown_tool with did_you_mean, never deprecated:true.
+  hand_status reports 9 tools, 0 aliases, active focus pin, derived budgets
+  and slots — one discovery call instead of doctor + status + instructions.
+
+  == B. Eyes: four scopes, one call ==
+  1. Focused-window eyes — persistent pin (desktop_session action:"pin"):
+     stores a full TargetLock (hwnd, pid, created, exe, class, appId, host).
+     Injected into every target-accepting desktop call; revalidated on every
+     call (target.rs:564-673) so hwnd recycling and pid reuse are caught.
+     Survives alt-tab, background/foreground changes, z-order changes and
+     window title changes. Never activates, raises, or moves the pointer.
+     action:"unpin" clears; action:"status" reports pin identity.
+  2. Entire-window eyes — desktop_observe mode:"tree" (UIA pseudo-eye) and
+     mode:"ocr" (canvas fallback) on a window, pinned or explicit.
+  3. Entire-desktop eyes — desktop_observe mode:"screen": virtual-desktop
+     displays, window map, foreground hwnd, cursor, and local OCR lines/words
+     in screen px, with no target and no focus change. ocr:false gives the
+     fast window map only; a missing OCR language pack degrades to
+     ocr.unavailable while still returning displays + windows + cursor.
+  4. Composite eyes (wave 2) — desktop_observe mode:"composite": one call
+     returns the whole-screen map + pinned/selected window UIA trees +
+     optional OCR + pixel deltas since a prior since token, capped by
+     maxEntries. This collapses multi-window observation into one call.
+
+  == C. Hands: observe-act-verify in one call ==
+  1. Inline verification — desktop_act accepts verify:true (or verify:"auto")
+     and returns pre/post pixel diff, changed bbox, and UIA tree delta in
+     the SAME call; browser_act accepts verify:[selector|text|expression]
+     and returns the post-action AX delta in the SAME call. Removes the
+     mandatory observe -> act -> observe round trip while keeping delivery
+     separate from verification (effect: delivered vs verified).
+  2. Direct semantic grounding — desktop_act gains click_text / invoke_text
+     actions that resolve OCR words on the captured frame and click their
+     centre under the locked target, for canvas/game/custom-UI surfaces with
+     no UIA tree. Opt-in auto_fp:true resolves an unambiguous element
+     selector inside the burst from a fresh walk and uses its fingerprint in
+     the same call; ambiguity still refuses with candidates.
+  3. Until-conditions — desktop_act and browser_act accept until:{pixel |
+     element | ocr | text | window | stable} with timeout_ms and poll_ms,
+     so reactive waiting happens inside the acting call instead of a separate
+     wait tool or agent-side polling loop. A wait timeout is a reported
+     verdict, never an error.
+  4. Window stage (wave 2) — desktop_session action:"stage" targets:[...]
+     pins a named set of windows; all target-accepting calls can address them
+     by stable alias and composite eyes reports all staged windows in one call.
+     Survives alt-tab and z-order changes.
+
+  == D. Sight and accuracy ==
+  - 9-point 3x3 occlusion probe (cap.rs:419-458) and per-window visibility
+    ratio in window listings; tiled blank/stale detection replaces the
+    full-frame-only histogram (cap.rs:592-660) so a half-black frame is
+    refused instead of returned as evidence.
+  - Single coordinate contract: desktop inputs are screen px in the
+    virtual-desktop space; relative:true opts into window/client-relative
+    coordinates. Every response carries source rect + formula.
+  - Every desktop response carries focusPin {hwnd, pid, generation} when a
+    pin is active, so observations and actions are attributable to one window.
+  - Deterministic AX snapshot generation and typed expected/example errors
+    on every refusal; no silent fallback to foreground, no coordinate clipping.
+
+  == E. Speed and reaction ==
+  - Desktop capture: WGC negative cache per HWND + 250 ms deadline; stale
+    detection sleep 100 ms -> 20 ms; reuse the D3D11 device/WGC session
+    across calls instead of recreating them (wave 2).
+  - Browser: click settle 30/120 ms -> 15/60 ms with 5 ms poll; DOM.resolveNode
+    cache per snapshot generation; mode=find reuses an unchanged snapshot
+    instead of forcing a full render.
+  - Server: bounded permit queue (250 ms) before busy refusal; measured-RTT
+    initial budget prior instead of cores*5000 ms (80 s on 16 cores) so one
+    stuck call cannot poison a slot for a minute.
+
+  == F. Install ==
+  - Engines stay provisioned on-the-fly with SHA-256 verification (Obscura
+    Rust downloader at first owned launch; Chromium JS launcher on forced
+    backend). Wave 2 adds an idempotent npm postinstall prefetch of the
+    pinned Obscura artifact so the first tool call is instant, with clear
+    non-fatal fallback if offline.
+
+  == G. Non-goals ==
+  - No blood-browser swap on Windows (ADR 0008: no CDP server on Windows).
+  - No macOS/Linux host support.
+  - No telemetry, no upload path, no focus stealing, no credential tool.
+  - No anti-cheat evasion, UAC bypass, or named-challenge solving.
+
+status rationale: |-
+  Wave 1 (B1/B2, C1/part, D 9-point, E capture/browser settle, A/F surface
+  and version) is implemented in parallel under disjoint write scopes.
+  Wave 2 items are specified above and land after wave 1 verifies green;
+  each is gated by a measured before/after check and ADR 0006 no-steal audit.

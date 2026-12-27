@@ -11,15 +11,19 @@ reproduce, taken from the revisions the specification pins:
 32 tools in total, which is the specification's first-release floor
 ([SPEC](../docs/SPEC.md)).
 
-The floor is what `hand` must serve; it is not the whole surface. The
-current build publishes **11 tools**, and the 46 legacy names — the 32
-above plus 14 hand additions (`browser_context`, `browser_wheel`,
-`browser_drag`, `browser_form`, `browser_download`, `browser_assert`, and
-their desktop counterparts) — remain as deprecated aliases routing to the
-11 with a `deprecated:true` marker. `hand-catalog.json` records both
-halves as captured: `counts` is the derived floor, `live` is what the
-binary answered `tools/list` with at capture time. Quoting `counts.total`
-as "the catalogue" is the mistake the `live` block exists to prevent.
+This floor is the historical compatibility baseline of the 0.10.x surface;
+it is not the whole surface, and 0.11.0 supersedes it. The 0.11.0 build
+publishes **9 tools and 0 deprecated aliases**: `browser_observe`,
+`browser_act`, `browser_shot`, `browser_session`, `desktop_observe`,
+`desktop_act`, `desktop_shot`, `desktop_session`, and `hand_status`.
+`browser_wait`, `desktop_wait`, and all 46 legacy names (the 32 above plus
+14 hand additions: `browser_context`, `browser_wheel`, `browser_drag`,
+`browser_form`, `browser_download`, `browser_assert`, and their desktop
+counterparts) are removed and answer `unknown_tool`. `hand-catalog.json`
+records the pinned historical floor and the `live` capture from the
+`hand 0.10.0` binary that answered `tools/list` with 11 tools before the
+reduction. Quoting `counts.total` as "the current catalogue" is the
+mistake the `live` block exists to prevent.
 
 This directory captures catalog evidence and provides a compatibility gate. It
 does not by itself prove the implementation's behavior or the complete suite.
@@ -64,9 +68,9 @@ implying that 32 is everything:
 | Field | Content |
 | --- | --- |
 | `counts.total` / `browser` / `desktop` | the derived floor, 32 = 25 + 7 pinned legacy tools |
-| `counts.live` | how many tools the served binary published (11 published tools today; the committed capture predates the reduction) |
+| `counts.live` | how many tools the served binary published (11 in the committed `hand 0.10.0` capture; 0.11.0 publishes 9) |
 | `live.names` | every name the server answered with, sorted |
-| `live.extra` | the names above the floor, sorted (`browser_assert`, `browser_context`, `browser_download`, `browser_drag`, `browser_form`, `browser_wheel`) |
+| `live.extra` | the names above the floor, sorted (empty in the committed capture; `browser_wait` and `desktop_wait` were inside the historical floor) |
 | `live.toolCount` | `live.names.length` |
 | `live.protocolVersion` | the version the server negotiated for a `2025-11-25` request |
 | `live.capture` | the executable path, its SHA-256, and the binary's own `--version` line |
@@ -147,6 +151,21 @@ answers `tools/list` exits 2 and leaves the committed file untouched.
 `compare-catalog.mjs` reads only the derived floor: `live` and `counts.live` are
 provenance for what one binary publishes and are not part of the gate, which is
 why an addition above the floor is reported as `extra` and passes.
+
+### Re-baselining for 0.11.0
+
+The committed floor still pins the historical 11-tool surface (including
+`browser_wait` and `desktop_wait`) because `SPEC_REQUIRED` in
+`baseline/scripts/lib/catalog.mjs` and
+`baseline/catalog/hand-token-compact.tools.json` are frozen for this
+integration. Running `build-hand-catalog.mjs --serve <0.11.0 hand.exe>`
+against the current floor reports `live-omits-floor-tool` for those two
+tools and exits 1. To re-baseline after integration: update `SPEC_REQUIRED`
+to the 9 published names, clear `provenance.aliases` to `{}`, re-capture
+`baseline/catalog/hand-token-compact.tools.json` from the rebuilt binary
+(`node baseline/scripts/capture-mcp-catalog.mjs --cmd Q:\path\to\hand.exe
+--out baseline/catalog/hand-token-compact`), then run
+`node baseline/scripts/build-hand-catalog.mjs --serve Q:\path\to\hand.exe`.
 
 The live tests skip rather than pass when a binary is absent; set
 `HAND_BASELINE_SKIP_LIVE=1` to skip them deliberately.

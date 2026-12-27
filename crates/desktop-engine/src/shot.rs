@@ -348,7 +348,7 @@ unsafe fn capture_window_inner(
             return Err("error: capture_unavailable: the window is excluded from capture (WDA_EXCLUDEFROMCAPTURE)".to_string());
         }
     }
-    let gpu_img = crate::gpu::capture_window_graphics(h, 1500)
+    let gpu_img = crate::gpu::capture_window_graphics(h, 250)
         .ok()
         .filter(|im| im.w == ww && im.h == wh);
     let mut backend_label = if gpu_img.is_some() {
@@ -509,7 +509,7 @@ unsafe fn capture_window_inner(
                 if memo_ok {
                     reused = true;
                 } else if backend_label == "printwindow" {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                     let pf = print_flags.unwrap();
                     match printwindow_grab(hwnd, ww, wh, pf) {
                         Ok(im2) => {

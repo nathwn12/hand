@@ -1,5 +1,7 @@
 use crate::cap::Img;
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, BOOL, GUID};
 use windows::Win32::Foundation::HMODULE;
@@ -427,10 +429,51 @@ fn texture_of_surface(
     Ok(unsafe { ID3D11Texture2D::from_raw(tex) })
 }
 
+/// Process-global negative cache: once a window fails WGC, skip retrying
+/// it for this window for 2s instead of paying the capture deadline again.
+static WGC_NEGATIVE_CACHE: LazyLock<Mutex<HashMap<i64, Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+const WGC_NEGATIVE_CACHE_MS: u64 = 2000;
+const WGC_DEADLINE_MS: u64 = 250;
+
+fn wgc_negative_cached(hwnd: i64) -> bool {
+    let mut cache = WGC_NEGATIVE_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    match cache.get(&hwnd) {
+        Some(at) if at.elapsed() < Duration::from_millis(WGC_NEGATIVE_CACHE_MS) => true,
+        Some(_) => {
+            cache.remove(&hwnd);
+            false
+        }
+        None => false,
+    }
+}
+
+fn note_wgc_failure(hwnd: i64) {
+    WGC_NEGATIVE_CACHE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(hwnd, Instant::now());
+}
+
 /// DWM-composed window capture via WinRT GraphicsCapture on the GPU:
 /// true pixels for GPU-rendered (swapchain) windows, occluded or not,
 /// at the item's native size. Caller checks dims against its frame.
+/// The effective deadline is capped at 250ms and repeated failures for the
+/// same hwnd are negatively cached for 2s.
 pub fn capture_window_graphics(hwnd: i64, timeout_ms: u64) -> Result<Img, String> {
+    if wgc_negative_cached(hwnd) {
+        return Err(
+            "error: gpu_unavailable: recent capture failure cached for this window".to_string(),
+        );
+    }
+    let out = capture_window_graphics_uncached(hwnd, timeout_ms.min(WGC_DEADLINE_MS));
+    if out.is_err() {
+        note_wgc_failure(hwnd);
+    }
+    out
+}
+
+fn capture_window_graphics_uncached(hwnd: i64, timeout_ms: u64) -> Result<Img, String> {
     use windows::Graphics::Capture::Direct3D11CaptureFramePool;
     use windows::Graphics::DirectX::DirectXPixelFormat;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};

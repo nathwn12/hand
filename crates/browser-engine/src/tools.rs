@@ -1463,7 +1463,619 @@ async fn tool_type_entry(browser: &Browser, args: &Value) -> Value {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Inline verify + until (browser_act 0.11 observe-act-verify in one call)
+//
+// verify: true | "auto" captures a compact before/after AX delta; explicit
+// assertions use verify: [{"selector":"..."}|{"text":"..."}|{"expression":"..."}]
+// (or a string with "selector:"/"text:"/"expression:" prefix; a bare string is
+// a visible-text assertion) or verify: {"selector":...,"text":...,"expression":...}.
+// until: {selector|text|textGone|expression|stable, timeout_ms, poll_ms} runs
+// after the action and before verify; a timeout is a reported verdict, not an
+// error. Delivery fields of the action reply are never overwritten.
+// ---------------------------------------------------------------------------
+
+const INLINE_VERIFY_AX_LINES: usize = 96;
+const INLINE_VERIFY_LINE_CHARS: usize = 100;
+const INLINE_VERIFY_DELTA_LINES: usize = 24;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifyCheck {
+    kind: &'static str,
+    target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum VerifySpec {
+    Generic,
+    Assertions(Vec<VerifyCheck>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UntilSpec {
+    kind: &'static str,
+    target: String,
+    timeout_ms: Option<u64>,
+    poll_ms: Option<u64>,
+}
+
+fn inline_u64_arg(
+    tool: &str,
+    obj: &serde_json::Map<String, Value>,
+    key: &str,
+    alias: &str,
+) -> Result<Option<u64>, ToolErr> {
+    let Some(v) = obj.get(key).or_else(|| obj.get(alias)) else {
+        return Ok(None);
+    };
+    match v.as_u64() {
+        Some(n) => Ok(Some(n)),
+        None => Err(invalid(
+            tool,
+            format!("{tool}: '{key}' must be an integer >= 0"),
+            ToolReason::BadValue,
+            key,
+        )),
+    }
+}
+
+fn parse_verify_check(tool: &str, v: &Value) -> Result<VerifyCheck, ToolErr> {
+    match v {
+        Value::String(s) => {
+            let (kind, target) = if let Some(t) = s.strip_prefix("selector:") {
+                ("selector", t)
+            } else if let Some(t) = s.strip_prefix("expression:") {
+                ("expression", t)
+            } else if let Some(t) = s.strip_prefix("text:") {
+                ("text", t)
+            } else {
+                ("text", s.as_str())
+            };
+            if target.trim().is_empty() && kind != "expression" {
+                return Err(invalid(
+                    tool,
+                    format!("{tool}: verify '{kind}' assertion must not be empty"),
+                    ToolReason::BadValue,
+                    "verify",
+                ));
+            }
+            Ok(VerifyCheck {
+                kind,
+                target: target.to_string(),
+            })
+        }
+        Value::Object(obj) => {
+            let keys = ["selector", "text", "expression"]
+                .into_iter()
+                .filter(|k| obj.contains_key(*k))
+                .collect::<Vec<_>>();
+            for k in obj.keys() {
+                if !["selector", "text", "expression"].contains(&k.as_str()) {
+                    return Err(invalid(
+                        tool,
+                        format!("{tool}: verify check unknown key '{k}' (want selector, text, expression)"),
+                        ToolReason::BadValue,
+                        "verify",
+                    ));
+                }
+            }
+            if keys.len() != 1 {
+                return Err(invalid(
+                    tool,
+                    format!("{tool}: verify check object needs exactly one of selector, text, expression"),
+                    ToolReason::BadValue,
+                    "verify",
+                ));
+            }
+            let kind = keys[0];
+            let Some(target) = obj.get(kind).and_then(Value::as_str) else {
+                return Err(invalid(
+                    tool,
+                    format!("{tool}: verify '{kind}' must be a string"),
+                    ToolReason::BadValue,
+                    "verify",
+                ));
+            };
+            if target.trim().is_empty() && kind != "expression" {
+                return Err(invalid(
+                    tool,
+                    format!("{tool}: verify '{kind}' assertion must not be empty"),
+                    ToolReason::BadValue,
+                    "verify",
+                ));
+            }
+            Ok(VerifyCheck {
+                kind,
+                target: target.to_string(),
+            })
+        }
+        _ => Err(invalid(
+            tool,
+            format!(
+                "{tool}: verify check must be a string or an object with selector/text/expression"
+            ),
+            ToolReason::BadValue,
+            "verify",
+        )),
+    }
+}
+
+fn parse_verify(tool: &str, v: &Value) -> Result<Option<VerifySpec>, ToolErr> {
+    match v {
+        Value::Bool(false) | Value::Null => Ok(None),
+        Value::Bool(true) => Ok(Some(VerifySpec::Generic)),
+        Value::String(s) if s == "auto" || s == "true" => Ok(Some(VerifySpec::Generic)),
+        Value::Array(items) => {
+            if items.is_empty() {
+                return Err(invalid(
+                    tool,
+                    format!("{tool}: verify array must not be empty"),
+                    ToolReason::BadValue,
+                    "verify",
+                ));
+            }
+            let mut checks = Vec::with_capacity(items.len());
+            for item in items {
+                checks.push(parse_verify_check(tool, item)?);
+            }
+            Ok(Some(VerifySpec::Assertions(checks)))
+        }
+        Value::Object(obj) => {
+            if obj.is_empty() {
+                return Err(invalid(
+                    tool,
+                    format!("{tool}: verify object must not be empty"),
+                    ToolReason::BadValue,
+                    "verify",
+                ));
+            }
+            let mut checks = Vec::new();
+            for key in ["selector", "text", "expression"] {
+                if let Some(val) = obj.get(key) {
+                    checks.push(parse_verify_check(tool, &json!({key: val}))?);
+                }
+            }
+            for key in obj.keys() {
+                if !["selector", "text", "expression"].contains(&key.as_str()) {
+                    return Err(invalid(
+                        tool,
+                        format!("{tool}: verify unknown key '{key}' (want selector, text, expression)"),
+                        ToolReason::BadValue,
+                        "verify",
+                    ));
+                }
+            }
+            Ok(Some(VerifySpec::Assertions(checks)))
+        }
+        _ => Err(invalid(
+            tool,
+            format!("{tool}: verify must be true, an array of checks, or an object with selector/text/expression"),
+            ToolReason::BadValue,
+            "verify",
+        )),
+    }
+}
+
+fn parse_until(tool: &str, v: &Value) -> Result<Option<UntilSpec>, ToolErr> {
+    let Value::Object(obj) = v else {
+        return Err(invalid(
+            tool,
+            format!("{tool}: until must be an object with one condition (selector|text|textGone|expression|stable)"),
+            ToolReason::BadValue,
+            "until",
+        ));
+    };
+    let mut kind: Option<&'static str> = None;
+    let mut target = String::new();
+    for (key, val) in obj {
+        match key.as_str() {
+            "selector" | "text" | "textGone" | "expression" | "stable" => {
+                if kind.is_some() {
+                    return Err(invalid(
+                        tool,
+                        format!("{tool}: until accepts one condition per call (selector|text|textGone|expression|stable)"),
+                        ToolReason::BadValue,
+                        "until",
+                    ));
+                }
+                kind = Some(match key.as_str() {
+                    "selector" => "selector",
+                    "text" => "text",
+                    "textGone" => "textGone",
+                    "expression" => "expression",
+                    _ => "stable",
+                });
+                if kind == Some("stable") {
+                    if val.as_bool() != Some(true) {
+                        return Err(invalid(
+                            tool,
+                            format!("{tool}: until.stable must be true"),
+                            ToolReason::BadValue,
+                            "until",
+                        ));
+                    }
+                    target = "true".to_string();
+                } else {
+                    let Some(s) = val.as_str() else {
+                        return Err(invalid(
+                            tool,
+                            format!("{tool}: until.{key} must be a string"),
+                            ToolReason::BadValue,
+                            "until",
+                        ));
+                    };
+                    if s.is_empty() {
+                        return Err(invalid(
+                            tool,
+                            format!("{tool}: until.{key} must not be empty"),
+                            ToolReason::BadValue,
+                            "until",
+                        ));
+                    }
+                    target = s.to_string();
+                }
+            }
+            "timeout_ms" | "timeoutMs" | "poll_ms" | "pollMs" => {}
+            other => {
+                return Err(invalid(
+                    tool,
+                    format!("{tool}: until unknown key '{other}'"),
+                    ToolReason::BadValue,
+                    "until",
+                ));
+            }
+        }
+    }
+    let Some(kind) = kind else {
+        return Err(invalid(
+            tool,
+            format!("{tool}: until needs one condition (selector|text|textGone|expression|stable)"),
+            ToolReason::MissingArg,
+            "until",
+        ));
+    };
+    Ok(Some(UntilSpec {
+        kind,
+        target,
+        timeout_ms: inline_u64_arg(tool, obj, "timeout_ms", "timeoutMs")?,
+        poll_ms: inline_u64_arg(tool, obj, "poll_ms", "pollMs")?,
+    }))
+}
+
+struct InlineAxState {
+    lines: Vec<String>,
+    hash: u64,
+    count: usize,
+    text: String,
+}
+
+async fn compact_ax_state(browser: &Browser) -> Option<InlineAxState> {
+    let tree = browser.ax_tree(None).await.ok()?;
+    let nodes = tree.get("nodes")?.as_array()?;
+    let mut rows: Vec<(i64, String, String, String, bool)> = Vec::with_capacity(nodes.len());
+    for (i, n) in nodes.iter().enumerate() {
+        if n.get("ignored").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let role = n
+            .get("role")
+            .and_then(|r| r.get("value"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_lowercase();
+        if role.is_empty() {
+            continue;
+        }
+        let name = n
+            .get("name")
+            .and_then(|x| x.get("value"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let name: String = name.chars().take(INLINE_VERIFY_LINE_CHARS).collect();
+        let value = match n.get("value").and_then(|x| x.get("value")) {
+            Some(Value::String(s)) => s.clone(),
+            Some(other) if !other.is_null() => other.to_string().trim_matches('"').to_string(),
+            _ => String::new(),
+        };
+        let value: String = value
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(60)
+            .collect();
+        let disabled = n.get("disabled").and_then(Value::as_bool).unwrap_or(false);
+        let backend = n
+            .get("backendDOMNodeId")
+            .and_then(Value::as_i64)
+            .unwrap_or(i as i64);
+        rows.push((backend, role, name, value, disabled));
+    }
+    let hash = ax_tree_hash(
+        rows.iter()
+            .map(|(b, r, n, v, d)| (*b, r.as_str(), n.as_str(), v.as_str(), *d)),
+    );
+    let count = rows.len();
+    let lines: Vec<String> = rows
+        .into_iter()
+        .take(INLINE_VERIFY_AX_LINES)
+        .map(|(_, role, name, value, disabled)| {
+            let mut s = format!("{role} {name}");
+            if !value.is_empty() {
+                s.push_str(&format!(" = {value}"));
+            }
+            if disabled {
+                s.push_str(" [disabled]");
+            }
+            s
+        })
+        .collect();
+    let text = browser
+        .eval("(((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || '') + '').replace(/\\s+/g,' ').slice(0, 1024)")
+        .await
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    Some(InlineAxState {
+        lines,
+        hash,
+        count,
+        text,
+    })
+}
+
+fn inline_ax_delta(pre: &InlineAxState, post: &InlineAxState) -> Value {
+    let pre_set: std::collections::HashSet<&str> = pre.lines.iter().map(String::as_str).collect();
+    let post_set: std::collections::HashSet<&str> = post.lines.iter().map(String::as_str).collect();
+    let added: Vec<&str> = post
+        .lines
+        .iter()
+        .map(String::as_str)
+        .filter(|l| !pre_set.contains(l))
+        .collect();
+    let removed: Vec<&str> = pre
+        .lines
+        .iter()
+        .map(String::as_str)
+        .filter(|l| !post_set.contains(l))
+        .collect();
+    let mut lines: Vec<String> = Vec::new();
+    for l in added.iter().take(INLINE_VERIFY_DELTA_LINES) {
+        lines.push(format!("+ {l}"));
+    }
+    for l in removed
+        .iter()
+        .take(INLINE_VERIFY_DELTA_LINES.saturating_sub(lines.len()))
+    {
+        lines.push(format!("- {l}"));
+    }
+    json!({
+        "changed": pre.hash != post.hash || pre.text != post.text,
+        "textChanged": pre.text != post.text,
+        "added": added.len(),
+        "removed": removed.len(),
+        "lines": lines,
+        "beforeLines": pre.count,
+        "afterLines": post.count,
+        "beforeHash": format!("{:016x}", pre.hash),
+        "afterHash": format!("{:016x}", post.hash),
+    })
+}
+
+fn verify_js(check: &VerifyCheck) -> String {
+    let lit = serde_json::to_string(&check.target).unwrap_or_else(|_| "\"\"".to_string());
+    match check.kind {
+        "selector" => format!(
+            "(() => {{ const el = document.querySelector({lit}); if (!el) return false; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }})()"
+        ),
+        "text" => format!("((document.body && document.body.innerText) || '').includes({lit})"),
+        _ => check.target.clone(),
+    }
+}
+
+async fn eval_verify_check(browser: &Browser, check: &VerifyCheck) -> (bool, String) {
+    match browser.eval(&verify_js(check)).await {
+        Ok(v) if crate::browser::is_truthy(&v) => (true, "matched".to_string()),
+        Ok(_) => (
+            false,
+            match check.kind {
+                "selector" => "not visible".to_string(),
+                "text" => "absent".to_string(),
+                _ => "falsy".to_string(),
+            },
+        ),
+        Err(e) => (
+            false,
+            format!("eval_error: {}", e.chars().take(120).collect::<String>()),
+        ),
+    }
+}
+
+async fn wait_until(browser: &Browser, spec: &UntilSpec) -> Result<Value, ToolErr> {
+    let started = std::time::Instant::now();
+    let rtt = browser.measured_rtt_ms().await;
+    let settle = browser.measured_nav_settle_ms().await;
+    let budget_ms = spec
+        .timeout_ms
+        .unwrap_or_else(|| derive_wait_default_ms(rtt, settle));
+    let poll_ms = spec
+        .poll_ms
+        .unwrap_or_else(|| derive_poll_ms(rtt, budget_ms));
+    let deadline = started + std::time::Duration::from_millis(budget_ms);
+    let satisfied = match spec.kind {
+        "stable" => {
+            let mut prev: Option<u64> = None;
+            loop {
+                let cur = compact_ax_state(browser).await.map(|s| s.hash);
+                if let (Some(p), Some(c)) = (prev, cur) {
+                    if p == c {
+                        break true;
+                    }
+                }
+                prev = cur;
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    break false;
+                }
+                tokio::time::sleep(remaining.min(std::time::Duration::from_millis(poll_ms))).await;
+            }
+        }
+        "expression" if spec.poll_ms.is_some() => loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break false;
+            }
+            match tokio::time::timeout(remaining, browser.eval(&spec.target)).await {
+                Ok(Ok(v)) if crate::browser::is_truthy(&v) => break true,
+                Ok(Err(e)) => {
+                    if let Some(se) = stale_session_err(&e) {
+                        return Err(se);
+                    }
+                }
+                _ => {}
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break false;
+            }
+            tokio::time::sleep(remaining.min(std::time::Duration::from_millis(poll_ms))).await;
+        },
+        other => {
+            let sel = (other == "selector").then_some(spec.target.as_str());
+            let text = (other == "text").then_some(spec.target.as_str());
+            let text_gone = (other == "textGone").then_some(spec.target.as_str());
+            let expr = (other == "expression").then_some(spec.target.as_str());
+            match tool_wait_for(
+                browser,
+                sel,
+                text,
+                text_gone,
+                Some(budget_ms as i64),
+                None,
+                false,
+                None,
+                expr,
+                Some(poll_ms),
+            )
+            .await
+            {
+                Ok(_) => true,
+                Err(e)
+                    if e.sc.get("code").and_then(Value::as_str)
+                        == Some(ToolCode::Timeout.as_str()) =>
+                {
+                    false
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    };
+    Ok(json!({
+        "satisfied": satisfied,
+        "by": spec.kind,
+        "ms": started.elapsed().as_millis() as u64,
+        "timed_out": !satisfied,
+    }))
+}
+
+fn with_inline_verdict(
+    mut reply: Value,
+    until: Option<Value>,
+    verification: Option<Value>,
+) -> Value {
+    if let Some(obj) = reply
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    {
+        if let Some(u) = until {
+            obj.insert("until".to_string(), u);
+        }
+        if let Some(v) = verification {
+            obj.insert("verification".to_string(), v);
+        }
+    }
+    reply
+}
+
 pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
+    if args.get("verify").is_none() && args.get("until").is_none() {
+        return call_inner(name, args, browser).await;
+    }
+    let verify = match args.get("verify") {
+        Some(v) => match parse_verify(name, v) {
+            Ok(s) => s,
+            Err(e) => return e.envelope(),
+        },
+        None => None,
+    };
+    let until = match args.get("until") {
+        Some(v) => match parse_until(name, v) {
+            Ok(s) => s,
+            Err(e) => return e.envelope(),
+        },
+        None => None,
+    };
+    let mut clean = args.clone();
+    if let Some(obj) = clean.as_object_mut() {
+        obj.remove("verify");
+        obj.remove("until");
+    }
+    let started = now_ms();
+    let pre = if verify.is_some() {
+        compact_ax_state(browser).await
+    } else {
+        None
+    };
+    let reply = call_inner(name, &clean, browser).await;
+    if reply.get("isError").and_then(Value::as_bool) == Some(true) {
+        return reply;
+    }
+    let until_v = match until {
+        Some(spec) => match wait_until(browser, &spec).await {
+            Ok(v) => Some(v),
+            Err(e) => return e.envelope(),
+        },
+        None => None,
+    };
+    let verify_v = if let Some(spec) = verify {
+        let post = compact_ax_state(browser).await;
+        let delta = match (&pre, &post) {
+            (Some(a), Some(b)) => inline_ax_delta(a, b),
+            _ => json!({"changed": false, "added": 0, "removed": 0, "lines": []}),
+        };
+        let checks: Vec<Value> = match spec {
+            VerifySpec::Generic => Vec::new(),
+            VerifySpec::Assertions(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for check in items {
+                    let (matched, detail) = eval_verify_check(browser, &check).await;
+                    out.push(json!({
+                        "kind": check.kind,
+                        "target": check.target,
+                        "matched": matched,
+                        "detail": detail,
+                    }));
+                }
+                out
+            }
+        };
+        let ok = checks.iter().all(|c| c["matched"].as_bool() == Some(true));
+        Some(json!({
+            "ok": ok,
+            "checks": checks,
+            "delta": delta,
+            "ms": now_ms().saturating_sub(started),
+        }))
+    } else {
+        None
+    };
+    with_inline_verdict(reply, until_v, verify_v)
+}
+
+async fn call_inner(name: &str, args: &Value, browser: &Browser) -> Value {
     let r: Result<Value, ToolErr> = match name {
         "navigate" => {
             if let Err(e) = check_unknown("navigate", args, &["url", "timeoutMs"]) {
@@ -2053,6 +2665,7 @@ pub async fn call(name: &str, args: &Value, browser: &Browser) -> Value {
                 net_idle,
                 idle_ms,
                 expr.as_deref(),
+                None,
             )
             .await
         }
@@ -3558,6 +4171,11 @@ async fn emit_paged_snapshot(
                    "arg": "snapshotId", "offset": offset}),
         ));
     }
+    let _paging_guard = if offset > 0 {
+        Some(browser.lock_snapshot().await)
+    } else {
+        None
+    };
     let cache = if offset == 0 {
         let mut lines: Vec<String> = Vec::with_capacity(items.len() + 3);
         lines.push(format!("AX snapshot: {title} <{url}>"));
@@ -3617,7 +4235,6 @@ async fn emit_paged_snapshot(
         browser.store_snapshot(c.clone()).await;
         c
     } else {
-        let _paging_guard = browser.lock_snapshot().await;
         let c = browser.cached_snapshot().await.ok_or_else(|| {
             ToolErr::typed(
                 "snapshot: no cached render to page; call snapshot without offset first"
@@ -3662,6 +4279,54 @@ async fn emit_paged_snapshot(
         }
         c
     };
+    reply_from_cache(&cache, mode, frame, offset, snapshot_id, scope)
+}
+
+fn reply_from_cache(
+    cache: &crate::browser::SnapshotCache,
+    mode: &str,
+    frame: Option<&str>,
+    offset: usize,
+    snapshot_id: Option<&str>,
+    scope: &SnapScope,
+) -> Result<Value, ToolErr> {
+    if offset > 0 {
+        if let Some(want) = snapshot_id {
+            if want != cache.id {
+                return Err(ToolErr::typed(
+                    format!(
+                        "snapshot: snapshotId '{want}' does not match the cached render '{}'; re-snapshot from offset 0",
+                        cache.id
+                    ),
+                    json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::SnapshotExpired.as_str(), "tool": "snapshot", "snapshotId": want}),
+                ));
+            }
+        }
+        if cache.mode != mode || cache.frame != frame.unwrap_or("") {
+            return Err(ToolErr::typed(
+                "snapshot: offset paging must use the same mode/frame as the cached render; re-snapshot from offset 0".to_string(),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::SnapshotExpired.as_str(), "tool": "snapshot", "offset": offset}),
+            ));
+        }
+        if cache.scope != scope.label {
+            return Err(ToolErr::typed(
+                format!(
+                    "snapshot: the cached render belongs to {} and this call reads {}; re-snapshot from offset 0",
+                    if cache.scope.is_empty() {
+                        "the legacy page".to_string()
+                    } else {
+                        cache.scope.clone()
+                    },
+                    if scope.label.is_empty() {
+                        "the legacy page".to_string()
+                    } else {
+                        scope.label.clone()
+                    }
+                ),
+                json!({"code": ToolCode::InvalidArgs.as_str(), "reason": ToolReason::SnapshotExpired.as_str(), "tool": "snapshot", "offset": offset}),
+            ));
+        }
+    }
     let cap = 8000usize;
     let total_lines = cache.lines.len();
     let total_nodes = cache.nodes.len();
@@ -5514,42 +6179,58 @@ async fn tool_snapshot_ax(
         Some(p) => p.key == hash_key && p.hash == tree_hash && p.generation == generation,
         None => false,
     };
-    if page.is_none() && !boxes && !force && offset == 0 && snapshot_id.is_none() && prev_hit {
-        match browser.cached_snapshot().await {
-            Some(cache)
-                if cache.mode == "ax"
-                    && cache.frame == frame.unwrap_or("")
-                    && cache.scope == scope_label =>
-            {
-                let known = browser
-                    .backend_refs_for(frame, frame_session.as_deref())
-                    .await;
-                if cands.iter().all(|c| known.contains_key(&c.backend)) {
-                    let mut structured = json!({
-                        "unchanged": true,
-                        "generation": generation,
-                        "url": cache.url.clone(),
-                        "title": cache.title.clone(),
-                        "truncated": false,
-                        "nodes": [],
-                        "snapshotId": cache.id.clone(),
-                        "offset": 0,
-                        "totalLines": cache.lines.len(),
-                        "nextOffset": Value::Null,
-                        "nodeCount": cache.nodes.len(),
-                        "hash": format!("{tree_hash:016x}"),
-                    });
-                    if let (Some(vp), Some(obj)) = (&cache.viewport, structured.as_object_mut()) {
-                        obj.insert("viewport".to_string(), vp.clone());
+    let reuse_cache =
+        if page.is_none() && !boxes && offset == 0 && snapshot_id.is_none() && prev_hit {
+            match browser.cached_snapshot().await {
+                Some(cache)
+                    if cache.mode == "ax"
+                        && cache.frame == frame.unwrap_or("")
+                        && cache.scope == scope_label =>
+                {
+                    let known = browser
+                        .backend_refs_for(frame, frame_session.as_deref())
+                        .await;
+                    if cands.iter().all(|c| known.contains_key(&c.backend)) {
+                        Some(cache)
+                    } else {
+                        None
                     }
-                    return Ok(ok_snapshot(
-                        format!("unchanged gen={generation}"),
-                        structured,
-                    ));
                 }
+                _ => None,
             }
-            _ => {}
+        } else {
+            None
+        };
+    if let Some(cache) = reuse_cache {
+        if force {
+            // force=true is used by browser_observe mode=find to avoid the
+            // empty-nodes unchanged shortcut. The AX tree hash and generation
+            // match the render that produced this cache, so its full nodes and
+            // lines are still exact; reuse them instead of repeating the
+            // DOM.resolveNode and enrichment fan-out on every find call.
+            return reply_from_cache(&cache, "ax", frame, 0, None, &SnapScope::default());
         }
+        let mut structured = json!({
+            "unchanged": true,
+            "generation": generation,
+            "url": cache.url.clone(),
+            "title": cache.title.clone(),
+            "truncated": false,
+            "nodes": [],
+            "snapshotId": cache.id.clone(),
+            "offset": 0,
+            "totalLines": cache.lines.len(),
+            "nextOffset": Value::Null,
+            "nodeCount": cache.nodes.len(),
+            "hash": format!("{tree_hash:016x}"),
+        });
+        if let (Some(vp), Some(obj)) = (&cache.viewport, structured.as_object_mut()) {
+            obj.insert("viewport".to_string(), vp.clone());
+        }
+        return Ok(ok_snapshot(
+            format!("unchanged gen={generation}"),
+            structured,
+        ));
     }
     let needs_enrich = |role: &str| {
         matches!(
@@ -5602,12 +6283,40 @@ async fn tool_snapshot_ax(
             resolve_idx.push(idx);
         }
     }
-    if page.is_none() && !resolve_idx.is_empty() {
+    // Reuse DOM.resolveNode objectIds within one generation/navigation epoch:
+    // backendNodeIds are unique per document, so a cached objectId is the same
+    // live node until navigation or engine reinstall. Failed resolves are never
+    // cached and drop the node exactly as before.
+    let cache_key = format!(
+        "{}|{}|{}|{}",
+        generation,
+        browser.nav_epoch().await,
+        hash_key,
+        browser.snap_url().await
+    );
+    let cached_oids = if page.is_none() {
+        browser.resolve_objects_for(&cache_key).await
+    } else {
+        std::collections::HashMap::new()
+    };
+    let mut oid_by_idx: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+    let mut miss_idx: Vec<usize> = Vec::new();
+    for &idx in &resolve_idx {
+        let backend = items[idx]
+            .get("backend")
+            .and_then(|v| v.as_i64())
+            .unwrap_or_default();
+        if let Some(oid) = cached_oids.get(&backend) {
+            oid_by_idx.insert(idx, oid.clone());
+        } else {
+            miss_idx.push(idx);
+        }
+    }
+    if page.is_none() && !miss_idx.is_empty() {
         browser.command("DOM.enable", json!({}), true).await?;
     }
-    let mut oid_by_idx: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
-    if !resolve_idx.is_empty() {
-        let resolves: Vec<_> = resolve_idx
+    if !miss_idx.is_empty() {
+        let resolves: Vec<_> = miss_idx
             .iter()
             .map(|&idx| {
                 let backend = items[idx]
@@ -5628,15 +6337,24 @@ async fn tool_snapshot_ax(
             })
             .collect();
         let resolved = futures_util::future::join_all(resolves).await;
-        for (&idx, got) in resolve_idx.iter().zip(resolved) {
+        let mut fresh: Vec<(i64, String)> = Vec::new();
+        for (&idx, got) in miss_idx.iter().zip(resolved) {
             if let Some(oid) = got.ok().and_then(|v| {
                 v.get("object")
                     .and_then(|o| o.get("objectId"))
                     .and_then(|x| x.as_str())
                     .map(|s| s.to_string())
             }) {
+                let backend = items[idx]
+                    .get("backend")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or_default();
+                fresh.push((backend, oid.clone()));
                 oid_by_idx.insert(idx, oid);
             }
+        }
+        if page.is_none() && !fresh.is_empty() {
+            browser.resolve_objects_merge(&cache_key, fresh).await;
         }
     }
     let mut remap: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
@@ -8992,9 +9710,9 @@ async fn click_settle(browser: &Browser, state: &str) {
         return;
     }
     let window_ms = if st.get("nav").and_then(|v| v.as_bool()) == Some(false) {
-        30
+        15
     } else {
-        120
+        60
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(window_ms);
     let mut reused = true;
@@ -9020,7 +9738,7 @@ async fn click_settle(browser: &Browser, state: &str) {
         if std::time::Instant::now() >= deadline {
             return;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 }
 
@@ -9835,6 +10553,7 @@ async fn tool_wait_for(
     network_idle: bool,
     idle_ms: Option<i64>,
     expression: Option<&str>,
+    poll_ms: Option<u64>,
 ) -> Result<Value, ToolErr> {
     let wait_started = std::time::Instant::now();
     let budget_ms: i64 = match ms.or_else(|| time_secs.map(|t| (t * 1000.0) as i64)) {
@@ -9985,10 +10704,13 @@ async fn tool_wait_for(
                 return Err(wait_timeout());
             }
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            let poll_ms = derive_poll_ms(
-                browser.measured_rtt_ms().await,
-                remaining.as_millis() as u64,
-            );
+            let poll_ms = match poll_ms {
+                Some(p) => p,
+                None => derive_poll_ms(
+                    browser.measured_rtt_ms().await,
+                    remaining.as_millis() as u64,
+                ),
+            };
             tokio::time::sleep(remaining.min(std::time::Duration::from_millis(poll_ms))).await;
         }
     } else if !network_idle && expression.is_none() {
@@ -12297,6 +13019,400 @@ mod screenshot_file_tests {
     fn relative_path_is_rejected() {
         let r = write_screenshot_file("relative/shot.png", &decode_fixture());
         assert!(r.is_err(), "relative path must fail closed");
+    }
+}
+
+#[cfg(test)]
+mod inline_verify_until_tests {
+    use serde_json::{json, Value};
+
+    use super::{
+        inline_ax_delta, ok_text, parse_until, parse_verify, verify_js, with_inline_verdict,
+        InlineAxState, ToolCode, VerifyCheck, VerifySpec,
+    };
+
+    fn err_code(r: Result<impl std::fmt::Debug, super::ToolErr>) -> String {
+        r.expect_err("must fail")
+            .sc
+            .get("code")
+            .and_then(|c| c.as_str())
+            .unwrap_or("")
+            .to_string()
+    }
+
+    #[test]
+    fn verify_parsing_covers_generic_and_explicit_shapes() {
+        assert_eq!(
+            parse_verify("click", &json!(true)).expect("generic"),
+            Some(VerifySpec::Generic)
+        );
+        assert_eq!(
+            parse_verify("click", &json!("auto")).expect("generic alias"),
+            Some(VerifySpec::Generic)
+        );
+        assert_eq!(parse_verify("click", &json!(false)).expect("off"), None);
+        assert_eq!(
+            parse_verify(
+                "click",
+                &json!([{"selector": "#ok"}, "Saved", "expression:window.done"])
+            )
+            .expect("array checks"),
+            Some(VerifySpec::Assertions(vec![
+                VerifyCheck {
+                    kind: "selector",
+                    target: "#ok".into()
+                },
+                VerifyCheck {
+                    kind: "text",
+                    target: "Saved".into()
+                },
+                VerifyCheck {
+                    kind: "expression",
+                    target: "window.done".into()
+                },
+            ]))
+        );
+        assert_eq!(
+            parse_verify(
+                "click",
+                &json!({"text": "Saved", "selector": "#ok", "expression": "true"})
+            )
+            .expect("object checks"),
+            Some(VerifySpec::Assertions(vec![
+                VerifyCheck {
+                    kind: "selector",
+                    target: "#ok".into()
+                },
+                VerifyCheck {
+                    kind: "text",
+                    target: "Saved".into()
+                },
+                VerifyCheck {
+                    kind: "expression",
+                    target: "true".into()
+                },
+            ]))
+        );
+        assert_eq!(
+            parse_verify("click", &json!(["selector:.done", "text:Hello"])).expect("prefixed"),
+            Some(VerifySpec::Assertions(vec![
+                VerifyCheck {
+                    kind: "selector",
+                    target: ".done".into()
+                },
+                VerifyCheck {
+                    kind: "text",
+                    target: "Hello".into()
+                },
+            ]))
+        );
+        for bad in [
+            json!(123),
+            json!([]),
+            json!({}),
+            json!([{}]),
+            json!([{"text": 5}]),
+            json!({"bogus": "x"}),
+            json!({"selector": "#a", "text": "b", "expression": "true", "extra": 1}),
+            json!(["selector:"]),
+        ] {
+            assert_eq!(
+                err_code(parse_verify("click", &bad)),
+                ToolCode::InvalidArgs.as_str(),
+                "bad verify: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn until_parsing_accepts_one_condition_and_bounds() {
+        let spec = parse_until(
+            "click",
+            &json!({"selector": "#ok", "timeout_ms": 1200, "poll_ms": 25}),
+        )
+        .expect("selector until")
+        .expect("some");
+        assert_eq!(spec.kind, "selector");
+        assert_eq!(spec.target, "#ok");
+        assert_eq!(spec.timeout_ms, Some(1200));
+        assert_eq!(spec.poll_ms, Some(25));
+
+        let alias = parse_until(
+            "click",
+            &json!({"textGone": "Loading", "timeoutMs": 500, "pollMs": 10}),
+        )
+        .expect("camelCase aliases")
+        .expect("some");
+        assert_eq!(alias.kind, "textGone");
+        assert_eq!(alias.target, "Loading");
+        assert_eq!(alias.timeout_ms, Some(500));
+        assert_eq!(alias.poll_ms, Some(10));
+
+        for (cond, kind, target) in [
+            ("text", "text", json!("Done")),
+            ("expression", "expression", json!("window.ready")),
+            ("stable", "stable", json!(true)),
+        ] {
+            let spec = parse_until("click", &json!({cond: target}))
+                .expect(cond)
+                .expect("some");
+            assert_eq!(spec.kind, kind);
+            assert_eq!(
+                spec.target,
+                if kind == "stable" {
+                    "true"
+                } else {
+                    target.as_str().unwrap()
+                }
+            );
+        }
+        for bad in [
+            json!({}),
+            json!({"selector": "#ok", "text": "Done"}),
+            json!({"timeout_ms": 100}),
+            json!({"selector": "#ok", "timeout_ms": -1}),
+            json!({"selector": "#ok", "pollMs": "fast"}),
+            json!({"bogus": true}),
+            json!({"stable": false}),
+            json!({"selector": 7}),
+        ] {
+            assert_eq!(
+                err_code(parse_until("click", &bad)),
+                ToolCode::InvalidArgs.as_str(),
+                "bad until: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn inline_ax_delta_reports_added_removed_and_capped_lines() {
+        let before = InlineAxState {
+            lines: vec!["button Old".to_string(), "textbox Name".to_string()],
+            hash: 1,
+            count: 2,
+            text: "Old Name".to_string(),
+        };
+        let after = InlineAxState {
+            lines: vec!["button New".to_string(), "textbox Name".to_string()],
+            hash: 2,
+            count: 2,
+            text: "New Name".to_string(),
+        };
+        let delta = inline_ax_delta(&before, &after);
+        assert_eq!(delta["changed"], json!(true));
+        assert_eq!(delta["added"], json!(1));
+        assert_eq!(delta["removed"], json!(1));
+        assert_eq!(delta["lines"], json!(["+ button New", "- button Old"]));
+        assert_eq!(delta["beforeLines"], json!(2));
+        assert_eq!(delta["afterLines"], json!(2));
+        assert_eq!(inline_ax_delta(&before, &before)["changed"], json!(false));
+    }
+
+    #[test]
+    fn inline_verdict_is_distinct_from_delivery() {
+        let base = ok_text(json!({"ok": true, "delivered": true, "value": 42}).to_string());
+        let original_text = base["content"][0]["text"].clone();
+        let until = json!({"satisfied": false, "by": "selector", "ms": 50, "timed_out": true});
+        let verification = json!({
+            "ok": false,
+            "checks": [{"kind": "selector", "target": "#ok", "matched": false, "detail": "not visible"}],
+            "delta": {"changed": false, "added": 0, "removed": 0, "lines": []},
+            "ms": 60
+        });
+        let reply = with_inline_verdict(base, Some(until.clone()), Some(verification.clone()));
+        assert_eq!(reply["content"][0]["text"], original_text);
+        assert_eq!(reply["structuredContent"]["ok"], json!(true));
+        assert_eq!(reply["structuredContent"]["delivered"], json!(true));
+        assert_eq!(reply["structuredContent"]["value"], json!(42));
+        assert_eq!(reply["structuredContent"]["until"], until);
+        assert_eq!(reply["structuredContent"]["verification"], verification);
+        assert_eq!(reply.get("isError"), None, "verdict is never an error");
+    }
+
+    #[test]
+    fn verify_js_matches_wait_condition_semantics() {
+        let sel = verify_js(&VerifyCheck {
+            kind: "selector",
+            target: "#ok".into(),
+        });
+        assert!(sel.contains("document.querySelector(\"#ok\")"), "{sel}");
+        assert!(sel.contains("getBoundingClientRect"), "{sel}");
+        let txt = verify_js(&VerifyCheck {
+            kind: "text",
+            target: "It's done".into(),
+        });
+        assert!(txt.contains(".includes(\"It's done\")"), "{txt}");
+        assert_eq!(
+            verify_js(&VerifyCheck {
+                kind: "expression",
+                target: "window.done === true".into()
+            }),
+            "window.done === true"
+        );
+    }
+
+    async fn inline_fake_cdp(ax: Value) -> (String, tokio::task::JoinHandle<()>) {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let ln = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback bind");
+        let port = ln.local_addr().expect("loopback addr").port();
+        let srv = tokio::spawn(async move {
+            while let Ok((s, _)) = ln.accept().await {
+                let ax = ax.clone();
+                tokio::spawn(async move {
+                    let mut ws = match tokio_tungstenite::accept_async(s).await {
+                        Ok(w) => w,
+                        Err(_) => return,
+                    };
+                    while let Some(msg) = ws.next().await {
+                        let Ok(Message::Text(t)) = msg else { continue };
+                        let Ok(v) = serde_json::from_str::<Value>(&t) else {
+                            continue;
+                        };
+                        let Some(id) = v.get("id").and_then(|x| x.as_u64()) else {
+                            continue;
+                        };
+                        let method = v.get("method").and_then(|x| x.as_str()).unwrap_or("");
+                        let expr = v
+                            .get("params")
+                            .and_then(|p| p.get("expression"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let result = match method {
+                            "Target.getTargets" => json!({"targetInfos": [
+                                {"targetId": "T1", "type": "page", "url": "about:blank", "title": "fake"}
+                            ]}),
+                            "Target.attachToTarget" => json!({"sessionId": "S1"}),
+                            "Accessibility.getFullAXTree" => ax.clone(),
+                            "Runtime.evaluate" => {
+                                let val = if expr.contains("includes(") {
+                                    json!(false)
+                                } else if expr.contains("innerText") {
+                                    json!("Hello World")
+                                } else if expr == "true" || expr == "1" {
+                                    json!(true)
+                                } else {
+                                    json!(null)
+                                };
+                                json!({"result": {"type": "string", "value": val}})
+                            }
+                            _ => json!({}),
+                        };
+                        let _ = ws
+                            .send(Message::Text(
+                                json!({"id": id, "result": result}).to_string().into(),
+                            ))
+                            .await;
+                    }
+                });
+            }
+        });
+        (format!("ws://127.0.0.1:{port}/"), srv)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn call_keeps_plain_reply_byte_identical_and_adds_inline_verdicts() {
+        let ax = json!({"nodes": [
+            {"backendDOMNodeId": 11, "role": {"value": "button"}, "name": {"value": "Submit"}},
+            {"backendDOMNodeId": 12, "role": {"value": "statictext"}, "name": {"value": "Hello World"}}
+        ]});
+        let (ws_url, srv) = inline_fake_cdp(ax).await;
+        let browser = super::Browser::new();
+        browser
+            .attach_endpoint(&ws_url)
+            .await
+            .expect("attach to fake cdp");
+
+        let plain = super::call("evaluate", &json!({"expression": "1"}), &browser).await;
+        let off = super::call(
+            "evaluate",
+            &json!({"expression": "1", "verify": false}),
+            &browser,
+        )
+        .await;
+        assert_eq!(plain, off, "verify:false must be byte-identical to plain");
+        assert_eq!(plain["structuredContent"]["value"], json!(true));
+
+        let inline = super::call(
+            "evaluate",
+            &json!({
+                "expression": "1",
+                "until": {"text": "Done", "timeout_ms": 40, "poll_ms": 10},
+                "verify": {"text": "Done"}
+            }),
+            &browser,
+        )
+        .await;
+        assert_eq!(
+            inline.get("isError"),
+            None,
+            "timeout is a verdict, not an error"
+        );
+        assert_eq!(
+            inline["structuredContent"]["value"],
+            json!(true),
+            "delivery intact"
+        );
+        assert_eq!(
+            inline["structuredContent"]["until"]["satisfied"],
+            json!(false)
+        );
+        assert_eq!(
+            inline["structuredContent"]["until"]["timed_out"],
+            json!(true)
+        );
+        assert_eq!(inline["structuredContent"]["until"]["by"], json!("text"));
+        let v = &inline["structuredContent"]["verification"];
+        assert_eq!(v["ok"], json!(false));
+        assert_eq!(v["checks"][0]["kind"], json!("text"));
+        assert_eq!(v["checks"][0]["target"], json!("Done"));
+        assert_eq!(v["checks"][0]["matched"], json!(false));
+        assert_eq!(v["checks"][0]["detail"], json!("absent"));
+        assert_eq!(v["delta"]["changed"], json!(false));
+        assert_eq!(v["delta"]["lines"], json!([]));
+        assert!(v["ms"].as_u64().is_some());
+
+        let generic = super::call(
+            "evaluate",
+            &json!({"expression": "1", "verify": true}),
+            &browser,
+        )
+        .await;
+        assert_eq!(
+            generic["structuredContent"]["verification"]["ok"],
+            json!(true)
+        );
+        assert_eq!(
+            generic["structuredContent"]["verification"]["checks"],
+            json!([])
+        );
+        assert_eq!(
+            generic["structuredContent"]["verification"]["delta"]["afterLines"],
+            json!(2)
+        );
+
+        let until_ok = super::call(
+            "evaluate",
+            &json!({"expression": "1", "until": {"expression": "true", "timeout_ms": 200, "poll_ms": 5}}),
+            &browser,
+        )
+        .await;
+        assert_eq!(
+            until_ok["structuredContent"]["until"]["satisfied"],
+            json!(true)
+        );
+        assert_eq!(
+            until_ok["structuredContent"]["until"]["timed_out"],
+            json!(false)
+        );
+        assert!(until_ok["structuredContent"].get("verification").is_none());
+
+        browser.close().await.expect("close fake browser");
+        srv.abort();
     }
 }
 

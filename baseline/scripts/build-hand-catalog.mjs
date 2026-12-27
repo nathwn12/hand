@@ -110,12 +110,15 @@ export function buildFromDisk({ root = ROOT } = {}) {
     }
   }
 
-  // The floor is the hand binary's own served 11-tool surface (captured
-  // by capture-mcp-catalog.mjs into catalog/hand-token-compact.tools.json);
-  // the gladius/puppet captures above only pin provenance. The 46 alias
-  // names are surface facts owned by src/surface.rs; carry them from the
-  // previous floor when one exists (the pinned legacy captures predate
-  // several of them), else fall back to the prefixed capture names.
+  // The floor is the historical hand binary's served 11-tool surface
+  // (captured by capture-mcp-catalog.mjs into
+  // catalog/hand-token-compact.tools.json); the gladius/puppet captures
+  // above only pin provenance. The 0.11.0 binary publishes 9 tools and 0
+  // aliases; re-baseline SPEC_REQUIRED and the compact capture per
+  // baseline/README.md before regenerating. The 46 alias names below are
+  // historical routing facts owned by the 0.10.x surface router; carry
+  // them from the previous floor when one exists, else fall back to the
+  // prefixed capture names.
   let previousAliases = null;
   try {
     previousAliases = JSON.parse(readFileSync(resolve(root, "hand-catalog.json"), "utf8")).provenance?.aliases ?? null;
@@ -132,7 +135,7 @@ export function buildFromDisk({ root = ROOT } = {}) {
     served: readCompactCapture(root),
     provenance: {
       generator: "baseline/scripts/lib/catalog.mjs buildHandCatalog over a served tools/list capture (baseline/scripts/capture-mcp-catalog.mjs captureCatalog); live block via baseline/scripts/build-hand-catalog.mjs captureLiveTools/withLive",
-      migration: "11-tool v2 surface (browser_observe, browser_act, browser_wait, browser_shot, browser_session, desktop_observe, desktop_act, desktop_wait, desktop_shot, desktop_session, hand_status); the 46 deprecated legacy names in aliases answer as aliases through the surface router and are not required tools",
+      migration: "historical 11-tool 0.10.x surface (browser_observe, browser_act, browser_wait, browser_shot, browser_session, desktop_observe, desktop_act, desktop_wait, desktop_shot, desktop_session, hand_status); the 46 legacy names in aliases are historical routing facts; 0.11.0 publishes 9 tools with 0 aliases",
       aliases: { browser: browserAliases, desktop: desktopAliases },
       sources,
     },

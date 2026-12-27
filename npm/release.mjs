@@ -643,27 +643,27 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
     const steps = [
       { id: 1, label: 'initialize' },
       { id: 2, label: 'tools/list' },
-      { id: 3, label: 'browser_navigate (loopback fixture)' },
-      { id: 4, label: 'browser_navigate (data URL)' },
+      { id: 3, label: 'browser_act goto (loopback fixture)' },
+      { id: 4, label: 'browser_act goto (data URL)' },
       { id: 5, label: 'skills/list' },
       { id: 6, label: 'skills/get' },
       { id: 7, label: 'resources/list' },
-      { id: 8, label: 'desktop_list_windows' },
-      { id: 9, label: 'desktop_do file_copy' },
-      { id: 10, label: 'desktop_do file_move' },
-      { id: 11, label: 'desktop_do file_rename' },
+      { id: 8, label: 'desktop_observe windows' },
+      { id: 9, label: 'desktop_act file_copy' },
+      { id: 10, label: 'desktop_act file_move' },
+      { id: 11, label: 'desktop_act file_rename' },
     ];
     const request = (id) => {
       if (id === 1) return { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'release-check', version: '0.0.1' } } };
       if (id === 2) return { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} };
-      if (id === 3) return { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'browser_navigate', arguments: { url: fixtureUrl } } };
-      if (id === 4) return { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'browser_navigate', arguments: { url: dataUrl } } };
+      if (id === 3) return { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'browser_act', arguments: { action: 'goto', url: fixtureUrl } } };
+      if (id === 4) return { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'browser_act', arguments: { action: 'goto', url: dataUrl } } };
       if (id === 5) return { jsonrpc: '2.0', id: 5, method: 'skills/list', params: {} };
       if (id === 6) return { jsonrpc: '2.0', id: 6, method: 'skills/get', params: { uri: 'skill://routing/SKILL.md' } };
-      if (id === 8) return { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'desktop_list_windows', arguments: {} } };
-      if (id === 9) return { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'desktop_do', arguments: { actions: [{ type: 'file_copy', from: desktopSrc, to: desktopCopied }] } } };
-      if (id === 10) return { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'desktop_do', arguments: { actions: [{ type: 'file_move', from: desktopCopied, to: desktopMoved }] } } };
-      if (id === 11) return { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'desktop_do', arguments: { actions: [{ type: 'file_rename', from: desktopMoved, to: desktopRenamed }] } } };
+      if (id === 8) return { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'desktop_observe', arguments: { mode: 'windows' } } };
+      if (id === 9) return { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'desktop_act', arguments: { actions: [{ type: 'file_copy', from: desktopSrc, to: desktopCopied }] } } };
+      if (id === 10) return { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'desktop_act', arguments: { actions: [{ type: 'file_move', from: desktopCopied, to: desktopMoved }] } } };
+      if (id === 11) return { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'desktop_act', arguments: { actions: [{ type: 'file_rename', from: desktopMoved, to: desktopRenamed }] } } };
       return { jsonrpc: '2.0', id: 7, method: 'resources/list', params: {} };
     };
     let outstanding = steps[0];
@@ -743,9 +743,9 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
   });
   await new Promise((ok) => fixture.close(ok));
   const BASELINE_TOOLS = [
-    'browser_observe', 'browser_act', 'browser_wait', 'browser_shot',
-    'browser_session', 'desktop_observe', 'desktop_act', 'desktop_wait',
-    'desktop_shot', 'desktop_session', 'hand_status',
+    'browser_observe', 'browser_act', 'browser_shot', 'browser_session',
+    'desktop_observe', 'desktop_act', 'desktop_shot', 'desktop_session',
+    'hand_status',
   ];
   if (handshake.code !== 0) fail('handshake', `exit ${handshake.code}`);
   if (!handshake.protocol) fail('initialize', 'packaged launcher did not answer initialize');

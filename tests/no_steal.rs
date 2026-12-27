@@ -469,8 +469,8 @@ fn dead_target_is_a_typed_whole_call_error() {
     let mut s = Session::spawn();
     let resp = s.call(
         10,
-        "desktop_screenshot",
-        serde_json::json!({"target": {"hwnd": 1}}),
+        "desktop_shot",
+        serde_json::json!({"mode": "screenshot", "target": {"hwnd": 1}}),
     );
     assert_eq!(
         resp["result"]["isError"],
@@ -490,8 +490,8 @@ fn malformed_target_is_bad_target() {
     let mut s = Session::spawn();
     let resp = s.call(
         11,
-        "desktop_elements",
-        serde_json::json!({"target": {"nope": 1}}),
+        "desktop_observe",
+        serde_json::json!({"mode": "tree", "target": {"nope": 1}}),
     );
     let text = error_text(&resp);
     assert!(
@@ -500,7 +500,7 @@ fn malformed_target_is_bad_target() {
     );
     let resp = s.call(
         12,
-        "desktop_do",
+        "desktop_act",
         serde_json::json!({"actions": [], "target": 7}),
     );
     let text = error_text(&resp);
@@ -516,7 +516,7 @@ fn gated_burst_refuses_with_typed_codes_and_zero_events() {
     let mut s = Session::spawn();
     let resp = s.call(
         13,
-        "desktop_do",
+        "desktop_act",
         serde_json::json!({
             "actions": [
                 {"type": "click", "x": 5, "y": 5},
@@ -549,7 +549,7 @@ fn clipboard_write_is_refused_over_the_wire() {
     let mut s = Session::spawn();
     let resp = s.call(
         15,
-        "desktop_do",
+        "desktop_act",
         serde_json::json!({
             "actions": [
                 {"type": "clipboard_set", "text": "SHOULD-NOT-LAND"},
@@ -585,8 +585,8 @@ fn window_focus_is_the_only_explicit_focus_and_reports_telemetry() {
     let mut s = Session::spawn();
     let resp = s.call(
         14,
-        "desktop_window",
-        serde_json::json!({"action": "close", "target": {"hwnd": 1}}),
+        "desktop_act",
+        serde_json::json!({"action": "window", "subAction": "close", "target": {"hwnd": 1}}),
     );
     let text = error_text(&resp);
     assert!(
@@ -608,7 +608,11 @@ fn window_focus_is_the_only_explicit_focus_and_reports_telemetry() {
 #[test]
 fn focus_is_refused_without_the_flag_and_allowed_only_with_it() {
     let mut s = Session::spawn();
-    let resp = s.call(20, "desktop_list_windows", serde_json::json!({}));
+    let resp = s.call(
+        20,
+        "desktop_observe",
+        serde_json::json!({"mode": "windows"}),
+    );
     let windows = resp["result"]["structuredContent"]["windows"]
         .as_array()
         .cloned()
@@ -629,8 +633,8 @@ fn focus_is_refused_without_the_flag_and_allowed_only_with_it() {
     let fg_before = foregound_now();
     let resp = s.call(
         21,
-        "desktop_window",
-        serde_json::json!({"action": "focus", "target": {"hwnd": hwnd}, "allow_foreground": false}),
+        "desktop_act",
+        serde_json::json!({"action": "window", "subAction": "focus", "target": {"hwnd": hwnd}, "allow_foreground": false}),
     );
     let sc = resp["result"]["structuredContent"].clone();
     assert_eq!(
@@ -705,7 +709,11 @@ fn live_read_only_target_capture_keeps_foreground() {
         return;
     }
     let mut s = Session::spawn();
-    let resp = s.call(20, "desktop_list_windows", serde_json::json!({}));
+    let resp = s.call(
+        20,
+        "desktop_observe",
+        serde_json::json!({"mode": "windows"}),
+    );
     let sc = resp["result"]["structuredContent"]["windows"]
         .as_array()
         .cloned()
@@ -745,8 +753,8 @@ fn live_read_only_target_capture_keeps_foreground() {
         let hwnd = w["hwnd"].as_i64().expect("hwnd");
         let el = s.call(
             30 + k as i64,
-            "desktop_elements",
-            serde_json::json!({"target": {"hwnd": hwnd}}),
+            "desktop_observe",
+            serde_json::json!({"mode": "tree", "format": "json", "target": {"hwnd": hwnd}}),
         );
         let el_sc = el["result"]["structuredContent"].clone();
         assert!(
@@ -765,8 +773,8 @@ fn live_read_only_target_capture_keeps_foreground() {
         }
         let shot = s.call(
             40 + k as i64,
-            "desktop_screenshot",
-            serde_json::json!({"target": {"hwnd": hwnd}, "max_px": 480, "fmt": "png"}),
+            "desktop_shot",
+            serde_json::json!({"mode": "screenshot", "target": {"hwnd": hwnd}, "max_px": 480, "fmt": "png"}),
         );
         if shot["result"]["isError"].as_bool() == Some(true) {
             refusals.push(error_text(&shot));

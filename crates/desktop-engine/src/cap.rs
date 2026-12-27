@@ -425,10 +425,14 @@ pub fn occlusion_of(hwnd: HWND, rect: [i32; 4]) -> Occlusion {
     let xs = [l + (r - l) / 4, l + (r - l) / 2, l + 3 * (r - l) / 4];
     let ys = [t + (b - t) / 4, t + (b - t) / 2, t + 3 * (b - t) / 4];
     let points = [
-        (xs[1], ys[1]),
         (xs[0], ys[0]),
+        (xs[1], ys[0]),
         (xs[2], ys[0]),
+        (xs[0], ys[1]),
+        (xs[1], ys[1]),
+        (xs[2], ys[1]),
         (xs[0], ys[2]),
+        (xs[1], ys[2]),
         (xs[2], ys[2]),
     ];
     let target_root = unsafe { GetAncestor(hwnd, GA_ROOT) };

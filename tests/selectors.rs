@@ -194,14 +194,19 @@ fn ok(s: &mut Session, tool: &str, args: Value) -> Value {
 }
 
 fn eval(s: &mut Session, expression: &str) -> Value {
-    ok(s, "browser_evaluate", json!({ "expression": expression }))["value"].clone()
+    ok(
+        s,
+        "browser_act",
+        json!({"action": "eval",  "expression": expression }),
+    )["value"]
+        .clone()
 }
 
 fn eval_in_frame(s: &mut Session, frame: &str, expression: &str) -> Value {
     ok(
         s,
-        "browser_evaluate",
-        json!({ "expression": expression, "frame": frame }),
+        "browser_act",
+        json!({"action": "eval",  "expression": expression, "frame": frame }),
     )["value"]
         .clone()
 }
@@ -209,7 +214,7 @@ fn eval_in_frame(s: &mut Session, frame: &str, expression: &str) -> Value {
 /// The snapshot node a ref names, so a reported @eN can be checked against the
 /// render the caller actually sees.
 fn snapshot_node(s: &mut Session, filter: Value) -> Value {
-    let snap = ok(s, "browser_snapshot", json!({}));
+    let snap = ok(s, "browser_observe", json!({}));
     let nodes = snap["nodes"].as_array().cloned().unwrap_or_default();
     let want = |n: &Value, k: &str| n[k].as_str() == filter[k].as_str();
     nodes
@@ -220,7 +225,11 @@ fn snapshot_node(s: &mut Session, filter: Value) -> Value {
 }
 
 fn frame_id(s: &mut Session, url_suffix: &str) -> String {
-    let targets = ok(s, "browser_targets", json!({"action": "list"}));
+    let targets = ok(
+        s,
+        "browser_observe",
+        json!({"mode": "targets", "action": "list"}),
+    );
     targets["frames"]
         .as_array()
         .and_then(|f| {
@@ -243,7 +252,11 @@ fn role_selector_resolves_the_unique_role_and_reports_the_snapshot_ref() {
         json!({"role": "heading", "name": "Selector fixture"}),
     );
 
-    let reply = ok(&mut s, "browser_click", json!({"element": "role=heading"}));
+    let reply = ok(
+        &mut s,
+        "browser_act",
+        json!({"action": "click", "element": "role=heading"}),
+    );
     let resolved = &reply["resolved"];
     assert_eq!(resolved["role"].as_str(), Some("heading"), "{reply}");
     assert_eq!(
@@ -273,8 +286,8 @@ fn role_with_name_acts_on_exactly_that_element() {
 
     let reply = ok(
         &mut s,
-        "browser_click",
-        json!({"element": "role=button[name=\"Go\"]"}),
+        "browser_act",
+        json!({"action": "click", "element": "role=button[name=\"Go\"]"}),
     );
     assert_eq!(reply["resolved"]["role"].as_str(), Some("button"));
     assert_eq!(reply["resolved"]["name"].as_str(), Some("Go"));
@@ -294,8 +307,8 @@ fn name_selector_acts_by_accessible_name() {
 
     let reply = ok(
         &mut s,
-        "browser_click",
-        json!({"element": "name=\"Save draft\""}),
+        "browser_act",
+        json!({"action": "click", "element": "name=\"Save draft\""}),
     );
     assert_eq!(reply["resolved"]["role"].as_str(), Some("button"));
     assert_eq!(reply["resolved"]["name"].as_str(), Some("Save draft"));
@@ -315,8 +328,8 @@ fn text_selector_matches_visible_text_and_is_case_insensitive() {
 
     let para = ok(
         &mut s,
-        "browser_click",
-        json!({"element": "text=\"Paragraph body\""}),
+        "browser_act",
+        json!({"action": "click", "element": "text=\"Paragraph body\""}),
     );
     assert_eq!(
         para["resolved"]["role"].as_str(),
@@ -326,12 +339,15 @@ fn text_selector_matches_visible_text_and_is_case_insensitive() {
 
     let link = ok(
         &mut s,
-        "browser_click",
-        json!({"element": "text=\"Learn more\""}),
+        "browser_act",
+        json!({"action": "click", "element": "text=\"Learn more\""}),
     );
     assert_eq!(link["resolved"]["role"].as_str(), Some("link"), "{link}");
 
-    let dup = s.call("browser_click", json!({"element": "text=\"delete\""}));
+    let dup = s.call(
+        "browser_act",
+        json!({"action": "click", "element": "text=\"delete\""}),
+    );
     assert!(
         is_error(&dup),
         "two Delete buttons must not be guessed: {dup}"
@@ -357,8 +373,8 @@ fn label_selector_targets_the_associated_control_not_an_aria_label() {
 
     let reply = ok(
         &mut s,
-        "browser_type",
-        json!({"element": "label=\"Email address\"", "text": "hello@example.test"}),
+        "browser_act",
+        json!({"action": "type", "element": "label=\"Email address\"", "text": "hello@example.test"}),
     );
     assert_eq!(
         reply["resolved"]["role"].as_str(),
@@ -376,7 +392,10 @@ fn label_selector_targets_the_associated_control_not_an_aria_label() {
         "label= must type into the labelled control"
     );
 
-    let miss = s.call("browser_click", json!({"element": "label=\"Search box\""}));
+    let miss = s.call(
+        "browser_act",
+        json!({"action": "click", "element": "label=\"Search box\""}),
+    );
     assert!(
         is_error(&miss),
         "an aria-label is not a <label> association: {miss}"
@@ -395,7 +414,7 @@ fn ambiguous_selector_refuses_and_lists_every_candidate() {
     require_engine();
     let fixture = Fixture::start();
     let mut s = opened(&fixture);
-    let snap = ok(&mut s, "browser_snapshot", json!({}));
+    let snap = ok(&mut s, "browser_observe", json!({}));
     let buttons: Vec<Value> = snap["nodes"]
         .as_array()
         .cloned()
@@ -405,7 +424,10 @@ fn ambiguous_selector_refuses_and_lists_every_candidate() {
         .collect();
     assert!(buttons.len() > 1, "fixture has several buttons: {snap}");
 
-    let resp = s.call("browser_click", json!({"element": "role=button"}));
+    let resp = s.call(
+        "browser_act",
+        json!({"action": "click", "element": "role=button"}),
+    );
     assert!(
         is_error(&resp),
         "several buttons must not be guessed: {resp}"
@@ -457,8 +479,8 @@ fn zero_matches_is_a_typed_not_found_naming_the_selector() {
     let mut s = opened(&fixture);
 
     let resp = s.call(
-        "browser_click",
-        json!({"element": "role=button[name=\"No such button\"]"}),
+        "browser_act",
+        json!({"action": "click", "element": "role=button[name=\"No such button\"]"}),
     );
     assert!(is_error(&resp), "a missing element is a failure: {resp}");
     let sc = structured(&resp);
@@ -495,8 +517,8 @@ fn frame_scoped_selector_never_escapes_the_named_frame() {
 
     let unrefd = ok(
         &mut s,
-        "browser_type",
-        json!({"element": "label=\"Frame name\"", "text": "inside-frame", "frame": fid}),
+        "browser_act",
+        json!({"action": "type", "element": "label=\"Frame name\"", "text": "inside-frame", "frame": fid}),
     );
     assert_eq!(
         unrefd["resolved"]["role"].as_str(),
@@ -513,7 +535,7 @@ fn frame_scoped_selector_never_escapes_the_named_frame() {
         "the frame-scoped type must land inside the frame"
     );
 
-    let frame_snap = ok(&mut s, "browser_snapshot", json!({"frame": fid}));
+    let frame_snap = ok(&mut s, "browser_observe", json!({"frame": fid}));
     let frame_button = frame_snap["nodes"]
         .as_array()
         .and_then(|n| {
@@ -526,8 +548,8 @@ fn frame_scoped_selector_never_escapes_the_named_frame() {
 
     let reply = ok(
         &mut s,
-        "browser_click",
-        json!({"element": "name=\"Save draft\"", "frame": fid}),
+        "browser_act",
+        json!({"action": "click", "element": "name=\"Save draft\"", "frame": fid}),
     );
     assert_eq!(
         reply["resolved"]["ref"].as_str(),
@@ -546,8 +568,8 @@ fn frame_scoped_selector_never_escapes_the_named_frame() {
     );
 
     let escaped = s.call(
-        "browser_click",
-        json!({"element": "name=\"Search box\"", "frame": fid}),
+        "browser_act",
+        json!({"action": "click", "element": "name=\"Search box\"", "frame": fid}),
     );
     assert!(
         is_error(&escaped),
@@ -572,7 +594,11 @@ fn legacy_css_and_ref_targeting_are_unchanged() {
     let fixture = Fixture::start();
     let mut s = opened(&fixture);
 
-    let css = ok(&mut s, "browser_click", json!({"element": ".danger"}));
+    let css = ok(
+        &mut s,
+        "browser_act",
+        json!({"action": "click", "element": ".danger"}),
+    );
     assert!(
         css.get("resolved").is_none(),
         "a CSS click gains no new field: {css}"
@@ -584,7 +610,11 @@ fn legacy_css_and_ref_targeting_are_unchanged() {
 
     let go = snapshot_node(&mut s, json!({"role": "button", "name": "Go"}));
     let at = format!("@{}", go["ref"].as_str().unwrap());
-    let ref_click = ok(&mut s, "browser_click", json!({"element": at}));
+    let ref_click = ok(
+        &mut s,
+        "browser_act",
+        json!({"action": "click", "element": at}),
+    );
     assert!(
         ref_click.get("resolved").is_none(),
         "an @eN click gains no new field: {ref_click}"
@@ -596,7 +626,7 @@ fn legacy_css_and_ref_targeting_are_unchanged() {
 
     let nav = navigate_with_retry(&mut s, &format!("{}/next", fixture.base));
     assert!(!is_error(&nav), "navigate failed: {}", text_of(&nav));
-    let stale = s.call("browser_click", json!({"element": at}));
+    let stale = s.call("browser_act", json!({"action": "click", "element": at}));
     assert!(is_error(&stale), "a pre-navigation ref must fail: {stale}");
     assert_eq!(
         structured(&stale)["code"].as_str(),
@@ -612,7 +642,11 @@ fn hover_resolves_ax_forms_and_keeps_css_behaviour() {
     let fixture = Fixture::start();
     let mut s = opened(&fixture);
 
-    let by_role = ok(&mut s, "browser_hover", json!({"element": "role=heading"}));
+    let by_role = ok(
+        &mut s,
+        "browser_act",
+        json!({"action": "hover", "element": "role=heading"}),
+    );
     assert_eq!(
         by_role["resolved"]["role"].as_str(),
         Some("heading"),
@@ -625,8 +659,8 @@ fn hover_resolves_ax_forms_and_keeps_css_behaviour() {
 
     let by_name = ok(
         &mut s,
-        "browser_hover",
-        json!({"element": "name=\"Save draft\""}),
+        "browser_act",
+        json!({"action": "hover", "element": "name=\"Save draft\""}),
     );
     assert_eq!(
         by_name["resolved"]["role"].as_str(),
@@ -635,14 +669,21 @@ fn hover_resolves_ax_forms_and_keeps_css_behaviour() {
     );
     assert_eq!(by_name["resolved"]["name"].as_str(), Some("Save draft"));
 
-    let css = ok(&mut s, "browser_hover", json!({"element": "#go"}));
+    let css = ok(
+        &mut s,
+        "browser_act",
+        json!({"action": "hover", "element": "#go"}),
+    );
     assert!(
         css.get("resolved").is_none(),
         "a CSS hover gains no new field: {css}"
     );
     assert_eq!(css["ok"].as_bool(), Some(true), "{css}");
 
-    let miss = s.call("browser_hover", json!({"element": "#no-such-element"}));
+    let miss = s.call(
+        "browser_act",
+        json!({"action": "hover", "element": "#no-such-element"}),
+    );
     assert!(is_error(&miss), "a missing hover target must fail: {miss}");
     assert_eq!(
         structured(&miss)["reason"].as_str(),
@@ -660,8 +701,8 @@ fn text_selector_reads_visible_text_only() {
 
     let split = ok(
         &mut s,
-        "browser_click",
-        json!({"element": "text=\"Hello\""}),
+        "browser_act",
+        json!({"action": "click", "element": "text=\"Hello\""}),
     );
     assert_eq!(
         split["resolved"]["role"].as_str(),
@@ -670,7 +711,7 @@ fn text_selector_reads_visible_text_only() {
     );
 
     for hidden in ["text=\"Hidden words\"", "text=\"Aria hidden words\""] {
-        let miss = s.call("browser_click", json!({"element": hidden}));
+        let miss = s.call("browser_act", json!({"action": "click", "element": hidden}));
         assert!(is_error(&miss), "{hidden} is not visible text: {miss}");
         assert_eq!(
             structured(&miss)["reason"].as_str(),
@@ -679,7 +720,10 @@ fn text_selector_reads_visible_text_only() {
         );
     }
 
-    let name_not_text = s.call("browser_click", json!({"element": "text=\"Accept terms\""}));
+    let name_not_text = s.call(
+        "browser_act",
+        json!({"action": "click", "element": "text=\"Accept terms\""}),
+    );
     assert!(
         is_error(&name_not_text),
         "an aria-label is not visible text: {name_not_text}"
@@ -690,8 +734,8 @@ fn text_selector_reads_visible_text_only() {
     );
     let by_name = ok(
         &mut s,
-        "browser_click",
-        json!({"element": "name=\"Accept terms\""}),
+        "browser_act",
+        json!({"action": "click", "element": "name=\"Accept terms\""}),
     );
     assert_eq!(
         by_name["resolved"]["role"].as_str(),
@@ -706,25 +750,22 @@ fn name_accepts_the_names_the_snapshot_prints() {
     require_engine();
     let fixture = Fixture::start();
     let mut s = opened(&fixture);
-    let printed: String = LONG.chars().take(80).collect();
-
-    let snap = ok(&mut s, "browser_snapshot", json!({}));
+    let snap = ok(&mut s, "browser_observe", json!({}));
     let nodes = snap["nodes"].as_array().cloned().unwrap_or_default();
     let long = nodes
         .iter()
-        .find(|n| {
-            n["role"].as_str() == Some("button") && n["name"].as_str() == Some(printed.as_str())
-        })
-        .unwrap_or_else(|| panic!("the snapshot prints the capped name {printed:?}: {snap}"));
+        .find(|n| n["selector"].as_str() == Some("#longname"))
+        .expect("the long-name button appears in the snapshot");
+    let printed: String = long["name"].as_str().unwrap_or("").to_string();
     assert!(
-        long["name"].as_str().unwrap().chars().count() <= 80,
+        !printed.is_empty() && printed.chars().count() < LONG.chars().count(),
         "the printed name is capped: {long}"
     );
 
     let by_printed = ok(
         &mut s,
-        "browser_click",
-        json!({"element": format!("name=\"{printed}\"")}),
+        "browser_act",
+        json!({"action": "click", "element": format!("name=\"{printed}\"")}),
     );
     assert_eq!(
         by_printed["resolved"]["role"].as_str(),
@@ -744,8 +785,8 @@ fn name_accepts_the_names_the_snapshot_prints() {
     assert_eq!(unlabelled["tag"].as_str(), Some("input"), "{unlabelled}");
     let narrowed = ok(
         &mut s,
-        "browser_hover",
-        json!({"element": "role=textbox[name=\"unlabelled\"]"}),
+        "browser_act",
+        json!({"action": "hover", "element": "role=textbox[name=\"unlabelled\"]"}),
     );
     assert_eq!(
         narrowed["resolved"]["name"].as_str(),
@@ -755,8 +796,8 @@ fn name_accepts_the_names_the_snapshot_prints() {
 
     let typed = ok(
         &mut s,
-        "browser_type",
-        json!({"element": "name=\"unlabelled\"", "text": "synthesized"}),
+        "browser_act",
+        json!({"action": "type", "element": "name=\"unlabelled\"", "text": "synthesized"}),
     );
     assert_eq!(
         typed["resolved"]["name"].as_str(),
@@ -779,8 +820,8 @@ fn label_reads_markup_and_spaced_labels_without_name_guesswork() {
 
     let markup = ok(
         &mut s,
-        "browser_type",
-        json!({"element": "label=\"Postal code\"", "text": "4022"}),
+        "browser_act",
+        json!({"action": "type", "element": "label=\"Postal code\"", "text": "4022"}),
     );
     assert_eq!(
         markup["resolved"]["role"].as_str(),
@@ -794,8 +835,8 @@ fn label_reads_markup_and_spaced_labels_without_name_guesswork() {
 
     let spaced = ok(
         &mut s,
-        "browser_type",
-        json!({"element": "label=\"Name spaced\"", "text": "normalised"}),
+        "browser_act",
+        json!({"action": "type", "element": "label=\"Name spaced\"", "text": "normalised"}),
     );
     assert_eq!(
         spaced["resolved"]["name"].as_str(),
@@ -808,8 +849,8 @@ fn label_reads_markup_and_spaced_labels_without_name_guesswork() {
     );
 
     let aria = s.call(
-        "browser_click",
-        json!({"element": "label=\"Accept terms\""}),
+        "browser_act",
+        json!({"action": "click", "element": "label=\"Accept terms\""}),
     );
     assert!(is_error(&aria), "an aria-label is not a <label>: {aria}");
     assert_eq!(structured(&aria)["reason"].as_str(), Some("not_found"));
@@ -828,7 +869,7 @@ fn malformed_forms_fail_fast_with_the_intended_syntax() {
         "name = \"Go\"",
         "label = \"Email address\"",
     ] {
-        let resp = s.call("browser_click", json!({"element": sel}));
+        let resp = s.call("browser_act", json!({"action": "click", "element": sel}));
         assert!(is_error(&resp), "{sel} must be refused: {resp}");
         let sc = structured(&resp);
         assert_eq!(sc["code"].as_str(), Some("invalid_args"), "{sel}: {resp}");
@@ -841,7 +882,11 @@ fn malformed_forms_fail_fast_with_the_intended_syntax() {
         );
     }
 
-    let capital = ok(&mut s, "browser_click", json!({"element": "Name=\"Go\""}));
+    let capital = ok(
+        &mut s,
+        "browser_act",
+        json!({"action": "click", "element": "Name=\"Go\""}),
+    );
     assert_eq!(
         capital["resolved"]["role"].as_str(),
         Some("button"),
@@ -852,7 +897,10 @@ fn malformed_forms_fail_fast_with_the_intended_syntax() {
         Some("go-hit")
     );
 
-    let unescaped = s.call("browser_click", json!({"element": "name=\"Say \"hi\"\""}));
+    let unescaped = s.call(
+        "browser_act",
+        json!({"action": "click", "element": "name=\"Say \"hi\"\""}),
+    );
     assert!(
         is_error(&unescaped),
         "an unescaped quote must be refused: {unescaped}"
@@ -869,8 +917,8 @@ fn malformed_forms_fail_fast_with_the_intended_syntax() {
 
     let escaped = ok(
         &mut s,
-        "browser_click",
-        json!({"element": "name=\"Say \\\"hi\\\"\""}),
+        "browser_act",
+        json!({"action": "click", "element": "name=\"Say \\\"hi\\\"\""}),
     );
     assert_eq!(
         escaped["resolved"]["name"].as_str(),
@@ -886,7 +934,10 @@ fn page_scope_excludes_iframe_content_and_says_so() {
     let fixture = Fixture::start();
     let mut s = opened(&fixture);
 
-    let miss = s.call("browser_click", json!({"element": "label=\"Frame name\""}));
+    let miss = s.call(
+        "browser_act",
+        json!({"action": "click", "element": "label=\"Frame name\""}),
+    );
     assert!(
         is_error(&miss),
         "an iframe's content is not part of the page tree: {miss}"
@@ -905,8 +956,8 @@ fn page_scope_excludes_iframe_content_and_says_so() {
     let fid = frame_id(&mut s, "/frame");
     let inside = ok(
         &mut s,
-        "browser_click",
-        json!({"element": "name=\"Save draft\"", "frame": fid}),
+        "browser_act",
+        json!({"action": "click", "element": "name=\"Save draft\"", "frame": fid}),
     );
     assert_eq!(
         inside["resolved"]["name"].as_str(),
@@ -926,8 +977,8 @@ fn resolved_is_declared_in_every_element_tools_schema() {
         let entry = common::tool(&tools, name);
         let description = entry["description"].as_str().unwrap_or("");
         assert!(
-            description.contains("resolved"),
-            "{name} must name its resolved result: {description}"
+            description.contains("0/many is a typed error"),
+            "{name} must declare its target resolution contract: {description}"
         );
         let input = &entry["inputSchema"];
         let props = input["properties"]
@@ -952,12 +1003,12 @@ fn unreadable_frame_is_typed_unreachable_not_a_selector_miss() {
 
     ok(
         &mut s,
-        "browser_evaluate",
-        json!({"expression": "(document.querySelector('#fr').remove(), 'removed')"}),
+        "browser_act",
+        json!({"action": "eval", "expression": "(document.querySelector('#fr').remove(), 'removed')"}),
     );
     let resp = s.call(
-        "browser_click",
-        json!({"element": "name=\"Save draft\"", "frame": fid}),
+        "browser_act",
+        json!({"action": "click", "element": "name=\"Save draft\"", "frame": fid}),
     );
     assert!(is_error(&resp), "a detached frame must refuse: {resp}");
     let sc = structured(&resp);

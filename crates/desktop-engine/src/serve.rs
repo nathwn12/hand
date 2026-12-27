@@ -1458,6 +1458,9 @@ fn call_do(args: &Map<String, Value>) -> String {
             "y",
             "width",
             "height",
+            "verify",
+            "until",
+            "auto_fp",
         ],
     );
     let actions: Option<Vec<Value>> = match args.get("actions") {
@@ -1561,6 +1564,22 @@ fn call_do(args: &Map<String, Value>) -> String {
     let max_depth = req_int(args, &mut errs, "max_depth", 0);
     let spawn_missing = do_bool(args, &mut errs, "spawn_missing");
     let allow_keyboard_state = do_bool(args, &mut errs, "allow_keyboard_state");
+    let verify = do_bool(args, &mut errs, "verify");
+    let auto_fp = do_bool(args, &mut errs, "auto_fp");
+    let until: Option<Option<Value>> = match args.get("until") {
+        None | Some(Value::Null) => Some(None),
+        Some(v @ Value::Object(_)) => Some(Some(v.clone())),
+        Some(v) => {
+            errs.push(crate::VErr {
+                loc: "until".to_string(),
+                msg: "Input should be a valid dictionary".to_string(),
+                typ: "dict_type".to_string(),
+                iv: crate::render_iv(v),
+                it: crate::input_type_of(v).to_string(),
+            });
+            None
+        }
+    };
     let spawn_x = req_int(args, &mut errs, "x", i64::MIN);
     let spawn_y = req_int(args, &mut errs, "y", i64::MIN);
     let spawn_width = req_int(args, &mut errs, "width", i64::MIN);
@@ -1606,6 +1625,9 @@ fn call_do(args: &Map<String, Value>) -> String {
         spawn_y: spawn_y.filter(|v| *v != i64::MIN),
         spawn_width: spawn_width.filter(|v| *v != i64::MIN),
         spawn_height: spawn_height.filter(|v| *v != i64::MIN),
+        verify: verify.unwrap_or(false),
+        auto_fp: auto_fp.unwrap_or(false),
+        until: until.unwrap(),
     });
     if !dry_run.unwrap_or(false) && !burst_retargeted(&out, dry_run.unwrap_or(false)) {
         crate::shot::retire_snapshots();
@@ -1752,13 +1774,82 @@ fn call_list_windows(args: &Map<String, Value>) -> String {
     )
 }
 
+fn call_focus(args: &Map<String, Value>) -> String {
+    let mut errs = Vec::new();
+    check_no_extra(args, &mut errs, &["action", "target", "title", "hwnd"]);
+    let action = opt_str(args, &mut errs, "action")
+        .flatten()
+        .unwrap_or_default();
+    let target = opt_target(args, &mut errs).flatten();
+    let title = opt_str(args, &mut errs, "title").flatten();
+    let hwnd = opt_int(args, &mut errs, "hwnd").flatten();
+    if !errs.is_empty() {
+        return err_result_text(&verr_text("focus", &errs));
+    }
+    let typed_focus_err = |code: &str, error: String, next: &str| {
+        wrapped_text(&py_dumps(&serde_json::json!({
+            "ok": false,
+            "code": code,
+            "error": error,
+            "next_action": next,
+        })))
+    };
+    match action.as_str() {
+        "unpin" => wrapped_text(&py_dumps(&crate::focus::unpin())),
+        "status" => wrapped_text(&py_dumps(&crate::focus::status_value())),
+        "pin" => {
+            let spec = match target {
+                Some(v) => v,
+                None => match hwnd {
+                    Some(h) => serde_json::json!({"hwnd": h}),
+                    None => match title {
+                        Some(t) if !t.trim().is_empty() => {
+                            serde_json::json!({"titleContains": t})
+                        }
+                        _ => {
+                            return typed_focus_err(
+                                "bad_target",
+                                "focus pin needs target, title, or hwnd".to_string(),
+                                "desktop_session action:\"pin\" with a fresh target",
+                            )
+                        }
+                    },
+                },
+            };
+            match crate::focus::pin(&spec) {
+                Ok(v) => wrapped_text(&py_dumps(&v)),
+                Err(e) => typed_focus_err(
+                    "bad_target",
+                    e,
+                    "desktop_session action:\"pin\" with a fresh target",
+                ),
+            }
+        }
+        other => err_result_text(&format!(
+            "unknown focus action '{other}' (want pin|unpin|status)"
+        )),
+    }
+}
+
 fn tools_call(params: &Value) -> String {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
-    let args: Map<String, Value> = match params.get("arguments") {
+    let mut args: Map<String, Value> = match params.get("arguments") {
         Some(Value::Object(m)) => m.clone(),
         _ => Map::new(),
     };
-    match name {
+    // Central pin injection for target-accepting engine tools. list_windows,
+    // cursor, focus (pin management) and screen (entire-screen eyes) stay global.
+    if matches!(
+        name,
+        "screenshot" | "diff" | "record" | "window" | "do" | "elements" | "assert_layout" | "text"
+    ) {
+        if let Err(typed) = crate::focus::apply(&mut args) {
+            return wrapped_text(&typed);
+        }
+    }
+    let reply = match name {
+        "focus" => call_focus(&args),
+        "screen" => crate::screen_eyes::dispatch(&args),
         "screenshot" => call_screenshot(&args),
         "diff" => call_diff(&args),
         "list_windows" => call_list_windows(&args),
@@ -1773,6 +1864,47 @@ fn tools_call(params: &Value) -> String {
         "text" => call_text(&args),
         "record" => crate::record::dispatch_record(&args),
         _ => err_result_text(&format!("Unknown tool: '{name}'")),
+    };
+    with_focus_pin(reply)
+}
+
+/// Attribute desktop responses to the active focus pin without changing a
+/// single byte when no pin is active.
+fn with_focus_pin(reply: String) -> String {
+    let Some(pin) = crate::focus::attribution_value() else {
+        return reply;
+    };
+    let Ok(mut outer) = serde_json::from_str::<Value>(&reply) else {
+        return reply;
+    };
+    let mut changed = false;
+    if let Some(sc) = outer
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    {
+        sc.insert("focusPin".to_string(), pin.clone());
+        changed = true;
+    }
+    if let Some(blocks) = outer.get_mut("content").and_then(Value::as_array_mut) {
+        for block in blocks.iter_mut() {
+            if let Some(s) = block
+                .get_mut("text")
+                .and_then(|v| v.as_str().map(str::to_string))
+            {
+                if let Ok(Value::Object(mut payload)) = serde_json::from_str::<Value>(&s) {
+                    payload.insert("focusPin".to_string(), pin.clone());
+                    if let Ok(replaced) = serde_json::to_string(&Value::Object(payload)) {
+                        *block.get_mut("text").expect("text block") = Value::from(replaced);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if changed {
+        serde_json::to_string(&outer).unwrap_or(reply)
+    } else {
+        reply
     }
 }
 
@@ -2461,6 +2593,85 @@ mod tests {
             s.contains("-32600"),
             "batch array must be explicitly rejected, got: {s}"
         );
+    }
+
+    #[test]
+    fn call_do_accepts_verify_until_auto_fp_and_click_text() {
+        let params = serde_json::json!({
+            "name": "do",
+            "arguments": {
+                "dry_run": true,
+                "verify": true,
+                "auto_fp": true,
+                "until": {"kind": "window", "selector": "hwnd:99999999", "timeout_ms": 0, "poll_ms": 5},
+                "actions": [
+                    {"type": "wait", "ms": 0},
+                    {"type": "click_text", "text": "OK"}
+                ]
+            }
+        });
+        let out = tools_call(&params);
+        let env: Value = serde_json::from_str(&out).expect("envelope");
+        assert_eq!(env["isError"], Value::from(false), "{out}");
+        let sc = &env["structuredContent"];
+        assert_eq!(sc["results"][0]["type"], Value::from("wait"));
+        assert_eq!(sc["results"][1]["type"], Value::from("click_text"));
+        assert_eq!(sc["results"][1]["code"], Value::from("target_required"));
+        assert_eq!(sc["until"]["satisfied"], Value::from(false));
+        assert_eq!(sc["until"]["timed_out"], Value::from(true));
+        assert!(sc["until"]["by"].is_null());
+        assert!(sc["until"]["ms"].is_number());
+        assert!(sc.get("verification").is_none(), "dry_run captures nothing");
+    }
+
+    #[test]
+    fn call_do_rejects_bad_verify_and_until_shapes() {
+        let bad = |args: Value, field: &str| {
+            let out = tools_call(&serde_json::json!({"name": "do", "arguments": args}));
+            let env: Value = serde_json::from_str(&out).expect("envelope");
+            assert_eq!(env["isError"], Value::from(true), "{out}");
+            let text = env["content"][0]["text"].as_str().expect("text block");
+            assert!(
+                text.contains(&format!("\n{field}\n")),
+                "validation error must name {field}: {text}"
+            );
+        };
+        bad(
+            serde_json::json!({"actions": [{"type": "wait", "ms": 0}], "verify": "auto"}),
+            "verify",
+        );
+        bad(
+            serde_json::json!({"actions": [{"type": "wait", "ms": 0}], "until": "pixel"}),
+            "until",
+        );
+    }
+
+    #[test]
+    fn tools_call_attributes_desktop_replies_to_an_active_focus_pin() {
+        let _g = crate::fixture::desktop();
+        let fixture = crate::fixture::Fixture::private();
+        let hwnd = fixture.hwnd() as i64;
+        let call = |tool: &str, args: Value| -> String {
+            tools_call(&serde_json::json!({"name": tool, "arguments": args}))
+        };
+        let before = call("list_windows", serde_json::json!({}));
+        assert!(!before.contains("focusPin"));
+        let pinned = call("focus", serde_json::json!({"action": "pin", "hwnd": hwnd}));
+        let env: Value = serde_json::from_str(&pinned).expect("pin envelope");
+        assert_eq!(env["structuredContent"]["hwnd"], Value::from(hwnd));
+        let after = call("list_windows", serde_json::json!({}));
+        let env: Value = serde_json::from_str(&after).expect("envelope");
+        let pin = &env["structuredContent"]["focusPin"];
+        assert_eq!(pin["hwnd"], Value::from(hwnd));
+        assert_eq!(pin["pinned"], Value::from(true));
+        assert!(pin["pid"].is_number());
+        let text: Value =
+            serde_json::from_str(env["content"][0]["text"].as_str().expect("text block"))
+                .expect("text payload");
+        assert_eq!(text["focusPin"], *pin);
+        call("focus", serde_json::json!({"action": "unpin"}));
+        let clean = call("list_windows", serde_json::json!({}));
+        assert!(!clean.contains("focusPin"));
     }
 
     #[test]

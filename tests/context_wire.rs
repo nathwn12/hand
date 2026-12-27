@@ -25,7 +25,7 @@
 //!   reaches a context (and a context cookie never reaches the legacy page),
 //!   and legacy `evaluate` keeps acting on the default page through
 //!   create/select/destroy;
-//! - H12: a context page is READ by `browser_snapshot` and `browser_assert`
+//! - H12: a context page is READ by `browser_observe` ax and assert modes
 //!   only when the call names it (`context:` plus optional `page:`). The reply
 //!   names the context and page target read, an unknown context or page is a
 //!   typed `invalid_target`/`not_found` that never falls back to the legacy
@@ -60,7 +60,7 @@ use std::time::{Duration, Instant};
 use common::{is_error, navigate_with_retry, structured, text_of, Session};
 use serde_json::{json, Value};
 
-const CONTEXT_TOOL: &str = "browser_context";
+const CONTEXT_TOOL: &str = "browser_session";
 
 /// Every fixture page has its own title, so "which page answered?" is never
 /// inferred from a shared value.
@@ -163,7 +163,14 @@ fn require_pinned_chromium() -> std::path::PathBuf {
 
 /// One `browser_context` call that must arrive as a TOOL result. A protocol
 /// error here would mean the name never reached a dispatcher.
-fn call(s: &mut Session, args: Value) -> Value {
+fn call(s: &mut Session, mut args: Value) -> Value {
+    // Context verbs now ride browser_session action:"context" with subAction.
+    if let Some(obj) = args.as_object_mut() {
+        if let Some(sub) = obj.remove("action") {
+            obj.insert("action".to_string(), json!("context"));
+            obj.insert("subAction".to_string(), sub);
+        }
+    }
     let resp = s.call(CONTEXT_TOOL, args);
     assert!(
         resp.get("error").is_none(),
@@ -249,7 +256,7 @@ fn catalog_publishes_browser_context_with_its_closed_action_set() {
     assert_eq!(
         entries.len(),
         1,
-        "the catalog must publish exactly one {CONTEXT_TOOL}; it published {} tool(s): {names:?}",
+        "the catalog must publish exactly one browser_session; it published {} tool(s): {names:?}",
         tools.len()
     );
     let entry = entries[0];
@@ -304,6 +311,7 @@ fn catalog_publishes_browser_context_with_its_closed_action_set() {
             "import_state",
             "list",
             "locale",
+            "new",
             "open",
             "permissions",
             "reset",
@@ -495,7 +503,10 @@ fn two_contexts_isolate_cookies_and_the_legacy_page_stays_separate() {
         "the page in beta reads beta's jar: {beta_cookie}"
     );
 
-    let legacy_cookie = s.call("browser_evaluate", json!({"expression": "document.cookie"}));
+    let legacy_cookie = s.call(
+        "browser_act",
+        json!({"action": "eval", "expression": "document.cookie"}),
+    );
     assert!(
         !is_error(&legacy_cookie),
         "legacy evaluate failed: {}",
@@ -509,8 +520,8 @@ fn two_contexts_isolate_cookies_and_the_legacy_page_stays_separate() {
         "a context's cookie must not appear in the legacy default context: {legacy_cookie}"
     );
     let set_legacy = s.call(
-        "browser_evaluate",
-        json!({"expression": "document.cookie='legacy=1; path=/'; document.cookie"}),
+        "browser_act",
+        json!({"action": "eval", "expression": "document.cookie='legacy=1; path=/'; document.cookie"}),
     );
     assert!(
         structured(&set_legacy)["value"]
@@ -529,7 +540,10 @@ fn two_contexts_isolate_cookies_and_the_legacy_page_stays_separate() {
         "a legacy cookie must not leak into an isolated context: {alpha_after_legacy}"
     );
 
-    let tabs = s.call("browser_tabs", json!({"action": "list"}));
+    let tabs = s.call(
+        "browser_session",
+        json!({"action": "tab", "subAction": "list"}),
+    );
     assert!(!is_error(&tabs), "tabs failed: {}", text_of(&tabs));
     let tab_list = structured(&tabs)["tabs"]
         .as_array()
@@ -555,8 +569,8 @@ fn two_contexts_isolate_cookies_and_the_legacy_page_stays_separate() {
     }
 
     let select_context_page = s.call(
-        "browser_targets",
-        json!({"action": "select", "target": alpha_page}),
+        "browser_observe",
+        json!({"mode": "targets", "action": "select", "target": alpha_page}),
     );
     assert!(
         is_error(&select_context_page),
@@ -573,7 +587,10 @@ fn two_contexts_isolate_cookies_and_the_legacy_page_stays_separate() {
         "the refusal names the context, not just the target: {}",
         text_of(&select_context_page)
     );
-    let legacy_after_refusal = s.call("browser_evaluate", json!({"expression": "document.title"}));
+    let legacy_after_refusal = s.call(
+        "browser_act",
+        json!({"action": "eval", "expression": "document.title"}),
+    );
     assert_eq!(
         structured(&legacy_after_refusal)["value"].as_str(),
         Some("Legacy Fixture"),
@@ -614,7 +631,10 @@ fn two_contexts_isolate_cookies_and_the_legacy_page_stays_separate() {
         Some(alpha_page.as_str())
     );
 
-    let legacy_title = s.call("browser_evaluate", json!({"expression": "document.title"}));
+    let legacy_title = s.call(
+        "browser_act",
+        json!({"action": "eval", "expression": "document.title"}),
+    );
     assert_eq!(
         structured(&legacy_title)["value"].as_str(),
         Some("Legacy Fixture"),
@@ -690,7 +710,10 @@ fn two_contexts_isolate_cookies_and_the_legacy_page_stays_separate() {
         gone.2
     );
 
-    let tabs_after = s.call("browser_tabs", json!({"action": "list"}));
+    let tabs_after = s.call(
+        "browser_session",
+        json!({"action": "tab", "subAction": "list"}),
+    );
     let tab_list_after = structured(&tabs_after)["tabs"]
         .as_array()
         .cloned()
@@ -701,7 +724,10 @@ fn two_contexts_isolate_cookies_and_the_legacy_page_stays_separate() {
         "context teardown moved no tab: {tabs_after}"
     );
     assert_eq!(tab_list_after[0]["title"].as_str(), Some("Legacy Fixture"));
-    let legacy_after = s.call("browser_evaluate", json!({"expression": "document.cookie"}));
+    let legacy_after = s.call(
+        "browser_act",
+        json!({"action": "eval", "expression": "document.cookie"}),
+    );
     assert!(
         structured(&legacy_after)["value"]
             .as_str()
@@ -719,7 +745,7 @@ fn two_contexts_isolate_cookies_and_the_legacy_page_stays_separate() {
 }
 
 /// H12: a page in a named context is reachable by `browser_snapshot` and
-/// `browser_assert` through an EXPLICIT `context` argument, and only that way.
+/// `browser_observe mode=assert` through an EXPLICIT `context` argument, and only that way.
 ///
 /// The contract this locks:
 /// - `context: "<name>"` renders that context page's own AX tree / text and
@@ -757,7 +783,7 @@ fn named_context_page_is_addressable_by_snapshot_and_assert() {
         .expect("create reports its page target")
         .to_string();
 
-    let snap = s.call("browser_snapshot", json!({"context": "alpha"}));
+    let snap = s.call("browser_observe", json!({"context": "alpha"}));
     assert!(
         !is_error(&snap),
         "browser_snapshot must reach a named context page: {}",
@@ -792,10 +818,7 @@ fn named_context_page_is_addressable_by_snapshot_and_assert() {
         text_of(&snap)
     );
 
-    let text = s.call(
-        "browser_snapshot",
-        json!({"context": "alpha", "mode": "text"}),
-    );
+    let text = s.call("browser_observe", json!({"context": "alpha", "mode": "ax"}));
     assert!(
         !is_error(&text),
         "text-mode snapshot must reach a named context page: {}",
@@ -804,25 +827,30 @@ fn named_context_page_is_addressable_by_snapshot_and_assert() {
     let tsc = structured(&text);
     assert_eq!(tsc["context"].as_str(), Some("alpha"), "{tsc}");
     assert!(
-        tsc["text"].as_str().unwrap_or("").contains("Ctx A"),
-        "the text is the context page's own body text: {tsc}"
+        tsc["nodes"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|n| n["name"].as_str() == Some("Ctx A"))),
+        "the AX nodes are the context page's own: {tsc}"
     );
 
-    let legacy_after = s.call("browser_snapshot", json!({}));
+    let legacy_after = s.call("browser_observe", json!({}));
     assert_eq!(
         structured(&legacy_after)["title"].as_str(),
         Some("Legacy Fixture"),
         "a context snapshot must not move the legacy snapshot: {}",
         text_of(&legacy_after)
     );
-    let legacy_title = s.call("browser_evaluate", json!({"expression": "document.title"}));
+    let legacy_title = s.call(
+        "browser_act",
+        json!({"action": "eval", "expression": "document.title"}),
+    );
     assert_eq!(
         structured(&legacy_title)["value"].as_str(),
         Some("Legacy Fixture"),
         "a context snapshot must not move the legacy page: {legacy_title}"
     );
 
-    let unknown = s.call("browser_snapshot", json!({"context": "nope"}));
+    let unknown = s.call("browser_observe", json!({"context": "nope"}));
     assert!(
         is_error(&unknown),
         "an unknown context must be refused, not answered from the legacy page: {}",
@@ -846,33 +874,33 @@ fn named_context_page_is_addressable_by_snapshot_and_assert() {
     let checks = [
         (
             "url",
-            json!({"context": "alpha", "kind": "url", "expected": {"contains": "/a"}}),
+            json!({"mode": "assert", "context": "alpha", "kind": "url", "expected": {"contains": "/a"}}),
             true,
         ),
         (
             "dom",
-            json!({"context": "alpha", "kind": "dom", "target": "#next",
+            json!({"mode": "assert", "context": "alpha", "kind": "dom", "target": "#next",
                    "expected": {"exists": true, "text": "legacy"}}),
             true,
         ),
         (
             "text",
-            json!({"context": "alpha", "kind": "text", "expected": {"contains": "Ctx A"}}),
+            json!({"mode": "assert", "context": "alpha", "kind": "text", "expected": {"contains": "Ctx A"}}),
             true,
         ),
         (
             "ax",
-            json!({"context": "alpha", "kind": "ax",
+            json!({"mode": "assert", "context": "alpha", "kind": "ax",
                    "target": "role=heading[name=\"Ctx A\"]",
                    "expected": {"role": "heading", "name": "Ctx A"}}),
             true,
         ),
     ];
     for (kind, args, want) in checks {
-        let resp = s.call("browser_assert", args);
+        let resp = s.call("browser_observe", args);
         assert!(
             !is_error(&resp),
-            "browser_assert kind {kind} must run on the named context page: {}",
+            "browser_observe mode=assert kind {kind} must run on the named context page: {}",
             text_of(&resp)
         );
         let asc = structured(&resp);
@@ -889,8 +917,8 @@ fn named_context_page_is_addressable_by_snapshot_and_assert() {
     }
 
     let bad_assert = s.call(
-        "browser_assert",
-        json!({"context": "nope", "kind": "url", "expected": {"contains": "/"}}),
+        "browser_observe",
+        json!({ "mode": "assert", "context": "nope", "kind": "url", "expected": {"contains": "/"}}),
     );
     assert!(
         is_error(&bad_assert),
@@ -915,7 +943,7 @@ fn named_context_page_is_addressable_by_snapshot_and_assert() {
         .as_str()
         .expect("open reports its page target")
         .to_string();
-    let ambiguous = s.call("browser_snapshot", json!({"context": "alpha"}));
+    let ambiguous = s.call("browser_observe", json!({"context": "alpha"}));
     assert!(
         is_error(&ambiguous),
         "two pages in one context must not be guessed from: {}",
@@ -937,7 +965,7 @@ fn named_context_page_is_addressable_by_snapshot_and_assert() {
     );
 
     let pinned_page = s.call(
-        "browser_snapshot",
+        "browser_observe",
         json!({"context": "alpha", "page": alpha_page}),
     );
     assert!(
@@ -953,7 +981,7 @@ fn named_context_page_is_addressable_by_snapshot_and_assert() {
     );
 
     let wrong_page = s.call(
-        "browser_snapshot",
+        "browser_observe",
         json!({"context": "alpha", "page": "not-a-target"}),
     );
     assert!(
@@ -971,7 +999,10 @@ fn named_context_page_is_addressable_by_snapshot_and_assert() {
         text_of(&wrong_page)
     );
 
-    let legacy_final = s.call("browser_evaluate", json!({"expression": "document.title"}));
+    let legacy_final = s.call(
+        "browser_act",
+        json!({"action": "eval", "expression": "document.title"}),
+    );
     assert_eq!(
         structured(&legacy_final)["value"].as_str(),
         Some("Legacy Fixture"),
@@ -1011,7 +1042,7 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
 
     // Both realms render first, so a silent fallback later is visible as a
     // success with the wrong document's title.
-    let good_ctx = s.call("browser_snapshot", json!({"context": "alpha"}));
+    let good_ctx = s.call("browser_observe", json!({"context": "alpha"}));
     assert!(
         !is_error(&good_ctx),
         "the valid context snapshot must work before its refusals are tested: {}",
@@ -1019,12 +1050,12 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
     );
     let ctx_sc = structured(&good_ctx).clone();
     assert_eq!(ctx_sc["title"].as_str(), Some("Ctx A"));
-    let good_legacy = s.call("browser_snapshot", json!({}));
+    let good_legacy = s.call("browser_observe", json!({}));
     let legacy_sc = structured(&good_legacy).clone();
     assert_eq!(legacy_sc["title"].as_str(), Some("Legacy Fixture"));
 
     // 1. A number where a context name belongs is not "no context".
-    let numeric = s.call("browser_snapshot", json!({"context": 5}));
+    let numeric = s.call("browser_observe", json!({"context": 5}));
     assert!(
         is_error(&numeric),
         "a wrong-typed 'context' must be refused, not answered from the legacy page: {}",
@@ -1046,7 +1077,7 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
     );
 
     // 2. An explicit null is present, not absent.
-    let nulled = s.call("browser_snapshot", json!({"context": null}));
+    let nulled = s.call("browser_observe", json!({"context": null}));
     assert!(
         is_error(&nulled),
         "a null 'context' must be refused, not answered from the legacy page: {}",
@@ -1063,7 +1094,7 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
     );
 
     // 3. A wrong-typed page must not fall through to the context's only page.
-    let bad_page = s.call("browser_snapshot", json!({"context": "alpha", "page": 5}));
+    let bad_page = s.call("browser_observe", json!({"context": "alpha", "page": 5}));
     assert!(
         is_error(&bad_page),
         "a wrong-typed 'page' must be refused, not answered from the only page: {}",
@@ -1086,7 +1117,7 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
 
     // 3b. An empty string names nothing, so it is a typed refusal too - on
     //     snapshot and on assert, for context and for page.
-    let empty_ctx = s.call("browser_snapshot", json!({"context": ""}));
+    let empty_ctx = s.call("browser_observe", json!({"context": ""}));
     assert!(
         is_error(&empty_ctx),
         "an empty 'context' must be refused, not answered from the legacy page: {}",
@@ -1101,7 +1132,7 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         "an empty context is a typed argument error: {}",
         text_of(&empty_ctx)
     );
-    let empty_page = s.call("browser_snapshot", json!({"context": "alpha", "page": ""}));
+    let empty_page = s.call("browser_observe", json!({"context": "alpha", "page": ""}));
     assert!(
         is_error(&empty_page),
         "an empty 'page' must be refused, not answered from the only page: {}",
@@ -1117,11 +1148,11 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         text_of(&empty_page)
     );
 
-    // 4. The same rules on browser_assert, where a wrong page would mint a
+    // 4. The same rules on browser_observe mode=assert, where a wrong page would mint a
     //    false verdict instead of a wrong snapshot.
     let assert_null = s.call(
-        "browser_assert",
-        json!({"context": null, "kind": "url", "expected": {"contains": "/a"}}),
+        "browser_observe",
+        json!({ "mode": "assert", "context": null, "kind": "url", "expected": {"contains": "/a"}}),
     );
     assert!(
         is_error(&assert_null),
@@ -1138,8 +1169,8 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         text_of(&assert_null)
     );
     let assert_page = s.call(
-        "browser_assert",
-        json!({"context": "alpha", "page": false, "kind": "url", "expected": {"contains": "/a"}}),
+        "browser_observe",
+        json!({ "mode": "assert", "context": "alpha", "page": false, "kind": "url", "expected": {"contains": "/a"}}),
     );
     assert!(
         is_error(&assert_page),
@@ -1156,8 +1187,8 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         text_of(&assert_page)
     );
     let assert_empty_ctx = s.call(
-        "browser_assert",
-        json!({"context": "", "kind": "url", "expected": {"contains": "/"}}),
+        "browser_observe",
+        json!({ "mode": "assert", "context": "", "kind": "url", "expected": {"contains": "/"}}),
     );
     assert!(
         is_error(&assert_empty_ctx),
@@ -1174,8 +1205,8 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         text_of(&assert_empty_ctx)
     );
     let assert_empty_page = s.call(
-        "browser_assert",
-        json!({"context": "alpha", "page": "", "kind": "url", "expected": {"contains": "/a"}}),
+        "browser_observe",
+        json!({ "mode": "assert", "context": "alpha", "page": "", "kind": "url", "expected": {"contains": "/a"}}),
     );
     assert!(
         is_error(&assert_empty_page),
@@ -1195,8 +1226,8 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
     // 5. A legacy @eN ref cannot be asserted in a context page; that is an
     //    argument error, typed on the wire like every other refusal.
     let ref_ctx = s.call(
-        "browser_assert",
-        json!({"context": "alpha", "kind": "dom", "target": "@e1",
+        "browser_observe",
+        json!({ "mode": "assert", "context": "alpha", "kind": "dom", "target": "@e1",
                "expected": {"exists": true}}),
     );
     assert!(
@@ -1217,7 +1248,7 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
     // 6. Same-realm continuation is a REAL continuation, not just "no error":
     //    after a render, offset 1 returns that realm's own document, keeps the
     //    same snapshotId, and names the same realm it reads.
-    let ctx_render = s.call("browser_snapshot", json!({"context": "alpha"}));
+    let ctx_render = s.call("browser_observe", json!({"context": "alpha"}));
     assert!(
         !is_error(&ctx_render),
         "the context realm must re-render before its continuation: {}",
@@ -1236,7 +1267,7 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         "the fixture render needs more than one line for a real window: {ctx_render_sc}"
     );
     let ctx_next = s.call(
-        "browser_snapshot",
+        "browser_observe",
         json!({"context": "alpha", "offset": 1, "snapshotId": ctx_id}),
     );
     assert!(
@@ -1300,7 +1331,7 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         "the continuation names the page it read: {ctx_next_sc}"
     );
 
-    let legacy_render = s.call("browser_snapshot", json!({}));
+    let legacy_render = s.call("browser_observe", json!({}));
     assert!(
         !is_error(&legacy_render),
         "the legacy realm must re-render before its continuation: {}",
@@ -1319,7 +1350,7 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
         "the fixture render needs more than one line for a real window: {legacy_render_sc}"
     );
     let legacy_next = s.call(
-        "browser_snapshot",
+        "browser_observe",
         json!({"offset": 1, "snapshotId": legacy_id}),
     );
     assert!(
@@ -1379,7 +1410,7 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
     //    by a call aimed at the other, in either direction. The cache now holds
     //    the legacy render, so the context call is the one that must refuse.
     let ctx_pages_legacy = s.call(
-        "browser_snapshot",
+        "browser_observe",
         json!({"context": "alpha", "page": alpha_page, "offset": 1,
                "snapshotId": legacy_id}),
     );
@@ -1400,14 +1431,14 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
     // Now re-render the context realm so its id IS the cached render, and aim
     // the legacy call at it: the refusal must come from the scope, not from a
     // stale id.
-    let ctx_again = s.call("browser_snapshot", json!({"context": "alpha"}));
+    let ctx_again = s.call("browser_observe", json!({"context": "alpha"}));
     assert!(!is_error(&ctx_again), "{}", text_of(&ctx_again));
     let ctx_id2 = structured(&ctx_again)["snapshotId"]
         .as_str()
         .expect("a context render returns a snapshotId")
         .to_string();
     let legacy_pages_ctx = s.call(
-        "browser_snapshot",
+        "browser_observe",
         json!({"offset": 1, "snapshotId": ctx_id2}),
     );
     assert!(
@@ -1426,14 +1457,14 @@ fn context_target_refuses_wrong_typed_values_and_cross_scope_paging() {
     );
 
     // 8. Nothing above moved either page.
-    let legacy_after = s.call("browser_snapshot", json!({}));
+    let legacy_after = s.call("browser_observe", json!({}));
     assert_eq!(
         structured(&legacy_after)["title"].as_str(),
         Some("Legacy Fixture"),
         "the legacy page still answers its own snapshot: {}",
         text_of(&legacy_after)
     );
-    let ctx_after = s.call("browser_snapshot", json!({"context": "alpha"}));
+    let ctx_after = s.call("browser_observe", json!({"context": "alpha"}));
     assert_eq!(
         structured(&ctx_after)["title"].as_str(),
         Some("Ctx A"),

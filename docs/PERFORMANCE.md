@@ -7,12 +7,21 @@ Reproduce with "node benchmarks/perf/run.mjs" (optionally --exe <path> --reps N 
 
 ## Last measured release: 0.9.0 (2026-12-15)
 
-0.10.3 figures (release-build measurement; not re-timed by the docs pass —
-see CHANGELOG [0.10.3]): release exe 13,067,776 bytes (−13.0%),
-cold build −69% (warm own-build reference was 94.5 s), and an
+0.10.3 figures (release-build measurement; not re-timed by the docs pass -
+see CHANGELOG [0.10.3]): release exe 13,067,776 bytes (-13.0%),
+cold build -69% (warm own-build reference was 94.5 s), and an
 `opt-z` screenshot-encode tradeoff of +19% PNG / +23% JPEG runtime.
-The dated tables below remain the historical record; their exe sizes
-(0.4.0, 0.6.x) are not overwritten.
+
+0.11.0 redesign targets the round-trip loop, not just per-tool latency:
+9 published tools with 0 aliases (down from 11 and 46), persistent focused
+window pin, entire-screen eyes, action-based waits, tighter browser click
+settle (15/60 ms with a 5 ms poll), and desktop capture with a WGC negative
+cache + 250 ms deadline, 20 ms stale-detection sleep, and a 9-point
+occlusion probe. These are design targets recorded in
+[CHANGELOG.md](../CHANGELOG.md) [0.11.0]; no new timing table is claimed
+until the 0.11.0 release build is re-measured. The dated tables below
+remain the historical record; their exe sizes (0.4.0, 0.6.x) are not
+overwritten.
 
 Wall-clock timings from the live probes on the release exe (owner's
 machine, RX 9070 XT, interactive desktop with owner activity present).

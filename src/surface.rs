@@ -1,14 +1,12 @@
 use serde_json::{json, Map, Value};
 
-pub const NEW_TOOLS: [&str; 11] = [
+pub const NEW_TOOLS: [&str; 9] = [
     "browser_observe",
     "browser_act",
-    "browser_wait",
     "browser_shot",
     "browser_session",
     "desktop_observe",
     "desktop_act",
-    "desktop_wait",
     "desktop_shot",
     "desktop_session",
     "hand_status",
@@ -52,460 +50,9 @@ pub struct Routed {
     pub engine_tool: String,
     pub engine_args: Value,
     pub new_name: &'static str,
-    pub alias: Option<String>,
     pub pseudo: Pseudo,
     pub special: Special,
     pub find: Option<FindParams>,
-}
-
-pub struct AliasInfo {
-    pub new_name: &'static str,
-    pub route_key: &'static str,
-    pub route_value: &'static str,
-    pub engine_tool: &'static str,
-}
-
-pub const ALIASES: [(&str, AliasInfo); 46] = [
-    (
-        "browser_navigate",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "goto",
-            engine_tool: "navigate",
-        },
-    ),
-    (
-        "browser_snapshot",
-        AliasInfo {
-            new_name: "browser_observe",
-            route_key: "mode",
-            route_value: "ax",
-            engine_tool: "snapshot",
-        },
-    ),
-    (
-        "browser_screenshot",
-        AliasInfo {
-            new_name: "browser_shot",
-            route_key: "mode",
-            route_value: "screenshot",
-            engine_tool: "screenshot",
-        },
-    ),
-    (
-        "browser_click",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "click",
-            engine_tool: "click",
-        },
-    ),
-    (
-        "browser_type",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "type",
-            engine_tool: "type",
-        },
-    ),
-    (
-        "browser_evaluate",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "eval",
-            engine_tool: "evaluate",
-        },
-    ),
-    (
-        "browser_wait_for",
-        AliasInfo {
-            new_name: "browser_wait",
-            route_key: "",
-            route_value: "",
-            engine_tool: "wait_for",
-        },
-    ),
-    (
-        "browser_targets",
-        AliasInfo {
-            new_name: "browser_observe",
-            route_key: "mode",
-            route_value: "targets",
-            engine_tool: "targets",
-        },
-    ),
-    (
-        "browser_dialog",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "dialog",
-            engine_tool: "dialog",
-        },
-    ),
-    (
-        "browser_history",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "navigate",
-            engine_tool: "history",
-        },
-    ),
-    (
-        "browser_network",
-        AliasInfo {
-            new_name: "browser_observe",
-            route_key: "mode",
-            route_value: "network",
-            engine_tool: "network",
-        },
-    ),
-    (
-        "browser_console",
-        AliasInfo {
-            new_name: "browser_observe",
-            route_key: "mode",
-            route_value: "console",
-            engine_tool: "console",
-        },
-    ),
-    (
-        "browser_storage",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "storage",
-            engine_tool: "storage",
-        },
-    ),
-    (
-        "browser_tabs",
-        AliasInfo {
-            new_name: "browser_session",
-            route_key: "action",
-            route_value: "tab",
-            engine_tool: "tabs",
-        },
-    ),
-    (
-        "browser_viewport",
-        AliasInfo {
-            new_name: "browser_session",
-            route_key: "action",
-            route_value: "viewport",
-            engine_tool: "viewport",
-        },
-    ),
-    (
-        "browser_select",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "select",
-            engine_tool: "select",
-        },
-    ),
-    (
-        "browser_hover",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "hover",
-            engine_tool: "hover",
-        },
-    ),
-    (
-        "browser_key",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "key",
-            engine_tool: "key",
-        },
-    ),
-    (
-        "browser_upload",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "upload",
-            engine_tool: "upload",
-        },
-    ),
-    (
-        "browser_layout",
-        AliasInfo {
-            new_name: "browser_observe",
-            route_key: "mode",
-            route_value: "layout",
-            engine_tool: "layout",
-        },
-    ),
-    (
-        "browser_assert_layout",
-        AliasInfo {
-            new_name: "browser_observe",
-            route_key: "mode",
-            route_value: "assert_layout",
-            engine_tool: "assert_layout",
-        },
-    ),
-    (
-        "browser_visual",
-        AliasInfo {
-            new_name: "browser_shot",
-            route_key: "mode",
-            route_value: "baseline",
-            engine_tool: "visual",
-        },
-    ),
-    (
-        "browser_cdp",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "cdp",
-            engine_tool: "cdp",
-        },
-    ),
-    (
-        "browser_close",
-        AliasInfo {
-            new_name: "browser_session",
-            route_key: "action",
-            route_value: "close",
-            engine_tool: "close",
-        },
-    ),
-    (
-        "browser_fetch_text",
-        AliasInfo {
-            new_name: "browser_observe",
-            route_key: "mode",
-            route_value: "fetch",
-            engine_tool: "fetch_text",
-        },
-    ),
-    (
-        "browser_context",
-        AliasInfo {
-            new_name: "browser_session",
-            route_key: "action",
-            route_value: "context",
-            engine_tool: "context",
-        },
-    ),
-    (
-        "browser_wheel",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "wheel",
-            engine_tool: "wheel",
-        },
-    ),
-    (
-        "browser_drag",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "drag",
-            engine_tool: "drag",
-        },
-    ),
-    (
-        "browser_form",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "form",
-            engine_tool: "form",
-        },
-    ),
-    (
-        "browser_download",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "download",
-            engine_tool: "download",
-        },
-    ),
-    (
-        "browser_assert",
-        AliasInfo {
-            new_name: "browser_observe",
-            route_key: "mode",
-            route_value: "assert",
-            engine_tool: "assert",
-        },
-    ),
-    (
-        "browser_audit",
-        AliasInfo {
-            new_name: "browser_observe",
-            route_key: "mode",
-            route_value: "audit",
-            engine_tool: "audit",
-        },
-    ),
-    (
-        "browser_trace",
-        AliasInfo {
-            new_name: "browser_shot",
-            route_key: "mode",
-            route_value: "trace",
-            engine_tool: "trace",
-        },
-    ),
-    (
-        "browser_metrics",
-        AliasInfo {
-            new_name: "browser_observe",
-            route_key: "mode",
-            route_value: "metrics",
-            engine_tool: "metrics",
-        },
-    ),
-    (
-        "browser_run",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "run",
-            engine_tool: "run",
-        },
-    ),
-    (
-        "browser_clipboard",
-        AliasInfo {
-            new_name: "browser_act",
-            route_key: "action",
-            route_value: "clipboard",
-            engine_tool: "clipboard",
-        },
-    ),
-    (
-        "desktop_screenshot",
-        AliasInfo {
-            new_name: "desktop_shot",
-            route_key: "mode",
-            route_value: "screenshot",
-            engine_tool: "screenshot",
-        },
-    ),
-    (
-        "desktop_diff",
-        AliasInfo {
-            new_name: "desktop_shot",
-            route_key: "mode",
-            route_value: "diff",
-            engine_tool: "diff",
-        },
-    ),
-    (
-        "desktop_list_windows",
-        AliasInfo {
-            new_name: "desktop_observe",
-            route_key: "mode",
-            route_value: "windows",
-            engine_tool: "list_windows",
-        },
-    ),
-    (
-        "desktop_window",
-        AliasInfo {
-            new_name: "desktop_act",
-            route_key: "action",
-            route_value: "window",
-            engine_tool: "window",
-        },
-    ),
-    (
-        "desktop_do",
-        AliasInfo {
-            new_name: "desktop_act",
-            route_key: "action",
-            route_value: "burst",
-            engine_tool: "do",
-        },
-    ),
-    (
-        "desktop_cursor",
-        AliasInfo {
-            new_name: "desktop_observe",
-            route_key: "mode",
-            route_value: "cursor",
-            engine_tool: "cursor",
-        },
-    ),
-    (
-        "desktop_elements",
-        AliasInfo {
-            new_name: "desktop_observe",
-            route_key: "mode",
-            route_value: "tree",
-            engine_tool: "elements",
-        },
-    ),
-    (
-        "desktop_assert_layout",
-        AliasInfo {
-            new_name: "desktop_observe",
-            route_key: "mode",
-            route_value: "assert_layout",
-            engine_tool: "assert_layout",
-        },
-    ),
-    (
-        "desktop_record",
-        AliasInfo {
-            new_name: "desktop_shot",
-            route_key: "mode",
-            route_value: "record",
-            engine_tool: "record",
-        },
-    ),
-    (
-        "desktop_text",
-        AliasInfo {
-            new_name: "desktop_observe",
-            route_key: "mode",
-            route_value: "ocr",
-            engine_tool: "text",
-        },
-    ),
-];
-
-const SUBACTION_ENGINES: &[&str] = &[
-    "dialog",
-    "history",
-    "storage",
-    "clipboard",
-    "tabs",
-    "context",
-    "window",
-];
-
-pub fn alias_for(old_full: &str) -> Option<&'static AliasInfo> {
-    ALIASES
-        .iter()
-        .find(|(name, _)| *name == old_full)
-        .map(|(_, info)| info)
-}
-
-pub fn is_known(name: &str) -> bool {
-    NEW_TOOLS.contains(&name) || alias_for(name).is_some()
-}
-
-#[cfg(test)]
-pub fn alias_names() -> Vec<&'static str> {
-    ALIASES.iter().map(|(name, _)| *name).collect()
 }
 
 fn take_str(obj: &mut Map<String, Value>, key: &str) -> Option<String> {
@@ -565,38 +112,18 @@ pub fn resolve(name: &str, mut args: Value) -> Result<Routed, String> {
             engine_tool: String::new(),
             engine_args: args,
             new_name: "hand_status",
-            alias: None,
             pseudo: Pseudo::None,
             special: Special::None,
             find: None,
         });
     }
-    let alias_info = alias_for(name);
-    let new_name: &'static str = if NEW_TOOLS.contains(&name) {
-        NEW_TOOLS.iter().find(|n| **n == name).copied().unwrap()
-    } else if let Some(info) = alias_info {
-        info.new_name
-    } else {
+    let Some(new_name) = NEW_TOOLS.iter().find(|n| **n == name).copied() else {
         return Err(format!("unknown tool '{name}'"));
     };
     let Some(obj) = args.as_object_mut() else {
         return Err(format!("{new_name}: arguments must be an object"));
     };
-    if let Some(info) = alias_info {
-        if SUBACTION_ENGINES.contains(&info.engine_tool) && !obj.contains_key("subAction") {
-            if let Some(legacy_action) = obj.remove("action") {
-                obj.insert("subAction".to_string(), legacy_action);
-            }
-        }
-        if !info.route_key.is_empty() && !obj.contains_key(info.route_key) {
-            obj.insert(
-                info.route_key.to_string(),
-                Value::String(info.route_value.to_string()),
-            );
-        }
-    }
     let mut routed = route_new(new_name, obj)?;
-    routed.alias = alias_info.map(|_| name.to_string());
     if routed.domain == RouteDomain::Browser {
         normalize_refs(&mut routed.engine_args);
     }
@@ -615,7 +142,6 @@ fn routed(
         engine_tool: engine_tool.to_string(),
         engine_args,
         new_name,
-        alias: None,
         pseudo,
         special: Special::None,
         find: None,
@@ -626,18 +152,10 @@ fn route_new(new_name: &'static str, obj: &mut Map<String, Value>) -> Result<Rou
     match new_name {
         "browser_observe" => route_browser_observe(obj),
         "browser_act" => route_browser_act(obj),
-        "browser_wait" => Ok(routed(
-            RouteDomain::Browser,
-            "wait_for",
-            Value::Object(obj.clone()),
-            new_name,
-            Pseudo::None,
-        )),
         "browser_shot" => route_browser_shot(obj),
         "browser_session" => route_browser_session(obj),
         "desktop_observe" => route_desktop_observe(obj),
         "desktop_act" => route_desktop_act(obj),
-        "desktop_wait" => route_desktop_wait(obj),
         "desktop_shot" => route_desktop_shot(obj),
         "desktop_session" => route_desktop_session(obj),
         other => Err(format!("unknown tool '{other}'")),
@@ -702,7 +220,7 @@ fn route_browser_observe(obj: &mut Map<String, Value>) -> Result<Routed, String>
         });
     }
     let (engine_tool, pseudo) = match mode.as_str() {
-        "ax" | "legacy" | "text" => (
+        "ax" => (
             "snapshot",
             if format == "json" {
                 Pseudo::None
@@ -723,7 +241,7 @@ fn route_browser_observe(obj: &mut Map<String, Value>) -> Result<Routed, String>
         "hit" => ("hit", Pseudo::None),
         other => {
             return Err(format!(
-                "browser_observe: unknown mode '{other}' (want ax|legacy|text|find|targets|layout|network|console|fetch|audit|metrics|assert|assert_layout|hit)"
+                "browser_observe: unknown mode '{other}' (want ax|find|targets|layout|network|console|fetch|audit|metrics|assert|assert_layout|hit)"
             ));
         }
     };
@@ -785,15 +303,16 @@ fn route_browser_act(obj: &mut Map<String, Value>) -> Result<Routed, String> {
         "clipboard" => ("clipboard", true),
         "emulate_media" => ("viewport", false),
         "run" | "batch" => ("run", false),
+        "wait" => ("wait_for", false),
         "" => {
             return Err(
-                "browser_act: missing action (want goto|click|type|eval|hover|select|key|upload|drag|drop|wheel|form|download|cdp|clipboard|storage|dialog|navigate|emulate_media|run, or steps[] for a batch)"
+                "browser_act: missing action (want goto|click|type|eval|hover|select|key|upload|drag|drop|wheel|form|download|cdp|clipboard|storage|dialog|navigate|emulate_media|run|wait, or steps[] for a batch)"
                     .to_string(),
             );
         }
         other => {
             return Err(format!(
-                "browser_act: unknown action '{other}' (want goto|click|type|eval|hover|select|key|upload|drag|drop|wheel|form|download|cdp|clipboard|storage|dialog|navigate|emulate_media|run)"
+                "browser_act: unknown action '{other}' (want goto|click|type|eval|hover|select|key|upload|drag|drop|wheel|form|download|cdp|clipboard|storage|dialog|navigate|emulate_media|run|wait)"
             ));
         }
     };
@@ -898,9 +417,10 @@ fn route_desktop_observe(obj: &mut Map<String, Value>) -> Result<Routed, String>
         "cursor" => ("cursor", Pseudo::None),
         "ocr" => ("text", Pseudo::None),
         "assert_layout" => ("assert_layout", Pseudo::None),
+        "screen" => ("screen", Pseudo::None),
         other => {
             return Err(format!(
-                "desktop_observe: unknown mode '{other}' (want tree|windows|cursor|ocr|assert_layout)"
+                "desktop_observe: unknown mode '{other}' (want tree|windows|cursor|ocr|assert_layout|screen)"
             ));
         }
     };
@@ -955,47 +475,6 @@ fn route_desktop_act(obj: &mut Map<String, Value>) -> Result<Routed, String> {
     ))
 }
 
-fn route_desktop_wait(obj: &mut Map<String, Value>) -> Result<Routed, String> {
-    const WAIT_FIELDS: &[&str] = &[
-        "kind",
-        "selector",
-        "element",
-        "state",
-        "timeout_ms",
-        "poll_ms",
-        "window",
-        "x",
-        "y",
-        "color",
-        "tolerance",
-        "region",
-        "expect_fp",
-    ];
-    let mut wait_action = Map::new();
-    wait_action.insert("type".to_string(), Value::String("wait_for".to_string()));
-    for field in WAIT_FIELDS {
-        if let Some(v) = obj.remove(*field) {
-            wait_action.insert(field.to_string(), v);
-        }
-    }
-    if !wait_action.contains_key("timeout_ms") {
-        if let Some(ms) = obj.remove("ms") {
-            wait_action.insert("timeout_ms".to_string(), ms);
-        }
-    }
-    obj.insert(
-        "actions".to_string(),
-        Value::Array(vec![Value::Object(wait_action)]),
-    );
-    Ok(routed(
-        RouteDomain::Desktop,
-        "do",
-        Value::Object(obj.clone()),
-        "desktop_wait",
-        Pseudo::None,
-    ))
-}
-
 fn route_desktop_shot(obj: &mut Map<String, Value>) -> Result<Routed, String> {
     let mode = take_str(obj, "mode").unwrap_or_else(|| "screenshot".to_string());
     let engine_tool = match mode.as_str() {
@@ -1019,7 +498,9 @@ fn route_desktop_shot(obj: &mut Map<String, Value>) -> Result<Routed, String> {
 
 fn route_desktop_session(obj: &mut Map<String, Value>) -> Result<Routed, String> {
     let Some(action) = take_str(obj, "action") else {
-        return Err("desktop_session: missing action (want focus|launch)".to_string());
+        return Err(
+            "desktop_session: missing action (want focus|launch|pin|unpin|status)".to_string(),
+        );
     };
     match action.as_str() {
         "focus" => {
@@ -1027,6 +508,16 @@ fn route_desktop_session(obj: &mut Map<String, Value>) -> Result<Routed, String>
             Ok(routed(
                 RouteDomain::Desktop,
                 "window",
+                Value::Object(obj.clone()),
+                "desktop_session",
+                Pseudo::None,
+            ))
+        }
+        "pin" | "unpin" | "status" => {
+            obj.insert("action".to_string(), Value::String(action));
+            Ok(routed(
+                RouteDomain::Desktop,
+                "focus",
                 Value::Object(obj.clone()),
                 "desktop_session",
                 Pseudo::None,
@@ -1046,7 +537,7 @@ fn route_desktop_session(obj: &mut Map<String, Value>) -> Result<Routed, String>
             ))
         }
         other => Err(format!(
-            "desktop_session: unknown action '{other}' (want focus|launch)"
+            "desktop_session: unknown action '{other}' (want focus|launch|pin|unpin|status)"
         )),
     }
 }
@@ -1246,8 +737,6 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                     "mode",
                     enum_prop(&[
                         "ax",
-                        "legacy",
-                        "text",
                         "find",
                         "targets",
                         "layout",
@@ -1298,6 +787,7 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                 "storage",
                 "dialog",
                 "run",
+                "wait_for",
             ],
             exclude: &["action"],
             annotations: annotations(false, true, false, true),
@@ -1326,6 +816,7 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                         "navigate",
                         "emulate_media",
                         "run",
+                        "wait",
                     ]),
                 ),
                 ("subAction", json!({"type": "string"})),
@@ -1344,16 +835,27 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                     "features",
                     json!({"type": "object", "additionalProperties": {"type": ["string", "null"]}, "description": "action=emulate_media: arbitrary media features {name: value}, null clears one"}),
                 ),
+                (
+                    "verify",
+                    json!({"oneOf": [
+                        {"type": "boolean"},
+                        {"type": "array", "minItems": 1, "items": {"oneOf": [
+                            {"type": "string"},
+                            {"type": "object", "properties": {"selector": {"type": "string"}, "text": {"type": "string"}, "expression": {"type": "string"}}, "additionalProperties": false, "minProperties": 1, "maxProperties": 1}
+                        ]}},
+                        {"type": "object", "properties": {"selector": {"type": "string"}, "text": {"type": "string"}, "expression": {"type": "string"}}, "additionalProperties": false, "minProperties": 1}
+                    ], "description": "Inline verification in the same call: true/auto for a compact AX delta, or explicit selector|text|expression assertions"}),
+                ),
+                (
+                    "until",
+                    json!({"type": "object", "additionalProperties": false, "properties": {
+                        "selector": {"type": "string"}, "text": {"type": "string"}, "textGone": {"type": "string"},
+                        "expression": {"type": "string"}, "stable": {"const": true},
+                        "timeout_ms": {"type": "integer", "minimum": 0}, "timeoutMs": {"type": "integer", "minimum": 0},
+                        "poll_ms": {"type": "integer", "minimum": 0}, "pollMs": {"type": "integer", "minimum": 0}
+                    }, "description": "Reactive wait inside the acting call; timeout is a reported verdict, never an error"}),
+                ),
             ],
-        },
-        ToolSpec {
-            name: "browser_wait",
-            domain_browser: true,
-            sources: &["wait_for"],
-            exclude: &[],
-            annotations: annotations(true, false, true, false),
-            required: &[],
-            extra_props: vec![],
         },
         ToolSpec {
             name: "browser_shot",
@@ -1437,6 +939,7 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
                 "cursor",
                 "text",
                 "assert_layout",
+                "screen",
             ],
             exclude: &["mode"],
             annotations: annotations(true, false, true, false),
@@ -1444,7 +947,14 @@ fn tool_specs(context_actions: Vec<String>) -> Vec<ToolSpec> {
             extra_props: vec![
                 (
                     "mode",
-                    enum_prop(&["tree", "windows", "cursor", "ocr", "assert_layout"]),
+                    enum_prop(&[
+                        "tree",
+                        "windows",
+                        "cursor",
+                        "ocr",
+                        "assert_layout",
+                        "screen",
+                    ]),
                 ),
                 ("format", enum_prop(&["lines", "json"])),
             ],
@@ -1563,9 +1073,6 @@ pub fn published_list() -> Value {
             "properties": Value::Object(props),
             "additionalProperties": false,
         });
-        if spec.name == "browser_wait" {
-            schema["minProperties"] = json!(1);
-        }
         if !spec.required.is_empty() {
             schema["required"] = json!(spec.required);
         }
@@ -1578,50 +1085,13 @@ pub fn published_list() -> Value {
         tools.push(tool);
     }
 
-    let desktop_wait = handwritten_tool(
-        "desktop_wait",
-        props_from(&[
-            (
-                "kind",
-                json!({"type": "string", "enum": ["window_appear", "window_disappear", "pixel", "stable", "element"], "description": "wait kind: one of window_appear|window_disappear|pixel|stable|element"}),
-            ),
-            ("element", json!({"type": "string"})),
-            ("selector", json!({"type": "string"})),
-            (
-                "state",
-                json!({"type": "string", "enum": ["appear", "disappear", "enabled", "disabled", "exists", "window_appear", "window_disappear"]}),
-            ),
-            ("timeout_ms", json!({"type": "integer"})),
-            ("poll_ms", json!({"type": "integer"})),
-            ("ms", json!({"type": "integer"})),
-            ("window", json!({"type": "string"})),
-            ("x", json!({"type": "integer"})),
-            ("y", json!({"type": "integer"})),
-            (
-                "color",
-                json!({"type": "array", "items": {"type": "integer"}}),
-            ),
-            ("tolerance", json!({"type": "integer"})),
-            (
-                "region",
-                json!({"type": "array", "items": {"type": "integer"}}),
-            ),
-            ("expect_fp", json!({"type": "string"})),
-            ("target", json!({})),
-            ("title", json!({"type": ["string", "null"]})),
-            ("hwnd", json!({"type": ["integer", "null"]})),
-        ]),
-        &[],
-        annotations(true, false, true, false),
-    );
-    let mut desktop_wait = desktop_wait;
-    crate::catalog::compact_tool(&mut desktop_wait);
-    tools.push(desktop_wait);
-
     let desktop_session = handwritten_tool(
         "desktop_session",
         props_from(&[
-            ("action", enum_prop(&["focus", "launch"])),
+            (
+                "action",
+                enum_prop(&["focus", "launch", "pin", "unpin", "status"]),
+            ),
             ("title", json!({"type": "string"})),
             ("hwnd", json!({"type": "integer"})),
             ("target", json!({})),
@@ -1655,7 +1125,7 @@ pub fn published_list() -> Value {
     crate::catalog::compact_tool(&mut hand_status);
     tools.push(hand_status);
 
-    let order: [&str; 11] = NEW_TOOLS;
+    let order: [&str; 9] = NEW_TOOLS;
     tools.sort_by_key(|tool| {
         let name = tool["name"].as_str().unwrap_or("");
         order.iter().position(|n| *n == name).unwrap_or(usize::MAX)
@@ -1674,12 +1144,10 @@ fn conditional_required(key: &str, value: &str, required: &[&str]) -> Value {
     }])
 }
 
-/// Strict-correct schemas for a 2026-07-28 peer. Each added branch mirrors a
-/// dispatch-time requirement the route functions below already enforce with a
-/// typed error: `browser_act` without action or steps, `desktop_act` without
-/// action or actions, a wait without any trigger field, `mode=fetch` without
-/// a url, and `action=attach` without confirm. Legacy peers never see these,
-/// so their tolerant shapes and alias calls are unchanged.
+/// Strict-correct schemas for a modern peer. Each added branch mirrors a
+/// dispatch-time requirement the route functions enforce with a typed error:
+/// `browser_act` without action or steps, `desktop_act` without action or
+/// actions, `mode=fetch` without a url, and `action=attach` without confirm.
 pub fn published_list_modern() -> Value {
     let mut list = published_list();
     let Some(tools) = list.get_mut("tools").and_then(Value::as_array_mut) else {
@@ -1701,26 +1169,6 @@ pub fn published_list_modern() -> Value {
                 schema.insert(
                     "anyOf".to_string(),
                     json!([required_branch(&["action"]), required_branch(&["actions"])]),
-                );
-            }
-            "browser_wait" => {
-                schema.insert(
-                    "anyOf".to_string(),
-                    json!([
-                        required_branch(&["selector"]),
-                        required_branch(&["text"]),
-                        required_branch(&["textGone"]),
-                        required_branch(&["expression"]),
-                        required_branch(&["ms"]),
-                        required_branch(&["time"]),
-                        required_branch(&["networkIdle"]),
-                    ]),
-                );
-            }
-            "desktop_wait" => {
-                schema.insert(
-                    "anyOf".to_string(),
-                    json!([required_branch(&["kind"]), required_branch(&["ms"])]),
                 );
             }
             "browser_observe" => {
@@ -2494,46 +1942,6 @@ pub fn apply_desktop_pseudo(frame: &mut Value) {
     }
 }
 
-fn annotate_result(result: &mut Value, alias: &str, new_name: &str) {
-    if let Some(sc) = result
-        .get_mut("structuredContent")
-        .and_then(Value::as_object_mut)
-    {
-        sc.insert("deprecated".to_string(), Value::Bool(true));
-        sc.insert("alias".to_string(), Value::String(alias.to_string()));
-        sc.insert(
-            "replacement".to_string(),
-            Value::String(new_name.to_string()),
-        );
-    }
-    let suffix = format!("\ndeprecated alias {alias}: use {new_name} instead (aliases are removed after one release)");
-    let Some(first) = result["content"]
-        .as_array_mut()
-        .and_then(|items| items.first_mut())
-    else {
-        return;
-    };
-    if let Some(text) = first
-        .get("text")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-    {
-        if let Some(obj) = first.as_object_mut() {
-            obj.insert("text".to_string(), Value::String(format!("{text}{suffix}")));
-        }
-    }
-}
-
-pub fn annotate_browser(body: &mut Value, alias: &str, new_name: &str) {
-    annotate_result(body, alias, new_name);
-}
-
-pub fn annotate_desktop(frame: &mut Value, alias: &str, new_name: &str) {
-    if let Some(result) = frame.get_mut("result") {
-        annotate_result(result, alias, new_name);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2638,46 +2046,73 @@ mod tests {
                 );
             }
 
-            // desktop_wait: kind is exactly the five published wait kinds.
-            let wait_tool = published_tool(&list, "desktop_wait");
-            let wait = published_text(wait_tool);
-            let kind_enum: Vec<&str> = wait_tool["inputSchema"]["properties"]["kind"]["enum"]
+            // New 0.11.0 route discriminators.
+            let observe_tool = published_tool(&list, "browser_observe");
+            let observe_modes: Vec<&str> = observe_tool["inputSchema"]["properties"]["mode"]
+                ["enum"]
                 .as_array()
-                .expect("desktop_wait kind enum")
+                .expect("browser_observe mode enum")
                 .iter()
                 .filter_map(Value::as_str)
                 .collect();
             assert_eq!(
-                kind_enum,
+                observe_modes,
                 vec![
-                    "window_appear",
-                    "window_disappear",
-                    "pixel",
-                    "stable",
-                    "element"
+                    "ax",
+                    "find",
+                    "targets",
+                    "layout",
+                    "network",
+                    "console",
+                    "fetch",
+                    "audit",
+                    "metrics",
+                    "assert",
+                    "assert_layout",
+                    "hit"
                 ],
-                "{label} desktop_wait kind enum"
+                "{label} browser_observe mode enum"
             );
-            let kind_description = wait_tool["inputSchema"]["properties"]["kind"]["description"]
-                .as_str()
-                .unwrap_or_else(|| {
-                    panic!("{label} desktop_wait kind keeps its restored description")
-                });
-            for kind in &kind_enum {
+            let desktop_observe_modes: Vec<&str> = published_tool(&list, "desktop_observe")
+                ["inputSchema"]["properties"]["mode"]["enum"]
+                .as_array()
+                .expect("desktop_observe mode enum")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            assert!(
+                desktop_observe_modes.contains(&"screen"),
+                "{label} desktop_observe mode enum must carry screen: {desktop_observe_modes:?}"
+            );
+            let act_actions: Vec<&str> = published_tool(&list, "browser_act")["inputSchema"]
+                ["properties"]["action"]["enum"]
+                .as_array()
+                .expect("browser_act action enum")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            assert!(
+                act_actions.contains(&"wait"),
+                "{label} browser_act action enum must carry wait: {act_actions:?}"
+            );
+            let session_actions: Vec<&str> = published_tool(&list, "desktop_session")
+                ["inputSchema"]["properties"]["action"]["enum"]
+                .as_array()
+                .expect("desktop_session action enum")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            for action in ["focus", "launch", "pin", "unpin", "status"] {
                 assert!(
-                    kind_description.contains(kind),
-                    "{label} desktop_wait kind description must name {kind}: {kind_description}"
-                );
-                assert!(
-                    wait.contains(kind),
-                    "{label} desktop_wait text must name {kind}: {wait}"
+                    session_actions.contains(&action),
+                    "{label} desktop_session action enum must carry {action}: {session_actions:?}"
                 );
             }
         }
     }
 
     #[test]
-    fn published_list_is_exactly_the_eleven_new_tools() {
+    fn published_list_is_exactly_the_nine_published_tools() {
         let list = published_list();
         let tools = list["tools"].as_array().expect("tools array");
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
@@ -2747,7 +2182,7 @@ mod tests {
             ("metrics", "browser_observe"),
             ("assert_layout", "browser_observe"),
             ("hit", "browser_observe"),
-            ("wait_for", "browser_wait"),
+            ("wait_for", "browser_act"),
             ("screenshot", "browser_shot"),
             ("visual", "browser_shot"),
             ("trace", "browser_shot"),
@@ -2763,7 +2198,9 @@ mod tests {
             if legacy_name == "close" {
                 continue;
             }
-            let new_name = home[legacy_name];
+            let Some(&new_name) = home.get(legacy_name) else {
+                continue;
+            };
             let published_props = published_tools
                 .iter()
                 .find(|t| t["name"].as_str() == Some(new_name))
@@ -2799,12 +2236,16 @@ mod tests {
             ("screenshot", "desktop_shot"),
             ("diff", "desktop_shot"),
             ("record", "desktop_shot"),
+            ("screen", "desktop_observe"),
+            ("focus", "desktop_session"),
         ]
         .into_iter()
         .collect();
         for legacy in &desktop_tools {
             let legacy_name = legacy["name"].as_str().expect("legacy desktop name");
-            let new_name = desktop_home[legacy_name];
+            let Some(&new_name) = desktop_home.get(legacy_name) else {
+                continue;
+            };
             let published_props = published_tools
                 .iter()
                 .find(|t| t["name"].as_str() == Some(new_name))
@@ -2827,20 +2268,36 @@ mod tests {
     }
 
     #[test]
-    fn aliases_cover_every_legacy_name_once() {
-        assert_eq!(ALIASES.len(), 46);
-        let mut names = alias_names();
-        names.sort();
-        names.dedup();
-        assert_eq!(names.len(), 46);
-        for (old, info) in &ALIASES {
-            assert!(NEW_TOOLS.contains(&info.new_name), "{old} target");
-            assert!(!NEW_TOOLS.contains(old), "{old} must not shadow a new tool");
+    fn published_lists_have_no_deprecated_aliases_or_removed_tools() {
+        for list in [published_list(), published_list_modern()] {
+            let names: Vec<&str> = list["tools"]
+                .as_array()
+                .expect("tools array")
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .collect();
+            assert_eq!(names, NEW_TOOLS.to_vec());
+            for removed in [
+                "browser_wait",
+                "desktop_wait",
+                "browser_snapshot",
+                "browser_navigate",
+                "desktop_list_windows",
+            ] {
+                assert!(!names.contains(&removed), "{removed} must not be published");
+            }
+            for tool in list["tools"].as_array().expect("tools array") {
+                assert!(
+                    tool.get("deprecated").is_none(),
+                    "{} carries a deprecated field",
+                    tool["name"]
+                );
+            }
         }
     }
 
     #[test]
-    fn modern_list_carries_discriminator_requirements_legacy_list_does_not() {
+    fn modern_list_carries_discriminator_requirements() {
         fn schema_of<'a>(list: &'a Value, name: &str) -> &'a Value {
             &list["tools"]
                 .as_array()
@@ -2854,7 +2311,6 @@ mod tests {
         for (name, discriminator, alternate) in [
             ("browser_act", "action", "steps"),
             ("desktop_act", "action", "actions"),
-            ("desktop_wait", "kind", "ms"),
         ] {
             let branches = schema_of(&modern, name)["anyOf"]
                 .as_array()
@@ -2877,26 +2333,6 @@ mod tests {
                 "{name} legacy schema must stay tolerant (no anyOf)"
             );
         }
-        let wait_branches = schema_of(&modern, "browser_wait")["anyOf"]
-            .as_array()
-            .expect("browser_wait modern anyOf");
-        assert_eq!(wait_branches.len(), 7, "one branch per wait trigger field");
-        let wait_required: Vec<Vec<&str>> = wait_branches
-            .iter()
-            .filter_map(|b| {
-                b["required"]
-                    .as_array()
-                    .map(|keys| keys.iter().filter_map(Value::as_str).collect())
-            })
-            .collect();
-        assert!(
-            wait_required.contains(&vec!["textGone"]) && wait_required.contains(&vec!["time"]),
-            "textGone and time are wait triggers and need their own branches: {wait_required:?}"
-        );
-        assert!(
-            schema_of(&legacy, "browser_wait").get("anyOf").is_none(),
-            "browser_wait legacy schema must stay tolerant (no anyOf)"
-        );
 
         let observe_allof = schema_of(&modern, "browser_observe")["allOf"].clone();
         assert_eq!(
@@ -2930,22 +2366,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_maps_aliases_to_the_same_engine_call_as_new_names() {
-        let via_alias =
-            resolve("browser_history", json!({"action": "back"})).expect("alias resolves");
-        let via_new = resolve(
-            "browser_act",
-            json!({"action": "navigate", "subAction": "back"}),
-        )
-        .expect("new resolves");
-        assert_eq!(via_alias.engine_tool, "history");
-        assert_eq!(via_alias.engine_args, via_new.engine_args);
-        assert_eq!(via_alias.alias.as_deref(), Some("browser_history"));
-        assert_eq!(via_new.alias, None);
-
-        let snapshot = resolve("browser_snapshot", json!({"mode": "legacy"})).expect("snapshot");
-        assert_eq!(snapshot.engine_tool, "snapshot");
-        assert_eq!(snapshot.engine_args["mode"], json!("legacy"));
+    fn resolve_routes_nine_tools_and_new_actions() {
         let observe = resolve("browser_observe", json!({})).expect("observe");
         assert_eq!(observe.engine_tool, "snapshot");
         assert_eq!(observe.engine_args["mode"], json!("ax"));
@@ -2962,19 +2383,80 @@ mod tests {
         .expect("attach");
         assert_eq!(attach.special, Special::Attach);
 
-        let wait = resolve(
-            "desktop_wait",
-            json!({"kind": "element", "element": "name:OK", "target": {"titleContains": "X"}}),
-        )
-        .expect("desktop wait");
-        assert_eq!(wait.engine_tool, "do");
-        assert_eq!(wait.engine_args["actions"][0]["type"], json!("wait_for"));
-        assert_eq!(wait.engine_args["actions"][0]["element"], json!("name:OK"));
-        assert_eq!(wait.engine_args["target"]["titleContains"], json!("X"));
-
         assert!(resolve("browser_act", json!({})).is_err());
         assert!(resolve("browser_observe", json!({"mode": "bogus"})).is_err());
-        assert!(!is_known("browser_pilot"));
+
+        for removed in [
+            "browser_wait",
+            "desktop_wait",
+            "browser_snapshot",
+            "browser_history",
+            "desktop_list_windows",
+            "browser_pilot",
+        ] {
+            assert!(
+                resolve(removed, json!({})).is_err(),
+                "{removed} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn new_routes_cover_screen_pin_unpin_status_and_browser_wait() {
+        let screen = resolve(
+            "desktop_observe",
+            json!({"mode": "screen", "target": {"titleContains": "Notepad"}}),
+        )
+        .expect("screen observe");
+        assert_eq!(screen.engine_tool, "screen");
+        assert_eq!(screen.pseudo, Pseudo::None);
+        assert!(
+            screen.engine_args.get("mode").is_none(),
+            "mode is consumed by the router: {}",
+            screen.engine_args
+        );
+        assert_eq!(
+            screen.engine_args["target"]["titleContains"],
+            json!("Notepad")
+        );
+
+        for action in ["pin", "unpin", "status"] {
+            let routed = resolve("desktop_session", json!({"action": action})).expect(action);
+            assert_eq!(routed.engine_tool, "focus", "action={action}");
+            assert_eq!(routed.engine_args["action"], json!(action));
+        }
+        let pin = resolve(
+            "desktop_session",
+            json!({"action": "pin", "target": {"titleContains": "Notepad"}}),
+        )
+        .expect("pin with target");
+        assert_eq!(pin.engine_tool, "focus");
+        assert_eq!(pin.engine_args["target"]["titleContains"], json!("Notepad"));
+
+        let wait = resolve(
+            "browser_act",
+            json!({"action": "wait", "selector": "button", "timeoutMs": 1000}),
+        )
+        .expect("browser_act wait");
+        assert_eq!(wait.engine_tool, "wait_for");
+        assert_eq!(wait.engine_args["selector"], json!("button"));
+        assert_eq!(wait.engine_args["timeoutMs"], json!(1000));
+
+        let focus = resolve(
+            "desktop_session",
+            json!({"action": "focus", "title": "Notepad", "allow_foreground": true}),
+        )
+        .expect("focus intact");
+        assert_eq!(focus.engine_tool, "window");
+        assert_eq!(focus.engine_args["action"], json!("focus"));
+
+        let launch = resolve(
+            "desktop_session",
+            json!({"action": "launch", "background": "notepad.exe"}),
+        )
+        .expect("launch intact");
+        assert_eq!(launch.engine_tool, "do");
+        assert_eq!(launch.engine_args["spawn_missing"], json!(true));
     }
 
     #[test]

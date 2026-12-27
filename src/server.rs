@@ -554,10 +554,7 @@ fn resolve_bad_value_hint(called: &str, prose: &str) -> (String, String) {
             "{}".to_string(),
         );
     }
-    let tool = surface::alias_for(called)
-        .map(|info| info.new_name)
-        .unwrap_or(called);
-    match tool {
+    match called {
         "browser_session" => (
             "action: launch|attach|detach|close|tab|context|viewport; action \"tab\" takes subAction: list|new|select|close".to_string(),
             if prose.contains("unknown action") {
@@ -567,11 +564,11 @@ fn resolve_bad_value_hint(called: &str, prose: &str) -> (String, String) {
             },
         ),
         "browser_act" => (
-            "action: goto|click|type|eval|hover|select|key|upload|drag|drop|wheel|form|download|cdp|clipboard|storage|dialog|navigate|emulate_media|run (or steps[] for a batch)".to_string(),
+            "action: goto|click|type|eval|hover|select|key|upload|drag|drop|wheel|form|download|cdp|clipboard|storage|dialog|navigate|emulate_media|run|wait (or steps[] for a batch)".to_string(),
             "{\"action\":\"goto\",\"url\":\"https://example.com\"}".to_string(),
         ),
         "browser_observe" => (
-            "mode: ax|legacy|text|find|targets|layout|network|console|fetch|audit|metrics|assert|assert_layout|hit (mode=find needs exactly one of text or regex)".to_string(),
+            "mode: ax|find|targets|layout|network|console|fetch|audit|metrics|assert|assert_layout|hit (mode=find needs exactly one of text or regex)".to_string(),
             "{\"mode\":\"find\",\"text\":\"Sign in\"}".to_string(),
         ),
         "browser_shot" => (
@@ -579,7 +576,7 @@ fn resolve_bad_value_hint(called: &str, prose: &str) -> (String, String) {
             "{\"mode\":\"screenshot\"}".to_string(),
         ),
         "desktop_observe" => (
-            "mode: tree|windows|cursor|ocr|assert_layout".to_string(),
+            "mode: tree|windows|cursor|ocr|assert_layout|screen".to_string(),
             "{\"mode\":\"windows\"}".to_string(),
         ),
         "desktop_act" => (
@@ -591,7 +588,7 @@ fn resolve_bad_value_hint(called: &str, prose: &str) -> (String, String) {
             "{\"mode\":\"screenshot\"}".to_string(),
         ),
         "desktop_session" => (
-            "action: focus|launch".to_string(),
+            "action: focus|launch|pin|unpin|status".to_string(),
             "{\"action\":\"focus\"}".to_string(),
         ),
         _ => (
@@ -617,45 +614,65 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+const LEGACY_REPLACEMENTS: &[(&str, &str)] = &[
+    ("browser_navigate", "browser_act"),
+    ("browser_snapshot", "browser_observe"),
+    ("browser_screenshot", "browser_shot"),
+    ("browser_click", "browser_act"),
+    ("browser_type", "browser_act"),
+    ("browser_evaluate", "browser_act"),
+    ("browser_wait", "browser_act"),
+    ("browser_wait_for", "browser_act"),
+    ("browser_targets", "browser_observe"),
+    ("browser_dialog", "browser_act"),
+    ("browser_history", "browser_act"),
+    ("browser_network", "browser_observe"),
+    ("browser_console", "browser_observe"),
+    ("browser_storage", "browser_act"),
+    ("browser_tabs", "browser_session"),
+    ("browser_viewport", "browser_session"),
+    ("browser_select", "browser_act"),
+    ("browser_hover", "browser_act"),
+    ("browser_key", "browser_act"),
+    ("browser_upload", "browser_act"),
+    ("browser_layout", "browser_observe"),
+    ("browser_assert_layout", "browser_observe"),
+    ("browser_visual", "browser_shot"),
+    ("browser_cdp", "browser_act"),
+    ("browser_close", "browser_session"),
+    ("browser_fetch_text", "browser_observe"),
+    ("browser_context", "browser_session"),
+    ("browser_wheel", "browser_act"),
+    ("browser_drag", "browser_act"),
+    ("browser_form", "browser_act"),
+    ("browser_download", "browser_act"),
+    ("browser_assert", "browser_observe"),
+    ("browser_audit", "browser_observe"),
+    ("browser_trace", "browser_shot"),
+    ("browser_metrics", "browser_observe"),
+    ("browser_run", "browser_act"),
+    ("browser_clipboard", "browser_act"),
+    ("desktop_screenshot", "desktop_shot"),
+    ("desktop_diff", "desktop_shot"),
+    ("desktop_list_windows", "desktop_observe"),
+    ("desktop_window", "desktop_act"),
+    ("desktop_do", "desktop_act"),
+    ("desktop_wait", "desktop_act"),
+    ("desktop_cursor", "desktop_observe"),
+    ("desktop_elements", "desktop_observe"),
+    ("desktop_assert_layout", "desktop_observe"),
+    ("desktop_record", "desktop_shot"),
+    ("desktop_text", "desktop_observe"),
+];
+
 fn nearest_tool_hint(name: &str) -> Option<String> {
-    let list = surface::published_list();
-    let mut candidates: Vec<(String, bool)> = list
-        .get("tools")
-        .and_then(Value::as_array)
-        .map(|tools| {
-            tools
-                .iter()
-                .filter_map(|t| t.get("name").and_then(Value::as_str))
-                .map(|n| (n.to_string(), false))
-                .collect()
-        })
-        .unwrap_or_default();
-    if candidates.is_empty() {
-        candidates = surface::NEW_TOOLS
-            .iter()
-            .map(|n| (n.to_string(), false))
-            .collect();
+    if let Some((_, target)) = LEGACY_REPLACEMENTS.iter().find(|(old, _)| *old == name) {
+        return Some(format!("use tool {target}"));
     }
-    candidates.extend(
-        surface::ALIASES
-            .iter()
-            .map(|(alias, _)| (alias.to_string(), true)),
-    );
-    let (nearest, is_alias) = candidates
-        .into_iter()
-        .min_by_key(|(cand, is_alias)| (edit_distance(name, cand), *is_alias, cand.clone()))?;
-    let target = if is_alias {
-        surface::alias_for(&nearest).map(|info| info.new_name.to_string())
-    } else {
-        None
-    }
-    .or_else(|| {
-        surface::resolve(&nearest, json!({}))
-            .ok()
-            .map(|routed| routed.new_name.to_string())
-    })
-    .unwrap_or_else(|| nearest.clone());
-    Some(format!("use tool {target}"))
+    let nearest = surface::NEW_TOOLS
+        .iter()
+        .min_by_key(|cand| (edit_distance(name, cand), *cand))?;
+    Some(format!("use tool {nearest}"))
 }
 
 fn desktop_act_bad_actions_item(args: &Value) -> Option<Value> {
@@ -1679,10 +1696,9 @@ fn hand_status_body(state: &State, measured: std::collections::BTreeMap<String, 
     let backend = browser["backend"].as_str().unwrap_or("").to_string();
     json!({
         "content": [{"type": "text", "text": format!(
-            "hand {} tools={} aliases={} browser backend={} chromiumProvisioned={}",
+            "hand {} tools={} aliases=0 browser backend={} chromiumProvisioned={}",
             env!("CARGO_PKG_VERSION"),
             surface::NEW_TOOLS.len(),
-            surface::ALIASES.len(),
             backend,
             chromium_provisioned
         )}],
@@ -1691,7 +1707,8 @@ fn hand_status_body(state: &State, measured: std::collections::BTreeMap<String, 
             "version": env!("CARGO_PKG_VERSION"),
             "platform": platform_name(),
             "tools": surface::NEW_TOOLS.len(),
-            "aliases": surface::ALIASES.len(),
+            "aliases": 0,
+            "focusPin": desktop_engine::focus::status_value(),
             "browser": browser,
             "desktop": desktop,
             "chromiumProvisioned": chromium_provisioned,
@@ -1723,12 +1740,12 @@ async fn dispatch_call(
         ));
         return;
     }
-    if !surface::is_known(&name) {
+    if !surface::NEW_TOOLS.contains(&name.as_str()) {
         let mut data = json!({
             "code": "invalid_args",
             "reason": "unknown_tool",
             "name": name,
-            "expected": "tool name: browser_observe|browser_act|browser_wait|browser_shot|browser_session|desktop_observe|desktop_act|desktop_wait|desktop_shot|desktop_session|hand_status (legacy aliases accepted)",
+            "expected": "tool name: browser_observe|browser_act|browser_shot|browser_session|desktop_observe|desktop_act|desktop_shot|desktop_session|hand_status",
             "example": "{\"name\":\"browser_observe\",\"arguments\":{}}"
         });
         if let Some(hint) = nearest_tool_hint(&name) {
@@ -1757,7 +1774,6 @@ async fn dispatch_call(
     };
     let legacy = routed.engine_tool.clone();
     let new_name = routed.new_name;
-    let alias = routed.alias.clone();
     let pseudo = routed.pseudo;
     let find = routed.find.clone();
     let special = routed.special;
@@ -1976,9 +1992,6 @@ async fn dispatch_call(
                                 surface::apply_browser_find(&mut body, find);
                             }
                         }
-                        if let Some(alias_name) = &alias {
-                            surface::annotate_browser(&mut body, alias_name, new_name);
-                        }
                         if new_name == "browser_observe" {
                             enrich_browser_observe_url_error(&mut body);
                         }
@@ -2106,9 +2119,6 @@ async fn dispatch_call(
                     Ok(Ok(Some(mut frame))) => {
                         if pseudo == surface::Pseudo::DesktopTree {
                             surface::apply_desktop_pseudo(&mut frame);
-                        }
-                        if let Some(alias_name) = &alias {
-                            surface::annotate_desktop(&mut frame, alias_name, new_name);
                         }
                         Some(adapt_desktop_frame(frame, modern))
                     }
@@ -3109,8 +3119,8 @@ mod tests {
 
         dispatch_call(
             json!(41),
-            "desktop_cursor".to_string(),
-            json!({}),
+            "desktop_observe".to_string(),
+            json!({"mode": "cursor"}),
             false,
             &state,
             &tx,
@@ -3384,6 +3394,26 @@ mod invalid_args_hint_tests {
         &envelope["structuredContent"]
     }
 
+    #[tokio::test]
+    async fn hand_status_reports_nine_tools_zero_aliases_and_focus_pin() {
+        let frame = call_frame("hand_status", json!({})).await;
+        let result = &frame["result"];
+        let sc = &result["structuredContent"];
+        assert_eq!(sc["tools"], json!(9), "{frame}");
+        assert_eq!(sc["aliases"], json!(0), "{frame}");
+        assert_eq!(
+            sc["focusPin"],
+            desktop_engine::focus::status_value(),
+            "{frame}"
+        );
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("tools=9 aliases=0")),
+            "{frame}"
+        );
+    }
+
     #[test]
     fn budget_mismatch_carries_expected_and_example() {
         let mut args = json!({"_budgetMs": 0});
@@ -3557,7 +3587,7 @@ mod invalid_args_hint_tests {
     }
 
     #[tokio::test]
-    async fn unknown_tool_hints_nearest_name_and_alias_target() {
+    async fn unknown_tool_hints_nearest_published_tool() {
         let frame = call_frame("browser_observe2", json!({})).await;
         assert_eq!(
             frame["error"]["code"],
@@ -3596,8 +3626,23 @@ mod invalid_args_hint_tests {
         assert_eq!(
             frame["error"]["data"]["did_you_mean"],
             json!("use tool browser_act"),
-            "a near alias resolves to its published tool name: {frame}"
+            "a near legacy name resolves to its replacement: {frame}"
         );
+
+        for (removed, hint) in [
+            ("browser_wait", "use tool browser_act"),
+            ("desktop_wait", "use tool desktop_act"),
+            ("browser_snapshot", "use tool browser_observe"),
+            ("desktop_list_windows", "use tool desktop_observe"),
+            ("browser_pilot", "use tool browser_shot"),
+        ] {
+            let frame = call_frame(removed, json!({})).await;
+            assert_eq!(frame["error"]["code"], json!(-32602), "{frame}");
+            let data = &frame["error"]["data"];
+            assert_eq!(data["reason"], json!("unknown_tool"), "{frame}");
+            assert_eq!(data["did_you_mean"], json!(hint), "{frame}");
+            assert!(data.get("deprecated").is_none(), "{frame}");
+        }
     }
 
     #[tokio::test]

@@ -15,15 +15,13 @@ use std::collections::HashMap;
 use common::{tool, Session};
 use serde_json::{json, Value};
 
-const NEW_TOOLS: [&str; 11] = [
+const NEW_TOOLS: [&str; 9] = [
     "browser_observe",
     "browser_act",
-    "browser_wait",
     "browser_shot",
     "browser_session",
     "desktop_observe",
     "desktop_act",
-    "desktop_wait",
     "desktop_shot",
     "desktop_session",
     "hand_status",
@@ -192,13 +190,13 @@ fn elements_contract_is_published_in_tools_list_and_instructions() {
 }
 
 #[test]
-fn catalog_is_the_eleven_tool_surface() {
+fn catalog_is_the_nine_tool_surface() {
     let mut s = Session::spawn();
     let tools = s.list_tools();
     assert_eq!(
         tools.len(),
         NEW_TOOLS.len(),
-        "catalog must publish exactly the 11 v2 tools"
+        "catalog must publish exactly the 9 tools"
     );
     let mut names: Vec<String> = tools
         .iter()
@@ -386,7 +384,7 @@ fn cache_hints_and_result_type_by_family() {
 }
 
 #[test]
-fn published_bodies_are_the_eleven_tool_surface_with_union_schemas() {
+fn published_bodies_are_the_nine_tool_surface_with_union_schemas() {
     let mut s = Session::spawn();
     let tools = s.list_tools();
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
@@ -427,12 +425,31 @@ fn published_bodies_are_the_eleven_tool_surface_with_union_schemas() {
             "context actions must survive in subAction: {sub_actions:?}"
         );
     }
-    let desktop_wait = tool(&tools, "desktop_wait");
+    let observe = tool(&tools, "desktop_observe");
+    let modes = observe["inputSchema"]["properties"]["mode"]["enum"]
+        .as_array()
+        .expect("desktop_observe mode enum");
     assert!(
-        desktop_wait["inputSchema"]["properties"]
-            .get("kind")
-            .is_some(),
-        "desktop_wait must publish kind: {desktop_wait:?}"
+        modes.iter().any(|m| m.as_str() == Some("screen")),
+        "desktop_observe must publish screen: {modes:?}"
+    );
+    let session = tool(&tools, "desktop_session");
+    let actions = session["inputSchema"]["properties"]["action"]["enum"]
+        .as_array()
+        .expect("desktop_session action enum");
+    for action in ["pin", "unpin", "status"] {
+        assert!(
+            actions.iter().any(|a| a.as_str() == Some(action)),
+            "desktop_session must publish {action}: {actions:?}"
+        );
+    }
+    let act = tool(&tools, "browser_act");
+    let act_actions = act["inputSchema"]["properties"]["action"]["enum"]
+        .as_array()
+        .expect("browser_act action enum");
+    assert!(
+        act_actions.iter().any(|a| a.as_str() == Some("wait")),
+        "browser_act must publish wait: {act_actions:?}"
     );
     let status = tool(&tools, "hand_status");
     assert_eq!(
@@ -589,10 +606,9 @@ fn modern_tools_list_and_discover_carry_cache_hints_and_legacy_does_not() {
 }
 
 /// A 2024-11-05 peer gets its own version echoed (not the latest legacy),
-/// the tolerant eleven-tool list with no modern markers, and its old tool
-/// names still route through the deprecated aliases.
+/// the tolerant nine-tool list with no modern markers, and no legacy aliases.
 #[test]
-fn legacy_2024_peer_is_echoed_and_keeps_tolerant_shapes_and_aliases() {
+fn legacy_2024_peer_is_echoed_and_keeps_tolerant_shapes() {
     let mut s = Session::spawn();
     let init = s.request(
         "initialize",
@@ -619,16 +635,19 @@ fn legacy_2024_peer_is_echoed_and_keeps_tolerant_shapes_and_aliases() {
         );
     }
 
-    let alias = s.call("browser_snapshot", json!({}));
-    assert!(
-        alias.get("result").is_some(),
-        "the browser_snapshot alias must still route for a 2024 peer: {alias}"
-    );
-    assert_eq!(
-        alias["result"]["structuredContent"]["deprecated"],
-        json!(true),
-        "alias reply must name its deprecation: {alias}"
-    );
+    for removed in ["browser_snapshot", "desktop_do"] {
+        let resp = s.request("tools/call", json!({"name": removed, "arguments": {}}));
+        assert_eq!(
+            resp["error"]["code"],
+            json!(-32602),
+            "{removed} must not route for a 2024 peer: {resp}"
+        );
+        assert_eq!(
+            resp["error"]["data"]["reason"].as_str(),
+            Some("unknown_tool"),
+            "{resp}"
+        );
+    }
 }
 
 /// A 2026-07-28 peer gets strict per-discriminator required branches in its

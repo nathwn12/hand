@@ -226,7 +226,7 @@ pub fn text_of(resp: &Value) -> String {
 pub fn navigate_with_retry(s: &mut Session, url: &str) -> Value {
     let mut last = Value::Null;
     for attempt in 0..3 {
-        let resp = s.call("browser_navigate", json!({"url": url}));
+        let resp = s.call("browser_act", json!({"action": "goto", "url": url}));
         if !is_error(&resp) {
             return resp;
         }

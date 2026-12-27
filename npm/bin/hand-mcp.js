@@ -2,11 +2,12 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createInflateRaw } from 'node:zlib';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const exe = join(here, '..', 'hand.exe');
@@ -609,6 +610,258 @@ export function shouldProvision(env = process.env, bundledObscuraPath = null) {
   return false;
 }
 
+// Pinned Obscura v0.2.7 set, mirrored from crates/browser-engine/src/browser.rs
+// and npm/obscura-manifest.json. Prefetch publishes into the exact leaf
+// find_verified_obscura() reads; Rust keeps its own first-launch fallback.
+export const OBSCURA_PREFETCH = Object.freeze({
+  version: '0.2.7',
+  short8: 'be983b66',
+  leafName: '0.2.7-be983b66',
+  url: 'https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.7/obscura-x86_64-windows.zip',
+  size: 72427564,
+  sha256: 'be983b663552e11faf8c1e07696578bad622dbeb48afb9f59036032ca8e97fb3',
+  files: Object.freeze([
+    { name: 'obscura-worker.exe', sha256: 'c00afa8372820e114c0736e8e8d949e0884da28ec8718e9d422057951f2bc110', size: 73161728 },
+    { name: 'obscura.exe', sha256: '34555bac6fd0e0bbeccea052bf94894896a11cc81d4bf45eee7e4deb56238dea', size: 79393280 },
+    { name: 'vcruntime140.dll', sha256: 'd1f4225df2cd877dbf130d5668a021dce3f94118455ff5ec952061c30afc9ce7', size: 178616 },
+    { name: 'vcruntime140_1.dll', sha256: 'a7146c08f89fe5b04541ab507cdb59ff7b44534d4ba3c668a426c6450a03434e', size: 50112 },
+  ]),
+});
+
+// Cache root exactly as Rust obscura_cache_root() / find_verified_obscura() resolve it.
+export function obscuraCacheRoot(env = process.env) {
+  const override = (env.GLADIUS_OBSCURA_CACHE || '').trim();
+  if (override) return override;
+  const local = (env.LOCALAPPDATA || '').trim();
+  return local ? join(local, 'gladius', 'obscura') : null;
+}
+
+export function obscuraCacheLeaf(env = process.env, pins = OBSCURA_PREFETCH) {
+  const root = obscuraCacheRoot(env);
+  return root ? join(root, pins.leafName) : null;
+}
+
+export async function verifyObscuraLeaf(dir, pins = OBSCURA_PREFETCH) {
+  let stat;
+  try {
+    stat = lstatSync(dir);
+  } catch {
+    return { ok: false, errors: [`obscura cache leaf missing: ${dir}`] };
+  }
+  if (stat.isSymbolicLink()) return { ok: false, errors: [`obscura cache leaf is a symbolic link: ${dir}`] };
+  if (!stat.isDirectory()) return { ok: false, errors: [`obscura cache leaf is not a directory: ${dir}`] };
+  const errors = [];
+  for (const pin of pins.files) {
+    const full = join(dir, pin.name);
+    let fileStat;
+    try {
+      fileStat = lstatSync(full);
+    } catch {
+      errors.push(`${pin.name}: missing`);
+      continue;
+    }
+    if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
+      errors.push(`${pin.name}: not a regular file`);
+      continue;
+    }
+    if (fileStat.size !== pin.size) {
+      errors.push(`${pin.name}: size mismatch expected ${pin.size}, got ${fileStat.size}`);
+      continue;
+    }
+    const actual = await hashFile(full);
+    if (actual !== pin.sha256) errors.push(`${pin.name}: sha256 mismatch expected ${pin.sha256}, got ${actual}`);
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+function readZipRange(fd, offset, length) {
+  const buf = Buffer.allocUnsafe(length);
+  let got = 0;
+  while (got < length) {
+    const n = readSync(fd, buf, got, length - got, offset + got);
+    if (n <= 0) throw new Error(`unexpected end of zip at offset ${offset + got}`);
+    got += n;
+  }
+  return buf;
+}
+
+// Traversal-safe central-directory read: only the exact pinned entry names,
+// stored or deflated, no duplicates, no extras, local header agrees with central.
+async function readPinnedZipEntries(zipPath, pins) {
+  const fd = openSync(zipPath, 'r');
+  try {
+    const fileSize = fstatSync(fd).size;
+    const tailLen = Math.min(fileSize, 65557);
+    const tail = readZipRange(fd, fileSize - tailLen, tailLen);
+    let eocd = -1;
+    for (let i = tail.length - 22; i >= 0; i--) {
+      if (tail.readUInt32LE(i) !== 0x06054b50) continue;
+      if (i + 22 + tail.readUInt16LE(i + 20) === tail.length) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error('zip end-of-central-directory record missing');
+    const count = tail.readUInt16LE(eocd + 10);
+    const cdSize = tail.readUInt32LE(eocd + 12);
+    const cdOffset = tail.readUInt32LE(eocd + 16);
+    if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      throw new Error('zip64 archives are not supported by the pinned prefetch');
+    }
+    if (cdOffset + cdSize > fileSize) throw new Error('zip central directory extends past end of file');
+    const cd = readZipRange(fd, cdOffset, cdSize);
+    const byName = new Map(pins.files.map((pin) => [Buffer.from(pin.name, 'utf8').toString('hex'), pin]));
+    const entries = [];
+    let pos = 0;
+    for (let i = 0; i < count; i++) {
+      if (pos + 46 > cd.length || cd.readUInt32LE(pos) !== 0x02014b50) throw new Error(`zip central directory entry ${i} is malformed`);
+      const flags = cd.readUInt16LE(pos + 8);
+      const method = cd.readUInt16LE(pos + 10);
+      const compSize = cd.readUInt32LE(pos + 20);
+      const uncompSize = cd.readUInt32LE(pos + 24);
+      const nameLen = cd.readUInt16LE(pos + 28);
+      const extraLen = cd.readUInt16LE(pos + 30);
+      const commentLen = cd.readUInt16LE(pos + 32);
+      const localOffset = cd.readUInt32LE(pos + 42);
+      if (pos + 46 + nameLen + extraLen + commentLen > cd.length) throw new Error(`zip central directory entry ${i} is truncated`);
+      if (flags & 0x0041) throw new Error(`zip entry ${i} is encrypted`);
+      if (compSize === 0xffffffff || uncompSize === 0xffffffff || localOffset === 0xffffffff) throw new Error(`zip entry ${i} requires zip64`);
+      const name = cd.subarray(pos + 46, pos + 46 + nameLen);
+      const pin = byName.get(name.toString('hex'));
+      if (!pin) throw new Error(`unexpected zip entry ${JSON.stringify(name.toString('utf8'))} (not one of the ${pins.files.length} pinned obscura files)`);
+      if (entries.some((entry) => entry.name === pin.name)) throw new Error(`duplicate zip entry ${pin.name}`);
+      if (method !== 0 && method !== 8) throw new Error(`zip entry ${pin.name} has unsupported compression method ${method}`);
+      if (uncompSize !== pin.size) throw new Error(`zip entry ${pin.name} is ${uncompSize} bytes, pinned size is ${pin.size}`);
+      if (localOffset + 30 > fileSize) throw new Error(`zip entry ${pin.name} local header is out of bounds`);
+      const local = readZipRange(fd, localOffset, 30);
+      if (local.readUInt32LE(0) !== 0x04034b50) throw new Error(`zip entry ${pin.name} has a malformed local header`);
+      const localMethod = local.readUInt16LE(8);
+      const localComp = local.readUInt32LE(18);
+      const localUncomp = local.readUInt32LE(22);
+      const localNameLen = local.readUInt16LE(26);
+      const localExtraLen = local.readUInt16LE(28);
+      const localName = readZipRange(fd, localOffset + 30, localNameLen);
+      if (localMethod !== method || Buffer.compare(localName, name) !== 0) throw new Error(`zip entry ${pin.name} local header disagrees with central directory`);
+      if ((flags & 0x0008) === 0 && (localComp !== compSize || localUncomp !== uncompSize)) {
+        throw new Error(`zip entry ${pin.name} sizes disagree between local and central headers`);
+      }
+      const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+      if (dataStart + compSize > cdOffset) throw new Error(`zip entry ${pin.name} extends past central directory`);
+      entries.push({ name: pin.name, pin, method, compSize, dataStart });
+      pos += 46 + nameLen + extraLen + commentLen;
+    }
+    if (entries.length !== pins.files.length) throw new Error(`zip holds ${entries.length} entries, expected exactly ${pins.files.length} pinned obscura files`);
+    return entries;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+async function extractPinnedZipEntry(zipPath, entry, destDir) {
+  const outPath = join(destDir, entry.name);
+  const hash = createHash('sha256');
+  let received = 0;
+  const input = createReadStream(zipPath, { start: entry.dataStart, end: entry.dataStart + entry.compSize - 1 });
+  const inflate = entry.method === 8 ? createInflateRaw() : null;
+  const writer = createWriteStream(outPath, { flags: 'wx' });
+  let writeError = null;
+  writer.on('error', (error) => { writeError = error; });
+  try {
+    for await (const chunk of inflate ? input.pipe(inflate) : input) {
+      if (writeError) throw writeError;
+      received += chunk.length;
+      if (received > entry.pin.size) throw new Error(`${entry.name}: extracted size exceeds pinned size ${entry.pin.size}`);
+      hash.update(chunk);
+      if (!writer.write(chunk)) await once(writer, 'drain');
+    }
+    await new Promise((resolvePromise, rejectPromise) => writer.end((error) => error ? rejectPromise(error) : resolvePromise()));
+    if (writeError) throw writeError;
+    if (received !== entry.pin.size) throw new Error(`${entry.name}: extracted size ${received} != pinned size ${entry.pin.size}`);
+    const actual = hash.digest('hex');
+    if (actual !== entry.pin.sha256) throw new Error(`${entry.name}: sha256 ${actual} != pinned sha256 ${entry.pin.sha256}`);
+  } catch (error) {
+    writer.destroy();
+    if (!writer.closed) await once(writer, 'close').catch(() => {});
+    if (inflate) inflate.destroy();
+    input.destroy();
+    try { unlinkSync(outPath); } catch {}
+    throw error;
+  }
+}
+
+export async function extractPinnedZip(zipPath, destDir, pins = OBSCURA_PREFETCH) {
+  const entries = await readPinnedZipEntries(zipPath, pins);
+  for (const entry of entries) await extractPinnedZipEntry(zipPath, entry, destDir);
+  return entries.map((entry) => entry.name);
+}
+
+// Idempotent, SHA-256 verified prefetch into the Rust cache leaf. Never writes
+// into the package directory; never overwrites a corrupt pre-existing leaf.
+export async function prefetchObscura(options = {}) {
+  const env = options.env || process.env;
+  const pins = options.pins || OBSCURA_PREFETCH;
+  const log = options.log || (() => {});
+  if (env.HAND_SKIP_PROVISION === '1') return { status: 'skipped', reason: 'HAND_SKIP_PROVISION=1' };
+  if ((env.GLADIUS_CDP_URL || '').trim()) return { status: 'skipped', reason: 'GLADIUS_CDP_URL is set' };
+  if ((env.GLADIUS_OBSCURA_EXE || '').trim()) return { status: 'skipped', reason: 'GLADIUS_OBSCURA_EXE is set' };
+  const root = options.cacheRoot || obscuraCacheRoot(env);
+  if (!root) return { status: 'skipped', reason: 'obscura cache root unresolved: LOCALAPPDATA and GLADIUS_OBSCURA_CACHE are unset' };
+  const leaf = join(root, pins.leafName);
+  if ((await verifyObscuraLeaf(leaf, pins)).ok) return { status: 'reused', root, leaf };
+  mkdirSync(root, { recursive: true });
+  const lockPath = provisionLockPath(root, leaf);
+  let lock = null;
+  let zip = null;
+  let staging = null;
+  try {
+    const obtained = await acquireLock(lockPath, {
+      token: options.lockToken,
+      pollMs: options.lockPollMs,
+      timeoutMs: options.lockTimeoutMs ?? 180000,
+      isAlive: options.lockIsAlive,
+    });
+    if (!obtained.acquired) return { status: 'skipped', reason: 'provisioning lock already held' };
+    lock = obtained;
+    if ((await verifyObscuraLeaf(leaf, pins)).ok) return { status: 'reused', root, leaf };
+    zip = join(root, `.obscura-${pins.short8}-${process.pid}-${randomUUID().slice(0, 8)}.zip`);
+    staging = mkdtempSync(join(root, `.obscura-stage-${pins.short8}-${process.pid}-`));
+    await downloadVerifiedZip(options.url || pins.url, zip, pins.size, pins.sha256, {
+      fetchImpl: options.fetchImpl,
+      log: () => {},
+    });
+    await extractPinnedZip(zip, staging, pins);
+    const staged = await verifyObscuraLeaf(staging, pins);
+    if (!staged.ok) throw new Error(`staged obscura failed verification: ${formatErrors(staged.errors)}`);
+    const published = await verifyObscuraLeaf(leaf, pins);
+    if (published.ok) return { status: 'reused', root, leaf };
+    if (existsSync(leaf)) {
+      const leafStat = lstatSync(leaf);
+      if (leafStat.isSymbolicLink() || !leafStat.isDirectory() || readdirSync(leaf).length > 0) {
+        throw new Error(`refusing to overwrite existing obscura cache leaf ${leaf}: failed verification (${formatErrors(published.errors)})`);
+      }
+      rmSync(leaf, { recursive: false, force: true });
+    }
+    renameSync(staging, leaf);
+    staging = null;
+    log(`obscura ${pins.version} prefetched into ${leaf}`);
+    return { status: 'provisioned', root, leaf };
+  } finally {
+    cleanupProvision({ staging, zip, lock }, () => {});
+  }
+}
+
+export async function runPrefetchCli(args = [], options = {}) {
+  const error = options.error || ((line) => console.error(line));
+  try {
+    const result = await prefetchObscura({
+      ...options,
+      log: options.log || ((line) => console.error(`hand-mcp: ${line}`)),
+    });
+    if (result.status === 'skipped') error(`hand-mcp: obscura prefetch skipped: ${result.reason}`);
+    return 0;
+  } catch (err) {
+    error(`hand-mcp: obscura prefetch skipped: ${err.message}`);
+    return 0;
+  }
+}
+
 export const SKILL_TARGET_ALIASES = Object.freeze({
   agents: 'agents',
   opencode: 'opencode',
@@ -810,13 +1063,16 @@ const EXE_SUBCOMMANDS = new Set(['mcp', 'provision', 'doctor', 'version', '--ver
 
 async function main() {
   const args = process.argv.slice(2);
-  // skills is Node-only: it reads the packaged skills/ dir and never needs hand.exe.
+  // skills and prefetch are Node-only: neither needs hand.exe.
   if (args[0] === 'skills') {
     process.exit(runSkillsCli(args.slice(1)));
   }
+  if (args[0] === 'prefetch') {
+    process.exit(await runPrefetchCli(args.slice(1)));
+  }
   if (args.length && !EXE_SUBCOMMANDS.has(args[0])) {
     console.error(`hand-mcp: unknown subcommand: ${args[0]}`);
-    console.error('hand-mcp: subcommands: mcp (default), provision, skills, doctor, version');
+    console.error('hand-mcp: subcommands: mcp (default), provision, skills, doctor, version, prefetch');
     process.exit(2);
   }
   if (!existsSync(exe)) {

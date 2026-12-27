@@ -11,6 +11,29 @@ Capability tags: `measured` (observed on the recorded artifact),
 `vendor claim` (stated by the vendor, never a receipt), `UNVERIFIED`
 (not observed; no claim may rely on it).
 
+## 0.11.0 backend decision
+
+Decision: [ADR-0008](../adr/0008-0.11.0-redesign.yaml). The 0.11.0
+destructive tool-surface redesign does **not** swap the shipped browser
+backend to `context-dot-dev/blood-browser`. ADR-0006 no-steal invariants
+and [ADR-0007](../adr/0007-non-chromium-backend.yaml) remain in force;
+the Obscura pin facts below are unchanged.
+
+hand is Windows x64 and requires a stateful CDP server; the Windows
+blood-browser build is a stateless CLI. Upstream
+[docs/WINDOWS.md](https://github.com/context-dot-dev/blood-browser/blob/main/docs/WINDOWS.md)
+states verbatim:
+
+> The experimental CLI requires an x86-64-v3 CPU with AVX2. It supports HTML, text, Markdown, JavaScript, screenshots and PDFs. Use WSL or Docker for servers, CDP, WebDriver, MCP, agents and saved scripts.
+
+> The service, agent, saved scripts, MCP, CDP and WebDriver still need Unix worker support.
+
+Upstream `docs/CDP.md` documents CDP coverage (AX tree, Fetch, Runtime,
+Page, Input, screencast) on Linux/macOS; Windows lacks it.
+`GLADIUS_CDP_URL` already allows attaching to any CDP engine if upstream
+adds Windows CDP, or if hand runs under WSL/Linux; such an attach is
+reported as `external-cdp`, never upgraded to an owned backend.
+
 ## Backends
 
 | Mode | Selection | Ownership | `initialize` label |
