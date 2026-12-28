@@ -183,13 +183,16 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
 }
 
 fn evaluate(s: &mut Session, expr: &str) -> Value {
-    let r = s.call("browser_evaluate", json!({"expression": expr}));
+    let r = s.call("browser_act", json!({"action": "eval", "expression": expr}));
     assert!(!is_error(&r), "evaluate failed: {}", text_of(&r));
     structured(&r)["value"].clone()
 }
 
 fn child_frame(s: &mut Session) -> String {
-    let targets = s.call("browser_targets", json!({"action": "list"}));
+    let targets = s.call(
+        "browser_observe",
+        json!({"mode": "targets", "action": "list"}),
+    );
     assert!(!is_error(&targets), "{}", text_of(&targets));
     structured(&targets)["frames"]
         .as_array()
@@ -223,9 +226,9 @@ fn b11_browser_form_runs_ordered_steps_with_partial_failure() {
 
     // A missing field fails its step but the batch continues and submits.
     let r = s.call(
-        "browser_form",
+        "browser_act",
         json!({
-            "fields": [
+            "action": "form", "fields": [
                 {"field": "#name", "action": "type", "value": "Ada"},
                 {"field": "#missing", "action": "type", "value": "x"},
                 {"field": "#color", "action": "select", "value": "blue"},
@@ -272,9 +275,9 @@ fn b11_browser_form_runs_ordered_steps_with_partial_failure() {
 
     // An all-good batch yields a pass verdict.
     let r = s.call(
-        "browser_form",
+        "browser_act",
         json!({
-            "fields": [{"field": "#name", "action": "type", "value": "Grace"}],
+            "action": "form", "fields": [{"field": "#name", "action": "type", "value": "Grace"}],
             "submit": "#go"
         }),
     );
@@ -293,9 +296,9 @@ fn b10_native_datatransfer_drag_is_trusted() {
     assert!(!is_error(&r), "{}", text_of(&r));
 
     let r = s.call(
-        "browser_drag",
+        "browser_act",
         json!({
-            "from": "#src", "to": "#dst", "steps": 8,
+            "action": "drag", "from": "#src", "to": "#dst", "steps": 8,
             "dataTransfer": {"text/plain": "payload-42", "application/x-hand": "row-7"}
         }),
     );
@@ -369,14 +372,17 @@ fn b9_frame_scoped_layout_assert_layout_visual() {
     let fid = child_frame(&mut s);
 
     // The main frame cannot see an element inside the iframe.
-    let main = s.call("browser_layout", json!({"selector": "#in-frame"}));
+    let main = s.call(
+        "browser_observe",
+        json!({"mode": "layout", "selector": "#in-frame"}),
+    );
     assert!(!is_error(&main), "{}", text_of(&main));
     assert_eq!(structured(&main)["count"].as_i64(), Some(0));
 
     // Frame-scoped layout finds it, with a real measured rect.
     let scoped = s.call(
-        "browser_layout",
-        json!({"selector": "#in-frame", "frame": fid}),
+        "browser_observe",
+        json!({"mode": "layout", "selector": "#in-frame", "frame": fid}),
     );
     assert!(
         !is_error(&scoped),
@@ -394,9 +400,9 @@ fn b9_frame_scoped_layout_assert_layout_visual() {
 
     // assert_layout honours the same frame contract.
     let a = s.call(
-        "browser_assert_layout",
+        "browser_observe",
         json!({
-            "selector": "#in-frame", "frame": fid,
+            "mode": "assert_layout", "selector": "#in-frame", "frame": fid,
             "checks": {"exists": true, "visible": true,
                        "box": {"w": 120.0, "h": 40.0, "tolerance": 1.0}}
         }),
@@ -412,9 +418,9 @@ fn b9_frame_scoped_layout_assert_layout_visual() {
 
     // visual accepts the same frame id and scopes its capture to it.
     let v = s.call(
-        "browser_visual",
+        "browser_shot",
         json!({
-            "action": "save", "name": "frame-baseline", "frame": fid
+            "mode": "baseline", "action": "save", "name": "frame-baseline", "frame": fid
         }),
     );
     assert!(!is_error(&v), "frame visual failed: {}", text_of(&v));
@@ -516,9 +522,9 @@ fn b5_download_writes_file_with_sha256_mime_and_cleans_up() {
     assert!(!is_error(&page), "{}", text_of(&page));
 
     let r = s.call(
-        "browser_download",
+        "browser_act",
         json!({
-            "dir": dir.to_string_lossy(), "accept": ["text/plain"],
+            "action": "download", "dir": dir.to_string_lossy(), "accept": ["text/plain"],
             "timeoutMs": 15000, "maxBytes": 1024, "filename": "hand-task.txt"
         }),
     );
@@ -561,9 +567,9 @@ fn b5_download_writes_file_with_sha256_mime_and_cleans_up() {
     let _ = std::fs::remove_dir_all(&cancel_dir);
     std::fs::create_dir_all(&cancel_dir).expect("create cancel dir");
     let r2 = s.call(
-        "browser_download",
+        "browser_act",
         json!({
-            "dir": cancel_dir.to_string_lossy(), "maxBytes": 0, "timeoutMs": 15000
+            "action": "download", "dir": cancel_dir.to_string_lossy(), "maxBytes": 0, "timeoutMs": 15000
         }),
     );
     assert!(
@@ -599,7 +605,10 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
 
     // Arm the CDP ring before the first request so the network assertion
     // below reads a real observation, not a lazy-enabled empty buffer.
-    let armed = s.call("browser_network", json!({"action": "get"}));
+    let armed = s.call(
+        "browser_observe",
+        json!({"mode": "network", "action": "get"}),
+    );
     assert!(
         !is_error(&armed),
         "arming network capture failed: {}",
@@ -610,9 +619,9 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
     assert!(!is_error(&page), "{}", text_of(&page));
 
     let dom = s.call(
-        "browser_assert",
+        "browser_observe",
         json!({
-            "kind": "dom", "target": "h1",
+            "mode": "assert", "kind": "dom", "target": "h1",
             "expected": {"exists": true, "text": "next"}
         }),
     );
@@ -625,7 +634,7 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
     assert!(d["elapsedMs"].as_u64().unwrap_or(u64::MAX) < 5000);
 
     // An @eN ref from a real snapshot resolves as a dom target too.
-    let snap = s.call("browser_snapshot", json!({}));
+    let snap = s.call("browser_observe", json!({"mode":"ax", "format":"json"}));
     assert!(!is_error(&snap), "{}", text_of(&snap));
     let nodes = structured(&snap)["nodes"]
         .as_array()
@@ -637,9 +646,9 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
         .collect();
     assert!(!refs.is_empty(), "snapshot must mint refs");
     let by_ref = s.call(
-        "browser_assert",
+        "browser_observe",
         json!({
-            "kind": "dom", "target": refs[0], "expected": {"exists": true}
+            "mode": "assert", "kind": "dom", "target": refs[0], "expected": {"exists": true}
         }),
     );
     assert!(
@@ -650,18 +659,18 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
     assert_eq!(structured(&by_ref)["verdict"].as_bool(), Some(true));
 
     let text = s.call(
-        "browser_assert",
+        "browser_observe",
         json!({
-            "kind": "text", "expected": {"contains": "next"}
+            "mode": "assert", "kind": "text", "expected": {"contains": "next"}
         }),
     );
     assert!(!is_error(&text), "text assert failed: {}", text_of(&text));
     assert_eq!(structured(&text)["verdict"].as_bool(), Some(true));
 
     let url = s.call(
-        "browser_assert",
+        "browser_observe",
         json!({
-            "kind": "url", "expected": {"matches": "^http://.*/next$"}
+            "mode": "assert", "kind": "url", "expected": {"matches": "^http://.*/next$"}
         }),
     );
     assert!(!is_error(&url), "url assert failed: {}", text_of(&url));
@@ -670,9 +679,9 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
     // A still-false check is a normal verdict, not a timeout error: it carries
     // the LAST observed value and stops at the poll budget.
     let fail = s.call(
-        "browser_assert",
+        "browser_observe",
         json!({
-            "kind": "text", "expected": {"contains": "NOT-ON-PAGE"},
+            "mode": "assert", "kind": "text", "expected": {"contains": "NOT-ON-PAGE"},
             "timeoutMs": 300, "pollMs": 50
         }),
     );
@@ -696,9 +705,9 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
     // The verdict is the string the frozen ax fixture expects, and every
     // check carries its measurement.
     let ax = s.call(
-        "browser_assert",
+        "browser_observe",
         json!({
-            "kind": "ax", "target": "role=heading[name=\"next\"]",
+            "mode": "assert", "kind": "ax", "target": "role=heading[name=\"next\"]",
             "expected": {"role": "heading", "name": "next"}
         }),
     );
@@ -725,9 +734,9 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
 
     // A false ax check is a normal verdict, not a typed error.
     let ax_miss = s.call(
-        "browser_assert",
+        "browser_observe",
         json!({
-            "kind": "ax", "target": "role=heading[name=\"Not On This Page\"]",
+            "mode": "assert", "kind": "ax", "target": "role=heading[name=\"Not On This Page\"]",
             "expected": {"role": "heading", "name": "Not On This Page"}, "timeoutMs": 200
         }),
     );
@@ -744,9 +753,9 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
     // network reads the live CDP ring. A non-matching URL is still a normal
     // verdict: false with the closest misses as evidence, never a minted true.
     let miss = s.call(
-        "browser_assert",
+        "browser_observe",
         json!({
-            "kind": "network",
+            "mode": "assert", "kind": "network",
             "expected": {"url": format!("{}/NOT-ON-THE-WIRE", fx.base), "minCount": 1},
             "timeoutMs": 200, "pollMs": 50
         }),
@@ -785,9 +794,9 @@ fn b2_assert_reports_expected_observed_verdict_for_dom_text_url() {
     // The navigation we made is on that same ring: its URL is a real request.
     let real_url = format!("{}/next", fx.base);
     let network = s.call(
-        "browser_assert",
+        "browser_observe",
         json!({
-            "kind": "network",
+            "mode": "assert", "kind": "network",
             "expected": {"url": real_url, "minCount": 1},
             "timeoutMs": 1000, "pollMs": 50
         }),
@@ -832,9 +841,9 @@ fn b7_audit_measures_six_viewports_with_evidence_per_check() {
     let default_width = evaluate(&mut s, "window.innerWidth").as_i64().unwrap_or(0);
 
     let r = s.call(
-        "browser_audit",
+        "browser_observe",
         json!({
-            "viewports": [360, 390, 768, 1024, 1440, 2560],
+            "mode": "audit", "viewports": [360, 390, 768, 1024, 1440, 2560],
             "checks": ["overflow", "contrast", "focus", "targetSize"]
         }),
     );
@@ -976,8 +985,8 @@ fn b6_trace_writes_har_with_counted_redaction_and_cancel_cleans_up() {
 
     // Both refusals are typed and land before any file is created.
     let relative = s.call(
-        "browser_trace",
-        json!({"dir": "relative/trace", "har": true}),
+        "browser_shot",
+        json!({"mode": "trace", "dir": "relative/trace", "har": true}),
     );
     assert!(
         is_error(&relative),
@@ -995,7 +1004,10 @@ fn b6_trace_writes_har_with_counted_redaction_and_cancel_cleans_up() {
 
     // Arm the existing CDP Network ring, then navigate to a URL that carries
     // the literal we will redact. The HAR must wrap that real observation.
-    let armed = s.call("browser_network", json!({"action": "get"}));
+    let armed = s.call(
+        "browser_observe",
+        json!({"mode": "network", "action": "get"}),
+    );
     assert!(
         !is_error(&armed),
         "arming network capture failed: {}",
@@ -1005,9 +1017,9 @@ fn b6_trace_writes_har_with_counted_redaction_and_cancel_cleans_up() {
     assert!(!is_error(&page), "{}", text_of(&page));
 
     let r = s.call(
-        "browser_trace",
+        "browser_shot",
         json!({
-            "dir": dir_str,
+            "mode": "trace", "dir": dir_str,
             "screenshots": true,
             "har": true,
             "redact": ["Authorization", "not-on-this-page"]
@@ -1120,7 +1132,7 @@ fn b6_trace_writes_har_with_counted_redaction_and_cancel_cleans_up() {
     // Cancel removes only what this tool wrote; a caller's file survives.
     let bystander = dir.join("caller-note.txt");
     std::fs::write(&bystander, b"keep me").expect("bystander");
-    let cancel = s.call("browser_trace", json!({"action": "cancel"}));
+    let cancel = s.call("browser_shot", json!({"mode": "trace", "action": "cancel"}));
     assert!(!is_error(&cancel), "cancel failed: {}", text_of(&cancel));
     assert_eq!(structured(&cancel)["ok"].as_bool(), Some(true));
     assert!(
@@ -1132,7 +1144,7 @@ fn b6_trace_writes_har_with_counted_redaction_and_cancel_cleans_up() {
         "keep me"
     );
 
-    let cancel_again = s.call("browser_trace", json!({"action": "cancel"}));
+    let cancel_again = s.call("browser_shot", json!({"mode": "trace", "action": "cancel"}));
     assert!(
         !is_error(&cancel_again),
         "cancel is idempotent: {}",
@@ -1148,9 +1160,9 @@ fn b6_trace_writes_har_with_counted_redaction_and_cancel_cleans_up() {
     let video_dir_str = video_dir.to_string_lossy().to_string();
     let _ = evaluate(&mut s, "(function(){var n=0;window.__handAnim=setInterval(function(){n++;document.querySelector('h1').style.marginLeft=(n%12)+'px';},60);return 'armed';})()");
     let video = s.call(
-        "browser_trace",
+        "browser_shot",
         json!({
-            "dir": video_dir_str, "video": true, "videoDurationMs": 1000
+            "mode": "trace", "dir": video_dir_str, "video": true, "videoDurationMs": 1000
         }),
     );
     assert!(!is_error(&video), "video trace failed: {}", text_of(&video));
@@ -1227,7 +1239,7 @@ fn b6_trace_writes_har_with_counted_redaction_and_cancel_cleans_up() {
         "manifest names AVI bytes: {vb:?}"
     );
 
-    let cancel_video = s.call("browser_trace", json!({"action": "cancel"}));
+    let cancel_video = s.call("browser_shot", json!({"mode": "trace", "action": "cancel"}));
     assert!(
         !is_error(&cancel_video),
         "video cancel failed: {}",
@@ -1303,9 +1315,9 @@ fn assert_dom_false_keeps_the_last_observed_value() {
     assert!(!is_error(&page), "{}", text_of(&page));
 
     let r = s.call(
-        "browser_assert",
+        "browser_observe",
         json!({
-            "kind": "dom", "target": "h1", "expected": {"exists": false}, "timeoutMs": 300
+            "mode": "assert", "kind": "dom", "target": "h1", "expected": {"exists": false}, "timeoutMs": 300
         }),
     );
     assert!(
@@ -1328,9 +1340,9 @@ fn assert_text_poll_waits_for_delayed_content() {
     assert!(!is_error(&page), "{}", text_of(&page));
 
     let r = s.call(
-        "browser_assert",
+        "browser_observe",
         json!({
-            "kind": "text", "expected": {"contains": "ready now"},
+            "mode": "assert", "kind": "text", "expected": {"contains": "ready now"},
             "timeoutMs": 3000, "pollMs": 50
         }),
     );
@@ -1358,7 +1370,10 @@ fn assert_text_poll_waits_for_delayed_content() {
 fn assert_unknown_kind_is_a_typed_refusal() {
     let _g = serial();
     let mut s = Session::spawn();
-    let r = s.call("browser_assert", json!({"kind": "bogus", "expected": {}}));
+    let r = s.call(
+        "browser_observe",
+        json!({"mode": "assert", "kind": "bogus", "expected": {}}),
+    );
     assert!(is_error(&r), "an unknown kind must refuse typed");
     let sc = structured(&r);
     assert_eq!(sc["code"], "invalid_args", "typed code: {sc}");
@@ -1374,7 +1389,10 @@ fn assert_unknown_kind_is_a_typed_refusal() {
 fn download_relative_dir_is_a_typed_refusal() {
     let _g = serial();
     let mut s = Session::spawn();
-    let r = s.call("browser_download", json!({"dir": "relative/downloads"}));
+    let r = s.call(
+        "browser_act",
+        json!({"action": "download", "dir": "relative/downloads"}),
+    );
     assert!(is_error(&r), "a relative dir must refuse typed");
     let sc = structured(&r);
     assert_eq!(sc["code"], "invalid_args", "typed code: {sc}");
@@ -1394,9 +1412,9 @@ fn download_accept_list_refuses_a_wrong_mime() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create dir");
     let r = s.call(
-        "browser_download",
+        "browser_act",
         json!({
-            "dir": dir.to_string_lossy(), "accept": ["image/png"], "timeoutMs": 15000
+            "action": "download", "dir": dir.to_string_lossy(), "accept": ["image/png"], "timeoutMs": 15000
         }),
     );
     assert!(is_error(&r), "a MIME outside accept must refuse typed");
@@ -1423,14 +1441,17 @@ fn trace_har_only_writes_one_file() {
     let dir = trace_dir("har-only");
     let dir_str = dir.to_string_lossy().to_string();
 
-    let armed = s.call("browser_network", json!({"action": "get"}));
+    let armed = s.call(
+        "browser_observe",
+        json!({"mode": "network", "action": "get"}),
+    );
     assert!(!is_error(&armed), "{}", text_of(&armed));
     let page = navigate_with_retry(&mut s, &format!("{}/trace", fx.base));
     assert!(!is_error(&page), "{}", text_of(&page));
 
     let r = s.call(
-        "browser_trace",
-        json!({"dir": dir_str, "har": true, "screenshots": false}),
+        "browser_shot",
+        json!({"mode": "trace", "dir": dir_str, "har": true, "screenshots": false}),
     );
     assert!(!is_error(&r), "trace: {}", text_of(&r));
     let sc = structured(&r);
@@ -1461,15 +1482,18 @@ fn trace_empty_redact_list_is_accepted_and_named() {
     let dir = trace_dir("no-redact");
     let dir_str = dir.to_string_lossy().to_string();
 
-    let armed = s.call("browser_network", json!({"action": "get"}));
+    let armed = s.call(
+        "browser_observe",
+        json!({"mode": "network", "action": "get"}),
+    );
     assert!(!is_error(&armed), "{}", text_of(&armed));
     let page = navigate_with_retry(&mut s, &format!("{}/trace", fx.base));
     assert!(!is_error(&page), "{}", text_of(&page));
 
     let r = s.call(
-        "browser_trace",
+        "browser_shot",
         json!({
-            "dir": dir_str, "har": true, "screenshots": true, "redact": []
+            "mode": "trace", "dir": dir_str, "har": true, "screenshots": true, "redact": []
         }),
     );
     assert!(

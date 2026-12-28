@@ -665,26 +665,6 @@ fn every_skill_frontmatter_is_strict_yaml() {
         names.iter().any(|n| n == "routing"),
         "routing skill missing: {names:?}"
     );
-    // The npm package ships byte-identical copies of the bundled skills.
-    let npm_root = manifest.join("npm").join("skills");
-    for path in &files {
-        let name = path
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str())
-            .expect("skill directory name");
-        let mirror = npm_root.join(name).join("SKILL.md");
-        let mirrored =
-            fs::read(&mirror).unwrap_or_else(|e| panic!("read {}: {e}", mirror.display()));
-        let original = fs::read(path).expect("read original skill");
-        assert_eq!(
-            mirrored,
-            original,
-            "{} must mirror {} byte for byte",
-            mirror.display(),
-            path.display()
-        );
-    }
     for path in &files {
         let text = fs::read_to_string(path).expect("read skill");
         assert!(

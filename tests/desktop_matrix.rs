@@ -319,8 +319,27 @@ fn call(name: &str, args: Value) -> Value {
                 0,
                 "enter private desktop"
             );
-            let out = desktop_engine::call_tool(json!(1), "1", params)
-                .unwrap_or_else(|| panic!("{label} answered (cancelled?)"));
+            // Arrange the fixture on its private desktop without relying on
+            // the interactive user's idle state. MCP gating is tested in presence.rs.
+            let out = if label == "window" {
+                use desktop_engine::winop::{do_window, WinArgs};
+                let a = &params["arguments"];
+                let raw = do_window(&WinArgs {
+                    action: a["action"].as_str().unwrap().into(),
+                    target: Some(a["target"].clone()),
+                    title: None,
+                    hwnd: None,
+                    x: a["x"].as_i64(),
+                    y: a["y"].as_i64(),
+                    width: a["width"].as_i64(),
+                    height: a["height"].as_i64(),
+                    allow_foreground: false,
+                });
+                json!({"result": serde_json::from_str::<Value>(&raw).unwrap()})
+            } else {
+                desktop_engine::call_tool(json!(1), "1", params)
+                    .unwrap_or_else(|| panic!("{label} answered (cancelled?)"))
+            };
             unsafe {
                 loop {
                     CoUninitialize();
@@ -1720,7 +1739,7 @@ fn conf_hidden(
             args[k.clone()] = v.clone();
         }
     }
-    conf_call(s, "desktop_do", args)
+    conf_call(s, "desktop_act", args)
 }
 
 // The envelope cannot promote a posted click's effect on this private desktop:
@@ -2288,6 +2307,7 @@ fn vanished_target_is_typed() {
         "do",
         serde_json::json!({
             "target": {"hwnd": target_hwnd},
+            "presence": "afk", "interrupt_on": [],
             "actions": [{"type": "wait", "ms": 300}, {"type": "click", "x": 40, "y": 22}],
         }),
     );
@@ -2451,7 +2471,7 @@ fn clipboard_contention_does_not_fail() {
         .recv_timeout(std::time::Duration::from_secs(2))
         .expect("contention thread never opened the clipboard");
     let f = s.call(
-        "desktop_do",
+        "desktop_act",
         serde_json::json!({"actions": [{"type": "clipboard_get"}]}),
     );
     let _ = holder.join();

@@ -24,7 +24,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -808,6 +808,14 @@ async function packAndVerify(head, noBuild = false, binLauncher = null) {
 
   console.log(`check: ${tarballName ?? binLauncher} ${pkg.version} ${head.slice(0, 8)} tools=${handshake.tools} protocol=${handshake.protocol} data=${handshake.dataUrl} loopback=${loopbackOk ? 'ok' : 'FAILED'} exit=${handshake.code}`);
   if (!binLauncher) {
+    for (const entry of readdirSync(join(repo, 'skills'), { withFileTypes: true })) {
+      const path = join('skills', entry.name, 'SKILL.md');
+      if (!entry.isDirectory() || !existsSync(join(repo, path))) continue;
+      const packed = join(work, 'package', path);
+      if (!existsSync(packed) || !readFileSync(packed).equals(readFileSync(join(repo, path)))) {
+        fail('pack', path + ' must match the source byte for byte');
+      }
+    }
     bytes = statSync(tarball).size;
     sha256 = createHash('sha256').update(readFileSync(tarball)).digest('hex');
     files = step('pack-list', () => run(TAR, ['-tzf', tarball], { cwd: work })).split(/\r?\n/).filter(Boolean);
