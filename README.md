@@ -49,7 +49,7 @@ Or with OpenCode: `opencode mcp add hand -- npx -y hand-mcp`
 | --- | --- |
 | An agent needs the web *and* the desktop, from two servers | **One stdio server, 9 tools, one Rust binary** |
 | The agent steals your pointer and focus while it works | **Background-first** — posted messages + UIA patterns; foreground, cursor, and clipboard only on explicit opt-in |
-| Browser automation tied to Node / Playwright | Owned headless engine over CDP, provisioned and SHA-256 verified on first launch |
+| Browser automation tied to Node / Playwright | Owned headless engine over CDP, SHA-256 verified at install or first launch |
 
 ## Features
 
@@ -197,7 +197,7 @@ No browser environment is needed when you run hand through npm. When
 `GLADIUS_CDP_URL`, or `GLADIUS_OBSCURA_EXE` is set, the npm launcher
 sets `GLADIUS_OBSCURA_CACHE` for you to the `gladius\obscura` folder
 under your Windows local app-data directory, so the owned Obscura
-backend runs and hand downloads its pinned engine on first launch.
+backend runs and hand reuses the cached engine or downloads it on first launch.
 An explicit value always wins: set `GLADIUS_OBSCURA_CACHE` yourself
 to move the cache, set `HAND_BROWSER=chromium` to force the pinned
 Chrome for Testing build instead, or — running a direct `hand.exe`
@@ -286,9 +286,13 @@ Local skill directories read by each host (documented paths):
 
 ## Browser backends
 
-The npm tarball ships `hand.exe` without the Obscura executables. On
-the first launch of the owned Obscura backend, hand downloads the
-pinned Obscura artifact into the local cache, verifies the archive
+The npm tarball ships `hand.exe` without the Obscura executables.
+The npm postinstall script tries to cache Obscura from GitHub, even
+when Chromium is selected. Set `HAND_SKIP_PROVISION=1` before installation
+to skip prefetch. An explicit `GLADIUS_CDP_URL` or `GLADIUS_OBSCURA_EXE`
+also skips it. If prefetch fails, installation can still finish.
+
+On a cache miss at first launch, the owned backend downloads the pinned Obscura artifact into the local cache, verifies the archive
 and every extracted file against `obscura-manifest.json` (SHA-256),
 and launches it — no separate install step. A verified copy already
 beside `hand.exe` (dev tree) or in the cache is reused as-is. Set

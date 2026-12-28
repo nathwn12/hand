@@ -8,7 +8,7 @@ This notice covers hand only. hand is a local MCP server. It reads data because 
 
 Controller: nathan <137482711+nathwn12@users.noreply.github.com>, the copyright holder in `LICENSE`.
 
-Contact: <137482711+nathwn12@users.noreply.github.com>.
+For general questions, use [GitHub Issues](https://github.com/nathwn12/hand/issues) without posting personal data. For security concerns, [report privately](https://github.com/nathwn12/hand/security/advisories/new).
 
 This notice does not cover the host agent, the MCP client, the model provider, npm, or GitHub. Those parties have their own data paths and their own notices: npm's terms and privacy notice cover the registry and package download; GitHub's terms and privacy statement cover the repository, releases, and issue tracker; the host agent's and model provider's notices cover anything the host sends them. hand does not attribute their processing to itself.
 
@@ -34,7 +34,7 @@ This notice does not cover the host agent, the MCP client, the model provider, n
 | File paths | `browser_act` upload/download, `browser_shot` trace, `desktop_shot` record, visual baselines | The caller supplies every path. |
 | Tool arguments and replies | MCP stdio channel | Every call |
 
-hand does not read the clipboard on capture. Presence detection uses read-only Windows session signals (GetLastInputInfo with wrap-safe GetTickCount64 math, SetWinEventHook EVENT_SYSTEM_FOREGROUND, and keyboard/foreground activity); it never injects input or reads keystroke content. Synthetic cursor state is carried as frame metadata, never by moving or reading the physical pointer as an actuation channel. hand does not record screens by default; `desktop_session action:"watch"` is an explicit opt-in that keeps a bounded in-memory ring of full-desktop frames, never a file or a video stream. hand does not open a microphone or audio device, and does not collect device ids, advertising ids, or locations. The server declares "No telemetry or upload" in its instructions and capability list.
+hand does not read the clipboard on capture. Presence detection uses read-only Windows session signals (GetLastInputInfo with wrap-safe GetTickCount64 math, cursor movement, held keys and mouse buttons, and focus changes); it never injects input or reads keystroke content. Synthetic cursor state is carried as frame metadata, never by moving or reading the physical pointer as an actuation channel. hand does not record screens by default; `desktop_session action:"watch"` is an explicit opt-in that keeps a bounded in-memory ring of full-desktop frames, never a file or a video stream. hand does not open a microphone or audio device, and does not collect device ids, advertising ids, or locations. The server declares "No telemetry or upload" in its instructions and capability list.
 
 Clipboard reads return text. Blind clipboard or file transfer is not current behavior. Do not place secrets on the clipboard before a read.
 
@@ -57,7 +57,7 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 
 - hand sends tool replies to the MCP client on stdio. That client is the recipient.
 - hand operates no collection server. No third party receives data from hand by default. Watched frames and OCR stay on the Windows machine and are returned only in tool replies to the local MCP client; unlike cloud-streamed desktop agents, hand has no real-time video upload and no flagged-session summary or transcript retention.
-- Outbound paths are caller-driven: a page URL in `browser_act` goto, `browser_observe` fetch mode, `browser_session` tab or context open, or a raw `browser_act` cdp call; the pinned Obscura 0.2.7 download from its GitHub release on first launch of the owned Obscura backend; the pinned Chrome download from Google storage, only when Chromium is forced with `HAND_BROWSER=chromium` or `GLADIUS_CHROMIUM`; and an external CDP endpoint named by `GLADIUS_CDP_URL`.
+- Outbound connections include: a page URL in `browser_act` goto, `browser_observe` fetch mode, `browser_session` tab or context open, or a raw `browser_act` cdp call; the pinned Obscura 0.2.7 download from its GitHub release during npm installation or on first launch; the pinned Chrome download from Google storage, only when Chromium is forced with `HAND_BROWSER=chromium` or `GLADIUS_CHROMIUM`; and an external CDP endpoint named by `GLADIUS_CDP_URL`.
 - Use `GLADIUS_CDP_URL` only with a trusted endpoint. Its browser state can be exposed.
 - The host agent may send tool output to whichever model provider the user configured for that host. hand does not know, choose, or control that provider, and cannot list every provider a user might select. What that provider receives is decided by the host and the provider's own notice; when a host forwards hand's tool replies, they can include any of the data listed in section 2.
 
@@ -88,7 +88,7 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 
 ## 8. Transfers
 
-- On first launch of the owned Obscura backend, hand downloads one pinned Obscura 0.2.7 archive from its GitHub release. It checks the archive size and SHA-256 and every extracted file against `obscura-manifest.json`.
+- The npm postinstall script tries to cache Obscura even when Chromium is selected. Set `HAND_SKIP_PROVISION=1` before installation to skip prefetch. An explicit `GLADIUS_CDP_URL` or `GLADIUS_OBSCURA_EXE` also skips prefetch. If the cache is missing on first launch, the owned Obscura backend can retry. Both paths download a pinned Obscura 0.2.7 archive from its GitHub release. It checks the archive size and SHA-256 and every extracted file against `obscura-manifest.json`.
 - When Chromium is forced, the launcher downloads one pinned Chrome for Testing archive from `storage.googleapis.com`. It checks size and SHA-256.
 - Caller-named URLs receive browser traffic. The caller decides each destination.
 - An optional external CDP URL receives a connection when the caller sets `GLADIUS_CDP_URL`.
@@ -96,4 +96,4 @@ hand reads data to answer the caller's tool call and to produce evidence for tes
 
 ## 9. Changes
 
-This file is versioned with the repository. The owner publishes changes with a release. This notice was first written for hand 0.6.6 and is published for hand 0.13.0; the controller, contact address, and host/model-provider disclosure above were confirmed by the owner on 2026-12-26. It describes hand's behavior as implemented and is not legal advice.
+This file is versioned with the repository. The owner publishes changes with a release. This notice was first written for hand 0.6.6 and is published for hand 0.13.0; the controller and host/model-provider disclosure above were confirmed by the owner on 2026-12-26. It describes hand's behavior as implemented and is not legal advice.

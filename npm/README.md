@@ -42,7 +42,7 @@ No browser environment is needed. When `GLADIUS_OBSCURA_CACHE` is
 unset and none of `HAND_BROWSER`, `GLADIUS_CDP_URL`, or
 `GLADIUS_OBSCURA_EXE` is set, the npm launcher sets it for you to
 `%LOCALAPPDATA%\gladius\obscura`, so the owned Obscura backend runs
-and hand downloads its pinned engine on first launch. An explicit
+and hand reuses the cached engine or downloads it on first launch. An explicit
 value always wins: set `GLADIUS_OBSCURA_CACHE` yourself to move the
 cache, or set `HAND_BROWSER=chromium` for the pinned Chrome for
 Testing build instead. Running the executable directly (no
@@ -118,8 +118,13 @@ legacy verb names answer `unknown_tool`.
 
 ## Browser backends
 
-The tarball ships `hand.exe` without the Obscura executables. On the
-first launch of the owned Obscura backend, hand downloads the pinned
+The tarball ships `hand.exe` without the Obscura executables.
+The npm postinstall script tries to cache Obscura from GitHub, even
+when Chromium is selected. Set `HAND_SKIP_PROVISION=1` before installation
+to skip prefetch. An explicit `GLADIUS_CDP_URL` or `GLADIUS_OBSCURA_EXE`
+also skips it. If prefetch fails, installation can still finish.
+
+On a cache miss at first launch, the owned backend downloads the pinned
 Obscura 0.2.7 artifact into the local cache, verifies the archive and
 every extracted file against `obscura-manifest.json` (SHA-256), and
 launches it — no separate install step. Set `HAND_BROWSER=chromium`

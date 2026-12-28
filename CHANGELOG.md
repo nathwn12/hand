@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-28
+
+### Upgrading from 0.10.4
+
+This release includes the local 0.11.0 and 0.12.0 milestones below.
+Refresh the MCP tool list and any allowlists. The nine tools have no
+aliases. Replace `browser_wait` with `browser_act` (`action:"wait"`) and
+`desktop_wait` with `desktop_act` (`actions:[{type:"wait_for", ...}]`).
+npm now tries to cache Obscura during installation. Set
+`HAND_SKIP_PROVISION=1` to skip that download.
+
 ### Fixed
 
 - `desktop_act` accepts `presence:"afk"` and evaluates it as `"auto"`: an
@@ -16,27 +27,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Held controls and focus changes restart the idle clock; shared-input bursts
   re-check for owner return before restoring cursor or focus.
 
-## [0.13.0] - 2026-12-27
-
-Additive zero-steal adaptive posture on top of the 9-tool / 0-alias surface.
-No tool names or aliases change; the default path stays strictly non-invasive
-while the owner is present, and aggressive input flags become available only
-when the owner is away.
-
 ### Added
 
 - **Owner presence detection** — read-only session signals (`GetLastInputInfo`
-  with wrap-safe math against `GetTickCount64`, `SetWinEventHook
-  EVENT_SYSTEM_FOREGROUND`, and keyboard/foreground activity) drive an
+  with wrap-safe math against `GetTickCount64`, cursor movement, held keys and mouse
+  buttons, and focus changes) drive an
   `active`/`afk` state machine with `HAND_AFK_MS` (default 15000 ms, clamped
   1000..600000 ms). `hand_status` reports `presence` with `state`, `idle_ms`,
   `threshold_ms`, `last_signal`, `foreground_hwnd`, `typing`, `owner_present`,
   and `mode`, plus `HAND_AFK_MS` in the env-presence booleans.
 - **`desktop_act` `presence`** — top-level enum `["auto","strict","afk"]`
   (default `"auto"`), forwarded to the engine. `auto` follows the observed
-  state; `strict` forces owner-present background delivery; `afk` requests
-  aggressive delivery and refuses typed `owner_present` while the owner is
-  active. With `owner_present:true`, every attention/cursor/focus/clipboard
+  state; `strict` forces owner-present background delivery; `afk` respects
+  measured activity but allows background-only calls to opt out of input
+  interrupts. With `owner_present:true`, every attention/cursor/focus/clipboard
   writer refuses typed `owner_present`, including `allow_overlay:true`.
 - **Default owner-priority interrupt** — `desktop_act` now defaults
   `interrupt_on:["input"]`, so any owner input aborts a burst and reports
