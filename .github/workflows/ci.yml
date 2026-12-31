@@ -133,7 +133,7 @@ jobs:
   static:
     needs: [static-legs]
     if: always()
-    runs-on: windows-2022
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Aggregate leg results
@@ -245,7 +245,7 @@ jobs:
   test:
     needs: [test-legs]
     if: always()
-    runs-on: windows-2022
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Aggregate leg results
@@ -385,7 +385,7 @@ jobs:
     needs: [env-suites-legs]
     if: always()
     continue-on-error: true
-    runs-on: windows-2022
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: env-suite summary
