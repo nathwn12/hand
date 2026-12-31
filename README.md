@@ -1,30 +1,37 @@
-<p align="center">
-  <img src="assets/icon.svg" width="120" height="120" alt="hand" />
-</p>
-
-<h1 align="center">hand</h1>
+# hand
 
 <p align="center"><strong>One MCP server for the browser and the Windows desktop.</strong></p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/hand-mcp"><img src="https://img.shields.io/npm/v/hand-mcp" alt="npm version"></a>
-  <a href="https://github.com/nathwn12/hand/actions/workflows/ci.yml"><img src="https://github.com/nathwn12/hand/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/language-Rust-dea584?logo=rust&logoColor=white" alt="Rust">
-  <img src="https://img.shields.io/badge/platform-windows%20x64-blue" alt="Windows x64">
-  <img src="https://img.shields.io/badge/tools-9-brightgreen" alt="9 tools">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
+  <img src="assets/icon.svg" width="96" height="96" alt="hand" />
+</p>
+
+---
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/hand-mcp"><img src="https://img.shields.io/npm/v/hand-mcp?style=for-the-badge&logo=npm&logoColor=white" alt="npm version"></a>
+  <a href="https://github.com/nathwn12/hand/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/nathwn12/hand/ci.yml?style=for-the-badge&logo=github&logoColor=white" alt="CI"></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/language-Rust-dea584?style=for-the-badge&logo=rust&logoColor=white" alt="Rust"></a>
+  <a href="npm/package.json"><img src="https://img.shields.io/badge/platform-windows%20x64-blue?style=for-the-badge" alt="Windows x64"></a>
+  <a href="docs/SPEC.md"><img src="https://img.shields.io/badge/tools-9-brightgreen?style=for-the-badge" alt="9 tools"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=for-the-badge&logo=opensourceinitiative&logoColor=white" alt="MIT license"></a>
 </p>
 
 hand is one Rust binary on one stdio connection: four browser tools, four desktop
-tools, and `hand_status` — **9 tools, 0 deprecated aliases**. Waiting rides
-actions (`browser_act action:"wait"`,
-`desktop_act actions:[{type:"wait_for"}]`); removed wait tools and legacy verb
-names answer `unknown_tool`. Windows 10 or 11, x64 only. Every tool needs a
-caller — hand captures, reads, and sends nothing on a timer.
+tools, and `hand_status` — **9 tools, 0 deprecated aliases**. Windows 10 or 11,
+x64 only. Every tool needs a caller, and capture is off by default: an explicit
+`desktop_session action:"watch"` starts recurring full-desktop capture with OCR
+on by default until `unwatch` or process exit (see [Specification](docs/SPEC.md),
+[Capabilities](docs/CAPABILITIES.md), and [PRIVACY.md](PRIVACY.md)).
 
 **[Quick Start](#quick-start) · [Features](#features) · [Install](#install) · [MCP hosts](#mcp-hosts) · [Configuration](#configuration) · [Browser backends](#browser-backends) · [Safety and limits](#safety-and-limits) · [Development](#development) · [License](#license)**
 
 ## Quick Start
+
+**Prerequisites:** Windows 10 or 11 x64, Node.js 22.14 or newer with `npx` (the
+floor in [`npm/package.json`](npm/package.json) `engines`), and a local
+stdio MCP client. The npm postinstall may prefetch Obscura even during
+first setup (see [Browser backends](#browser-backends)).
 
 Verify the launcher, then register the server with your MCP host:
 
@@ -43,6 +50,19 @@ npx -y hand-mcp --version
 }
 ```
 
+### DEMO — illustrative steps, no captured output
+
+*Checked against source only; no sandbox run was performed.*
+
+1. Ask your MCP host to list tools and call `hand_status`. Expect nine tools
+   across both domains; look for presence and watch state (see
+   [Specification](docs/SPEC.md) and [Capabilities](docs/CAPABILITIES.md)).
+2. For a loaded fixture page, ask for `browser_observe`. Identify a control by
+   role and name; refresh refs after navigation.
+3. For a fixture window, ask for `desktop_observe` with `mode:"windows"`.
+   Select a named target before inspecting controls — no foreground action or
+   watch is required.
+
 Or with OpenCode: `opencode mcp add hand -- npx -y hand-mcp`
 
 | Problem | hand |
@@ -52,6 +72,10 @@ Or with OpenCode: `opencode mcp add hand -- npx -y hand-mcp`
 | Browser automation tied to Node / Playwright | Owned headless engine over CDP, SHA-256 verified at install or first launch |
 
 ## Features
+
+Waiting rides actions (`browser_act action:"wait"`,
+`desktop_act actions:[{type:"wait_for"}]`); removed wait tools and legacy verb
+names answer `unknown_tool`.
 
 ### Browser
 
@@ -390,4 +414,3 @@ MIT. See [LICENSE](LICENSE). Vendored engines and Chromium notices are in
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 <p align="center"><sub>Built by nathwn12</sub></p>
-
