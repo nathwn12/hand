@@ -1,0 +1,10 @@
+{
+  "config": {
+    "MD013": false,
+    "MD029": { "style": "ordered" },
+    "MD033": { "allowed_elements": ["p", "img", "strong", "a", "sub"] },
+    "MD041": true,
+    "MD055": true,
+    "MD056": true
+  }
+}
